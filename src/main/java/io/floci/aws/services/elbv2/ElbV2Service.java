@@ -124,6 +124,11 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return addresses != null && addresses.isNodeRelay(containerId, port);
     }
 
+    /** {@link ElbV2LoadBalancerAddresses#isNodeAddress}. */
+    boolean isNodeAddress(String address, int port) {
+        return addresses != null && addresses.isNodeAddress(address, port);
+    }
+
     @Inject
     ElbV2DataPlane dataPlane;
 

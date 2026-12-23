@@ -738,7 +738,9 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   `source-ip` conditions see the address the client has in the VPC. A listener's own socket takes a
   connection only from the relays that forward to it: for each one Floci asks Docker which running
   container holds the peer's address, and closes it when that is any other container, so nothing
-  else can name a client. Relays that an earlier version left are replaced when Floci starts.
+  else can name a client. It also closes the connection of a client that dialled the relay at another
+  address than the node's in the VPC, such as the relay's on Floci's Docker network, which containers
+  of other VPCs may be on. Relays that an earlier version left are replaced when Floci starts.
 - When Floci runs natively on a Docker Desktop host, every container and every process of the host
   reaches the socket from the same loopback address, so a relay can't be told from the others. There
   the relay sends no preface, and Floci sees the relay as the client.

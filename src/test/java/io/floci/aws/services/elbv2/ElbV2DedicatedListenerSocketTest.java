@@ -582,6 +582,7 @@ class ElbV2DedicatedListenerSocketTest {
         assertFalse(plane.readsPreface(selected.getListenerArn(), port + 1));
         assertTrue(through(RELAY, port, preface("10.0.1.9") + GET).endsWith("in range"));
         assertTrue(through(RELAY, port, preface("10.0.2.9") + GET).endsWith("other"));
+        when(plane.elbV2Service.isNodeAddress("2001:db8:0:0:0:0:0:20", port)).thenReturn(true);
         assertTrue(through(RELAY, port, "PROXY TCP6 2001:db8::9 2001:db8::20 4000 80\r\n" + GET).endsWith("in range"));
         verify(plane.elbV2Service, atLeastOnce()).isNodeRelay(RELAY, port);
     }
@@ -627,6 +628,20 @@ class ElbV2DedicatedListenerSocketTest {
 
         assertTrue(through(RELAY, port, preface("10.0.1.9") + GET).endsWith("reached"));
         assertEquals(1, reached.get());
+    }
+
+    // Catches: a workload of another VPC served as the node's client, as it dialled the relay on Floci's own network.
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "TCP"})
+    void aClientThatDialledTheNodesRelayAtAnotherAddressIsRefused(String protocol) throws Exception {
+        nodeRelaysNameClients();
+        Listener selected = listener("round", protocol);
+        publishRuntime(plane, selected, REGION, null, List.of("HTTP".equals(protocol)
+                ? fixedResponse(selected, "reached") : forward(selected, targetGroup("round", target("reached")))));
+        int port = plane.dedicatedPort(selected.getListenerArn(), taken -> false);
+
+        assertEquals("", through(RELAY, port, "PROXY TCP4 10.0.1.9 172.18.0.9 4000 80\r\n" + GET));
+        assertTrue(through(RELAY, port, preface("10.0.1.9") + GET).endsWith("reached"));
     }
 
     // Catches: a client behind the relay that chooses its address by sending a preface of its own after the relay's.
@@ -694,6 +709,7 @@ class ElbV2DedicatedListenerSocketTest {
         when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
         when(plane.elbV2Service.relaysNameClients("127.0.0.1")).thenReturn(true);
         when(plane.elbV2Service.isNodeRelay(eq(RELAY), anyInt())).thenReturn(true);
+        when(plane.elbV2Service.isNodeAddress(eq("10.0.1.20"), anyInt())).thenReturn(true);
         plane.listenerAddresses = new HostListenerAddresses(null, () -> "127.0.0.1", null, null, address -> false) {
             @Override
             public List<String> resolve(Optional<String> configured, HostListenerAddresses.Listener listener) {

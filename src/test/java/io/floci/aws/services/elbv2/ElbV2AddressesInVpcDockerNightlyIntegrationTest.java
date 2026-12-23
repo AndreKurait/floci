@@ -1,6 +1,8 @@
 package io.floci.aws.services.elbv2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.DnsAnswer;
@@ -46,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -242,6 +245,17 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                     assertTrue(httpGet(client, address).endsWith("known"));
                     assertTrue(httpGet(neighbour, address).endsWith("alpha"));
                 }
+
+                // The relay listens on the network it shares with Floci too, where it serves no container.
+                Map<String, ContainerNetwork> joined = containerAt(network, served.get(0).getFirst())
+                        .getNetworkSettings().getNetworks();
+                String shared = joined.keySet().stream().filter(name -> !name.equals(network)).findFirst()
+                        .orElseThrow();
+                String outside = start(containers, shared, "tail", "-f", "/dev/null");
+                ContainerExec.Result refused = exec(outside, "sh", "-c", "printf 'GET / HTTP/1.1\\r\\nHost: x\\r\\n"
+                        + "Connection: close\\r\\n\\r\\n' | socat -T 3 - TCP:" + joined.get(shared).getIpAddress()
+                        + ":80,connect-timeout=3");
+                assertFalse(refused.stdout().contains("HTTP/1.1"), refused.stdout());
             } finally {
                 for (String arn : loadBalancers) {
                     elb.deleteLoadBalancer(r -> r.loadBalancerArn(arn));
@@ -249,6 +263,14 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                 containers.forEach(id -> dockerClient.removeContainerCmd(id).withForce(true).exec());
             }
         }
+    }
+
+    /** The running container that holds {@code address} on {@code network}. */
+    private Container containerAt(String network, String address) {
+        return dockerClient.listContainersCmd().exec().stream().filter(container -> {
+            ContainerNetwork joined = container.getNetworkSettings().getNetworks().get(network);
+            return joined != null && address.equals(joined.getIpAddress());
+        }).findFirst().orElseThrow();
     }
 
     /**

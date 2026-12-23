@@ -143,6 +143,11 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         return relays.namesClientsTo(containerId, port);
     }
 
+    /** Whether {@code address} is the one in the VPC of a node whose relay does. */
+    boolean isNodeAddress(String address, int port) {
+        return relays.namesClientsAt(address, port);
+    }
+
     static String listenerHost(DockerHostResolver resolver, String network, ContainerLifecycleManager lifecycle) {
         Optional<String> attached = resolver.attachedAddressOn(network);
         if (attached.isPresent()) {

@@ -192,6 +192,11 @@ class ElbV2AddressesInVpcTest {
             assertFalse(service.isNodeRelay(relay, port + 1));
         }
         assertFalse(service.isNodeRelay(hiding.getFirst(), port));
+        for (String address : addresses.addresses(lb, null)) {
+            assertTrue(service.isNodeAddress(address, port));
+            assertFalse(service.isNodeAddress(address, port + 1));
+        }
+        assertFalse(service.isNodeAddress("172.18.0.9", port));
     }
 
     // Catches: a relay believed on loopback, where every container of Docker Desktop has its address.

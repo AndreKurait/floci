@@ -260,7 +260,7 @@ public class ElbV2DataPlane implements Resettable {
      *
      * <p>With {@code readsPreface} each connection begins with a PROXY preface that names its client, which the socket
      * believes: only the relays that forward to its port are admitted, by the address they connect from and not the one
-     * they name.
+     * they name. Their client is served when it dialled the node's address in the VPC, which the preface tells too.
      */
     private static final class DedicatedSocket {
         private final int port;
@@ -900,6 +900,16 @@ public class ElbV2DataPlane implements Resettable {
                 : loadBalancerAdmission(listenerArn, false);
     }
 
+    /** Whether {@code dialled}, as a relay's preface tells it, is a node's address in the VPC and it forwards here. */
+    private boolean dialledNode(SocketAddress dialled, int port) {
+        if (elbV2Service.isNodeAddress(dialled.hostAddress(), port)) {
+            return true;
+        }
+        LOG.debugv("Refused a client that dialled a load balancer node''s relay at {0}, not at the node''s address",
+                dialled);
+        return false;
+    }
+
     private DedicatedSocket listenDedicated(String listenerArn, ListenerBinding binding) {
         Object owner = new Object();
         String host = dedicatedListenerHost();
@@ -921,7 +931,8 @@ public class ElbV2DataPlane implements Resettable {
                 socket.pause();
                 socket.exceptionHandler(err -> socket.close());
                 RoutedListener listener = routedListener(listenerArn);
-                if (listener == null || !currentDedicatedSocket(listenerArn, owner)) {
+                if (listener == null || !currentDedicatedSocket(listenerArn, owner)
+                        || (readsPreface && !dialledNode(socket.localAddress(), server.actualPort()))) {
                     socket.close();
                     return;
                 }
@@ -950,6 +961,10 @@ public class ElbV2DataPlane implements Resettable {
         }
         HttpServer server = vertx.createHttpServer(options);
         Handler<HttpServerRequest> handler = req -> {
+            if (readsPreface && !dialledNode(req.localAddress(), server.actualPort())) {
+                req.connection().close();
+                return;
+            }
             RoutedListener listener = routedListener(listenerArn);
             if (listener == null || !currentDedicatedSocket(listenerArn, owner)) {
                 req.response().setStatusCode(502).end("No listener");

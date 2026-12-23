@@ -184,10 +184,14 @@ class VpcAddressRelaysTest {
         assertFalse(relays.namesClientsTo("relay-1", 7002), "that port's target reads no preface");
         assertFalse(relays.namesClientsTo("relay-1", 80));
         assertFalse(relays.namesClientsTo("another", 7001));
+        assertTrue(relays.namesClientsAt("10.0.1.20", 7001));
+        assertFalse(relays.namesClientsAt("10.0.1.20", 7002));
+        assertFalse(relays.namesClientsAt("172.18.0.9", 7001), "the relay's address on another network");
 
         relays.stop("lb1");
 
         assertFalse(relays.namesClientsTo("relay-1", 7001));
+        assertFalse(relays.namesClientsAt("10.0.1.20", 7001));
     }
 
     @Test

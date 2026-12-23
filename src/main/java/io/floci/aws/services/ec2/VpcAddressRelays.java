@@ -71,7 +71,7 @@ public final class VpcAddressRelays {
     /** The relay serving each endpoint, by the endpoint's relay id. */
     private final Map<String, Served> served = new ConcurrentHashMap<>();
     /** The relays this Floci started, by container id, each from just before it starts until Docker has removed it. */
-    private final Map<String, Relay> started = new ConcurrentHashMap<>();
+    private final Map<String, Placement> started = new ConcurrentHashMap<>();
     /** Locks by endpoint, striped so they stay bounded: a serve and a stop of one endpoint never interleave. */
     private final Object[] locks = new Object[LOCK_STRIPES];
     private volatile RelayLogs relayLogs;
@@ -133,7 +133,7 @@ public final class VpcAddressRelays {
      * @param targetHost  the target, null for the one the relay names for all its ports
      * @param namesClient whether a PROXY preface that names the client precedes each connection
      *                    ({@link SocatProxyPreface}). Only for a target that reads one, and that takes it from no one
-     *                    but these relays ({@link #namesClientsTo}): it would believe anyone else's too
+     *                    but these relays ({@link #namesClientsTo(String, int)}): it would believe anyone else's too
      */
     @RegisterForReflection
     public record Forward(int port, int targetPort, String targetHost, boolean namesClient) {
@@ -313,8 +313,9 @@ public final class VpcAddressRelays {
                                 + " has no address to serve " + relay.name() + " at"));
                 joinedContainer.set(created);
                 address.set(lease.address());
-                placements.put(new Placement(relay, lease.address()));
-                started.put(created, relay);
+                Placement placement = new Placement(relay, lease.address());
+                placements.put(placement);
+                started.put(created, placement);
             }).containerId();
             served.put(relay.id(), new Served(relay, containerId, address.get()));
             RelayLogs logs = relayLogs;
@@ -627,9 +628,21 @@ public final class VpcAddressRelays {
      * first connection is taken, until it is removed.
      */
     public boolean namesClientsTo(String containerId, int port) {
-        Relay relay = started.get(containerId);
-        return relay != null && relay.forwards().stream()
-                .anyMatch(forward -> forward.namesClient() && forward.targetPort() == port);
+        Placement placement = started.get(containerId);
+        return placement != null && namesClientsTo(placement.relay(), port);
+    }
+
+    /**
+     * Whether one of those relays has {@code address} in its VPC. It listens on Floci's Docker network as well, where a
+     * workload of any VPC may reach it, so the server refuses a client that dialled another address than this one.
+     */
+    public boolean namesClientsAt(String address, int port) {
+        return started.values().stream().anyMatch(placement -> placement.address().equals(address)
+                && namesClientsTo(placement.relay(), port));
+    }
+
+    private static boolean namesClientsTo(Relay relay, int port) {
+        return relay.forwards().stream().anyMatch(forward -> forward.namesClient() && forward.targetPort() == port);
     }
 
     /** The address the endpoint is served at, while a relay serves it. */
