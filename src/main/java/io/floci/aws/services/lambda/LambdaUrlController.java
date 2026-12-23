@@ -73,7 +73,7 @@ public class LambdaUrlController {
                                         @PathParam("FunctionName") String functionName,
                                         @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
-        LambdaUrlConfig config = lambdaService.readInNamedAccount(region, functionName,
+        LambdaUrlConfig config = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.getFunctionUrlConfig(region, functionName, qualifier));
         return Response.ok(config).build();
     }

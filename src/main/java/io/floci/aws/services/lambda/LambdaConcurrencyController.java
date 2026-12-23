@@ -80,8 +80,8 @@ public class LambdaConcurrencyController {
                 throw new AwsException("InvalidParameterValueException",
                         "ReservedConcurrentExecutions is out of range", 400);
             }
-            LambdaFunction fn = lambdaService.putFunctionConcurrency(
-                    region, functionName, (int) longValue);
+            LambdaFunction fn = lambdaService.inNamedAccount(region, functionName,
+                    () -> lambdaService.putFunctionConcurrency(region, functionName, (int) longValue));
             ObjectNode root = objectMapper.createObjectNode();
             root.put("ReservedConcurrentExecutions", fn.getReservedConcurrentExecutions());
             return Response.ok(root).build();
@@ -97,7 +97,7 @@ public class LambdaConcurrencyController {
     public Response getFunctionConcurrency(@Context HttpHeaders headers,
                                            @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        Integer reserved = lambdaService.readInNamedAccount(region, functionName,
+        Integer reserved = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.getFunctionConcurrency(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         if (reserved != null) {
@@ -111,7 +111,8 @@ public class LambdaConcurrencyController {
     public Response deleteFunctionConcurrency(@Context HttpHeaders headers,
                                               @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        lambdaService.deleteFunctionConcurrency(region, functionName);
+        lambdaService.runInNamedAccount(region, functionName,
+                () -> lambdaService.deleteFunctionConcurrency(region, functionName));
         return Response.noContent().build();
     }
 }

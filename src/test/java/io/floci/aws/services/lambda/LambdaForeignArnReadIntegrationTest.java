@@ -1,28 +1,27 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.services.lambda.LambdaCrossAccountOperations.Operation;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
+import static io.floci.aws.services.lambda.LambdaRestFixtures.lambda;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A read of a function, its aliases, versions or configuration given a full or partial ARN naming another account
- * is answered from that account's function, as the Lambda guide grants another account most actions "that operate
- * on an existing function"; a function missing there is not found, whatever the caller's account holds under the
+ * is answered from that account's function, as the Lambda guide lists what a function's policy can grant another
+ * account; a function missing there is not found, whatever the caller's account holds under the
  * name; and a name, or an ARN of the caller's own account, reads the caller's function as before. Each read is
  * told apart by data its function holds in each account.
  */
@@ -36,7 +35,8 @@ class LambdaForeignArnReadIntegrationTest {
     private static final Map<String, Integer> RESERVED = Map.of(OWNER, 3, CALLER, 5);
     private static final Map<String, Integer> RETRIES = Map.of(OWNER, 1, CALLER, 2);
 
-    private final Deque<Runnable> cleanup = new ArrayDeque<>();
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     /** A read, by its path under the function, and which account the data it answers with came from. */
     record Read(String operation, String path, Function<Response, String> account) {
@@ -68,13 +68,6 @@ class LambdaForeignArnReadIntegrationTest {
                         response -> accountOf(response.path("FunctionArn"))));
     }
 
-    @AfterEach
-    void deleteWhatTheTestCreated() {
-        while (!cleanup.isEmpty()) {
-            cleanup.pop().run();
-        }
-    }
-
     @ParameterizedTest(name = "{0}")
     @MethodSource("reads")
     void aFullOrPartialArnOfAnotherAccountReadsThatAccountsFunction(Read read) {
@@ -97,6 +90,20 @@ class LambdaForeignArnReadIntegrationTest {
 
         get(CALLER, read, arn(OWNER, name)).then()
                 .statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    /** The same of every operation the Lambda guide says another account can be granted, writes included. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("io.floci.aws.services.lambda.LambdaCrossAccountOperations#operations")
+    void anOperationOnAFunctionMissingInTheAccountItsArnNamesLeavesTheCallersAlone(Operation operation) {
+        String name = "absent-" + suffix();
+        createFunction(CALLER, name);
+        String before = LambdaCrossAccountOperations.state(CALLER, arn(CALLER, name));
+
+        operation.call(CALLER, arn(OWNER, name)).then()
+                .statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+
+        assertEquals(before, LambdaCrossAccountOperations.state(CALLER, arn(CALLER, name)));
     }
 
     /**
@@ -135,14 +142,8 @@ class LambdaForeignArnReadIntegrationTest {
 
     /** Creates the function with a published version, an alias of it, and each configuration a read answers with. */
     private void createFunction(String account, String name) {
-        lambda(account).body("""
-                {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                 "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
-                .post("/2015-03-31/functions").then().statusCode(201);
-        cleanup.push(() -> lambda(account).delete("/2015-03-31/functions/{f}", name).then().statusCode(204));
-        lambda(account).body("{}").post("/2015-03-31/functions/{f}/versions", name).then().statusCode(201);
-        lambda(account).body("{\"Name\":\"live\",\"FunctionVersion\":\"1\"}")
-                .post("/2015-03-31/functions/{f}/aliases", name).then().statusCode(201);
+        LambdaRestFixtures.createFunction(cleanup, account, name);
+        LambdaRestFixtures.publishVersionAndAlias(account, name, "live");
         lambda(account).body("{\"ReservedConcurrentExecutions\":" + RESERVED.get(account) + "}")
                 .put("/2017-10-31/functions/{f}/concurrency", name).then().statusCode(200);
         lambda(account).body("""
@@ -165,12 +166,5 @@ class LambdaForeignArnReadIntegrationTest {
     private static String keyOf(Map<String, Integer> byAccount, Object value) {
         return byAccount.entrySet().stream().filter(entry -> entry.getValue().equals(value))
                 .map(Map.Entry::getKey).findFirst().orElse(null);
-    }
-
-    private static RequestSpecification lambda(String account) {
-        return given()
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20260812/" + REGION
-                        + "/lambda/aws4_request")
-                .contentType("application/json");
     }
 }

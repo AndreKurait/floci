@@ -1168,12 +1168,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         String effective = resolveQualifier(ref.qualifier(), qualifier);
+        // A function an ARN names, full or partial, is read in the account it names, never as the caller's function
+        // of that name: "you could grant access to lambda:GetFunction to let them download your function code".
+        if (ref.account() != null) {
+            return targetResolver.resolveReadTargetForAccount(ref.account(), region, ref.name(), effective);
+        }
         if (effective == null) {
             return getFunction(region, functionName);
-        }
-        if (AwsArnUtils.looksLikeArn(functionName)) {
-            AwsArnUtils.Arn arn = AwsArnUtils.parse(functionName);
-            return targetResolver.resolveReadTargetForAccount(arn.accountId(), region, ref.name(), effective);
         }
         return targetResolver.resolveReadTarget(region, ref.name(), effective);
     }
@@ -5071,20 +5072,50 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * Runs {@code read} of the function a request's {@code FunctionName} gives in the account that function is in:
-     * one a full or partial ARN naming another account gives is read in that account, as its owner's own call
-     * reads it, so the caller gets that function's aliases, versions or configuration, and a function missing
-     * there is not found, never the caller's function of that name. A name, or an ARN of the caller's account,
-     * is read as before. The Lambda guide grants another account most actions "that operate on an existing
-     * function" through its function policy, which the request's authorization has already checked.
+     * Runs {@code call} on the function a request's {@code FunctionName} gives in the account that function is in:
+     * one a full or partial ARN naming another account gives is acted on in that account, as its owner's own call
+     * acts on it, so the caller reads or changes that function, its versions, aliases or configuration, and a
+     * function missing there is not found, never the caller's function of that name. A name, or an ARN of the
+     * caller's account, is the caller's as before. Which operations another account can be granted is the Lambda
+     * guide's list of those supporting resource-based policies; the request's authorization, made before this, has
+     * checked the function's policy beside the caller's.
      */
-    public <T> T readInNamedAccount(String region, String functionName, Supplier<T> read) {
+    public <T> T inNamedAccount(String region, String functionName, Supplier<T> call) {
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
-        if (ref.account() == null || ref.account().equals(regionResolver.getAccountId())) {
-            return read.get();
+        return inAccount(ref.account(), region, call);
+    }
+
+    /** {@link #inNamedAccount} for a call that answers with nothing. */
+    public void runInNamedAccount(String region, String functionName, Runnable call) {
+        inNamedAccount(region, functionName, () -> {
+            call.run();
+            return null;
+        });
+    }
+
+    /**
+     * {@link #inNamedAccount} for a call of Lambda's own tag API, whose {@code Resource} is an ARN of a function or of
+     * something else: only a function's is acted on in the account it names. The tagging API, whose calls name
+     * resources of the caller's account, does not come through here.
+     */
+    public <T> T inTaggedFunctionsAccount(String resourceArn, Supplier<T> call) {
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(resourceArn);
+        } catch (IllegalArgumentException ignored) {
+            // Not a well-formed ARN: the call itself reports the error.
+            return call.get();
         }
-        return RequestScopes.callAs(ref.account(), region, read);
+        boolean function = "lambda".equals(arn.service()) && arn.resource().startsWith("function:");
+        return function ? inAccount(arn.accountId(), arn.region(), call) : call.get();
+    }
+
+    private <T> T inAccount(String account, String region, Supplier<T> call) {
+        if (account == null || account.isEmpty() || account.equals(regionResolver.getAccountId())) {
+            return call.get();
+        }
+        return RequestScopes.callAs(account, region, call);
     }
 
     /**

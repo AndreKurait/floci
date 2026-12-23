@@ -275,7 +275,8 @@ public class LambdaController {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            LambdaFunction fn = lambdaService.updateFunctionCode(region, functionName, request);
+            LambdaFunction fn = lambdaService.inNamedAccount(region, functionName,
+                    () -> lambdaService.updateFunctionCode(region, functionName, request));
             return Response.ok(buildFunctionConfiguration(fn, access(headers, uriInfo), "UpdateFunctionCode"))
                     .build();
         } catch (AwsException e) {
@@ -293,7 +294,8 @@ public class LambdaController {
                                    @PathParam("functionName") String functionName,
                                    @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
-        if (lambdaService.deleteFunction(region, functionName, qualifier)) {
+        if (lambdaService.inNamedAccount(region, functionName,
+                () -> lambdaService.deleteFunction(region, functionName, qualifier))) {
             return Response.accepted(objectMapper.createObjectNode()).build();
         }
         return Response.noContent().build();
@@ -561,8 +563,8 @@ public class LambdaController {
                                    @PathParam("functionName") String functionName,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
-        String description = null;
-        String codeSha256 = null;
+        String givenDescription = null;
+        String givenCodeSha256 = null;
         if (body != null && !body.isBlank()) {
             Map<String, Object> req;
             try {
@@ -582,10 +584,13 @@ public class LambdaController {
                 throw new AwsException("InvalidParameterValueException",
                         "Request body must be a JSON object", 400);
             }
-            description = stringField(req, "Description");
-            codeSha256 = stringField(req, "CodeSha256");
+            givenDescription = stringField(req, "Description");
+            givenCodeSha256 = stringField(req, "CodeSha256");
         }
-        LambdaFunction version = lambdaService.publishVersion(region, functionName, description, codeSha256);
+        String description = givenDescription;
+        String codeSha256 = givenCodeSha256;
+        LambdaFunction version = lambdaService.inNamedAccount(region, functionName,
+                () -> lambdaService.publishVersion(region, functionName, description, codeSha256));
         return Response.status(201)
                 .entity(buildFunctionConfiguration(version, access(headers, uriInfo), "PublishVersion"))
                 .build();
@@ -615,7 +620,7 @@ public class LambdaController {
                                            @Context UriInfo uriInfo,
                                            @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaFunction> versions = lambdaService.readInNamedAccount(region, functionName,
+        List<LambdaFunction> versions = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.listVersionsByFunction(region, functionName));
         EnvironmentKeyAccess access = access(headers, uriInfo);
         ObjectNode root = objectMapper.createObjectNode();
@@ -642,7 +647,8 @@ public class LambdaController {
             String description = (String) req.get("Description");
             @SuppressWarnings("unchecked")
             Map<String, Double> routingConfig = extractRoutingConfig((Map<String, Object>) req.get("RoutingConfig"));
-            LambdaAlias alias = lambdaService.createAlias(region, functionName, name, functionVersion, description, routingConfig);
+            LambdaAlias alias = lambdaService.inNamedAccount(region, functionName, () -> lambdaService.createAlias(
+                    region, functionName, name, functionVersion, description, routingConfig));
             return Response.status(201).entity(buildAliasResponse(alias)).build();
         } catch (AwsException e) {
             throw e;
@@ -657,7 +663,7 @@ public class LambdaController {
                              @PathParam("functionName") String functionName,
                              @PathParam("aliasName") String aliasName) {
         String region = regionResolver.resolveRegion(headers);
-        LambdaAlias alias = lambdaService.readInNamedAccount(region, functionName,
+        LambdaAlias alias = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.getAlias(region, functionName, aliasName));
         return Response.ok(buildAliasResponse(alias)).build();
     }
@@ -667,7 +673,7 @@ public class LambdaController {
     public Response listAliases(@Context HttpHeaders headers,
                                 @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<LambdaAlias> aliases = lambdaService.readInNamedAccount(region, functionName,
+        List<LambdaAlias> aliases = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.listAliases(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Aliases");
@@ -691,7 +697,8 @@ public class LambdaController {
             String description = (String) req.get("Description");
             @SuppressWarnings("unchecked")
             Map<String, Double> routingConfig = extractRoutingConfig((Map<String, Object>) req.get("RoutingConfig"));
-            LambdaAlias alias = lambdaService.updateAlias(region, functionName, aliasName, functionVersion, description, routingConfig);
+            LambdaAlias alias = lambdaService.inNamedAccount(region, functionName, () -> lambdaService.updateAlias(
+                    region, functionName, aliasName, functionVersion, description, routingConfig));
             return Response.ok(buildAliasResponse(alias)).build();
         } catch (AwsException e) {
             throw e;
@@ -706,7 +713,8 @@ public class LambdaController {
                                 @PathParam("functionName") String functionName,
                                 @PathParam("aliasName") String aliasName) {
         String region = regionResolver.resolveRegion(headers);
-        lambdaService.deleteAlias(region, functionName, aliasName);
+        lambdaService.runInNamedAccount(region, functionName,
+                () -> lambdaService.deleteAlias(region, functionName, aliasName));
         return Response.noContent().build();
     }
 
@@ -741,7 +749,7 @@ public class LambdaController {
                               @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            Map<String, Object> data = lambdaService.readInNamedAccount(region, functionName,
+            Map<String, Object> data = lambdaService.inNamedAccount(region, functionName,
                     () -> lambdaService.getPolicy(region, functionName, qualifier));
             @SuppressWarnings("unchecked")
             Map<String, Object> policy = (Map<String, Object>) data.get("policy");

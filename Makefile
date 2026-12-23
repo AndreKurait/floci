@@ -457,6 +457,13 @@ tagging-api-exceptions-fetch: ## Read what AWS's pages say of the types and acti
 tagging-api-exceptions-verify: ## Fail when a page tools/aws/sources/tagging-api-exceptions.json vendors no longer says what the file does (network)
 	$(PYTHON) tools/aws/fetch_tagging_api_exceptions.py --verify
 
+.PHONY: lambda-cross-account-actions-fetch lambda-cross-account-actions-verify
+lambda-cross-account-actions-fetch: ## Read the Lambda guide's list of what a function's policy can grant other accounts into tools/aws/sources/lambda-cross-account-actions.json (network; commit the result, then make iam-request-resources-sync)
+	$(PYTHON) tools/aws/fetch_lambda_cross_account_actions.py
+
+lambda-cross-account-actions-verify: ## Fail when the Lambda guide no longer says what tools/aws/sources/lambda-cross-account-actions.json does (network)
+	$(PYTHON) tools/aws/fetch_lambda_cross_account_actions.py --verify
+
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
 
@@ -1282,6 +1289,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_secretsmanager_required_permissions.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/sources/lambda-cross-account-actions.json tools/aws/fetch_lambda_cross_account_actions.py \
+	tools/aws/test_fetch_lambda_cross_account_actions.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
 	tools/aws/test_fetch_rds_cluster_group_permissions.py \
 	tools/aws/sources/verifiedpermissions-alias-permissions.json \
@@ -1401,12 +1410,15 @@ SERVICE_AUTHORIZATION_TAGGING_PATHS := tools/aws/sources/service-authorization-t
 TAGGING_API_EXCEPTIONS_PATHS := tools/aws/sources/tagging-api-exceptions.json \
 	tools/aws/fetch_tagging_api_exceptions.py tools/aws/test_fetch_tagging_api_exceptions.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS := tools/aws/sources/lambda-cross-account-actions.json \
+	tools/aws/fetch_lambda_cross_account_actions.py tools/aws/test_fetch_lambda_cross_account_actions.py \
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED_FILE=<manifest> or CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; sartagging=0; taggingexceptions=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; sartagging=0; taggingexceptions=0; lambdacrossaccount=0; \
 	if [ -n "$(CHANGED_FILE)" ] && [ ! -r "$(CHANGED_FILE)" ]; then \
 		echo "error: cannot read changed-file manifest: $(CHANGED_FILE)"; exit 1; \
 	fi; \
@@ -1540,6 +1552,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(TAGGING_API_EXCEPTIONS_PATHS)" "what AWS's pages say of the types and actions of the tagging API action table"; then \
 		$(MAKE) --no-print-directory tagging-api-exceptions-verify || taggingexceptions=$$?; \
 	fi; \
+	if covers "$(LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS)" "the actions the Lambda guide grants other accounts"; then \
+		$(MAKE) --no-print-directory lambda-cross-account-actions-verify || lambdacrossaccount=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
@@ -1552,7 +1567,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$principaltypes -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
 			|| [ $$snsdefaultpolicy -ne 0 ] \
-			|| [ $$taggingapi -ne 0 ] || [ $$sartagging -ne 0 ] || [ $$taggingexceptions -ne 0 ]; then \
+			|| [ $$taggingapi -ne 0 ] || [ $$sartagging -ne 0 ] || [ $$taggingexceptions -ne 0 ] || [ $$lambdacrossaccount -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1607,6 +1622,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$taggingapi -ne 0 ]; then echo "       the tagging actions each resource needs through the tagging API, see its message above"; fi; \
 		if [ $$sartagging -ne 0 ]; then echo "       the Service Authorization Reference's descriptions of the tagging-only actions, see its message above"; fi; \
 		if [ $$taggingexceptions -ne 0 ]; then echo "       what AWS's pages say of the types and actions of the tagging API action table, see its message above"; fi; \
+		if [ $$lambdacrossaccount -ne 0 ]; then echo "       the actions the Lambda guide grants other accounts, see its message above"; fi; \
 		exit 1; \
 	fi
 
