@@ -530,7 +530,11 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * {@code GetFunction} serves the template text back.
      *
      * <p>When publishing or tagging fails, a function this call created is deleted again. An
-     * in-place update is not reverted: code an update published to LIVE would stay there.
+     * in-place update is not reverted here: when a later resource fails the stack update, the engine
+     * provisions the previous properties again, which writes the previous code to DEVELOPMENT. LIVE gets
+     * the previous code only when the previous properties had {@code AutoPublish: true}: when an update
+     * changes {@code AutoPublish} from false to true and then fails, the replay does not publish, so LIVE
+     * keeps the code the failed update published.
      */
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = requireText(FUNCTION, "Name", props, ctx);

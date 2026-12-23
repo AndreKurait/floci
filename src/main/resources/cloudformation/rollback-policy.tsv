@@ -67,8 +67,8 @@ AWS::CloudFormation::WaitConditionHandle	own
 AWS::CloudFront::CachePolicy	replay
 AWS::CloudFront::ConnectionGroup	none:the update cannot clear every property
 AWS::CloudFront::Distribution	replay
-AWS::CloudFront::DistributionTenant	unchecked:replaying the previous properties is not checked yet
-AWS::CloudFront::Function	unchecked:replaying the previous properties is not checked yet
+AWS::CloudFront::DistributionTenant	replay
+AWS::CloudFront::Function	replay
 AWS::CloudFront::KeyGroup	replay
 AWS::CloudFront::OriginAccessControl	replay
 AWS::CloudFront::OriginRequestPolicy	replay
