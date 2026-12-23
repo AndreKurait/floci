@@ -68,6 +68,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
     /** Set during a reset and after shutdown: no invocation starts and no checkpoint is saved. */
     private volatile boolean quiesced;
     private final ExecutorService pollExecutor;
+    private final ParallelShardDelivery<DynamoDbStreamReader.Record> parallelDelivery;
 
     @Inject
     public DynamoDbStreamsEventSourcePoller(Vertx vertx, DynamoDbStreamReader streamReader,
@@ -117,6 +118,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         this.batchFailures = batchFailures;
         this.clock = clock;
         this.pollExecutor = pollExecutor;
+        this.parallelDelivery = new ParallelShardDelivery<>(pollExecutor, batchFailures, clock, pollIntervalMs);
     }
 
     private static ExecutorService newPollExecutor() {
@@ -220,6 +222,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         retryCounts.clear();
         retryNotBefore.clear();
         bisectLimits.clear();
+        parallelDelivery.clear();
         finishedShards.clear();
     }
 
@@ -258,6 +261,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         retryCounts.keySet().removeIf(k -> k.startsWith(uuid + ":"));
         retryNotBefore.keySet().removeIf(k -> k.startsWith(uuid + ":"));
         bisectLimits.keySet().removeIf(k -> k.startsWith(uuid + ":"));
+        parallelDelivery.forget(uuid);
         finishedShards.removeIf(k -> k.startsWith(uuid + ":"));
     }
 
@@ -295,14 +299,16 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
 
     private void pollShard(EventSourceMapping esm, LambdaFunction fn, DynamoDbStreamReader.Stream stream,
                            String shardId) {
+        boolean parallel = parallelDelivery.handles(esm, shardId);
         String lastSeq = esm.getShardSequenceNumbers().get(shardId);
         String persistedKey = StreamBatchFailures.batchStateKey(esm.getUuid(), shardId, lastSeq);
 
         boolean checkpointTrimmed = false;
         DynamoDbStreamReader.RecordsPage page;
         try {
-            page = streamReader.readAfter(stream, shardId, lastSeq,
-                    Math.min(StreamBatchFailures.bisectLimit(esm, bisectLimits, persistedKey), esm.getBatchSize()));
+            page = streamReader.readAfter(stream, shardId, lastSeq, parallel
+                    ? parallelDelivery.window(esm, shardId)
+                    : Math.min(StreamBatchFailures.bisectLimit(esm, bisectLimits, persistedKey), esm.getBatchSize()));
         } catch (AwsException e) {
             if (!TRIMMED_DATA_ACCESS_EXCEPTION.equals(e.getErrorCode())) {
                 throw e;
@@ -318,8 +324,9 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
             LOG.warnv("DynamoDB Streams ESM {0}: checkpoint {1} was trimmed, resuming from the "
                             + "trim horizon; records between were dropped from the stream",
                     esm.getUuid(), lastSeq);
-            page = streamReader.readAfter(stream, shardId, null, Math.min(esm.getBatchSize(),
-                    StreamBatchFailures.bisectLimit(esm, bisectLimits,
+            page = streamReader.readAfter(stream, shardId, null, parallel
+                    ? parallelDelivery.window(esm, shardId)
+                    : Math.min(esm.getBatchSize(), StreamBatchFailures.bisectLimit(esm, bisectLimits,
                             StreamBatchFailures.batchStateKey(esm.getUuid(), shardId, null))));
         }
         List<DynamoDbStreamReader.Record> records = page.records();
@@ -339,24 +346,20 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         if (quiesced || !enabled) {
             return;
         }
+        String batchKey = StreamBatchFailures.batchStateKey(esm.getUuid(), shardId, checkpointTrimmed ? null : lastSeq);
+        if (parallel) {
+            if (!skippedPastRetention(esm, shardId, batchKey, records, clock.getAsLong())) {
+                parallelDelivery.deliver(new ParallelShard(esm, fn, shardId, streamReader.partitionKeyName(stream)), records);
+            }
+            return;
+        }
 
         // Advance to the newest FETCHED record whenever the batch is disposed of, invoked or
         // fully filtered out, so filtered-out records are consumed, not re-read forever. Leave
         // the checkpoint unmoved only when an attempted invoke fails (the window retries).
         String newestFetchedSeq = records.get(records.size() - 1).sequenceNumber();
 
-        List<DynamoDbStreamReader.Record> matched = records;
-        JsonNode filterParams = EsmFilterCriteriaUtils.matcherSourceParameters(objectMapper, esm.getFilterCriteria());
-        if (filterParams != null) {
-            List<JsonNode> filterNodes = new ArrayList<>(records.size());
-            for (DynamoDbStreamReader.Record rec : records) {
-                filterNodes.add(buildDynamoDbRecordNode(rec, esm));
-            }
-            matched = EsmFilterCriteriaUtils.selectMatched(
-                    records, filterNodes, filterMatcher.applyFilterCriteria(filterNodes, filterParams));
-        }
-
-        String batchKey = StreamBatchFailures.batchStateKey(esm.getUuid(), shardId, checkpointTrimmed ? null : lastSeq);
+        List<DynamoDbStreamReader.Record> matched = matchedRecords(esm, records);
         if (matched.isEmpty()) {
             clearBatchState(batchKey);
             advanceCheckpoint(esm, shardId, newestFetchedSeq);
@@ -367,32 +370,16 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         if (now < retryNotBefore.getOrDefault(batchKey, 0L)) {
             return;
         }
-        Instant nowInstant = Instant.ofEpochMilli(now);
-        int gone = DynamoDbStreamService.leadingRecordsWritten(
-                records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
-                created -> DynamoDbStreamService.pastRetention(created, nowInstant));
-        if (gone > 0) {
-            // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its
-            // retention is off, so the mapping skips it as if the stream had trimmed it, and the next poll reads a
-            // new batch with fresh retries.
-            LOG.warnv("DynamoDB Streams ESM {0}: {1} record(s) from {2} on {3} are older than the 24 hours a "
-                            + "stream keeps a record; they were skipped undelivered",
-                    esm.getUuid(), gone, records.get(0).sequenceNumber(), shardId);
-            clearBatchState(batchKey);
-            advanceCheckpoint(esm, shardId, records.get(gone - 1).sequenceNumber());
+        if (skippedPastRetention(esm, shardId, batchKey, records, now)) {
             return;
         }
 
         LOG.infov("DynamoDB Streams ESM {0}: delivering {1} of {2} record(s) to {3}",
                 esm.getUuid(), matched.size(), records.size(), esm.getFunctionName());
 
-        String eventJson = buildDynamoDbEvent(matched, esm);
         InvokeResult invokeResult;
         try {
-            String qualifier = LambdaTargetResolver.mappingQualifier(esm);
-            invokeResult = qualifier == null
-                    ? executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse)
-                    : executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse, 0, qualifier);
+            invokeResult = invoke(esm, fn, matched);
         } catch (AwsException e) {
             if ("TooManyRequestsException".equals(e.getErrorCode())) {
                 LOG.infov("DynamoDB Streams ESM {0}: function {1} throttled, shard iterator not advanced",
@@ -486,6 +473,49 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
                         esm.getUuid(), error, currentRetries);
             }
         }
+    }
+
+    /** Moves the checkpoint past the leading records that are older than a stream keeps them. False when there are none. */
+    private boolean skippedPastRetention(EventSourceMapping esm, String shardId, String batchKey,
+                                         List<DynamoDbStreamReader.Record> records, long now) {
+        Instant nowInstant = Instant.ofEpochMilli(now);
+        int gone = DynamoDbStreamService.leadingRecordsWritten(
+                records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
+                created -> DynamoDbStreamService.pastRetention(created, nowInstant));
+        if (gone > 0) {
+            // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its
+            // retention is off, so the mapping skips it as if the stream had trimmed it, and the next poll reads a
+            // new batch with fresh retries.
+            LOG.warnv("DynamoDB Streams ESM {0}: {1} record(s) from {2} on {3} are older than the 24 hours a "
+                            + "stream keeps a record; they were skipped undelivered",
+                    esm.getUuid(), gone, records.get(0).sequenceNumber(), shardId);
+            clearBatchState(batchKey);
+            advanceCheckpoint(esm, shardId, records.get(gone - 1).sequenceNumber());
+            return true;
+        }
+        return false;
+    }
+
+    private List<DynamoDbStreamReader.Record> matchedRecords(EventSourceMapping esm,
+                                                             List<DynamoDbStreamReader.Record> records) {
+        JsonNode filterParams = EsmFilterCriteriaUtils.matcherSourceParameters(objectMapper, esm.getFilterCriteria());
+        if (filterParams == null) {
+            return records;
+        }
+        List<JsonNode> filterNodes = new ArrayList<>(records.size());
+        for (DynamoDbStreamReader.Record rec : records) {
+            filterNodes.add(buildDynamoDbRecordNode(rec, esm));
+        }
+        return EsmFilterCriteriaUtils.selectMatched(
+                records, filterNodes, filterMatcher.applyFilterCriteria(filterNodes, filterParams));
+    }
+
+    private InvokeResult invoke(EventSourceMapping esm, LambdaFunction fn, List<DynamoDbStreamReader.Record> records) {
+        byte[] event = buildDynamoDbEvent(records, esm).getBytes();
+        String qualifier = LambdaTargetResolver.mappingQualifier(esm);
+        return qualifier == null
+                ? executorService.invoke(fn, event, InvocationType.RequestResponse)
+                : executorService.invoke(fn, event, InvocationType.RequestResponse, 0, qualifier);
     }
 
     private record CheckpointOutcome(String checkpoint, int lowestFailedIndex) {}
@@ -668,5 +698,85 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
 
     private boolean exists(EventSourceMapping esm) {
         return esmStore.getForAccount(esm.getAccountId(), esm.getUuid()).isPresent();
+    }
+
+    private final class ParallelShard implements ParallelShardDelivery.Shard<DynamoDbStreamReader.Record> {
+
+        private final EventSourceMapping esm;
+        private final LambdaFunction fn;
+        private final String shardId;
+        private final String partitionKeyName;
+
+        ParallelShard(EventSourceMapping esm, LambdaFunction fn, String shardId, String partitionKeyName) {
+            this.esm = esm;
+            this.fn = fn;
+            this.shardId = shardId;
+            this.partitionKeyName = partitionKeyName;
+        }
+
+        @Override
+        public EventSourceMapping mapping() {
+            return esm;
+        }
+
+        @Override
+        public String shardId() {
+            return shardId;
+        }
+
+        @Override
+        public String sequenceNumber(DynamoDbStreamReader.Record record) {
+            return record.sequenceNumber();
+        }
+
+        /** The partition key alone, without the sort key: AWS keeps the changes of all its items in order. */
+        @Override
+        public String partitionKey(DynamoDbStreamReader.Record record) {
+            return record.awsRecord().path("dynamodb").path("Keys").path(partitionKeyName).toString();
+        }
+
+        @Override
+        public List<DynamoDbStreamReader.Record> matched(List<DynamoDbStreamReader.Record> records) {
+            return matchedRecords(esm, records);
+        }
+
+        @Override
+        public InvokeResult invoke(List<DynamoDbStreamReader.Record> batch) {
+            return DynamoDbStreamsEventSourcePoller.this.invoke(esm, fn, batch);
+        }
+
+        @Override
+        public int lowestFailedIndex(InvokeResult result, List<DynamoDbStreamReader.Record> batch) {
+            return successfulInvocationCheckpoint(esm, result, null, batch, batch).lowestFailedIndex();
+        }
+
+        @Override
+        public boolean maximumRecordAgeExceeded(List<DynamoDbStreamReader.Record> batch, long now) {
+            return hasExceededMaximumRecordAge(esm, batch, now);
+        }
+
+        @Override
+        public StreamBatchFailures.DiscardedBatch discardedBatch(List<DynamoDbStreamReader.Record> batch) {
+            return DynamoDbStreamsEventSourcePoller.this.discardedBatch(esm, shardId, batch);
+        }
+
+        @Override
+        public void advanceCheckpoint(String sequenceNumber) {
+            DynamoDbStreamsEventSourcePoller.this.advanceCheckpoint(esm, shardId, sequenceNumber);
+        }
+
+        @Override
+        public boolean stillActive() {
+            return !isStopped(esm);
+        }
+
+        @Override
+        public void ifStillActive(Runnable action) {
+            synchronized (DynamoDbStreamsEventSourcePoller.this) {
+                if (stillActive()) {
+                    action.run();
+                }
+            }
+        }
     }
 }

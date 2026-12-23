@@ -46,6 +46,17 @@ public final class DynamoDbApiStreamReader implements DynamoDbStreamReader {
     }
 
     @Override
+    public String partitionKeyName(Stream stream) {
+        ObjectNode body = JSON.objectNode().put("StreamArn", stream.arn()).put("Limit", 1);
+        for (JsonNode element : call(stream, "DescribeStream", body).path("StreamDescription").path("KeySchema")) {
+            if ("HASH".equals(text(element, "KeyType"))) {
+                return text(element, "AttributeName");
+            }
+        }
+        throw new IllegalStateException("Stream " + stream.arn() + " has no partition key in its key schema");
+    }
+
+    @Override
     public Cursor getShardIterator(Stream stream, String shardId, Position position, String sequenceNumber) {
         ObjectNode body = JSON.objectNode()
                 .put("StreamArn", stream.arn())

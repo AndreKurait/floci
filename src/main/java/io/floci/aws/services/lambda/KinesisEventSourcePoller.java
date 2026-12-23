@@ -76,6 +76,7 @@ public class KinesisEventSourcePoller implements Resettable {
     /** Mappings stopped since their last start; a delete stops the mapping before the store forgets it. */
     final Set<String> stopped = ConcurrentHashMap.newKeySet();
     private final ExecutorService pollExecutor;
+    private final ParallelShardDelivery<KinesisRecord> parallelDelivery;
 
     @Inject
     public KinesisEventSourcePoller(Vertx vertx, KinesisService kinesisService,
@@ -126,6 +127,7 @@ public class KinesisEventSourcePoller implements Resettable {
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer, "keyAuthorizer");
         this.clock = clock;
         this.pollExecutor = pollExecutor;
+        this.parallelDelivery = new ParallelShardDelivery<>(pollExecutor, batchFailures, clock, pollIntervalMs);
     }
 
     private static ExecutorService newPollExecutor() {
@@ -171,6 +173,7 @@ public class KinesisEventSourcePoller implements Resettable {
         retryCounts.clear();
         retryNotBefore.clear();
         bisectLimits.clear();
+        parallelDelivery.clear();
         stopped.clear();
     }
 
@@ -197,6 +200,7 @@ public class KinesisEventSourcePoller implements Resettable {
         retryCounts.keySet().removeIf(k -> k.startsWith(uuid + ":"));
         retryNotBefore.keySet().removeIf(k -> k.startsWith(uuid + ":"));
         bisectLimits.keySet().removeIf(k -> k.startsWith(uuid + ":"));
+        parallelDelivery.forget(uuid);
     }
 
     /** Drops the stop tombstone once the store has forgotten the mapping, which stillActive then sees. */
@@ -239,30 +243,21 @@ public class KinesisEventSourcePoller implements Resettable {
     }
 
     private void pollShard(EventSourceMapping esm, LambdaFunction fn, String streamName, String shardId) {
+        if (parallelDelivery.handles(esm, shardId)) {
+            List<KinesisRecord> window = readShard(esm, streamName, shardId, parallelDelivery.window(esm, shardId));
+            if (!window.isEmpty()) {
+                parallelDelivery.deliver(new ParallelShard(esm, fn, shardId), window);
+            }
+            return;
+        }
         String lastSeq = esm.getShardSequenceNumbers().get(shardId);
         String batchKey = StreamBatchFailures.batchStateKey(esm.getUuid(), shardId, lastSeq);
         if (clock.getAsLong() < retryNotBefore.getOrDefault(batchKey, 0L)) {
             return;
         }
 
-        String iterator;
-        if (lastSeq == null && "AT_TIMESTAMP".equals(esm.getStartingPosition())
-                && esm.getStartingPositionTimestamp() != null) {
-            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
-                    streamName, shardId, "AT_TIMESTAMP", null, esm.getStartingPositionTimestamp(), esm.getRegion());
-        } else if (lastSeq == null) {
-            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
-                    streamName, shardId, "TRIM_HORIZON", null, esm.getRegion());
-        } else {
-            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
-                    streamName, shardId, "AFTER_SEQUENCE_NUMBER", lastSeq, esm.getRegion());
-        }
-
-        Map<String, Object> result = kinesisService.getRecordsForAccount(
-                esm.getAccountId(), iterator, Math.min(esm.getBatchSize(), StreamBatchFailures.bisectLimit(esm, bisectLimits, batchKey)),
-                esm.getRegion());
-        List<KinesisRecord> records = (List<KinesisRecord>) result.get("Records");
-
+        List<KinesisRecord> records = readShard(esm, streamName, shardId,
+                Math.min(esm.getBatchSize(), StreamBatchFailures.bisectLimit(esm, bisectLimits, batchKey)));
         if (records.isEmpty()) {
             return;
         }
@@ -275,16 +270,7 @@ public class KinesisEventSourcePoller implements Resettable {
         // record.
         String newestFetchedSeq = records.get(records.size() - 1).getSequenceNumber();
 
-        List<KinesisRecord> matched = records;
-        JsonNode filterParams = EsmFilterCriteriaUtils.matcherSourceParameters(objectMapper, esm.getFilterCriteria());
-        if (filterParams != null) {
-            List<JsonNode> filterNodes = new ArrayList<>(records.size());
-            for (KinesisRecord rec : records) {
-                filterNodes.add(buildKinesisFilterNode(rec));
-            }
-            matched = EsmFilterCriteriaUtils.selectMatched(
-                    records, filterNodes, filterMatcher.applyFilterCriteria(filterNodes, filterParams));
-        }
+        List<KinesisRecord> matched = matchedRecords(esm, records);
 
         if (matched.isEmpty()) {
             // Whole batch filtered out: consume it (advance past), do not invoke, do not retry.
@@ -293,13 +279,9 @@ public class KinesisEventSourcePoller implements Resettable {
             return;
         }
 
-        String eventJson = buildKinesisEvent(matched, esm, shardId);
         InvokeResult invokeResult;
         try {
-            String qualifier = LambdaTargetResolver.mappingQualifier(esm);
-            invokeResult = qualifier == null
-                    ? executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse)
-                    : executorService.invoke(fn, eventJson.getBytes(), InvocationType.RequestResponse, 0, qualifier);
+            invokeResult = invoke(esm, fn, shardId, matched);
         } catch (AwsException e) {
             if (!"TooManyRequestsException".equals(e.getErrorCode())) {
                 throw e;
@@ -355,6 +337,48 @@ public class KinesisEventSourcePoller implements Resettable {
         } else {
             scheduleRetry(esm, shardId, retryKey, failed.size(), invokeResult, invokeCount, now);
         }
+    }
+
+    /** Up to {@code limit} records after the shard's checkpoint, or from the mapping's starting position. */
+    private List<KinesisRecord> readShard(EventSourceMapping esm, String streamName, String shardId, int limit) {
+        String lastSeq = esm.getShardSequenceNumbers().get(shardId);
+        String iterator;
+        if (lastSeq == null && "AT_TIMESTAMP".equals(esm.getStartingPosition())
+                && esm.getStartingPositionTimestamp() != null) {
+            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
+                    streamName, shardId, "AT_TIMESTAMP", null, esm.getStartingPositionTimestamp(), esm.getRegion());
+        } else if (lastSeq == null) {
+            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
+                    streamName, shardId, "TRIM_HORIZON", null, esm.getRegion());
+        } else {
+            iterator = kinesisService.getShardIteratorForAccount(esm.getAccountId(),
+                    streamName, shardId, "AFTER_SEQUENCE_NUMBER", lastSeq, esm.getRegion());
+        }
+
+        Map<String, Object> result = kinesisService.getRecordsForAccount(
+                esm.getAccountId(), iterator, limit, esm.getRegion());
+        return (List<KinesisRecord>) result.get("Records");
+    }
+
+    private List<KinesisRecord> matchedRecords(EventSourceMapping esm, List<KinesisRecord> records) {
+        JsonNode filterParams = EsmFilterCriteriaUtils.matcherSourceParameters(objectMapper, esm.getFilterCriteria());
+        if (filterParams == null) {
+            return records;
+        }
+        List<JsonNode> filterNodes = new ArrayList<>(records.size());
+        for (KinesisRecord rec : records) {
+            filterNodes.add(buildKinesisFilterNode(rec));
+        }
+        return EsmFilterCriteriaUtils.selectMatched(
+                records, filterNodes, filterMatcher.applyFilterCriteria(filterNodes, filterParams));
+    }
+
+    private InvokeResult invoke(EventSourceMapping esm, LambdaFunction fn, String shardId, List<KinesisRecord> records) {
+        byte[] event = buildKinesisEvent(records, esm, shardId).getBytes();
+        String qualifier = LambdaTargetResolver.mappingQualifier(esm);
+        return qualifier == null
+                ? executorService.invoke(fn, event, InvocationType.RequestResponse)
+                : executorService.invoke(fn, event, InvocationType.RequestResponse, 0, qualifier);
     }
 
     /**
@@ -613,5 +637,82 @@ public class KinesisEventSourcePoller implements Resettable {
         String after = parsed.resource().substring(STREAM.length() + 1);
         int consumer = after.indexOf(KinesisResourceType.CONSUMER.prefix());
         return consumer >= 0 ? after.substring(0, consumer) : after;
+    }
+
+    private final class ParallelShard implements ParallelShardDelivery.Shard<KinesisRecord> {
+
+        private final EventSourceMapping esm;
+        private final LambdaFunction fn;
+        private final String shardId;
+
+        ParallelShard(EventSourceMapping esm, LambdaFunction fn, String shardId) {
+            this.esm = esm;
+            this.fn = fn;
+            this.shardId = shardId;
+        }
+
+        @Override
+        public EventSourceMapping mapping() {
+            return esm;
+        }
+
+        @Override
+        public String shardId() {
+            return shardId;
+        }
+
+        @Override
+        public String sequenceNumber(KinesisRecord record) {
+            return record.getSequenceNumber();
+        }
+
+        @Override
+        public String partitionKey(KinesisRecord record) {
+            return record.getPartitionKey();
+        }
+
+        @Override
+        public List<KinesisRecord> matched(List<KinesisRecord> records) {
+            return matchedRecords(esm, records);
+        }
+
+        @Override
+        public InvokeResult invoke(List<KinesisRecord> batch) {
+            return KinesisEventSourcePoller.this.invoke(esm, fn, shardId, batch);
+        }
+
+        @Override
+        public int lowestFailedIndex(InvokeResult result, List<KinesisRecord> batch) {
+            return successfulInvocationCheckpoint(esm, result.getPayload(), null, batch, batch).lowestFailedIndex();
+        }
+
+        @Override
+        public boolean maximumRecordAgeExceeded(List<KinesisRecord> batch, long now) {
+            return StreamBatchFailures.maximumRecordAgeExceeded(esm, batch.get(0).getApproximateArrivalTimestamp(), now);
+        }
+
+        @Override
+        public StreamBatchFailures.DiscardedBatch discardedBatch(List<KinesisRecord> batch) {
+            return KinesisEventSourcePoller.this.discardedBatch(esm, shardId, batch);
+        }
+
+        @Override
+        public void advanceCheckpoint(String sequenceNumber) {
+            KinesisEventSourcePoller.this.advanceCheckpoint(esm, shardId, sequenceNumber);
+        }
+
+        @Override
+        public boolean stillActive() {
+            return KinesisEventSourcePoller.this.stillActive(esm);
+        }
+
+        @Override
+        public void ifStillActive(Runnable action) {
+            synchronized (KinesisEventSourcePoller.this) {
+                if (stillActive()) {
+                    action.run();
+                }
+            }
+        }
     }
 }

@@ -10,6 +10,8 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -269,6 +271,34 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         Map<String, Object> req = captor.getValue();
         assertEquals(20, req.get("BatchSize"));
         assertEquals(false, req.get("Enabled"));
+    }
+
+    @Test
+    void parallelizationFactorIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:kinesis:us-east-1:000000000000:stream/orders");
+        props.put("ParallelizationFactor", "4");
+
+        assertEquals(4, provisionAndCaptureCreateRequest(props).get("ParallelizationFactor"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aParallelizationFactorTheUpdateDropsGoesBackToOne(boolean declaredBefore) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("ParallelizationFactor")).thenReturn(declaredBefore);
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        assertEquals(declaredBefore ? 1 : null, captor.getValue().get("ParallelizationFactor"));
     }
 
     @Test

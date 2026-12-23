@@ -2039,11 +2039,25 @@ aws lambda create-event-source-mapping \
 Values outside 1 to 10 are rejected with `InvalidParameterValueException`,
 and so is `ParallelizationFactor` on any other event source.
 
-!!! note "Enforcement status"
-    The configured `ParallelizationFactor` is persisted and returned on the
-    wire, but the Kinesis and DynamoDB Streams pollers still process one
-    batch per shard at a time. Concurrent batches per shard are tracked as
-    a follow-up.
+With a factor above 1, Floci delivers up to that many batches of a shard at
+once, as AWS does for
+[Kinesis](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html) and
+[DynamoDB Streams](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html).
+Records that share a partition key go to the same batch, and a later one waits
+until the earlier ones are done, so each key stays in order. For DynamoDB
+Streams that is the partition key of the table, without the sort key.
+
+- Every poll starts the batches of a shard together, and the shard is polled
+  again when all of them have ended.
+- A failed batch is retried, split or discarded by itself, under the rules
+  above. It keeps its place among the parallel batches while it waits, and the
+  records of its partition keys wait with it. The other batches go on, up to
+  10,000 records past the checkpoint.
+- The checkpoint moves past a batch only when every record before it is done.
+  What is done beyond the checkpoint is kept in memory, so those records can be
+  delivered a second time after a restart of Floci or after the mapping was
+  disabled.
+- With `1`, the default, a shard has one batch at a time.
 
 ### FilterCriteria
 

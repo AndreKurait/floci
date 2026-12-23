@@ -70,7 +70,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         }
 
         for (String name : List.of("BatchSize", "MaximumBatchingWindowInSeconds",
-                "MaximumRetryAttempts", "MaximumRecordAgeInSeconds")) {
+                "MaximumRetryAttempts", "MaximumRecordAgeInSeconds", "ParallelizationFactor")) {
             putInteger(req, props, ctx, name);
         }
 
@@ -155,6 +155,10 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             for (String name : CLEARABLE_OPTIONS) {
                 req.putIfAbsent(name, null);
             }
+        }
+        if (ctx.previouslyDeclared("ParallelizationFactor")) {
+            // Lambda leaves the factor as it is for a null, so a dropped one is set back to its default.
+            req.putIfAbsent("ParallelizationFactor", 1);
         }
 
         if (ctx.isUpdate() && ctx.priorPhysicalId() != null) {

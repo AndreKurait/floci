@@ -137,6 +137,11 @@ class PipesPollerTest {
         }
 
         @Override
+        public String partitionKeyName(Stream stream) {
+            return "pk";
+        }
+
+        @Override
         public Cursor getShardIterator(Stream stream, String shardId, Position position, String sequenceNumber) {
             return new Cursor(stream, shardId, position == Position.TRIM_HORIZON ? "" : sequenceNumber);
         }

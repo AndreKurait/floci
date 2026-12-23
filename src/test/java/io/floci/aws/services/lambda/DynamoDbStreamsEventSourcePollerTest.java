@@ -198,6 +198,11 @@ class DynamoDbStreamsEventSourcePollerTest {
         }
 
         @Override
+        public String partitionKeyName(Stream stream) {
+            return "pk";
+        }
+
+        @Override
         public Cursor getShardIterator(Stream stream, String shardId, Position position, String sequenceNumber) {
             return new Cursor(stream, shardId, position == Position.TRIM_HORIZON ? "" : sequenceNumber);
         }
@@ -784,6 +789,82 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(store, timeout(2000)).saveForAccount(eq(ACCOUNT_ID), any());
         assertEquals("s9", esm.getShardSequenceNumbers().get(SHARD_ID));
         verify(reader).getShardIterator(any(), eq(SHARD_ID), eq(Position.TRIM_HORIZON), any());
+    }
+
+    @Test
+    void aParallelizationFactorSplitsAShardByPartitionKeyWithoutTheSortKey() {
+        stubTrimHorizon(List.of(keyed("s1", "a", "1"), keyed("s2", "b", "1"), keyed("s3", "a", "2")));
+        List<List<String>> batches = recordBatches(null);
+        EventSourceMapping esm = filterEsm();
+        esm.setParallelizationFactor(10);
+
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+
+        assertEquals(Set.of(List.of("s1", "s3"), List.of("s2")), Set.copyOf(batches));
+        assertEquals("s3", esm.getShardSequenceNumbers().get(SHARD_ID));
+    }
+
+    @Test
+    void aParallelShardWhoseCheckpointWasTrimmedKeepsWhatIsDoneAndTheAttemptsOfTheFailedBatch() {
+        stubTrimHorizon(List.of(keyed("s1", "a", "1"), keyed("s2", "b", "1"), keyed("s3", "c", "1")));
+        List<List<String>> batches = recordBatches("s2");
+        EventSourceMapping esm = filterEsm();
+        esm.setParallelizationFactor(3);
+        esm.setMaximumRetryAttempts(1);
+
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+        assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+        shard.remove(0);
+        advancePastRetry(poller);
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+
+        assertEquals(4, batches.size(), "s2 is retried once and s3 is not delivered again");
+        assertEquals("s3", esm.getShardSequenceNumbers().get(SHARD_ID));
+    }
+
+    @Test
+    void aParallelShardSkipsRecordsPastTheStreamsRetention() {
+        long now = clock.get() / 1_000;
+        stubTrimHorizon(List.of(createdAt(keyed("s1", "a", "1"), now - 86_401), createdAt(keyed("s2", "b", "1"), now)));
+        List<List<String>> batches = recordBatches(null);
+        EventSourceMapping esm = filterEsm();
+        esm.setParallelizationFactor(2);
+
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+        assertEquals("s1", esm.getShardSequenceNumbers().get(SHARD_ID));
+        poller.pollAndInvoke(esm);
+        polls.awaitIdle();
+
+        assertEquals(List.of(List.of("s2")), batches);
+        assertEquals("s2", esm.getShardSequenceNumbers().get(SHARD_ID));
+    }
+
+    /** A record of a table whose partition key is {@code pk} and whose sort key is {@code sk}. */
+    private DynamoDbStreamReader.Record keyed(String seq, String partitionKey, String sortKey) {
+        DynamoDbStreamReader.Record record = ddbRecord(seq, "INSERT", "{}");
+        ObjectNode keys = ((ObjectNode) record.awsRecord().path("dynamodb")).putObject("Keys");
+        keys.putObject("sk").put("S", sortKey);
+        keys.putObject("pk").put("S", partitionKey);
+        return record;
+    }
+
+    /** The sequence numbers of every batch the function gets; it raises an error for the ones with {@code poison}. */
+    private List<List<String>> recordBatches(String poison) {
+        List<List<String>> batches = new CopyOnWriteArrayList<>();
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenAnswer(inv -> {
+            List<String> sequences = new ArrayList<>();
+            OBJECT_MAPPER.readTree(inv.<byte[]>getArgument(1)).path("Records").forEach(
+                    r -> sequences.add(r.path("dynamodb").path("SequenceNumber").asString()));
+            batches.add(sequences);
+            return sequences.contains(poison)
+                    ? new InvokeResult(200, "Unhandled", new byte[0], null, "req-1")
+                    : new InvokeResult();
+        });
+        return batches;
     }
 
     /** Only a trimmed checkpoint resets the cursor; any other stream failure retries the same window. */

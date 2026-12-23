@@ -349,7 +349,6 @@ AWS::Lambda::EventSourceMapping	DocumentDBEventSourceConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	KmsKeyArn	accepted and ignored
 AWS::Lambda::EventSourceMapping	LoggingConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	MetricsConfig	accepted and ignored
-AWS::Lambda::EventSourceMapping	ParallelizationFactor	documented as ignored (docs/services/cloudformation.md, Lambda)
 AWS::Lambda::EventSourceMapping	ProvisionedPollerConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	Queues	accepted and ignored
 AWS::Lambda::EventSourceMapping	SelfManagedKafkaEventSourceConfig	accepted and ignored

@@ -42,7 +42,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1159,6 +1162,67 @@ class KinesisEventSourcePollerTest {
         assertEquals(2, events.size(), "a stopped mapping must not keep its backoff");
         assertNull(checkpoint(esm), "a stopped mapping must not keep its attempt count");
         verifyNoInteractions(sqsService);
+    }
+
+    // ─────────── ParallelizationFactor ───────────
+
+    @Test
+    void aParallelizationFactorRunsBatchesOfOneShardAtOnceSplitByPartitionKey() {
+        List<KinesisRecord> shard = stubShard();
+        shard.addAll(List.of(record("s1", "a", "{}"), record("s2", "b", "{}"), record("s3", "a", "{}")));
+        CyclicBarrier both = new CyclicBarrier(2);
+        List<byte[]> events = recordInvocations(seqs -> {
+            try {
+                both.await(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new IllegalStateException("the other batch did not come", e);
+            }
+            return new InvokeResult();
+        });
+        EventSourceMapping esm = esmWithOnFailure(null, null);
+        esm.setParallelizationFactor(2);
+
+        pollOnce(esm);
+
+        assertEquals(Set.of(List.of("s1", "s3"), List.of("s2")), Set.copyOf(invokedSequences(events)));
+        assertEquals("s3", checkpoint(esm));
+    }
+
+    @Test
+    void withAParallelizationFactorTheCheckpointWaitsForAFailedBatchUntilItIsDiscarded() {
+        List<KinesisRecord> shard = stubShard();
+        shard.addAll(List.of(record("s1", "a", "{}"), record("s2", "b", "{}"), record("s3", "c", "{}")));
+        List<byte[]> events = failInvocationsContaining("s2");
+        EventSourceMapping esm = esmWithOnFailure(1, QUEUE_ARN);
+        esm.setParallelizationFactor(3);
+
+        pollOnce(esm);
+        assertEquals("s1", checkpoint(esm), "s3 is done, but s2 before it is not");
+        verifyNoInteractions(sqsService);
+
+        clock.addAndGet(StreamBatchFailures.MAX_RETRY_BACKOFF_MS);
+        pollOnce(esm);
+        assertEquals("s3", checkpoint(esm));
+        assertEquals(4, events.size(), "only s2 is delivered a second time");
+        verify(sqsService).sendMessage(eq(QUEUE_URL), anyString(), isNull(), eq(REGION));
+    }
+
+    @Test
+    void aStoppedMappingForgetsTheRetryStateOfItsParallelBatches() {
+        List<KinesisRecord> shard = stubShard();
+        shard.add(record("s1", "a", "{}"));
+        List<byte[]> events = failInvocationsContaining("s1");
+        EventSourceMapping esm = esmWithOnFailure(5, null);
+        esm.setParallelizationFactor(2);
+
+        pollOnce(esm);
+        pollOnce(esm);
+        assertEquals(1, events.size(), "the backoff is not over");
+
+        poller.stopPolling(esm.getUuid());
+        poller.startPolling(esm);
+        pollOnce(esm);
+        assertEquals(2, events.size());
     }
 
     private void pollOnce(EventSourceMapping esm) {
