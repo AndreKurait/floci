@@ -56,6 +56,7 @@ import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.services.lambda.model.ScalingConfig;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
+import io.floci.aws.services.lambda.zip.SharedPackages;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.S3Service;
@@ -251,6 +252,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final LambdaAliasStore aliasStore;
     private final LambdaTargetResolver targetResolver;
     private final S3Service s3Service;
+    private final SharedPackages sharedPackages;
     private final SqsService sqsService;
     private final SqsEventSourcePoller poller;
     private final KinesisEventSourcePoller kinesisPoller;
@@ -362,6 +364,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.aliasStore = storageFactory != null ? new LambdaAliasStore(storageFactory) : null;
         this.targetResolver = new LambdaTargetResolver(functionStore, aliasStore);
         this.s3Service = null;
+        this.sharedPackages = new SharedPackages(null);
         this.sqsService = null;
         this.poller = null;
         this.kinesisPoller = null;
@@ -577,6 +580,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.aliasStore = aliasStore;
         this.targetResolver = targetResolver;
         this.s3Service = s3Service;
+        this.sharedPackages = new SharedPackages(s3Service);
         this.sqsService = sqsService;
         this.poller = poller;
         this.kinesisPoller = kinesisPoller;
@@ -4912,7 +4916,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (zipBytes.length > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
             throw tooLargeUpload();
         }
-        extractZipCodePackage(fn, DeploymentPackage.of(zipBytes), region);
+        deployPackage(fn, DeploymentPackage.of(zipBytes), region);
     }
 
     // The bytes Base64 text decodes to: three for every four characters, its padding, which may be left out, aside.
@@ -4933,41 +4937,46 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 413);
     }
 
-    private void extractZipCodePackage(LambdaFunction fn, DeploymentPackage zip, String region) {
-        Path codePath = codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName());
-        try {
-            zip.extractTo(zipExtractor, codePath, configuredZipMaxEntries(),
+    private void deployPackage(LambdaFunction fn, DeploymentPackage zip, String region) {
+        // Closed before the function's lock is taken: other functions may wait for this package with theirs held.
+        try (zip) {
+            SharedPackages.Destination destination = destination(fn, region);
+            zip.extractTo(zipExtractor, destination.codePath(), configuredZipMaxEntries(),
                     () -> storeDeploymentPackage(fn, zip, region));
-            // Publish the new code identity under the same per-function lock publishVersion holds.
-            // PublishVersion's CodeSha256 precondition is a check-then-act: it compares the hash and
-            // then snapshots the code. Mutating these fields without the lock lets an overlapping
-            // deploy move $LATEST between those two steps, so a version would carry code whose hash
-            // the caller never authorised even though the check passed. UpdateFunctionCode and reactive
-            // sync hold this monitor across extraction; a new function is saved after extraction.
-            String newSha256 = zip.sha256();
-            synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-                fn.setCodeLocalPath(codePath.toAbsolutePath().normalize().toString());
-                fn.setHotReloadHostPath(null);
-                fn.setCodeSizeBytes(zip.size());
-                if (newSha256 != null) {
-                    fn.setCodeSha256(newSha256);
-                }
-            }
-
-            // Reclaim a directory left behind by a function created before account-scoping;
-            // codePath above is already the new location, so this is a no-op once migrated.
-            // Locked against publishVersion (see its own comment) so a version cannot be
-            // persisted, referencing this legacy path, in the window between the check below
-            // and the actual delete.
-            synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-                reclaimLegacyCodeDirectoryIfUnused(fn.getFunctionName());
-            }
-        } catch (AwsException e) {
-            throw e;
+            sharedPackages.installed(zip, destination);
         } catch (IOException e) {
             throw new AwsException("InvalidParameterValueException",
                     "Failed to extract deployment package: " + e.getMessage(), 400);
         }
+        // Publish the new code identity under the same per-function lock publishVersion holds.
+        // PublishVersion's CodeSha256 precondition is a check-then-act: it compares the hash and
+        // then snapshots the code. Mutating these fields without the lock lets an overlapping
+        // deploy move $LATEST between those two steps, so a version would carry code whose hash
+        // the caller never authorised even though the check passed. UpdateFunctionCode and reactive
+        // sync hold this monitor across extraction; a new function is saved after extraction.
+        String newSha256 = zip.sha256();
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn.setCodeLocalPath(destination(fn, region).codePath().toAbsolutePath().normalize().toString());
+            fn.setHotReloadHostPath(null);
+            fn.setCodeSizeBytes(zip.size());
+            if (newSha256 != null) {
+                fn.setCodeSha256(newSha256);
+            }
+        }
+
+        // Reclaim a directory left behind by a function created before account-scoping;
+        // the code path above is already the new location, so this is a no-op once migrated.
+        // Locked against publishVersion (see its own comment) so a version cannot be
+        // persisted, referencing this legacy path, in the window between the check below
+        // and the actual delete.
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            reclaimLegacyCodeDirectoryIfUnused(fn.getFunctionName());
+        }
+    }
+
+    private SharedPackages.Destination destination(LambdaFunction fn, String region) {
+        return new SharedPackages.Destination(codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName()),
+                tasksBucketName(region), codeObjectKey(fn));
     }
 
     private int configuredZipMaxEntries() {
@@ -5033,10 +5042,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String s3ObjectVersion,
                                       String region, LambdaPackageAccess.Reads reads) {
-        try (DeploymentPackage zip = readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region,
-                object -> stage(fn, object, region))) {
-            extractZipCodePackage(fn, zip, region);
-        }
+        deployPackage(fn, readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region, object -> open(fn, object, region)),
+                region);
         // The reactive sync reads the bucket the name is in the function's account. Where another account's caller read
         // a bucket of its own, that is one nobody has been checked for.
         boolean functionsBucket = Objects.equals(bucketOwner(s3Bucket),
@@ -5054,11 +5061,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return reads.read("code", s3Bucket, s3Key, s3ObjectVersion, region, reader);
     }
 
-    /** Staged beside the function's code directory, where the extractor stages too. */
-    private DeploymentPackage stage(LambdaFunction fn, S3Service.ObjectRead object, String region)
-            throws IOException {
-        return DeploymentPackage.read(object,
-                codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName()).getParent());
+    /** The files of a function that has the same package, or the ZIP, staged where the extractor stages too. */
+    private DeploymentPackage open(LambdaFunction fn, S3Service.ObjectRead object, String region) throws IOException {
+        DeploymentPackage opened = null;
+        try (object) {
+            SharedPackages.Destination destination = destination(fn, region);
+            opened = sharedPackages.open(SharedPackages.Source.of(ownerAccount(fn), object.object()), destination,
+                    () -> DeploymentPackage.read(object, destination.codePath().getParent()));
+            return opened;
+        } catch (IOException | RuntimeException e) {
+            // Closing the object failed: other functions may wait for the package nobody gets.
+            if (opened != null) {
+                opened.close();
+            }
+            throw e;
+        }
     }
 
     /**
@@ -6243,9 +6260,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     fn.getFunctionName(), bucketName, key);
             try {
                 // The upload has no caller of Lambda: the one who linked the function to the object was checked then.
-                try (DeploymentPackage zip = stage(fn, s3Service.openObject(bucketName, key, null), region)) {
-                    extractZipCodePackage(fn, zip, region);
-                }
+                deployPackage(fn, open(fn, s3Service.openObject(bucketName, key, null), region), region);
                 fn.setLastModified(Instant.now().toEpochMilli());
                 fn.setRevisionId(UUID.randomUUID().toString());
                 functionStore.saveForAccount(ownerAccount(fn), region, fn);
