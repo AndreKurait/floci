@@ -661,8 +661,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * Policy or changes the Body or BodyS3Location, and also when the policy it ends with is not the one the API has:
      * the update writes the declared Policy and applies the OpenAPI document again whatever changed, so a Ref that
      * resolves to another value, a document in S3 with new content, or a policy changed on the API since all give it
-     * another policy. The policy it ends with is the declared Policy, else the one of the document. The writes that
-     * undo a failed update put back the policy the API had, which the update changed only after this check.
+     * another policy. The policy it ends with is the declared Policy, else the one of the document. A document that
+     * changed is asked for even when a Policy is declared, as its policy is on the API until that one is written. The
+     * writes that undo a failed update put back the policy the API had, which the update changed only after this check.
      *
      * @throws AwsException {@code AccessDenied} when the policy may not be given
      */
@@ -686,11 +687,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 access.requireAction(UPDATE_POLICY_ACTION, "apigateway:UpdateRestApi", request, region);
             }
         }
-        // The declared Policy is applied after the document, so it is the one the API ends with and was asked for above.
+        // The policy of a document is on the API until a declared Policy is written after it, so a document that
+        // changed is asked for whatever is declared; one that did not is asked for only when it is what the API ends with.
         String documentPolicy = openApiDocument == null || !openApiDocument.hasNonNull(POLICY_EXTENSION) ? null
                 : policyText(openApiDocument.get(POLICY_EXTENSION));
-        if (policy != null || documentPolicy == null || !(created || changed(changes, "Body")
-                || changed(changes, "BodyS3Location") || !samePolicy(stored, documentPolicy))) {
+        if (documentPolicy == null || !(created || changed(changes, "Body") || changed(changes, "BodyS3Location")
+                || policy == null && !samePolicy(stored, documentPolicy))) {
             return;
         }
         ObjectNode imported = objectMapper.createObjectNode();

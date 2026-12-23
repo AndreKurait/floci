@@ -326,6 +326,34 @@ class ApiGatewayRestApiPolicyAccessTest {
         assertTrue(gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).isPresent());
     }
 
+    @Test
+    void anUpdateThatChangesTheDocumentNeedsThePermissionWhateverPolicyIsDeclared() throws Exception {
+        String before = "{\"Name\": \"shop\", \"Policy\": " + POLICY + ", \"Body\": " + DOCUMENT + "}";
+        StackResource r = created(before);
+        String after = "{\"Name\": \"shop\", \"Description\": \"v2\", \"Policy\": " + POLICY
+                + ", \"Body\": " + DOCUMENT_WITH_POLICY.replace(POLICY, OTHER_POLICY) + "}";
+
+        AwsException refused = assertThrows(AwsException.class, () -> enforcing(DENY_POLICY_UPDATES).provision(r,
+                props(after), context(r.getPhysicalId(), props(before))));
+
+        assertRefused(refused);
+        assertNull(gateway.getRestApi(REGION, r.getPhysicalId()).getDescription());
+        assertEquals(mapper.readTree(POLICY), mapper.readTree(
+                gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).orElseThrow()));
+    }
+
+    @Test
+    void anUpdateThatLeavesTheDocumentAsItWasNeedsNoSuchCheckWhereAPolicyIsDeclared() throws Exception {
+        String properties = "{\"Name\": \"shop\", \"Policy\": " + POLICY + ", \"Body\": "
+                + DOCUMENT_WITH_POLICY.replace(POLICY, OTHER_POLICY) + "}";
+        StackResource r = created(properties);
+        String after = properties.replace("{\"Name\": \"shop\",", "{\"Name\": \"shop\", \"Description\": \"v2\",");
+
+        enforcing(DENY_POLICY_UPDATES).provision(r, props(after), context(r.getPhysicalId(), props(properties)));
+
+        assertEquals("v2", gateway.getRestApi(REGION, r.getPhysicalId()).getDescription());
+    }
+
     private static void assertRefused(AwsException refused) {
         assertEquals("AccessDenied", refused.getErrorCode());
         assertTrue(refused.getMessage().contains(UPDATE_POLICY), refused.getMessage());

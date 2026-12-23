@@ -473,8 +473,9 @@ A document the template keeps in Amazon S3, `BodyS3Location` of an `AWS::ApiGate
 The `Policy` of an `AWS::ApiGateway::RestApi`, and the `x-amazon-apigateway-policy` of its OpenAPI document, need
 `apigateway:UpdateRestApiPolicy` on the API, as the same `CreateRestApi`, `UpdateRestApi`, `ImportRestApi` or
 `PutRestApi` request made directly does. An update needs it when it adds, changes or drops the `Policy`, or changes a
-`Body` that carries a policy, and also when the policy it ends with is not the one the API has: a `Policy` that
-resolves to another value, a document in Amazon S3 with new content, or a policy changed on the API since.
+`Body` that carries a policy, even when a `Policy` is declared, and also when the policy it ends with is not the one
+the API has: a `Policy` that resolves to another value, a document in Amazon S3 with new content, or a policy changed
+on the API since.
 
 A role the template gives to a resource of another service needs
 [`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) on that role, with
