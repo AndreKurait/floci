@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrcontainers;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -84,7 +85,7 @@ import java.util.stream.Stream;
  * starts with {@code _} are Floci's own and never leave the service.
  */
 @ApplicationScoped
-public class EmrContainersService implements Resettable, StoredResourceArns, ContainerVpcSource {
+public class EmrContainersService implements Resettable, AccountPurgeable, StoredResourceArns, ContainerVpcSource {
 
     static final String SERVICE = "emr-containers";
     private static final Logger LOG = Logger.getLogger(EmrContainersService.class);
@@ -200,6 +201,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
     private final Set<String> executing = new HashSet<>();
     // Raised by each reset, so a run's thread from before it writes nothing back after the wipe.
     private long generation;
+    // The accounts purged since the last reset, whose runs' threads write nothing back either.
+    private final Set<String> purgedAccounts = new HashSet<>();
 
     @Inject
     public EmrContainersService(StorageFactory storageFactory, ObjectMapper mapper, RegionResolver regionResolver,
@@ -1142,6 +1145,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
     @Override
     public synchronized void beforeReset() {
         generation++;
+        purgedAccounts.clear();
         executing.clear();
         if (gateways != null) {
             gateways.servers().reset();
@@ -1162,6 +1166,30 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
         endpoints.clear();
         jobTemplates.clear();
         securityConfigurations.clear();
+    }
+
+    /**
+     * The runs' threads write nothing more and start no other attempt or queued run, and their drivers go, as do the
+     * endpoints' gateways and the containers of their kernels.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (this) {
+            purgedAccounts.add(accountId);
+            executing.removeIf(arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null)));
+        }
+        if (gateways != null) {
+            gateways.kernels().purgeAccount(accountId);
+            gateways.servers().purgeAccount(accountId);
+        }
+        if (sparkRunner != null) {
+            sparkRunner.purgeAccount(accountId);
+        }
+    }
+
+    // Whether a reset or the purge of the run's account has come since the run was launched.
+    private boolean stale(String arn, long launchedIn) {
+        return launchedIn != generation || purgedAccounts.contains(AwsArnUtils.parse(arn).accountId());
     }
 
     // ── Paging and filtering ─────────────────────────────────────────────────────
@@ -1613,7 +1641,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
 
     // A run's backoff has passed: its next attempt starts, its driver in a container again, unless it was cancelled.
     private synchronized void nextAttempt(String arn, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(arn, launchedIn)) {
             return;
         }
         jobRuns.get(arn).filter(run -> SUBMITTED.equals(run.path("state").stringValue(null)) && run.has(RETRY_AT))
@@ -1639,7 +1667,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
 
     // A run's driver runs: "In Spark applications, this means that the Spark driver process is in the running state."
     private synchronized void driverStarted(String arn, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(arn, launchedIn)) {
             return;
         }
         jobRuns.get(arn).filter(run -> SUBMITTED.equals(run.path("state").stringValue(null))).ifPresent(run -> {
@@ -1651,7 +1679,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
 
     // Whether a run's driver may still start, or go on: a cancelled run is past it, and so is one a reset removed.
     private synchronized boolean stillGoing(String arn, long launchedIn) {
-        return launchedIn == generation && jobRuns.get(arn)
+        return !stale(arn, launchedIn) && jobRuns.get(arn)
                 .map(run -> SUBMITTED.equals(run.path("state").stringValue(null))
                         || RUNNING.equals(run.path("state").stringValue(null)))
                 .orElse(false);
@@ -1663,7 +1691,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
      * stopped by Floci's shutdown. The running slot it frees goes to the queue's first run.
      */
     private synchronized void ended(String arn, SparkJobRunner.Outcome outcome, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(arn, launchedIn)) {
             return;
         }
         executing.remove(arn);

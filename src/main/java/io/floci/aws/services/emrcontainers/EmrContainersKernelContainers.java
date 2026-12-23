@@ -155,6 +155,13 @@ final class EmrContainersKernelContainers {
         running.forEach(this::stop);
     }
 
+    /** Stops the containers of the kernels of the account's endpoints, their gateways' secrets going with them. */
+    void purgeAccount(String accountId) {
+        List<String> endpoints = gateways.entrySet().stream()
+                .filter(gateway -> gateway.getValue().accountId().equals(accountId)).map(Map.Entry::getKey).toList();
+        endpoints.forEach(this::stopAll);
+    }
+
     /** {@link #reset}, and the threads that run the containers stop, as Floci does. */
     void shutdown() {
         reset();

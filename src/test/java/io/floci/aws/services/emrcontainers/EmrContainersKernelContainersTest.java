@@ -74,6 +74,23 @@ class EmrContainersKernelContainersTest {
         assertNull(kernels.gateway(ENDPOINT, secret));
     }
 
+    // Catches: the kernels of a closed account's endpoints run on, or those of another account's are stopped.
+    @Test
+    void purgeAccountStopsTheKernelsOfItsEndpointsOnly() {
+        String secret = kernels.secretFor(ENDPOINT, "000000000000", "us-east-1");
+        String runId = kernels.runId(ENDPOINT, KERNEL);
+        assertTrue(kernels.launch(ENDPOINT, KERNEL, job(runId)));
+        awaitStarted(runId);
+
+        kernels.purgeAccount("111111111111");
+        assertEquals(Set.of(), runner.stopped);
+        assertNotNull(kernels.gateway(ENDPOINT, secret));
+
+        kernels.purgeAccount("000000000000");
+        assertEquals(Set.of(runId), runner.stopped);
+        assertNull(kernels.gateway(ENDPOINT, secret));
+    }
+
     private void awaitStarted(String runId) {
         await("run " + runId + " started").atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(10))
                 .until(() -> runner.started.contains(runId));
