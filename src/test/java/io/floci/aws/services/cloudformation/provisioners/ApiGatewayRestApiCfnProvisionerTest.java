@@ -137,6 +137,52 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiUpdateThatDropsItsPolicyClearsItAndItsRollbackPutsThePreviousOneBack() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setPolicy("{\"Statement\":[]}");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"Policy\": {\"Statement\": []}}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(op("replace", "/policy", "")));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/policy", "{\"Statement\":[]}")));
+    }
+
+    @Test
+    void restApiUpdateClearsAPolicyItDropsBeforeItsDocumentCanSetItsOwn() throws Exception {
+        existingApi(restApi("api-1", "shop", null, "REGIONAL"));
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("{\"Name\": \"shop\", \"Body\": {\"openapi\": \"3.0.1\", \"paths\": {}}}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"Policy\": {\"Statement\": []}}")));
+
+        InOrder order = inOrder(api);
+        order.verify(api).updateRestApi("us-east-1", "api-1", List.of(op("replace", "/policy", "")));
+        order.verify(api).putRestApi(eq("us-east-1"), eq("api-1"), eq("overwrite"), anyString());
+    }
+
+    @Test
+    void restApiUpdateLeavesAPolicyNoTemplateDeclared() throws Exception {
+        RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
+        existing.setPolicy("{\"Statement\":[]}");
+        existingApi(existing);
+        StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
+
+        provisioner.provision(r, props("{\"Name\": \"shop\"}"), ctx("api-1", props("{\"Name\": \"shop\"}")));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<List<Map<String, String>>> patches = ArgumentCaptor.forClass(List.class);
+        verify(api, times(2)).updateRestApi(eq("us-east-1"), eq("api-1"), patches.capture());
+        assertTrue(patches.getAllValues().stream().flatMap(List::stream)
+                .noneMatch(operation -> "/policy".equals(operation.get("path"))));
+    }
+
+    @Test
     void restApiCreateDeletesTheApiItCreatedWhenItsBodyIsRejected() throws Exception {
         when(api.createRestApi(eq("us-east-1"), anyMap())).thenReturn(restApi("api-1", "shop", null, "REGIONAL"));
         when(api.findRootResourceId("us-east-1", "api-1")).thenReturn(Optional.of("root-1"));
