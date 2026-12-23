@@ -2,6 +2,7 @@ package io.floci.aws.services.neptune.proxy;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,13 +40,13 @@ class GremlinHttpRelayTest {
     private int proxyPort;
 
     @BeforeEach
-    void start() throws IOException {
+    void start() throws Exception {
         server = new FakeGremlinServer();
         proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", server.port(), true);
-        try (ServerSocket free = new ServerSocket(0)) {
-            proxyPort = free.getLocalPort();
-        }
-        proxy.start(proxyPort);
+        proxyPort = FreePorts.startOnApplicationPort(port -> {
+            proxy.start(port);
+            return port;
+        });
     }
 
     @AfterEach

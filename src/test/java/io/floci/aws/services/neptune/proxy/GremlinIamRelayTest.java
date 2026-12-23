@@ -3,6 +3,7 @@ package io.floci.aws.services.neptune.proxy;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
@@ -171,12 +172,9 @@ class GremlinIamRelayTest {
     @Test
     void withNothingToCheckWithAClusterWithIamOnLetsNoOneIn() throws Exception {
         server = new FakeServer();
-        try (ServerSocket free = new ServerSocket(0)) {
-            port = free.getLocalPort();
-        }
         proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", server.port(), true, () -> access("1.3.2.1", true),
                 null);
-        proxy.start(port);
+        startProxy();
         try (Socket client = connect()) {
             send(client, upgrade(new NeptuneTestSigner().sign("GET", "localhost:" + port, "/gremlin", null)));
 
@@ -184,14 +182,19 @@ class GremlinIamRelayTest {
         }
     }
 
-    private void start(String engine, boolean iam) throws IOException {
+    private void start(String engine, boolean iam) throws Exception {
         server = new FakeServer();
-        try (ServerSocket free = new ServerSocket(0)) {
-            port = free.getLocalPort();
-        }
         proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", server.port(), true, () -> access(engine, iam),
                 new NeptuneDataAccess(iamService, enforcement));
-        proxy.start(port);
+        startProxy();
+    }
+
+    private void startProxy() throws Exception {
+        port = FreePorts.startOnApplicationPort(chosen -> {
+            port = chosen;
+            proxy.start(chosen);
+            return chosen;
+        });
     }
 
     private NeptuneAccess access(String engine, boolean iam) {

@@ -3,6 +3,7 @@ package io.floci.aws.services.neptune.proxy;
 import io.floci.aws.services.elasticache.proxy.TimelineRelayJoin;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
+import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
@@ -25,13 +26,10 @@ class NeptuneGremlinProxyRelayTest {
 
     @Test
     void closingBackendReleasesClientConnection() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket freePort = new ServerSocket(0)) {
-            int proxyPort = freePort.getLocalPort();
+        try (ServerSocket backendServer = new ServerSocket(0)) {
             NeptuneGremlinProxy proxy = new NeptuneGremlinProxy(
                     "cluster", "127.0.0.1", backendServer.getLocalPort());
-            freePort.close();
-            proxy.start(proxyPort);
+            int proxyPort = startOnFreePort(proxy);
 
             try (Socket client = new Socket("127.0.0.1", proxyPort)) {
                 try (Socket backend = backendServer.accept()) {
@@ -48,13 +46,10 @@ class NeptuneGremlinProxyRelayTest {
 
     @Test
     void clientHalfCloseStillAllowsBackendResponse() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket freePort = new ServerSocket(0)) {
-            int proxyPort = freePort.getLocalPort();
+        try (ServerSocket backendServer = new ServerSocket(0)) {
             NeptuneGremlinProxy proxy = new NeptuneGremlinProxy(
                     "cluster", "127.0.0.1", backendServer.getLocalPort());
-            freePort.close();
-            proxy.start(proxyPort);
+            int proxyPort = startOnFreePort(proxy);
 
             try (Socket client = new Socket("127.0.0.1", proxyPort);
                  Socket backend = backendServer.accept()) {
@@ -80,13 +75,10 @@ class NeptuneGremlinProxyRelayTest {
 
     @Test
     void clientHalfCloseClosesRelayWhenBackendStaysOpenAfterResponse() throws Exception {
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket freePort = new ServerSocket(0)) {
-            int proxyPort = freePort.getLocalPort();
+        try (ServerSocket backendServer = new ServerSocket(0)) {
             NeptuneGremlinProxy proxy = new NeptuneGremlinProxy(
                     "cluster", "127.0.0.1", backendServer.getLocalPort());
-            freePort.close();
-            proxy.start(proxyPort);
+            int proxyPort = startOnFreePort(proxy);
 
             try (Socket client = new Socket("127.0.0.1", proxyPort);
                  Socket backend = backendServer.accept()) {
@@ -111,12 +103,9 @@ class NeptuneGremlinProxyRelayTest {
     void aRelayWhoseBackendStaysOpenIsClosedWhenTheJoinTimeoutEnds() throws Exception {
         TestTime time = TestTime.create();
         TimelineRelayJoin joins = new TimelineRelayJoin(time);
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket freePort = new ServerSocket(0)) {
-            int proxyPort = freePort.getLocalPort();
+        try (ServerSocket backendServer = new ServerSocket(0)) {
             NeptuneGremlinProxy proxy = proxyJoiningOn(joins, backendServer.getLocalPort());
-            freePort.close();
-            proxy.start(proxyPort);
+            int proxyPort = startOnFreePort(proxy);
 
             try (Socket client = new Socket("127.0.0.1", proxyPort);
                  Socket backend = backendServer.accept()) {
@@ -149,12 +138,9 @@ class NeptuneGremlinProxyRelayTest {
     void keepsHealthyIdleConnectionOpenBeyondRelayShutdownDeadline() throws Exception {
         TestTime time = TestTime.create();
         TimelineRelayJoin joins = new TimelineRelayJoin(time);
-        try (ServerSocket backendServer = new ServerSocket(0);
-             ServerSocket freePort = new ServerSocket(0)) {
-            int proxyPort = freePort.getLocalPort();
+        try (ServerSocket backendServer = new ServerSocket(0)) {
             NeptuneGremlinProxy proxy = proxyJoiningOn(joins, backendServer.getLocalPort());
-            freePort.close();
-            proxy.start(proxyPort);
+            int proxyPort = startOnFreePort(proxy);
 
             try (Socket client = new Socket("127.0.0.1", proxyPort)) {
                 client.setSoTimeout(5_000);
@@ -198,6 +184,13 @@ class NeptuneGremlinProxyRelayTest {
         } finally {
             proxy.stop();
         }
+    }
+
+    private static int startOnFreePort(NeptuneGremlinProxy proxy) throws Exception {
+        return FreePorts.startOnApplicationPort(port -> {
+            proxy.start(port);
+            return port;
+        });
     }
 
     private static NeptuneGremlinProxy proxyJoiningOn(TimelineRelayJoin joins, int backendPort) {

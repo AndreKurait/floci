@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune.proxy;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
@@ -49,13 +50,17 @@ class GremlinWebSocketRelayTest {
     private int proxyPort;
 
     @BeforeEach
-    void start() throws IOException {
+    void start() throws Exception {
         server = new FakeGremlinServer(SWITCHED);
         proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", server.port(), true);
-        try (ServerSocket free = new ServerSocket(0)) {
-            proxyPort = free.getLocalPort();
-        }
-        proxy.start(proxyPort);
+        startProxy();
+    }
+
+    private void startProxy() throws Exception {
+        proxyPort = FreePorts.startOnApplicationPort(port -> {
+            proxy.start(port);
+            return port;
+        });
     }
 
     @AfterEach
@@ -208,10 +213,7 @@ class GremlinWebSocketRelayTest {
         server = new FakeGremlinServer("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
         proxy.stop();
         proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", server.port(), true);
-        try (ServerSocket free = new ServerSocket(0)) {
-            proxyPort = free.getLocalPort();
-        }
-        proxy.start(proxyPort);
+        startProxy();
         try (Socket client = connect()) {
             send(client, UPGRADE + "\r\n");
 

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.PendingInvocation;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.SocketAddress;
@@ -20,7 +21,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -54,9 +54,11 @@ class RuntimeApiPeerPinningTest {
     @BeforeEach
     void setUp() throws Exception {
         vertx = Vertx.vertx();
-        int port = freePort();
-        factory = new RuntimeApiServerFactory(vertx, new RuntimeApiPortAllocator(port, port), "127.0.0.1");
-        server = factory.create();
+        // The server binds its port itself, so a number is all the test can choose; another JVM may take it first.
+        server = FreePorts.startOnApplicationPort(port -> {
+            factory = new RuntimeApiServerFactory(vertx, new RuntimeApiPortAllocator(port, port), "127.0.0.1");
+            return factory.create();
+        });
     }
 
     @AfterEach
@@ -308,11 +310,5 @@ class RuntimeApiPeerPinningTest {
         int length = Integer.parseInt(headers.substring(at + "content-length:".length(),
                 end < 0 ? headers.length() : end).strip());
         return received.length() - headersEnd - 4 >= length;
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 }
