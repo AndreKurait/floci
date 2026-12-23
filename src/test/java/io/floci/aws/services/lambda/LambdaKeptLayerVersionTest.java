@@ -267,6 +267,79 @@ class LambdaKeptLayerVersionTest {
     }
 
     @Test
+    void aPurgeThatRunsAfterTheFunctionsOfTheAccountWereRemovedStillReleasesWhatOnlyTheyHad() throws IOException {
+        StorageFactory factory = StorageFactories.open(baseDir.resolve("storage"), "memory", HOLDER);
+        LambdaLayerStore store = new LambdaLayerStore(factory);
+        LambdaFunctionStore closing = new LambdaFunctionStore(factory);
+        LambdaLayerService service = serviceFor(store, HOLDER, closing);
+        Path onlyClosing = sharedDeletedLayer(store, "only-closing", List.of(HOLDER));
+        Path alsoOther = sharedDeletedLayer(store, "also-other", List.of(HOLDER, OTHER));
+        Path notDeleted = sharedLayer(store, "not-deleted", List.of(HOLDER, OTHER));
+        closing.saveForAccount(HOLDER, REGION, function(HOLDER, "fn", arn("only-closing"), arn("also-other"),
+                arn("not-deleted")));
+        closing.saveForAccount(OTHER, REGION, function(OTHER, "other", arn("also-other"), arn("not-deleted")));
+        factory.purgeAccount(HOLDER);
+        assertEquals(List.of("other"), closing.listAll().stream().map(LambdaFunction::getFunctionName).toList());
+
+        service.purgeAccount(HOLDER);
+
+        assertFalse(Files.exists(onlyClosing), "no function has it any more");
+        assertTrue(store.getForFunction(OWNER, REGION, "only-closing", 1).isEmpty());
+        assertTrue(Files.exists(alsoOther), "a function of another account has it");
+        assertEquals(List.of(OTHER), store.getForFunction(OWNER, REGION, "also-other", 1).orElseThrow()
+                .getKeptForAccounts());
+        assertTrue(Files.exists(notDeleted));
+        assertEquals(List.of(OTHER), store.getForFunction(OWNER, REGION, "not-deleted", 1).orElseThrow()
+                .getKeptForAccounts());
+    }
+
+    @Test
+    void aStartDropsTheAccountsThatHaveNoFunctionWithTheVersionAndKeepsTheOnesThatDo() {
+        policies.addLayerVersionPermission(REGION, NAME, 1, Map.of("StatementId", "everyone",
+                "Action", "lambda:GetLayerVersion", "Principal", "*"), null);
+        hold(HOLDER, "fn");
+        hold(OTHER, "other");
+        policies.removeLayerVersionPermission(REGION, NAME, 1, "everyone", null);
+        assertEquals(Set.of(HOLDER, OTHER),
+                Set.copyOf(ownerStore.get(REGION, NAME, 1).orElseThrow().getKeptForAccounts()));
+        functions.delete(REGION, "fn");
+
+        ownerService.releaseUnheldVersions(null);
+
+        assertEquals(List.of(OTHER), ownerStore.get(REGION, NAME, 1).orElseThrow().getKeptForAccounts());
+        assertNull(holderService.resolveLayerByArnForAccount(ARN, HOLDER, REGION));
+        assertNotNull(holderService.resolveLayerByArnForAccount(ARN, OTHER, REGION), "its function has the version");
+        assertTrue(Files.exists(content), "the version is not deleted");
+    }
+
+    @Test
+    void aStartRemovesADeletedVersionThatNoFunctionHasAnyMoreAndItsNumberIsNotReused() {
+        shareWith(HOLDER);
+        hold(HOLDER, "fn");
+        ownerService.deleteLayerVersion(REGION, NAME, 1);
+        ownerService.releaseUnheldVersions(null);
+        assertTrue(Files.exists(content), "the function still has it");
+        assertTrue(ownerStore.getForFunction(OWNER, REGION, NAME, 1).isPresent());
+        functions.delete(REGION, "fn");
+
+        ownerService.releaseUnheldVersions(null);
+
+        assertFalse(Files.exists(content));
+        assertTrue(ownerStore.getForFunction(OWNER, REGION, NAME, 1).isEmpty());
+        assertEquals(2, ownerStore.nextVersion(REGION, NAME));
+    }
+
+    @Test
+    void aStartLeavesAVersionThatIsNotDeletedAndKeptForNobodyAlone() {
+        hold(OTHER, "other");
+
+        ownerService.releaseUnheldVersions(null);
+
+        assertTrue(ownerStore.get(REGION, NAME, 1).isPresent());
+        assertTrue(Files.exists(content));
+    }
+
+    @Test
     void closingTheOwnerAccountRemovesItsLayerFilesRecordsAndNumbersOfDeletedVersionsAndOthersKeepTheirs()
             throws IOException {
         StorageFactory factory = StorageFactories.open(baseDir.resolve("storage"), "memory", OWNER);

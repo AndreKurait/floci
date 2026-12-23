@@ -29,11 +29,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -786,13 +784,14 @@ public class LambdaLayerService implements AccountPurgeable {
 
     /**
      * Deletes the content of every layer version of the account, and lets go of the versions of other accounts that its
-     * functions have: a version their owner deleted goes with the last function that had it, and the account is no
-     * longer kept as one that may use a version that is not deleted. The records of the account's own layer versions and
-     * of their deleted numbers go with the rest of its storage, once every purge hook has run.
+     * functions have ({@link #releaseUnheldVersions}): a version their owner deleted goes with the last function that
+     * had it, and the account is no longer kept as one that may use a version that is not deleted. The records of the
+     * account's own layer versions and of their deleted numbers go with the rest of its storage, once every purge hook
+     * has run.
      */
     @Override
     public void purgeAccount(String accountId) {
-        releaseHeldLayers(accountId);
+        releaseUnheldVersions(accountId);
         try {
             FileTrees.delete(layersRoot().resolve(pathSegment(accountId)));
         } catch (IOException e) {
@@ -801,31 +800,36 @@ public class LambdaLayerService implements AccountPurgeable {
     }
 
     /**
-     * Lets go of the layer versions of other accounts that the functions of {@code accountId} have, while those
-     * functions are still stored: they are gone once the storage of the account is purged, and nothing would release
-     * a deleted version they alone had.
+     * Lets go of what the stored layer versions of every account keep for functions that are not there: a deleted
+     * version that no function has any more is removed, and an account that has no function with a version stops being
+     * kept for it. It looks from the versions to the functions, not from the functions of an account to their layers,
+     * because a purge that runs again after a restart finds the storage of the account purged and none of its
+     * functions to start from. {@code closedAccount}, the account being purged, counts for no function, and its own
+     * versions are left to its storage; null at a start, which lets go of what such a purge or a crash left.
      */
-    private void releaseHeldLayers(String accountId) {
+    public void releaseUnheldVersions(String closedAccount) {
         if (functionStore == null) {
             return;
         }
-        Set<String> held = new LinkedHashSet<>();
-        for (LambdaFunction fn : functionStore.listAll()) {
-            if (fn.getLayers() != null && LambdaService.ownerAccount(fn).equals(accountId)) {
-                fn.getLayers().stream().filter(arn -> actsInItsAccount(arn, accountId)).forEach(held::add);
+        for (LambdaLayerVersion candidate : layerStore.listKeptForFunctions()) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(candidate.getLayerVersionArn());
+            if (arn.accountId().equals(closedAccount)) {
+                continue;
             }
-        }
-        for (String arn : held) {
-            synchronized (versionLock(arn)) {
-                AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-                LambdaLayerVersion lv = storedVersion(arn, parsed.region());
+            synchronized (versionLock(candidate.getLayerVersionArn())) {
+                LambdaLayerVersion lv = storedVersion(candidate.getLayerVersionArn(), arn.region());
                 if (lv == null) {
                     continue;
                 }
-                if (lv.isDeleted() && !isInUse(lv, accountId)) {
-                    remove(parsed.region(), lv);
-                } else {
-                    stopKeeping(lv, accountId);
+                if (lv.isDeleted() && !isInUse(lv, closedAccount)) {
+                    remove(arn.region(), lv);
+                    continue;
+                }
+                for (String account : List.copyOf(lv.getKeptForAccounts() == null ? List.of()
+                        : lv.getKeptForAccounts())) {
+                    if (account.equals(closedAccount) || !isInUseBy(lv, account)) {
+                        stopKeeping(lv, account);
+                    }
                 }
             }
         }

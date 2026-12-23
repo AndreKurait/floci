@@ -972,7 +972,11 @@ layers](https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html)). 
 the accounts that had a function with it and that its policy shared it with at that moment, and mounts the version for
 those accounts only. A function that merely holds the ARN, as one made with `accept-external-layer-arns` does, is not
 given a layer that was never shared with its account. An account is dropped from the record with its last function
-that has the version, and a deleted version goes with the last function of any account that has it. Nothing new can
+that has the version, and a deleted version goes with the last function of any account that has it. When
+Organizations permanently closes an account, the account is dropped from every version kept for it and a deleted
+version that only its functions had goes with them. This is looked up from the layer versions, so it also holds when
+the purge runs again after a restart, once the account's functions are gone, and a start lets go the same way of
+every version that no function has. Nothing new can
 attach the version: the deletion hides it from every request, and a removed permission refuses new attachments, also
 from an account whose function has the version while `accept-external-layer-arns` is on.
 
