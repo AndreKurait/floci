@@ -463,6 +463,10 @@ public class EventBridgeInvoker {
                 // Input overrides shape only Detail; the rest of the entry comes from the original
                 // event envelope, matching AWS event-bus target semantics.
                 JsonNode envelope = objectMapper.readTree(eventJson);
+                if (sendsOnToAThirdAccount(JsonNodes.asText(envelope.path("account"), ""), ruleAccount(ruleArn), arn)) {
+                    LOG.warnv("Rule {0} got its event from another account; not sending it on to {1}", ruleArn, arn);
+                    return;
+                }
                 boolean inputOverridden = target.getInput() != null
                         || target.getInputPath() != null
                         || target.getInputTransformer() != null;
@@ -816,6 +820,17 @@ public class EventBridgeInvoker {
             LOG.debugv("EventBridge Batch payload is not a JSON object with Parameters: {0}", e.getMessage());
         }
         return parameters;
+    }
+
+    /**
+     * The EventBridge User Guide ("Sending and receiving events between AWS accounts in Amazon EventBridge"): "If a
+     * receiver account sets up a rule that sends events received from a sender account on to a third account, these
+     * events are not sent to the third account."
+     */
+    private static boolean sendsOnToAThirdAccount(String eventAccount, String ruleAccount, String busArn) {
+        AwsArnUtils.Arn bus = AwsArnUtils.parse(busArn);
+        return !eventAccount.isBlank() && ruleAccount != null && !eventAccount.equals(ruleAccount)
+                && AwsArnUtils.isForeignAccount(bus, ruleAccount) && AwsArnUtils.isForeignAccount(bus, eventAccount);
     }
 
     /** The account of the rule {@code ruleArn}, or the request's when the delivery names no rule. */

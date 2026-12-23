@@ -859,6 +859,33 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /**
+     * {@link #putTargets(String, String, List, String)} for a request of {@code callerAccount}, or null for one of the
+     * bus's own account. Another account's caller may have the rule deliver in the bus's account or to an event bus:
+     * the EventBridge User Guide ("Sending events to an AWS service in another account in EventBridge") says "For
+     * cross-account targets other than event buses, calling PutTarget from a different account than the event bus, even
+     * if supplying an execution role from the calling account, is not supported." It documents no error for it.
+     */
+    int putTargets(String ruleName, String busName, List<Target> newTargets, String region, String callerAccount) {
+        String busAccount = regionResolver.getAccountId();
+        if (callerAccount != null && !callerAccount.equals(busAccount)) {
+            for (Target target : newTargets) {
+                if (namesAnotherAccountsService(target.getArn(), busAccount)) {
+                    throw new AwsException("ValidationException", "Target " + target.getArn() + " is not supported: "
+                            + "a target in another account than the event bus, other than an event bus, can be put "
+                            + "only from the event bus's account.", 400);
+                }
+            }
+        }
+        return putTargets(ruleName, busName, newTargets, region);
+    }
+
+    private static boolean namesAnotherAccountsService(String targetArn, String busAccount) {
+        return AwsArnUtils.isArn(targetArn)
+                && !AwsArnUtils.isArnFor(targetArn, "events", EventBridgeResourceType.EVENT_BUS.stem())
+                && AwsArnUtils.isForeignAccount(AwsArnUtils.parse(targetArn), busAccount);
+    }
+
+    /**
      * Internal rollback path for previously accepted targets. Local shape checks still apply,
      * but restoring a snapshot must not depend on the GraphQL sidecar being available.
      */

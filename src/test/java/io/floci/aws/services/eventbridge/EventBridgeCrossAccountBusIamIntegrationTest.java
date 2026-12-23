@@ -219,6 +219,20 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
                 .toList());
     }
 
+    /** Roles take no other account's iam:PassRole, so a bus's policy does not hand its account's roles out with it. */
+    @Test
+    void aRoleOfTheBussAccountIsNotPassedFromAnother() {
+        allowOnBus("\"events:*\"", "");
+        String ownersRole = roleOf(OWNER, "events.amazonaws.com");
+        try (EventBridgeClient everything = userAllowed("*", "*", Region.US_EAST_1)) {
+            String message = denied(() -> everything.putTargets(r -> r.rule(RULE).eventBusName(busArn)
+                    .targets(Target.builder().id("bus").arn(busArn).roleArn(ownersRole).build())));
+
+            assertTrue(message.contains("iam:PassRole") && message.contains(ownersRole), message);
+        }
+        assertUnchanged(owner, ownersQueue);
+    }
+
     /** The event reaches the rules of the bus named, and says who sent it. */
     @Test
     void anEventSentToAnotherAccountsBusReachesThatBusAlone() throws Exception {
@@ -297,6 +311,22 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
         assertUnchanged(callerRoot, callersQueue);
     }
 
+    /** Another account's caller may name an event bus or a resource of the bus's account as the target. */
+    @Test
+    void anotherAccountPutsNoTargetOutsideTheBussAccountButAnEventBus() {
+        allowOnBus("\"events:*\"", "");
+
+        invalid(() -> caller.putTargets(r -> r.rule(RULE).eventBusName(busArn)
+                .targets(Target.builder().id("mine").arn(callersQueue.arn()).build())));
+        assertEquals(List.of("t"), targetIds(owner));
+
+        caller.putTargets(r -> r.rule(RULE).eventBusName(busArn)
+                .targets(Target.builder().id("bus").arn(busArn.replace(OWNER, CALLER)).build()));
+        owner.putTargets(r -> r.rule(RULE).eventBusName(bus)
+                .targets(Target.builder().id("theirs").arn(callersQueue.arn()).build()));
+        assertEquals(List.of("bus", "t", "theirs"), targetIds(owner).stream().sorted().toList());
+    }
+
     /** The schedule's role needs the bus's policy to allow it, as a request of that role would. */
     @Test
     void aScheduleSendsToAnotherAccountsBusWhereItsPolicyAllowsTheRole() throws Exception {
@@ -304,7 +334,7 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
                 {"name":"s","groupName":"default","accountId":"%s",
                  "arn":"arn:aws:scheduler:us-east-1:%s:schedule/default/s",
                  "target":{"arn":"%s","roleArn":"%s","eventBridgeParameters":{"detailType":"t","source":"cross"}}}
-                """.formatted(CALLER, CALLER, busArn, roleOf("scheduler.amazonaws.com")), Schedule.class);
+                """.formatted(CALLER, CALLER, busArn, roleOf(CALLER, "scheduler.amazonaws.com")), Schedule.class);
 
         AwsException refusal = assertThrows(AwsException.class, () -> scheduler.invoke(schedule, Instant.now()));
 
@@ -344,9 +374,9 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
         assertUnchanged(owner, ownersQueue);
     }
 
-    /** A role of the caller's account that {@code service} may assume and that may do anything in EventBridge. */
-    private String roleOf(String service) {
-        return EnforcementFixtures.createRole(cleanup, RestAssured.port, CALLER, "/", "cross-" + suffix(), """
+    /** A role of {@code account} that {@code service} may assume and that may do anything in EventBridge. */
+    private String roleOf(String account, String service) {
+        return EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", "cross-" + suffix(), """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
                  "Action":"sts:AssumeRole"}]}""".formatted(service),
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "events:*", "*")));
