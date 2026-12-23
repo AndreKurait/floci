@@ -166,6 +166,13 @@ that version's subsequent settings are independent of `$LATEST`.
 `FunctionUpdate` clear the stored and returned pin, including when a valid ARN is supplied.
 These settings do not install runtimes, alter invocation environments, or emulate runtime rollout.
 
+A CloudFormation `AWS::Lambda::Function` applies its `RuntimeManagementConfig` through
+`PutRuntimeManagementConfig`, on create and on an in-place update, after checking the same rules
+(an invalid `UpdateRuntimeOn` or a `Manual` setting without a `RuntimeVersionArn` fails the
+resource before anything changes). A template that drops a `RuntimeManagementConfig` it declared
+before puts the function back to `Auto`; a setting made through the API on a function whose
+template never declared one is left alone.
+
 Local compatibility policies: aliases select their primary numeric version and retain the
 requested alias in the response ARN. Restoring a saved version retains its initial captured
 setting, but cannot restore a deleted per-version override. `$LATEST.PUBLISHED` is unresolved and returns
@@ -350,6 +357,10 @@ Use `function:NAME:live` or pass `live` as the `Qualifier` to select the alias.
 This applies to a `Qualifier` parameter and aliases embedded in a name, full ARN
 or partial ARN. Reading an alias does not change the stored version or the
 identities returned by subsequent unqualified and numeric-version reads.
+
+A CloudFormation `AWS::Lambda::Version` passes its `CodeSha256` to `PublishVersion` as the
+precondition: a hash the function's `$LATEST` code does not match fails the resource, as it fails
+the API call.
 
 ### Invoke payload
 
@@ -1064,6 +1075,9 @@ attached functions with marker pagination. `PutFunctionCodeSigningConfig` and th
 Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 `ResourceNotFoundException` for an unknown configuration. A malformed ARN or out-of-range
 `MaxItems` is rejected with `InvalidParameterValueException` first.
+An `AWS::Lambda::CodeSigningConfig` in a CloudFormation stack applies its `Tags` on create and
+reconciles them on update: a key the template dropped is removed, and a rollback puts back the
+tags the update started from.
 
 `PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. Floci also does not advance a policy `RevisionId` on each write, as AWS does; `GetPolicy` returns the function's revision. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
 
@@ -2223,6 +2237,9 @@ of `{}` or with an empty `Filters` array clears any existing filters.
     through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
+
+A CloudFormation `AWS::Lambda::EventSourceMapping` also applies its `Tags` on create and
+reconciles them on update, removing a key the template dropped.
 
 ## Supported Runtimes
 

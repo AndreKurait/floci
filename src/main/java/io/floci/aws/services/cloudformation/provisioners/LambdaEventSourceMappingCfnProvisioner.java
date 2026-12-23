@@ -58,6 +58,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                     "Property FunctionName is required for AWS::Lambda::EventSourceMapping", 400);
         }
         req.put("FunctionName", functionName);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         String eventSourceArn = ctx.resolveOptional(props, "EventSourceArn");
         if (eventSourceArn != null) {
@@ -193,15 +194,33 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             }
             EventSourceMapping updated = lambdaService.updateEventSourceMapping(uuid, req);
             String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
+            reconcileTags(esmArn, tags);
             r.setPhysicalId(uuid);
             r.getAttributes().put("Id", uuid);
             r.getAttributes().put("EventSourceMappingArn", esmArn);
         } else {
+            if (!tags.isEmpty()) {
+                req.put("Tags", tags);
+            }
             EventSourceMapping esm = lambdaService.createEventSourceMapping(ctx.region(), req);
             String esmArn = LambdaArnUtils.eventSourceMappingArn(esm.getRegion(), esm.getAccountId(), esm.getUuid());
             r.setPhysicalId(esm.getUuid());
             r.getAttributes().put("Id", esm.getUuid());
             r.getAttributes().put("EventSourceMappingArn", esmArn);
+        }
+    }
+
+    /**
+     * Drives the mapping's tags to {@code desired}, as CloudFormation does on update: a key the template
+     * drops is untagged, and a template with no {@code Tags} leaves the mapping untagged.
+     */
+    private void reconcileTags(String esmArn, Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(lambdaService.listTags(esmArn), desired);
+        if (!stale.isEmpty()) {
+            lambdaService.untagResource(esmArn, stale);
+        }
+        if (!desired.isEmpty()) {
+            lambdaService.tagResource(esmArn, desired);
         }
     }
 

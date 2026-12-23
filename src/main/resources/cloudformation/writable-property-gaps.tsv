@@ -336,7 +336,6 @@ AWS::KinesisFirehose::DeliveryStream	MSKSourceConfiguration	documented as ignore
 AWS::KinesisFirehose::DeliveryStream	RedshiftDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	SnowflakeDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	SplunkDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
-AWS::Lambda::CodeSigningConfig	Tags	accepted and ignored
 AWS::Lambda::EventSourceMapping	AmazonManagedKafkaEventSourceConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	DocumentDBEventSourceConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	KmsKeyArn	accepted and ignored
@@ -344,14 +343,12 @@ AWS::Lambda::EventSourceMapping	LoggingConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	ProvisionedPollerConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	Queues	accepted and ignored
 AWS::Lambda::EventSourceMapping	SelfManagedKafkaEventSourceConfig	accepted and ignored
-AWS::Lambda::EventSourceMapping	Tags	accepted and ignored
 AWS::Lambda::EventSourceMapping	TumblingWindowInSeconds	documented as ignored (docs/services/cloudformation.md, Lambda)
 AWS::Lambda::Function	AcceleratorConfig	accepted and ignored; accelerator memory settings are not passed to the Lambda service
 AWS::Lambda::Function	CapacityProviderConfig	accepted and ignored
 AWS::Lambda::Function	FunctionScalingConfig	accepted and ignored
 AWS::Lambda::Function	PublishToLatestPublished	accepted and ignored
 AWS::Lambda::Function	RuntimeConfig	accepted and ignored; runtime ARN and alias settings are not passed to the Lambda service
-AWS::Lambda::Function	RuntimeManagementConfig	accepted and ignored
 AWS::Lambda::Function	TenancyConfig	accepted and ignored
 AWS::Lambda::MicrovmImage	AdditionalOsCapabilities	accepted and ignored
 AWS::Lambda::MicrovmImage	BaseImageVersion	accepted and ignored
@@ -364,7 +361,6 @@ AWS::Lambda::MicrovmImage	Logging	accepted and ignored
 AWS::Lambda::MicrovmImage	Resources	accepted and ignored
 AWS::Lambda::MicrovmImage	Tags	accepted and ignored
 AWS::Lambda::NetworkConnector	Tags	accepted and ignored
-AWS::Lambda::Version	CodeSha256	accepted and ignored
 AWS::Lambda::Version	FunctionScalingConfig	accepted and ignored
 AWS::Lambda::Version	ProvisionedConcurrencyConfig	accepted and ignored
 AWS::Lambda::Version	RuntimePolicy	accepted and ignored

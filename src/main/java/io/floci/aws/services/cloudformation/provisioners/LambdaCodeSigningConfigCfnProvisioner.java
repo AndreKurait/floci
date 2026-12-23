@@ -11,19 +11,24 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 /**
  * Provisions {@code AWS::Lambda::CodeSigningConfig}. {@code Ref} is the config's ARN. Every property
- * updates in place, and an update applies the template's whole state, so a dropped description or
- * policy returns to its default. A rolled-back update puts the prior settings back. Deleting a config
- * a function still uses is refused, as Lambda's DeleteCodeSigningConfig refuses it.
+ * updates in place, and an update applies the template's whole state, so a dropped description,
+ * policy or tag returns to its default. A rolled-back update puts the prior settings and tags back.
+ * Deleting a config a function still uses is refused, as Lambda's DeleteCodeSigningConfig refuses it.
  */
 @ApplicationScoped
 public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisioner {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The tags an in-place update started from, kept apart from the config snapshot: tags live in their own store. */
+    private static final String PRIOR_TAGS_ATTR = "__FlociCodeSigningConfigPriorTags";
 
     private final LambdaCodeSigningConfigService configs;
     private final LambdaService lambdaService;
@@ -42,7 +47,9 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR);
+        r.getAttributes().remove(PRIOR_TAGS_ATTR);
         JsonNode properties = props == null ? MAPPER.missingNode() : props;
+        Map<String, String> tags = ctx.resolveTags(properties, "Tags");
         String description = Objects.requireNonNullElse(ctx.resolveOptional(properties, "Description"), "");
         CodeSigningConfig.AllowedPublishers publishers = new CodeSigningConfig.AllowedPublishers();
         publishers.setSigningProfileVersionArns(ctx.resolveStringList(
@@ -58,9 +65,13 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
                 ? configs.withConfigLock(prior, () -> {
                     r.getAttributes().put(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR,
                             MAPPER.valueToTree(configs.get(ctx.region(), prior)).toString());
-                    return configs.update(ctx.region(), prior, description, publishers, policies);
+                    r.getAttributes().put(PRIOR_TAGS_ATTR,
+                            MAPPER.valueToTree(listTags(prior)).toString());
+                    CodeSigningConfig updated = configs.update(ctx.region(), prior, description, publishers, policies);
+                    reconcileTags(prior, tags);
+                    return updated;
                 })
-                : configs.create(ctx.region(), ctx.accountId(), description, publishers, policies);
+                : configs.create(ctx.region(), ctx.accountId(), description, publishers, policies, tags);
         r.setPhysicalId(config.getCodeSigningConfigArn());
         r.getAttributes().put("CodeSigningConfigArn", config.getCodeSigningConfigArn());
         r.getAttributes().put("CodeSigningConfigId", config.getCodeSigningConfigId());
@@ -101,8 +112,34 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
         String region = AwsArnUtils.parse(arn).region();
         configs.withConfigLock(arn, () -> configs.update(region, arn, prior.getDescription(),
                 prior.getAllowedPublishers(), prior.getCodeSigningPolicies()));
+        JsonNode priorTags = CfnRollback.updateSnapshot(resource, PRIOR_TAGS_ATTR);
+        if (priorTags != null) {
+            Map<String, String> restored = new LinkedHashMap<>();
+            priorTags.properties().forEach(entry -> restored.put(entry.getKey(), entry.getValue().asString()));
+            reconcileTags(arn, restored);
+        }
         resource.getAttributes().remove(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(PRIOR_TAGS_ATTR);
         return true;
+    }
+
+    private Map<String, String> listTags(String arn) {
+        return configs.listTags(AwsArnUtils.parse(arn).accountId(), arn);
+    }
+
+    /**
+     * Drives the config's tags to {@code desired}, which is what CloudFormation does on update: a key
+     * the template drops is untagged, and a template with no {@code Tags} leaves the config untagged.
+     */
+    private void reconcileTags(String arn, Map<String, String> desired) {
+        String accountId = AwsArnUtils.parse(arn).accountId();
+        List<String> stale = ProvisionContext.staleTagKeys(configs.listTags(accountId, arn), desired);
+        if (!stale.isEmpty()) {
+            configs.untagResource(accountId, arn, stale);
+        }
+        if (!desired.isEmpty()) {
+            configs.tagResource(accountId, arn, desired);
+        }
     }
 
     @Override

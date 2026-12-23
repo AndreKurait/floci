@@ -191,7 +191,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             return;
         }
 
-        LambdaFunction version = lambdaService.publishVersion(ctx.region(), functionName, description);
+        // CodeSha256 is PublishVersion's precondition: the version is cut only while $LATEST still has that hash.
+        String codeSha256 = ctx.resolveOptional(props, "CodeSha256");
+        LambdaFunction version = lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256);
 
         // Matches real CloudFormation: Ref returns the qualified ARN, GetAtt Version the version
         // number (what the Alias resource references), GetAtt FunctionArn the qualified ARN.

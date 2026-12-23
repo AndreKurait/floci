@@ -143,6 +143,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         applyLambdaReservedConcurrency(region, func, desired);
         applyLambdaCodeSigningConfig(ctx, func, desired);
         applyLambdaRecursionConfig(ctx, func, desired);
+        applyLambdaRuntimeManagementConfig(ctx, func, desired);
 
         r.setPhysicalId(desired.functionName());
         r.getAttributes().put("Arn", func.getFunctionArn());
@@ -294,6 +295,15 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         if (recursiveLoop != null) {
             LambdaService.validateRecursiveLoop(recursiveLoop);
         }
+        RuntimeManagementSpec runtimeManagement = null;
+        JsonNode runtimeManagementNode = types.readProperty(FUNCTION, props, "RuntimeManagementConfig");
+        if (runtimeManagementNode != null) {
+            runtimeManagement = new RuntimeManagementSpec(
+                    optionalText(runtimeManagementNode.get("UpdateRuntimeOn")),
+                    optionalText(runtimeManagementNode.get("RuntimeVersionArn")));
+            LambdaService.validateRuntimeManagementConfig(runtimeManagement.updateRuntimeOn(),
+                    runtimeManagement.runtimeVersionArn());
+        }
         Integer reservedConcurrentExecutions = null;
         String reserved = ctx.resolveOptional(props, "ReservedConcurrentExecutions");
         if (reserved != null) {
@@ -308,7 +318,11 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         types.finish();
         return new LambdaDesiredState(functionName, hasExplicitName, packageType, durableReplacement,
                 createRequest, code, configRequest, tags, props != null && props.has("ReservedConcurrentExecutions"),
-                reservedConcurrentExecutions, recursiveLoop);
+                reservedConcurrentExecutions, recursiveLoop, runtimeManagement);
+    }
+
+    private static String optionalText(JsonNode node) {
+        return node == null || node.isNull() ? null : JsonNodes.asText(node);
     }
 
     /**
@@ -522,6 +536,23 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
         if (recursiveLoop != null && !recursiveLoop.equals(fn.getRecursiveLoop())) {
             lambdaService.putFunctionRecursionConfig(ctx.region(), fn.getFunctionName(), recursiveLoop);
+        }
+    }
+
+    /**
+     * Applies the template's runtime update mode, and puts the default (Auto) back when the previous
+     * template declared one and this one does not. A mode set outside the stack stays when the template
+     * never declared one.
+     */
+    private void applyLambdaRuntimeManagementConfig(ProvisionContext ctx, LambdaFunction fn,
+                                                    LambdaDesiredState desired) {
+        RuntimeManagementSpec runtimeManagement = desired.runtimeManagement();
+        if (runtimeManagement == null && ctx.previouslyDeclared("RuntimeManagementConfig")) {
+            runtimeManagement = new RuntimeManagementSpec(LambdaService.DEFAULT_UPDATE_RUNTIME_ON, null);
+        }
+        if (runtimeManagement != null) {
+            lambdaService.putRuntimeManagementConfig(ctx.region(), fn.getFunctionName(), null,
+                    runtimeManagement.updateRuntimeOn(), runtimeManagement.runtimeVersionArn());
         }
     }
 
@@ -1072,7 +1103,10 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                                       Map<String, String> tags,
                                       boolean reservedConcurrentExecutionsPresent,
                                       Integer reservedConcurrentExecutions,
-                                      String recursiveLoop) {}
+                                      String recursiveLoop,
+                                      RuntimeManagementSpec runtimeManagement) {}
+
+    private record RuntimeManagementSpec(String updateRuntimeOn, String runtimeVersionArn) {}
 
     private record LambdaCodeSpec(Map<String, Object> request, String identity) {}
 }

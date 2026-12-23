@@ -111,7 +111,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
     @Test
     void versionSetsPhysicalIdAndGetAttAttributes() {
-        when(lambda.publishVersion(eq("us-east-1"), eq("my-fn"), isNull())).thenReturn(publishedVersion());
+        when(lambda.publishVersion(eq("us-east-1"), eq("my-fn"), isNull(), isNull())).thenReturn(publishedVersion());
 
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-fn");
@@ -124,6 +124,36 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertEquals("3", r.getAttributes().get("Version"));
         assertEquals("arn:aws:lambda:us-east-1:000000000000:function:my-fn:3",
                 r.getAttributes().get("FunctionArn"));
+    }
+
+    @Test
+    void versionPassesTheCodeSha256AsThePublishPrecondition() {
+        when(lambda.publishVersion("us-east-1", "my-fn", "release", "abc123=")).thenReturn(publishedVersion());
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+        props.put("Description", "release");
+        props.put("CodeSha256", "abc123=");
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+
+        provisioner.provision(r, props, ctx());
+
+        verify(lambda).publishVersion("us-east-1", "my-fn", "release", "abc123=");
+        assertEquals("3", r.getAttributes().get("Version"));
+    }
+
+    @Test
+    void aCodeSha256TheFunctionNoLongerMatchesFailsTheVersion() {
+        when(lambda.publishVersion("us-east-1", "my-fn", null, "stale")).thenThrow(new AwsException(
+                "InvalidParameterValueException", "CodeSHA256 (stale) is different from current CodeSHA256 in $LATEST",
+                400));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-fn");
+        props.put("CodeSha256", "stale");
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertNull(r.getPhysicalId());
     }
 
     @Test

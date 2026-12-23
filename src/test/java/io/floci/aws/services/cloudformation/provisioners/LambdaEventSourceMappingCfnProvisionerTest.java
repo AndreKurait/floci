@@ -101,6 +101,8 @@ class LambdaEventSourceMappingCfnProvisionerTest {
             String propName = inv.getArgument(1);
             return (props != null && props.has(propName)) ? engine.resolve(props.get(propName)) : null;
         });
+        when(context.resolveTags(any(), anyString())).thenAnswer(inv ->
+                ProvisionContext.resolveTags(inv.getArgument(0), inv.getArgument(1), engine));
         when(context.resolveStringList(any(), anyString())).thenAnswer(inv -> {
             JsonNode props = inv.getArgument(0);
             String propName = inv.getArgument(1);
@@ -359,6 +361,60 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
         assertFalse(request.containsKey("BatchSize"));
         assertFalse(request.containsKey("Enabled"));
+    }
+
+    @Test
+    void aCreateSendsTheTagsTheTemplateDeclares() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        withTags(props, "team", "data", "stage", "dev");
+
+        assertEquals(Map.of("team", "data", "stage", "dev"), provisionAndCaptureCreateRequest(props).get("Tags"));
+    }
+
+    @Test
+    void aCreateWithoutTagsSendsNoTagsMember() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+
+        assertFalse(provisionAndCaptureCreateRequest(props).containsKey("Tags"));
+    }
+
+    @Test
+    void anUpdateUntagsAKeyTheTemplateDroppedAndRetagsTheRest() {
+        String esmArn = "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:existing-esm-uuid";
+        when(lambdaService.listTags(esmArn)).thenReturn(new HashMap<>(Map.of("old", "1", "team", "data")));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        withTags(props, "team", "ops");
+
+        Map<String, Object> request = provisionAndCaptureUpdateRequest(props, ctx(true, "existing-esm-uuid"));
+
+        verify(lambdaService).untagResource(esmArn, List.of("old"));
+        verify(lambdaService).tagResource(esmArn, Map.of("team", "ops"));
+        assertFalse(request.containsKey("Tags"));
+    }
+
+    @Test
+    void anUpdateWithoutTagsLeavesTheMappingUntagged() {
+        String esmArn = "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:existing-esm-uuid";
+        when(lambdaService.listTags(esmArn)).thenReturn(new HashMap<>(Map.of("team", "data")));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+
+        provisionAndCaptureUpdateRequest(props, ctx(true, "existing-esm-uuid"));
+
+        verify(lambdaService).untagResource(esmArn, List.of("team"));
+        verify(lambdaService, never()).tagResource(anyString(), any());
+    }
+
+    private static void withTags(ObjectNode props, String... keysAndValues) {
+        ArrayNode tags = props.putArray("Tags");
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.addObject().put("Key", keysAndValues[i]).put("Value", keysAndValues[i + 1]);
+        }
     }
 
     private Map<String, Object> provisionAndCaptureUpdateRequest(ObjectNode props, ProvisionContext context) {

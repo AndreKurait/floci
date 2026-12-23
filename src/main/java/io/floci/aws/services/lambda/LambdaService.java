@@ -4800,14 +4800,29 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public LambdaFunction putRuntimeManagementConfig(String region, String functionName, String qualifier,
                                                       String updateRuntimeOn, String runtimeVersionArn) {
-        ObjectNode request = objectMapper.createObjectNode();
+        LambdaRuntimeManagementService runtimeManagement =
+                new LambdaRuntimeManagementService(functionStore, aliasStore, regionResolver);
+        return runtimeManagementResponse(runtimeManagement.put(region, functionName, qualifier,
+                runtimeManagementRequest(objectMapper, updateRuntimeOn, runtimeVersionArn)));
+    }
+
+    /**
+     * Checks a runtime management setting the way PutRuntimeManagementConfig does, for a caller that has
+     * to refuse a bad one before it changes anything.
+     */
+    public static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
+        LambdaRuntimeManagementService.validate(
+                runtimeManagementRequest(JacksonConfig.jsonMapper(), updateRuntimeOn, runtimeVersionArn));
+    }
+
+    private static ObjectNode runtimeManagementRequest(
+            ObjectMapper mapper, String updateRuntimeOn, String runtimeVersionArn) {
+        ObjectNode request = mapper.createObjectNode();
         request.put("UpdateRuntimeOn", updateRuntimeOn);
         if (runtimeVersionArn != null) {
             request.put("RuntimeVersionArn", runtimeVersionArn);
         }
-        LambdaRuntimeManagementService runtimeManagement =
-                new LambdaRuntimeManagementService(functionStore, aliasStore, regionResolver);
-        return runtimeManagementResponse(runtimeManagement.put(region, functionName, qualifier, request));
+        return request;
     }
 
     private static LambdaFunction runtimeManagementResponse(LambdaRuntimeManagementService.Result result) {

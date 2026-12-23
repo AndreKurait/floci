@@ -48,6 +48,8 @@ class LambdaCfnProvisionerTest {
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:";
     private static final String TEMPLATE_TAG_KEYS_ATTR = "FlociLambdaTemplateTagKeys";
     private static final String KMS_KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/k1";
+    private static final String RUNTIME_VERSION_ARN =
+            "arn:aws:lambda:us-east-1::runtime:8eeff65f6809a3ce81507fe733fe09b835899b99481ba22fd75b5a7338290ec1";
     private static final String CSC_ARN =
             "arn:aws:lambda:us-east-1:000000000000:code-signing-config:csc-0123456789abcdef0";
 
@@ -544,6 +546,73 @@ class LambdaCfnProvisionerTest {
 
         assertFalse(capturedCreateRequest().containsKey("RecursiveLoop"));
         verify(lambda).putFunctionRecursionConfig(REGION, "my-fn", "Allow");
+    }
+
+    @Test
+    void createAppliesTheRuntimeManagementConfigThroughItsDedicatedApi() {
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
+        ObjectNode properties = props("my-fn");
+        properties.putObject("RuntimeManagementConfig").put("UpdateRuntimeOn", "Manual")
+                .put("RuntimeVersionArn", RUNTIME_VERSION_ARN);
+
+        provisioner.provision(function(null), properties, ctx());
+
+        assertFalse(capturedCreateRequest().containsKey("RuntimeManagementConfig"));
+        verify(lambda).putRuntimeManagementConfig(REGION, "my-fn", null, "Manual", RUNTIME_VERSION_ARN);
+    }
+
+    @Test
+    void aCreateWithoutRuntimeManagementConfigLeavesTheDefaultAlone() {
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
+
+        provisioner.provision(function(null), props("my-fn"), ctx());
+
+        verify(lambda, never()).putRuntimeManagementConfig(anyString(), anyString(), any(), anyString(), any());
+    }
+
+    @Test
+    void anInPlaceUpdateAppliesTheRuntimeManagementConfig() {
+        stubInPlaceUpdate("my-fn", Map.of());
+        ObjectNode properties = props("my-fn");
+        properties.putObject("RuntimeManagementConfig").put("UpdateRuntimeOn", "FunctionUpdate");
+
+        provisioner.provision(function("my-fn"), properties, updateCtx("my-fn"));
+
+        verify(lambda).putRuntimeManagementConfig(REGION, "my-fn", null, "FunctionUpdate", null);
+    }
+
+    @Test
+    void anInvalidRuntimeManagementConfigIsRefusedBeforeAnythingChanges() {
+        stubInPlaceUpdate("my-fn", Map.of());
+        for (String mode : List.of("Sometimes", "Manual")) {
+            ObjectNode properties = props("my-fn", "team", "changed").put("Description", "changed");
+            properties.putObject("RuntimeManagementConfig").put("UpdateRuntimeOn", mode);
+
+            assertThrows(AwsException.class,
+                    () -> provisioner.provision(function("my-fn"), properties, updateCtx("my-fn")));
+            assertThrows(AwsException.class, () -> provisioner.provision(function(null), properties, ctx()));
+        }
+
+        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
+        verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER));
+        verify(lambda, never()).tagResource(anyString(), anyMap());
+        verify(lambda, never()).putRuntimeManagementConfig(anyString(), anyString(), any(), anyString(), any());
+    }
+
+    @Test
+    void removingTemplateOwnedRuntimeManagementConfigResetsAutoButNeverDeclaredOneSurvives() {
+        stubInPlaceUpdate("my-fn", Map.of());
+        provisioner.provision(function("my-fn"), props("my-fn"), updateCtx("my-fn"));
+        verify(lambda, never()).putRuntimeManagementConfig(anyString(), anyString(), any(), anyString(), any());
+        ProvisionContext current = ctx();
+        ObjectNode before = props("my-fn");
+        before.putObject("RuntimeManagementConfig").put("UpdateRuntimeOn", "FunctionUpdate");
+        ProvisionContext prior = new ProvisionContext(current.engine(), REGION, "000000000000", "my-stack",
+                "my-fn", event -> {}, before);
+
+        provisioner.provision(function("my-fn"), props("my-fn"), prior);
+
+        verify(lambda).putRuntimeManagementConfig(REGION, "my-fn", null, "Auto", null);
     }
 
     @Test
