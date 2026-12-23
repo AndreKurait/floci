@@ -22,9 +22,11 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -89,7 +91,7 @@ class MskIamListenersTest {
         assertListensOnlyOn("127.0.0.2", target.port());
         listeners.close(ARN);
         assertFalse(listeners.isOpen(ARN));
-        assertThrows(IOException.class, () -> new Socket("127.0.0.2", target.port()).close());
+        awaitRefused("127.0.0.2", target.port());
     }
 
     // Catches: a native Floci listening beyond the brokers' network, or on Docker Desktop, whose virtual machine has
@@ -107,8 +109,7 @@ class MskIamListenersTest {
         MskIamListeners.Target desktop = listeners.open(CLUSTER).orElseThrow();
         assertEquals("host.docker.internal", desktop.host());
         assertListensOnlyOn("127.0.0.1", desktop.port());
-        assertThrows(IOException.class, () -> new Socket("127.0.0.3", gateway.port()).close(),
-                "the cluster's earlier listener is closed");
+        awaitRefused("127.0.0.3", gateway.port());
     }
 
     // Catches: a listener opened somewhere else when Floci is not on the brokers' network, or a cluster left without
@@ -137,6 +138,15 @@ class MskIamListenersTest {
         Network.Ipam.Config ipam = new Network.Ipam.Config().withSubnet(subnet).withGateway(gateway);
         when(network.getIpam().getConfig()).thenReturn(List.of(ipam));
         when(docker.inspectNetworkCmd().withNetworkId(NETWORK).exec()).thenReturn(network);
+    }
+
+    /**
+     * Nothing listens at the address any more. A process started at that moment by a test beside this one can hold a
+     * copy of the closed socket for an instant, so the port may take one more connection.
+     */
+    private static void awaitRefused(String address, int port) {
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThrows(IOException.class, () -> new Socket(address, port).close(), address));
     }
 
     private static void assertListensOnlyOn(String address, int port) throws IOException {
