@@ -14417,6 +14417,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         applyClusterMonitoringSettings(copy, settings, false);
     }
 
+    /**
+     * The checks of {@link #setClusterMonitoringSettings} for a cluster not yet created, storing
+     * nothing, so a caller that cannot take a created cluster back can refuse the request first.
+     */
+    public static void validateNewClusterMonitoringSettings(DbClusterMonitoringSettings settings) {
+        applyClusterMonitoringSettings(new DbCluster(), settings, true);
+    }
+
     private static void applyClusterMonitoringSettings(DbCluster cluster, DbClusterMonitoringSettings settings,
                                                        boolean create) {
         settings.validate();

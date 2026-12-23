@@ -1,0 +1,125 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.RdsMockProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DBCluster;
+
+import java.util.List;
+
+import static io.floci.aws.testing.CfnStackWaits.output;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The backup retention period, tag copying, CloudWatch Logs exports and Performance Insights members of
+ * {@code AWS::RDS::DBCluster}, read back through {@code DescribeDBClusters}: a created cluster has them, an
+ * update changes them in place, a template that leaves one out leaves it as it is, and a failed update
+ * puts back the ones the previous template declared.
+ */
+@QuarkusTest
+@TestProfile(RdsMockProfile.class)
+class CloudFormationRdsClusterSettingsIntegrationTest {
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-rds-cluster-settings");
+
+    @Test
+    void aClusterTakesItsSettingsFromTheTemplateAndFollowsThemInPlace() {
+        String clusterId = output(stack.create(template(settings(7, true, "[\"postgresql\"]", 31), false)),
+                "ClusterId");
+        DBCluster created = describe(clusterId);
+        assertEquals(7, created.backupRetentionPeriod());
+        assertTrue(created.copyTagsToSnapshot());
+        assertEquals(List.of("postgresql"), created.enabledCloudwatchLogsExports());
+        assertTrue(created.performanceInsightsEnabled());
+        assertEquals(31, created.performanceInsightsRetentionPeriod());
+        assertEquals("standard", created.databaseInsightsModeAsString());
+
+        String changed = output(stack.update(
+                template(settings(14, false, "[\"postgresql\", \"upgrade\"]", 62), false), "UPDATE_COMPLETE"),
+                "ClusterId");
+        assertEquals(clusterId, changed);
+        DBCluster updated = describe(clusterId);
+        assertEquals(14, updated.backupRetentionPeriod());
+        assertFalse(updated.copyTagsToSnapshot());
+        assertEquals(List.of("postgresql", "upgrade"), updated.enabledCloudwatchLogsExports());
+        assertEquals(62, updated.performanceInsightsRetentionPeriod());
+    }
+
+    @Test
+    void aTemplateThatLeavesTheSettingsOutLeavesThemAsTheyAreAndAnEmptyExportListClearsTheExports() {
+        String clusterId = output(stack.create(template(settings(7, true, "[\"postgresql\"]", 31), false)),
+                "ClusterId");
+
+        stack.update(template("", false), "UPDATE_COMPLETE");
+        DBCluster left = describe(clusterId);
+        assertEquals(7, left.backupRetentionPeriod());
+        assertTrue(left.copyTagsToSnapshot());
+        assertEquals(List.of("postgresql"), left.enabledCloudwatchLogsExports());
+        assertEquals(31, left.performanceInsightsRetentionPeriod());
+
+        stack.update(template(", \"EnableCloudwatchLogsExports\": []", false), "UPDATE_COMPLETE");
+        DBCluster cleared = describe(clusterId);
+        assertTrue(cleared.enabledCloudwatchLogsExports().isEmpty());
+        assertEquals(7, cleared.backupRetentionPeriod());
+    }
+
+    @Test
+    void aFailedUpdatePutsBackTheSettingsThePreviousTemplateDeclared() {
+        String clusterId = output(stack.create(template(settings(7, true, "[\"postgresql\"]", 31), false)),
+                "ClusterId");
+
+        // The cluster takes the new settings, then a later resource fails, so the stack rolls back.
+        stack.update(template(settings(14, false, "[\"upgrade\"]", 62), true), "UPDATE_ROLLBACK_COMPLETE");
+
+        DBCluster restored = describe(clusterId);
+        assertEquals(7, restored.backupRetentionPeriod());
+        assertTrue(restored.copyTagsToSnapshot());
+        assertEquals(List.of("postgresql"), restored.enabledCloudwatchLogsExports());
+        assertEquals(31, restored.performanceInsightsRetentionPeriod());
+    }
+
+    @Test
+    void anUpdateWithARetentionPeriodTheApiRefusesRollsBackAndChangesNothing() {
+        String clusterId = output(stack.create(template(settings(7, true, "[\"postgresql\"]", 31), false)),
+                "ClusterId");
+
+        stack.update(template(settings(36, false, "[\"upgrade\"]", 62), false), "UPDATE_ROLLBACK_COMPLETE");
+
+        DBCluster unchanged = describe(clusterId);
+        assertEquals(7, unchanged.backupRetentionPeriod());
+        assertTrue(unchanged.copyTagsToSnapshot());
+        assertEquals(List.of("postgresql"), unchanged.enabledCloudwatchLogsExports());
+        assertEquals(31, unchanged.performanceInsightsRetentionPeriod());
+    }
+
+    private static String settings(int retention, boolean copyTags, String exports, int insightsRetention) {
+        return """
+                , "BackupRetentionPeriod": %d, "CopyTagsToSnapshot": %b, "EnableCloudwatchLogsExports": %s,
+                  "PerformanceInsightsEnabled": true, "PerformanceInsightsRetentionPeriod": %d,
+                  "DatabaseInsightsMode": "standard"
+                """.formatted(retention, copyTags, exports, insightsRetention);
+    }
+
+    /** The cluster with the {@code properties} given, and a resource that fails after it when {@code laterFails}. */
+    private static String template(String properties, boolean laterFails) {
+        return """
+                {"Resources": {
+                  "Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {"Engine": "aurora-postgresql",
+                    "MasterUsername": "dbadmin", "MasterUserPassword": "password123"%s}}%s
+                }, "Outputs": {"ClusterId": {"Value": {"Ref": "Cluster"}}}}
+                """.formatted(properties, laterFails ? CfnStackWaits.failingResourceAfter("Cluster") : "");
+    }
+
+    private DBCluster describe(String clusterId) {
+        RdsClient rds = stack.client(RdsClient.builder());
+        return rds.describeDBClusters(request -> request.dbClusterIdentifier(clusterId)).dbClusters().getFirst();
+    }
+}

@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
@@ -324,6 +325,108 @@ class RdsCfnProvisionerTest {
                 """);
         verify(rdsService).setDbClusterRequestSettings(eq("mycluster"), eq("us-east-1"), isNull(),
                 nullable(String.class), nullable(String.class));
+    }
+
+    @Test
+    void dbClusterAppliesBackupRetentionLogExportsAndInsightsSettingsAtCreate() {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","BackupRetentionPeriod":7,
+                 "CopyTagsToSnapshot":true,"EnableCloudwatchLogsExports":["postgresql"],
+                 "PerformanceInsightsEnabled":true,"PerformanceInsightsRetentionPeriod":31,
+                 "DatabaseInsightsMode":"standard"}
+                """);
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", true,
+                List.of("postgresql"), null);
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster",
+                new DbClusterMonitoringSettings(null, null, true, 31, "standard"), true);
+    }
+
+    @Test
+    void dbClusterThatDeclaresNoneOfTheBackupLogExportOrInsightsSettingsStoresNoneOfThem() {
+        createDbClusterEchoesRequestedId();
+
+        provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql"}
+                """);
+
+        verify(rdsService, never()).setBackupRetentionPeriod(any(), any(), anyInt());
+        verify(rdsService, never()).setClusterSnapshotAndLogSettings(any(), any(), any(), any(), any());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void dbClusterWithAnEmptyLogExportListClearsTheExportsAndLeavesTheTagCopyAlone() {
+        createDbClusterEchoesRequestedId();
+
+        provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","EnableCloudwatchLogsExports":[]}
+                """);
+
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", null, List.of(), null);
+    }
+
+    @Test
+    void dbClusterPassesThePortOfTheTemplateToTheCreate() {
+        createDbClusterEchoesRequestedId();
+
+        provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","Port":5433}
+                """);
+
+        verify(rdsService).createDbCluster("mycluster", "aurora-postgresql", null, null, null, null, false,
+                null, null, null, false, "us-east-1", null, null, null, false, null, null, false, 5433, false,
+                Map.of(), null);
+    }
+
+    @Test
+    void dbClusterWithAGlobalClusterIsCreatedAsAMemberOfIt() {
+        Answer<DbCluster> echo = invocation -> {
+            DbCluster created = mock(DbCluster.class);
+            doReturn(invocation.getArgument(1)).when(created).getDbClusterIdentifier();
+            return created;
+        };
+        when(rdsService.createDbClusterInGlobalCluster(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull())).thenAnswer(echo);
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", """
+                {"DBClusterIdentifier":"mycluster","Engine":"aurora-postgresql","GlobalClusterIdentifier":"global-1"}
+                """);
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals("mycluster", r.getPhysicalId());
+        verify(rdsService).createDbClusterInGlobalCluster("global-1", "mycluster", "aurora-postgresql", null,
+                null, null, null, false, null, null, null, false, "us-east-1", null, null, null, false, null, null,
+                false, null, false, Map.of(), null);
+        verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
+                any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"BackupRetentionPeriod\":36",
+            "\"BackupRetentionPeriod\":0",
+            "\"PerformanceInsightsEnabled\":true,\"PerformanceInsightsRetentionPeriod\":8",
+            "\"DatabaseInsightsMode\":\"turbo\"",
+            "\"DatabaseInsightsMode\":\"advanced\"",
+    })
+    void dbClusterWithASettingTheApiRefusesIsRefusedBeforeItIsCreated(String setting) {
+        createDbClusterEchoesRequestedId();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster",
+                "{" + CLUSTER_BASE + "," + setting + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
+                any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean(), any(), any());
+        verify(rdsService, never()).setBackupRetentionPeriod(any(), any(), anyInt());
     }
 
     @Test
@@ -2708,6 +2811,134 @@ class RdsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(rdsService).setHttpEndpoint("us-east-1", "mycluster", false);
+    }
+
+    /** An UpdateStack of cluster {@code mycluster} that may fail, to {@code current} from {@code previous}. */
+    private StackResource tryUpdatingCluster(String previous, String current) {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(mock(DbCluster.class));
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
+                .thenReturn(reconciled);
+        return provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
+                "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
+                props(previous), null, null, engine());
+    }
+
+    @Test
+    void anUpdateAppliesTheBackupLogExportAndInsightsSettingsTheNewTemplateDeclares() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14,\"CopyTagsToSnapshot\":false,"
+                        + "\"EnableCloudwatchLogsExports\":[\"postgresql\",\"upgrade\"],"
+                        + "\"PerformanceInsightsEnabled\":true}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        DbClusterMonitoringSettings insights = new DbClusterMonitoringSettings(null, null, true, null, null);
+        verify(rdsService).validateClusterMonitoringSettings("us-east-1", "mycluster", insights);
+        verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 14);
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", false,
+                List.of("postgresql", "upgrade"), null);
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster", insights, false);
+    }
+
+    @Test
+    void anUpdateThatLeavesOutADeclaredSettingLeavesItAsItIs() {
+        StackResource r = tryUpdatingCluster(
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14,\"CopyTagsToSnapshot\":true,"
+                        + "\"EnableCloudwatchLogsExports\":[\"postgresql\"],\"PerformanceInsightsEnabled\":true}",
+                "{" + CLUSTER_BASE + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService, never()).setBackupRetentionPeriod(any(), any(), anyInt());
+        verify(rdsService, never()).setClusterSnapshotAndLogSettings(any(), any(), any(), any(), any());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void anUpdateWithARetentionPeriodTheApiRefusesChangesNothing() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\",\"BackupRetentionPeriod\":36}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).modifyDbCluster(any(), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+        verify(rdsService, never()).setBackupRetentionPeriod(any(), any(), anyInt());
+    }
+
+    @Test
+    void anUpdateWithInsightsSettingsTheClusterRefusesChangesNothing() {
+        doThrow(new AwsException("InvalidParameterCombination", "needs Performance Insights", 400))
+                .when(rdsService).validateClusterMonitoringSettings(any(), any(), any());
+
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\",\"DatabaseInsightsMode\":\"advanced\"}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).modifyDbCluster(any(), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void anUpdateThatFailsPartwayThroughTheSettingsPutsTheOnesThePreviousTemplateDeclaredBackAtOnce() {
+        doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
+                .when(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", true, null, null);
+
+        StackResource r = tryUpdatingCluster(
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":7,\"CopyTagsToSnapshot\":false}",
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14,\"CopyTagsToSnapshot\":true}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 14);
+        verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", false, null, null);
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void aRollbackPutsBackTheSettingsThePreviousTemplateDeclared() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":7,\"CopyTagsToSnapshot\":true,"
+                        + "\"EnableCloudwatchLogsExports\":[\"postgresql\"],\"PerformanceInsightsEnabled\":false}",
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14,\"CopyTagsToSnapshot\":false,"
+                        + "\"EnableCloudwatchLogsExports\":[],\"PerformanceInsightsEnabled\":true}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
+        verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", true,
+                List.of("postgresql"), null);
+        verify(rdsService).setClusterMonitoringSettings("us-east-1", "mycluster",
+                new DbClusterMonitoringSettings(null, null, false, null, null), false);
+        assertFalse(r.getAttributes().containsKey(IN_PLACE_ATTR));
+    }
+
+    @Test
+    void aRollbackPutsBackNoSettingThePreviousTemplateLeftOut() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14,\"CopyTagsToSnapshot\":true,"
+                        + "\"EnableCloudwatchLogsExports\":[\"postgresql\"],\"PerformanceInsightsEnabled\":true}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService, never()).setBackupRetentionPeriod(any(), any(), anyInt());
+        verify(rdsService, never()).setClusterSnapshotAndLogSettings(any(), any(), any(), any(), any());
+        verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aRollbackThatCannotPutTheSettingsBackIsIncompleteAndKeepsWhatItOwes() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class),
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":7}",
+                "{" + CLUSTER_BASE + ",\"BackupRetentionPeriod\":14}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400))
+                .when(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        assertTrue(r.getAttributes().containsKey(IN_PLACE_ATTR), "a retried rollback tries again");
     }
 
     @Test

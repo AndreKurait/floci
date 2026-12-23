@@ -919,7 +919,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                          List<String> vpcSecurityGroups, String backupWindow,
                                          String maintenanceWindow, boolean deletionProtection,
                                          boolean httpEndpoint, String liveBackupWindow,
-                                         String liveMaintenanceWindow, Boolean managed, String secretKmsKeyId) {
+                                         String liveMaintenanceWindow, Boolean managed, String secretKmsKeyId,
+                                         DbClusterApiSettings settings) {
 
         private static final List<String> DECLARED_RESTORED = List.of("MasterUserPassword",
                 "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow",
@@ -931,24 +932,28 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     c.getServerlessV2SecondsUntilAutoPause(), List.copyOf(c.getVpcSecurityGroupIds()),
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
                     c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
-                    c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId());
+                    c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId(),
+                    DbClusterApiSettings.NONE);
         }
 
         /**
          * This state with the settings the previous template declared taken from it, as resolved by
          * the caller, instead of from the live cluster: an operator's change made outside the stack
          * is not what CloudFormation sends back on rollback. The live windows stay in the record to
-         * settle an overlap (see {@link #restore}).
+         * settle an overlap (see {@link #restore}). {@code declaredSettings} are the ones the previous
+         * template declared, and the only ones put back.
          */
         DbClusterInPlaceState declaring(String password, Boolean iam, String backup, String maintenance,
-                                        Boolean protection, boolean endpoint, Boolean manage, String secretKms) {
+                                        Boolean protection, boolean endpoint, Boolean manage, String secretKms,
+                                        DbClusterApiSettings declaredSettings) {
             return new DbClusterInPlaceState(password != null ? password : masterPassword,
                     iam != null ? iam : iamAuthentication, minCapacity, maxCapacity, secondsUntilAutoPause,
                     vpcSecurityGroups, backup != null ? backup : backupWindow,
                     maintenance != null ? maintenance : maintenanceWindow,
                     protection != null ? protection : deletionProtection, endpoint,
                     liveBackupWindow, liveMaintenanceWindow,
-                    manage != null ? manage : managed, secretKms != null ? secretKms : secretKmsKeyId);
+                    manage != null ? manage : managed, secretKms != null ? secretKms : secretKmsKeyId,
+                    declaredSettings);
         }
 
         ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
@@ -962,6 +967,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 n.put("declared" + property, ctx.previouslyDeclared(property));
             }
             n.put("managed", managed).put("secretKmsKeyId", secretKmsKeyId);
+            settings.writeTo(n);
             n.put("min", minCapacity).put("max", maxCapacity).put("autoPause", secondsUntilAutoPause)
                     .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow)
                     .put("liveBackupWindow", liveBackupWindow).put("liveMaintenanceWindow", liveMaintenanceWindow);
@@ -1037,6 +1043,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     restored &= undoStep(() -> rds.addRoleToDbCluster(region, id, role.getRoleArn(),
                             role.getFeatureName()), "restore", role, "DB cluster", id);
                 }
+            }
+            // what the previous template declared of the backup, log export and insights settings
+            // goes back last, so a refusal leaves the roles restored and the rollback incomplete
+            try {
+                DbClusterApiSettings.readFrom(p).apply(rds, region, id, false);
+            } catch (AwsException e) {
+                LOG.warnv("Could not put the settings of DB cluster {0} back while undoing a failed update: {1}",
+                        id, e.getMessage());
+                restored = false;
             }
             return restored;
         }
@@ -1147,6 +1162,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     cluster.getPreferredBackupWindow(), cluster.getPreferredMaintenanceWindow());
         }
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
+        // refused before a cluster is created or modified, as the API refuses a request it cannot take
+        DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
+        apiSettings.validate(rdsService, region, id, created);
+        // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
+        Integer requestedPort = parseOptionalIntProp(props, "Port", engine);
+        String globalClusterId = resolveOptional(props, "GlobalClusterIdentifier", engine);
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         DbClusterInPlaceState stateBefore = cluster == null ? null
                 : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region);
@@ -1181,12 +1202,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 // checked before the cluster exists, so a zone outside the subnet group leaves none behind
                 List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
                         availabilityZones);
-                cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
-                        masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
-                        RdsService.clusterWriterZone(null, false, zones), false, region,
-                        serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                        Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted, null,
-                        deletionProtection, declaredTags, operationCaller.caller(region));
+                if (globalClusterId == null || globalClusterId.isBlank()) {
+                    cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
+                            masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
+                            RdsService.clusterWriterZone(null, false, zones), false, region,
+                            serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
+                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
+                            requestedPort, deletionProtection, declaredTags, operationCaller.caller(region));
+                } else {
+                    cluster = rdsService.createDbClusterInGlobalCluster(globalClusterId, id, engineName,
+                            engineVersion, masterUsername, masterPassword, databaseName, iamEnabled, parameterGroup,
+                            subnetGroup, RdsService.clusterWriterZone(null, false, zones), false, region,
+                            serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
+                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
+                            requestedPort, deletionProtection, declaredTags, operationCaller.caller(region));
+                }
                 if (!zones.isEmpty()) {
                     cluster = rdsService.setClusterAvailabilityZones(region, cluster.getDbClusterIdentifier(), zones);
                 }
@@ -1220,6 +1250,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (requestedDeletionProtection != null && deletionProtection != cluster.isDeletionProtection()) {
                 cluster = rdsService.setDeletionProtection(region, cluster.getDbClusterIdentifier(), deletionProtection);
             }
+            apiSettings.apply(rdsService, region, cluster.getDbClusterIdentifier(), created);
             // The last change of the update, after every other one has been accepted: a refused retag
             // changes no tag, and the catch below puts the other settings back. A kept cluster's tags
             // change in place; a created one, a replacement included, had them at its first write.
@@ -1283,7 +1314,34 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 ctx.previouslyDeclared("ManageMasterUserPassword")
                         ? parseOptionalStrictBoolProp(prior, "ManageMasterUserPassword", priorEngine) : null,
                 ctx.previouslyDeclared("MasterUserSecret") && prior.has("MasterUserSecret")
-                        ? resolveOptional(prior.get("MasterUserSecret"), "KmsKeyId", priorEngine) : null);
+                        ? resolveOptional(prior.get("MasterUserSecret"), "KmsKeyId", priorEngine) : null,
+                previousApiSettings(prior, priorEngine));
+    }
+
+    /**
+     * The settings of {@link DbClusterApiSettings} the previous template declared, none when they no
+     * longer resolve: this update does not touch what it did not declare, so those stay as they are.
+     */
+    private DbClusterApiSettings previousApiSettings(JsonNode prior, CloudFormationTemplateEngine priorEngine) {
+        try {
+            return parseClusterApiSettings(prior, priorEngine);
+        } catch (AwsException | IllegalStateException ignored) {
+            // a value that no longer resolves is not this update's to fail: the live settings stay
+            return DbClusterApiSettings.NONE;
+        }
+    }
+
+    /** What the template declares of {@link DbClusterApiSettings}; a member it leaves out is null. */
+    private DbClusterApiSettings parseClusterApiSettings(JsonNode props, CloudFormationTemplateEngine engine) {
+        boolean exportsDeclared = props != null && props.has("EnableCloudwatchLogsExports")
+                && !props.get("EnableCloudwatchLogsExports").isNull();
+        return new DbClusterApiSettings(
+                parseOptionalIntProp(props, "BackupRetentionPeriod", engine),
+                parseOptionalStrictBoolProp(props, "CopyTagsToSnapshot", engine),
+                exportsDeclared ? resolveStringList(props, "EnableCloudwatchLogsExports", engine) : null,
+                parseOptionalStrictBoolProp(props, "PerformanceInsightsEnabled", engine),
+                parseOptionalIntProp(props, "PerformanceInsightsRetentionPeriod", engine),
+                resolveOptional(props, "DatabaseInsightsMode", engine));
     }
 
     /**
