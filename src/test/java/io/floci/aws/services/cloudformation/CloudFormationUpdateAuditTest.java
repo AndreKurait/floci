@@ -50,7 +50,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * place. The test goes both ways, so it also sees a property the update drops, except for a {@code oneWay} case, which
  * cannot be changed back. It reads what the services hold from their persistent storage, and so knows nothing about any
  * type. {@code @{Name}} in a case is an output of {@code common-stack.json}, and {@code {S}} the name of the case's own
- * stack.
+ * stack. The common stack has an ECR repository, because the first one brings back those that earlier tests left in the
+ * registry.
  *
  * <p>A new resource type needs a case. {@code types-without-a-case.txt} names the ones that have none yet.
  * {@code known-differences.tsv} has the differences that stay: a case, {@code ab}, {@code ba} or {@code both}, the start
