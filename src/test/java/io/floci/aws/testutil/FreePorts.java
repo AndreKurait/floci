@@ -20,14 +20,19 @@ public final class FreePorts {
 
     static final int START_ATTEMPTS = 5;
 
+    private static final int CANDIDATES = 100;
+
     private FreePorts() {
     }
 
-    /** Returns a port selected by an exclusive wildcard bind on the local interfaces. */
+    /**
+     * Returns a port selected by an exclusive wildcard bind on the local interfaces, in the range of
+     * {@link #applicationPort()}. A port the kernel picks for port 0 comes from its ephemeral range, which
+     * the outgoing connections of every process on the machine also draw from, so a test that releases it and
+     * binds it later can find it taken meanwhile. The range chosen from here is not used for those.
+     */
     public static int anyInterfacePort() throws IOException {
-        try (ServerSocket socket = reservePort(new InetSocketAddress(0))) {
-            return socket.getLocalPort();
-        }
+        return applicationPort();
     }
 
     /**
@@ -36,18 +41,29 @@ public final class FreePorts {
      * Closing the probe does not reserve against another process explicitly binding this port.
      */
     public static int applicationPort() throws IOException {
-        return applicationPort(() -> ThreadLocalRandom.current().nextInt(20000, 30000));
+        return applicationPort(FreePorts::candidate);
     }
 
     static int applicationPort(IntSupplier candidates) throws IOException {
-        for (int attempt = 0; attempt < 100; attempt++) {
-            try (ServerSocket socket = reservePort(new InetSocketAddress(candidates.getAsInt()))) {
-                return socket.getLocalPort();
+        try (ServerSocket socket = reserveCandidate(candidates, null)) {
+            return socket.getLocalPort();
+        }
+    }
+
+    private static int candidate() {
+        return ThreadLocalRandom.current().nextInt(20000, 30000);
+    }
+
+    /** Binds the first free candidate, of a fixed number tried, on {@code address}; null means every interface. */
+    private static ServerSocket reserveCandidate(IntSupplier candidates, InetAddress address) throws IOException {
+        for (int attempt = 0; attempt < CANDIDATES; attempt++) {
+            try {
+                return reservePort(new InetSocketAddress(address, candidates.getAsInt()));
             } catch (BindException expected) {
                 // Another listener owns this candidate; try a different one, within a fixed bound.
             }
         }
-        throw new BindException("No free test application port after 100 candidates");
+        throw new BindException("No free test application port after " + CANDIDATES + " candidates");
     }
 
     /** Starts something on a port it binds for itself. */
@@ -64,7 +80,7 @@ public final class FreePorts {
      * with the others attached to it.
      */
     public static <T> T startOnApplicationPort(PortStarter<T> starter) throws Exception {
-        return startOnApplicationPort(() -> ThreadLocalRandom.current().nextInt(20000, 30000), starter);
+        return startOnApplicationPort(FreePorts::candidate, starter);
     }
 
     static <T> T startOnApplicationPort(IntSupplier candidates, PortStarter<T> starter) throws Exception {
@@ -87,7 +103,8 @@ public final class FreePorts {
     }
 
     /**
-     * Returns {@code count} distinct ports selected by binding on any local interface.
+     * Returns {@code count} distinct ports selected by binding on any local interface, in the range of
+     * {@link #applicationPort()}.
      * Every exclusive socket stays open until all ports are chosen, so no port is returned twice. Calling
      * {@link #anyInterfacePort()} several times in a row can return the same port twice, and a
      * Vert.x instance then silently shares that port between its servers instead of failing the
@@ -101,7 +118,7 @@ public final class FreePorts {
         try {
             int[] ports = new int[count];
             for (int i = 0; i < count; i++) {
-                ServerSocket socket = reservePort(new InetSocketAddress(0));
+                ServerSocket socket = reserveCandidate(FreePorts::candidate, null);
                 sockets.add(socket);
                 ports[i] = socket.getLocalPort();
             }
@@ -112,12 +129,13 @@ public final class FreePorts {
     }
 
     /**
-     * Returns a port selected by binding to IPv4 loopback, for host-side Docker bindings.
+     * Returns a port selected by binding to IPv4 loopback, for host-side Docker bindings, in the range of
+     * {@link #applicationPort()}.
      * Docker Desktop needs this host port named explicitly: a daemon-picked host port is allocated
      * on the host side only, where the daemon that pushes and pulls cannot reach it.
      */
     public static int loopbackIpv4Port() throws IOException {
-        try (ServerSocket socket = reservePort(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))) {
+        try (ServerSocket socket = reserveCandidate(FreePorts::candidate, InetAddress.getByName("127.0.0.1"))) {
             return socket.getLocalPort();
         }
     }

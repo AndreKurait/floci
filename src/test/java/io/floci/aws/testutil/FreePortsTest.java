@@ -30,6 +30,34 @@ class FreePortsTest {
     }
 
     @Test
+    void anyInterfacePortAvoidsDefaultEphemeralRanges() throws Exception {
+        for (int i = 0; i < 32; i++) {
+            int port = FreePorts.anyInterfacePort();
+
+            assertTrue(port >= 20000 && port < 30000,
+                    "A port a test releases and binds later must stay outside the ephemeral ranges: " + port);
+        }
+    }
+
+    @Test
+    void anyInterfacePortsAvoidDefaultEphemeralRanges() throws Exception {
+        for (int port : FreePorts.anyInterfacePorts(32)) {
+            assertTrue(port >= 20000 && port < 30000,
+                    "A port a test releases and binds later must stay outside the ephemeral ranges: " + port);
+        }
+    }
+
+    @Test
+    void loopbackIpv4PortAvoidsDefaultEphemeralRanges() throws Exception {
+        for (int i = 0; i < 32; i++) {
+            int port = FreePorts.loopbackIpv4Port();
+
+            assertTrue(port >= 20000 && port < 30000,
+                    "A port a test releases and binds later must stay outside the ephemeral ranges: " + port);
+        }
+    }
+
+    @Test
     void applicationPortSkipsAnOccupiedNativeIpv4Listener() throws Exception {
         try (ServerSocketChannel occupied = ServerSocketChannel.open(StandardProtocolFamily.INET)) {
             occupied.setOption(StandardSocketOptions.SO_REUSEADDR, true);
