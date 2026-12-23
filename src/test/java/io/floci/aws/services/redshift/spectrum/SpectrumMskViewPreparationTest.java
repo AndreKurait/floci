@@ -85,7 +85,8 @@ class SpectrumMskViewPreparationTest {
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 mskSchemas, new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
-                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), mock(GlueService.class), metadata,
+                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), mock(GlueService.class),
+                mock(SpectrumGlueAccess.class), metadata,
                 new ExternalCatalogLocks(), kinesisViews, mskViews, (accountId, clusterIdentifier) -> null);
     }
 

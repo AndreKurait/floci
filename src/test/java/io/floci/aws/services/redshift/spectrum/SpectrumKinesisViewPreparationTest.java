@@ -68,7 +68,8 @@ class SpectrumKinesisViewPreparationTest {
         when(backend.permitsCachePublication()).thenReturn(true);
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class), kinesisSchemas,
-                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), mock(GlueService.class), metadata,
+                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), mock(GlueService.class),
+                mock(SpectrumGlueAccess.class), metadata,
                 new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);
     }
 

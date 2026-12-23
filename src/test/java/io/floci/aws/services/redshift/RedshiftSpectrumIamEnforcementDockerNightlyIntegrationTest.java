@@ -49,6 +49,9 @@ class RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest {
     private static final String TRUST_POLICY = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
             "Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
+    /** What the statements of these tests need of Glue as the role, so that only its other permissions decide them. */
+    private static final String GLUE_STATEMENT = """
+            {"Effect":"Allow","Action":["glue:GetDatabase","glue:GetTable"],"Resource":"*"}""";
 
     @Inject
     RedshiftService redshiftService;
@@ -111,8 +114,7 @@ class RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest {
         s3.createBucket(request -> request.bucket(bucket));
         putObject("events/part-1.csv", "id,name\n1,Alice\n2,Bob\n", keyArn);
         String role = createRole("SpectrumKmsRole" + System.nanoTime(), """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"}]}""");
+                {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"}""");
         Cluster cluster = createCluster(role);
 
         try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
@@ -122,10 +124,9 @@ class RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest {
                     () -> statement.executeQuery("SELECT id, name FROM analytics.events"));
             assertEquals("42501", refused.getSQLState());
 
-            iamService.putRolePolicy(roleName(role), "Access", """
-                    {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"},
-                      {"Effect":"Allow","Action":"kms:Decrypt","Resource":"%s"}]}""".formatted(keyArn));
+            putPolicy(roleName(role), """
+                    {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"},
+                    {"Effect":"Allow","Action":"kms:Decrypt","Resource":"%s"}""".formatted(keyArn));
             assertAliceAndBob(statement);
         }
     }
@@ -138,8 +139,7 @@ class RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest {
         s3.createBucket(request -> request.bucket(bucket));
         putObject("events/part-1.csv", "id,name\n1,Alice\n2,Bob\n", null);
         String role = createRole("SpectrumListOnlyRole" + System.nanoTime(), """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"s3:ListBucket","Resource":"*"}]}""");
+                {"Effect":"Allow","Action":"s3:ListBucket","Resource":"*"}""");
         Cluster cluster = createCluster(role);
 
         try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
@@ -149,9 +149,8 @@ class RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest {
                     () -> statement.executeQuery("SELECT id, name FROM analytics.events"));
             assertEquals("42501", refused.getSQLState());
 
-            iamService.putRolePolicy(roleName(role), "Access", """
-                    {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"}]}""");
+            putPolicy(roleName(role), """
+                    {"Effect":"Allow","Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"}""");
             assertAliceAndBob(statement);
         }
     }
@@ -166,11 +165,16 @@ class RedshiftSpectrumIamEnforcementDockerNightlyIntegrationTest {
         objects.add(new String[]{bucket, key});
     }
 
-    private String createRole(String name, String policy) {
+    private String createRole(String name, String statements) {
         iamService.createRole(name, "/", TRUST_POLICY, null, 0, null);
         roles.add(name);
-        iamService.putRolePolicy(name, "Access", policy);
+        putPolicy(name, statements);
         return "arn:aws:iam::" + ACCOUNT + ":role/" + name;
+    }
+
+    private void putPolicy(String name, String statements) {
+        iamService.putRolePolicy(name, "Access",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + GLUE_STATEMENT + "," + statements + "]}");
     }
 
     private static String roleName(String roleArn) {

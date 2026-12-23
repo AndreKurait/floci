@@ -6,12 +6,14 @@ import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.redshift.spectrum.SpectrumGlueAccess.GlueRequest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -20,11 +22,18 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class ExternalMetadataWriterTest {
     private static final ExternalSchemaBinding BINDING = new ExternalSchemaBinding("000000000000",
             "000000000000:c", "dev", "analytics", "lake", "arn:aws:iam::000000000000:role/R");
-    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+    private static final SpectrumSession SESSION = new SpectrumSession(BINDING.accountId(), BINDING.clusterKey(),
+            BINDING.databaseName(), List.of(BINDING.iamRoleArn()), false);
+    private final GlueService glue = mock(GlueService.class);
+    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper());
 
     @Test
     void refreshSqlCallsPrivilegedWriterWithGlueMetadataPayload() {
@@ -285,9 +294,44 @@ class ExternalMetadataWriterTest {
         };
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
-                () -> writer.refresh(missingTable, BINDING.accountId(), BINDING));
+                () -> writer.refresh(missingTable, SESSION, BINDING, mock(SpectrumGlueAccess.class)));
 
         assertEquals("42P01", exception.sqlState());
+    }
+
+    @Test
+    void refreshLeavesOutTheTablesTheRoleMayNotList() {
+        SpectrumGlueAccess access = mock(SpectrumGlueAccess.class);
+        when(access.refusal(SESSION, BINDING.iamRoleArn(), GlueRequest.getTables("lake")))
+                .thenReturn(Optional.of("not authorized"));
+        BackendSql backend = mock(BackendSql.class);
+
+        writer.refresh(backend, SESSION, BINDING, access);
+
+        verify(backend).execute(writer.refreshSql(BINDING, List.of(), Map.of()));
+        verifyNoInteractions(glue);
+    }
+
+    @Test
+    void refreshLeavesOutThePartitionsTheRoleMayNotList() {
+        Table events = new Table();
+        events.setName("events");
+        Table sales = new Table();
+        sales.setName("sales");
+        Partition partition = new Partition();
+        partition.setValues(List.of("2026-10-17"));
+        when(glue.getTables("lake")).thenReturn(List.of(events, sales));
+        when(glue.getPartitions("lake", "sales")).thenReturn(List.of(partition));
+        SpectrumGlueAccess access = mock(SpectrumGlueAccess.class);
+        when(access.refusal(SESSION, BINDING.iamRoleArn(), GlueRequest.getPartitions("lake", "events")))
+                .thenReturn(Optional.of("not authorized"));
+        BackendSql backend = mock(BackendSql.class);
+
+        writer.refresh(backend, SESSION, BINDING, access);
+
+        verify(backend).execute(writer.refreshSql(BINDING, List.of(events, sales),
+                Map.of("sales", List.of(partition))));
+        verify(glue, never()).getPartitions("lake", "events");
     }
 
     private static StorageDescriptor.SerDeInfo serdeInfo(String library, Map<String, String> parameters) {

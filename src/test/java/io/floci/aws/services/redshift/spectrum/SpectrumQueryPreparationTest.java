@@ -36,7 +36,7 @@ class SpectrumQueryPreparationTest {
                 .thenReturn(ExternalTableMaterializer.Outcome.CURRENT);
         glue = mock(GlueService.class);
         preparation = new SpectrumQueryPreparation(registry, materializer, new ExternalStatementParser(),
-                glue, mock(ExternalMetadataWriter.class));
+                glue, mock(SpectrumGlueAccess.class), mock(ExternalMetadataWriter.class));
     }
 
     @Test
