@@ -102,6 +102,11 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
     }
 
     private Cluster createClusterWithRole(String identifier) {
+        return createCluster(identifier, List.of(ROLE_ARN));
+    }
+
+    /** A cluster associated with {@code roleArns}, once the role of these tests exists. */
+    private Cluster createCluster(String identifier, List<String> roleArns) {
         if (iamService.findRole("000000000000", ROLE_NAME).isEmpty()) {
             iamService.createRole(ROLE_NAME, "/", TRUST_POLICY, null, 0, null);
             roleCreated = true;
@@ -110,7 +115,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
                     "Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"}]}""");
         }
         return redshiftService.createCluster(identifier, "dc2.large", "admin", "Secret123",
-                null, List.of(), List.of(ROLE_ARN));
+                null, List.of(), roleArns);
     }
 
     @AfterEach
@@ -364,6 +369,34 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             try (ResultSet healthCheck = statement.executeQuery("SELECT 1")) {
                 assertTrue(healthCheck.next());
                 assertEquals(1, healthCheck.getInt(1));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"simple", "extended"})
+    @Timeout(60)
+    void refusesACsvExternalTableWhoseRoleTheClusterIsNotAssociatedWith(String queryMode) throws SQLException {
+        bucket = "spectrum-it-role-" + System.nanoTime();
+        s3Service.createBucket(bucket, "us-east-1");
+        s3Service.putObject(bucket, "events/part-1.csv", "1,Alice\n".getBytes(StandardCharsets.UTF_8),
+                "text/csv", null);
+        clusterId = "it-spectrum-role-" + System.nanoTime();
+        Cluster cluster = createCluster(clusterId, List.of());
+
+        String url = "jdbc:postgresql://127.0.0.1:" + cluster.getEndpoint().getPort()
+                + "/dev?socketTimeout=20&loginTimeout=20&preferQueryMode=" + queryMode;
+        try (Connection connection = waitForConnection(url, "admin", "Secret123");
+            Statement statement = connection.createStatement()) {
+            statement.execute("CREATE EXTERNAL SCHEMA analytics FROM DATA CATALOG DATABASE 'dev' IAM_ROLE '"
+                    + ROLE_ARN + "'");
+            statement.execute("CREATE EXTERNAL TABLE analytics.events (id INTEGER, name VARCHAR) "
+                    + "STORED AS TEXTFILE LOCATION 's3://" + bucket + "/events/'");
+            SQLException refused = assertThrows(SQLException.class,
+                    () -> statement.executeQuery("SELECT id, name FROM analytics.events"));
+            assertEquals("42501", refused.getSQLState());
+            try (ResultSet healthCheck = statement.executeQuery("SELECT 1")) {
+                assertTrue(healthCheck.next());
             }
         }
     }

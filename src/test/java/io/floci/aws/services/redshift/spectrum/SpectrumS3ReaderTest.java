@@ -24,6 +24,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SpectrumS3ReaderTest {
@@ -47,7 +48,7 @@ class SpectrumS3ReaderTest {
                         new SpectrumColumn("date", SpectrumColumn.Type.DATE)),
                 "s3://warehouse/events/", ',', '"', '\\', "\\N", 1);
 
-        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(schema(), table).toList();
+        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(session(), schema(), table).toList();
 
         assertEquals(List.of(
                 new SpectrumRow(List.of("1", "alice", "true", "12.50", "2026-01-02")),
@@ -66,7 +67,7 @@ class SpectrumS3ReaderTest {
                         new SpectrumColumn("second", SpectrumColumn.Type.VARCHAR)),
                 "s3://warehouse/events/", ',', '"', '\\', "\\N", 0);
 
-        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(schema(), table).toList();
+        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(session(), schema(), table).toList();
 
         assertEquals(List.of(new SpectrumRow(List.of("a\"b", "c")),
                 new SpectrumRow(List.of("next", "row"))), rows);
@@ -83,7 +84,7 @@ class SpectrumS3ReaderTest {
         when(s3.getObject("warehouse", "events/a.csv")).thenReturn(a);
         SpectrumExternalTable table = table(SpectrumColumn.Type.VARCHAR);
 
-        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(schema(), table).toList();
+        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(session(), schema(), table).toList();
 
         assertEquals(List.of(new SpectrumRow(List.of("a")), new SpectrumRow(List.of("z"))), rows);
     }
@@ -99,7 +100,8 @@ class SpectrumS3ReaderTest {
                 List.of(new SpectrumColumn("id", SpectrumColumn.Type.INTEGER)),
                 "s3://warehouse/events/", ',', '"', '\\', "\\N", 0);
 
-        assertThrows(SpectrumReadException.class, () -> new SpectrumS3Reader(s3, null).read(schema(), table).toList());
+        assertThrows(SpectrumReadException.class,
+                () -> new SpectrumS3Reader(s3, null).read(session(), schema(), table).toList());
     }
 
     @Test
@@ -115,7 +117,7 @@ class SpectrumS3ReaderTest {
         when(s3.getObject("warehouse", "events/001.csv")).thenReturn(second);
         SpectrumExternalTable table = table(SpectrumColumn.Type.VARCHAR);
 
-        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(schema(), table).toList();
+        List<SpectrumRow> rows = new SpectrumS3Reader(s3, null).read(session(), schema(), table).toList();
 
         assertEquals(List.of(new SpectrumRow(List.of("1")), new SpectrumRow(List.of("2"))), rows);
     }
@@ -131,7 +133,7 @@ class SpectrumS3ReaderTest {
         SpectrumExternalTable table = table(SpectrumColumn.Type.VARCHAR);
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
-                () -> new SpectrumS3Reader(s3, null).read(schema(), table).toList());
+                () -> new SpectrumS3Reader(s3, null).read(session(), schema(), table).toList());
 
         assertEquals("42501", exception.sqlState());
     }
@@ -155,6 +157,20 @@ class SpectrumS3ReaderTest {
         assertEquals("42501", exception.sqlState());
         verify(s3, never()).getObject("warehouse", "events/data.csv");
         verify(s3, never()).authorizeAnonymousGetObject("warehouse", "events/data.csv");
+    }
+
+    @Test
+    void refusesARoleTheClusterIsNotAssociatedWithBeforeS3IsRead() {
+        S3Service s3 = mock(S3Service.class);
+        IamService iam = iamWithRole();
+        String role = "arn:aws:iam::000000000000:role/Reader";
+        for (SpectrumSession session : List.of(session(), session("arn:aws:iam::000000000000:role/Other"))) {
+            SpectrumReadException exception = assertThrows(SpectrumReadException.class,
+                    () -> new SpectrumS3Reader(s3, iam).read(session, schema(role),
+                            table(SpectrumColumn.Type.VARCHAR)));
+            assertEquals("42501", exception.sqlState());
+        }
+        verifyNoInteractions(s3, iam);
     }
 
     @Test
@@ -202,6 +218,10 @@ class SpectrumS3ReaderTest {
 
     private static SpectrumExternalSchema schema(String role) {
         return new SpectrumExternalSchema("000000000000", "dev", "analytics", "s3://warehouse/root/", role);
+    }
+
+    private static SpectrumSession session() {
+        return new SpectrumSession("000000000000", "cluster-1", "dev", List.of(), false);
     }
 
     private static SpectrumSession session(String role) {

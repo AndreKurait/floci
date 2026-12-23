@@ -100,7 +100,8 @@ class RedshiftInterceptingBridgeTest {
         }
         s3Stub = Mockito.mock(S3Service.class);
         RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(
-                transport, bridgeBackendEnd, s3Stub, Mockito.mock(IamService.class), "000000000000", List.of(),
+                transport, bridgeBackendEnd, s3Stub, Mockito.mock(IamService.class), "000000000000",
+                List.of("arn:aws:iam::000000000000:role/associated"),
                 spectrumInterceptor, "000000000000:c", "dev", null, audit, "analyst", null);
         bridgeThread = Thread.ofVirtual().name("bridge-under-test").start(bridge::run);
     }
@@ -358,7 +359,7 @@ class RedshiftInterceptingBridgeTest {
         when(preparation.referencesExternal(eq(sql), any())).thenReturn(true);
         when(interceptor.plan(eq(sql), any())).thenReturn(new SpectrumInterceptor.Plan.ExternalDdl(
                 sql, new SpectrumSession("000000000000", "000000000000:c", "dev", List.of(), false)));
-        when(interceptor.execute(any(), anyString(), anyString(), any())).thenReturn(
+        when(interceptor.execute(any(), any(), any())).thenReturn(
                 new SpectrumInterceptor.Decision.Handled("ALTER TABLE"));
         startBridge(interceptor);
         testClientEnd.setSoTimeout(3000);
@@ -378,14 +379,14 @@ class RedshiftInterceptingBridgeTest {
         testClientEnd.getOutputStream().flush();
         assertEquals('1', clientDecoder.nextMessage().type());
         assertEquals('2', clientDecoder.nextMessage().type());
-        verify(interceptor, never()).execute(any(), anyString(), anyString(), any());
+        verify(interceptor, never()).execute(any(), any(), any());
 
         AtomicReference<Throwable> backendFailure = new AtomicReference<>();
         Thread backend = Thread.ofVirtual().start(() -> {
             try {
                 assertEquals('C', backendDecoder.nextMessage().type());
                 assertEquals('H', backendDecoder.nextMessage().type());
-                verify(interceptor, never()).execute(any(), anyString(), anyString(), any());
+                verify(interceptor, never()).execute(any(), any(), any());
                 writeBackendFrame('3', new byte[0]);
                 assertEquals('S', backendDecoder.nextMessage().type());
                 writeBackendFrame('Z', new byte[]{'I'});
@@ -407,7 +408,9 @@ class RedshiftInterceptingBridgeTest {
         if (backendFailure.get() != null) {
             throw new AssertionError("fake backend failed", backendFailure.get());
         }
-        verify(interceptor).execute(any(), anyString(), anyString(), any());
+        verify(interceptor).execute(any(), argThat(session -> session.accountId().equals("000000000000")
+                && session.clusterKey().equals("000000000000:c") && session.databaseName().equals("dev")
+                && session.iamRoleArns().equals(List.of("arn:aws:iam::000000000000:role/associated"))), any());
     }
 
     @Test
@@ -929,7 +932,7 @@ class RedshiftInterceptingBridgeTest {
         Mockito.verify(preparation, Mockito.never()).prepare(Mockito.anyString(), Mockito.any(), Mockito.any());
         Mockito.verify(preparation, Mockito.never()).prepare(Mockito.anyString(), Mockito.any(), Mockito.any(),
                 Mockito.any());
-        Mockito.verify(interceptor, Mockito.never()).execute(Mockito.any(), Mockito.anyString(), Mockito.anyString(), Mockito.any());
+        Mockito.verify(interceptor, Mockito.never()).execute(Mockito.any(), Mockito.any(), Mockito.any());
     }
 
     @Test

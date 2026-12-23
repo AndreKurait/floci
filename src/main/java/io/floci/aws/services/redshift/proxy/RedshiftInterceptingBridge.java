@@ -715,9 +715,10 @@ public class RedshiftInterceptingBridge {
         }
         try {
             backend.setSoTimeout(EXCHANGE_READ_TIMEOUT_MS);
+            SpectrumSession executionSession = spectrumSession();
             SpectrumInterceptor.Plan executionPlan = plan instanceof SpectrumInterceptor.Plan.ExternalDdl ddl
-                    ? new SpectrumInterceptor.Plan.ExternalDdl(ddl.sql(), spectrumSession()) : plan;
-            ExtendedSpectrumExchange.execute(client, backend, executionPlan, spectrumInterceptor, clusterAccountId, databaseName,
+                    ? new SpectrumInterceptor.Plan.ExternalDdl(ddl.sql(), executionSession) : plan;
+            ExtendedSpectrumExchange.execute(client, backend, executionPlan, spectrumInterceptor, executionSession,
                     coordinator, ticket, portalName, maxRows, spectrumCursors);
         } finally {
             try {

@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -226,7 +227,8 @@ class RedshiftCopyTransactionTest {
             SpectrumInterceptor spectrum = inlineMock(SpectrumInterceptor.class);
             SpectrumInterceptor.Plan.Query plan = new SpectrumInterceptor.Plan.Query(null, null, null, "refused");
             when(spectrum.plan(eq("SELECT * FROM external_refused"), any(SpectrumSession.class))).thenReturn(plan);
-            when(spectrum.execute(eq(plan), eq("000000000000"), eq("dev"), eq(bridgeBackend)))
+            when(spectrum.execute(eq(plan), argThat(session -> session.accountId().equals("000000000000")
+                    && session.databaseName().equals("dev")), eq(bridgeBackend)))
                     .thenThrow(new SpectrumReadException("42501", "Local Spectrum permission refusal"));
             Thread.ofVirtual().start(new RedshiftInterceptingBridge(bridgeClient, bridgeBackend, s3,
                     mock(IamService.class), "000000000000", List.of(), spectrum, "000000000000:cluster", "dev")::run);

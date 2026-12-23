@@ -43,12 +43,10 @@ public final class SpectrumS3Reader {
         this.iamService = iamService;
     }
 
-    public Stream<SpectrumRow> read(SpectrumExternalSchema schema, SpectrumExternalTable table) {
-        // The phase-one interceptor knows only the account and database, not the cluster's roles, so the
-        // role is enforced here without the cluster-association check. The session overload has both.
-        return read(schema, table, schema.iamRoleArn(), null);
-    }
-
+    /**
+     * The rows of {@code table}, read as the role of {@code schema}, which has to be associated with the session's
+     * cluster.
+     */
     public Stream<SpectrumRow> read(SpectrumSession session, SpectrumExternalSchema schema,
                                     SpectrumExternalTable table) {
         if (session == null || !session.accountId().equals(schema.accountId())

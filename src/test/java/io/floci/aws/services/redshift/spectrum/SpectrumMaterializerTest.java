@@ -109,7 +109,7 @@ class SpectrumMaterializerTest {
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<byte[]> captured = executor.submit(() -> serve(listener));
             SpectrumS3Reader reader = inlineMock(SpectrumS3Reader.class);
-            when(reader.read(any(), any()))
+            when(reader.read(any(), any(), any()))
                     .thenReturn(Stream.of(new SpectrumRow(Arrays.asList("1", null)),
                             new SpectrumRow(List.of("two", "x")),
                             new SpectrumRow(List.of("3", "v".repeat(256))),
@@ -121,7 +121,8 @@ class SpectrumMaterializerTest {
                     "s3://warehouse/events/", ',', '"', '\\', "\\N", 0);
 
             SpectrumMaterializer.Materialization materialization = new SpectrumMaterializer()
-                    .materialize(backend, table, null, reader);
+                    .materialize(backend, session(), schema(), table, reader,
+                            new SpectrumMaterializer().nextIdentifier());
             new SpectrumMaterializer().cleanup(backend, materialization);
 
             byte[] copy = captured.get();
