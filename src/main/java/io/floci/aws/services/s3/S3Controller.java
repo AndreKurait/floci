@@ -5593,10 +5593,11 @@ public class S3Controller {
         // IAM resolves the bucket policy and its owner itself, with the request's global condition keys and the
         // bucket's tags, as it does for an ordinary listing.
         String resource = S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
+        Map<String, List<String>> conditions = new HashMap<>(S3SignatureConditions.request(
+                httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
+        conditions.putAll(S3ConditionKeys.listing(key));
         try {
-            iamEnforcementFilter.authorizeEntryResource(credential, listing.get(), resource,
-                    S3SignatureConditions.request(
-                            httpHeaders.getHeaderString("Authorization"), uriInfo.getQueryParameters()));
+            iamEnforcementFilter.authorizeEntryResource(credential, listing.get(), resource, conditions);
         } catch (AwsException e) {
             if ("AccessDenied".equals(e.getErrorCode())) {
                 throw new AwsException("AccessDenied", "Access Denied", 403);
