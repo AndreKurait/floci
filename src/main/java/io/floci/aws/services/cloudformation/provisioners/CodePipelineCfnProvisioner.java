@@ -14,10 +14,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -147,23 +145,23 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             // dropped from the list, tracked via DISABLED_STAGES_ATTR across deployments.
             if (!create) {
                 String previouslyManaged = r.getAttributes().get(DISABLED_STAGES_ATTR);
-                Iterable<String> candidateStages;
+                Set<String> candidateStages = new LinkedHashSet<>();
                 if (previouslyManaged != null) {
-                    candidateStages = previouslyManaged.isBlank()
-                            ? List.of() : Arrays.asList(previouslyManaged.split(","));
+                    if (!previouslyManaged.isBlank()) {
+                        candidateStages.addAll(Arrays.asList(previouslyManaged.split(",")));
+                    }
                 } else {
                     // A resource stored before DISABLED_STAGES_ATTR existed has no record of what it
                     // previously disabled. Fall back to reconciling every declared stage rather than
                     // skipping reconciliation outright, which would leave a removed entry disabled
                     // forever after this one legacy update.
-                    List<String> declaredStages = new ArrayList<>();
                     if (declaration.path("stages").isArray()) {
                         for (JsonNode stage : declaration.path("stages")) {
-                            declaredStages.add(JsonNodes.asText(stage.path("name")));
+                            candidateStages.add(JsonNodes.asText(stage.path("name")));
                         }
                     }
-                    candidateStages = declaredStages;
                 }
+                candidateStages.addAll(stagesTheTemplateBeforeDisabled(ctx, declaration));
                 for (String stageName : candidateStages) {
                     if (!desiredDisabledStages.contains(stageName)) {
                         codePipelineService.handle("EnableStageTransition", mapper.createObjectNode()
@@ -214,6 +212,32 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 AwsArnUtils.Arn.of("codepipeline", ctx.region(), ctx.accountId(), name).toString());
         r.getAttributes().put("Version",
                 String.valueOf(JsonNodes.asInt(response.path("pipeline").path("version"), 1)));
+    }
+
+    /**
+     * The stages of {@code declaration} that the template this update starts from disabled. The
+     * resource's own record names the ones its last provision disabled, but a rollback's replay starts
+     * from the template that failed, whose stages the update before it left disabled, so they are
+     * enabled again unless the replayed template lists them. A stage the declaration no longer has
+     * cannot be enabled and is left out.
+     */
+    private static Set<String> stagesTheTemplateBeforeDisabled(ProvisionContext ctx, JsonNode declaration) {
+        Set<String> declared = new LinkedHashSet<>();
+        for (JsonNode stage : declaration.path("stages")) {
+            declared.add(JsonNodes.asText(stage.path("name")));
+        }
+        Set<String> disabled = new LinkedHashSet<>();
+        JsonNode transitions = ctx.priorProperties() == null
+                ? null : ctx.priorProperties().path("DisableInboundStageTransitions");
+        if (transitions != null && transitions.isArray()) {
+            for (JsonNode transition : transitions) {
+                String stageName = JsonNodes.asText(transition.path("StageName"), null);
+                if (stageName != null && declared.contains(stageName)) {
+                    disabled.add(stageName);
+                }
+            }
+        }
+        return disabled;
     }
 
     private void provisionCustomActionType(StackResource r, JsonNode props, ProvisionContext ctx) {
