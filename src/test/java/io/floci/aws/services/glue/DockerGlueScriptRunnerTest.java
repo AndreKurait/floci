@@ -46,8 +46,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -58,6 +60,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -642,6 +645,134 @@ class DockerGlueScriptRunnerTest {
 
         when(docker.pingCmd().exec()).thenThrow(new IllegalStateException("daemon unreachable"));
         assertFalse(runner.isAvailable());
+    }
+
+    // Catches: a closed account's script runs on after the purge, another account's purge stops it, or a container of
+    // another account, of another Floci or one Floci did not label goes with it.
+    @Test
+    void purgingAnAccountStopsItsRunAndRemovesItsContainersOnly() {
+        SessionCreds session = new SessionCreds("ASIAGLUE", "secret", "token");
+        DockerGlueScriptRunner runner = runner(container("script", true, null));
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.of(session));
+        inS3("glue-demo", "scripts/job.py", "while True: pass");
+        Container unlabeled = mock(Container.class);
+        when(unlabeled.getId()).thenReturn("unlabeled");
+        when(unlabeled.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "glue"));
+        String owner = ContainerStorageHelper.ownerIdentity(config);
+        Container own = accountContainer("script", "000000000000", owner);
+        Container ofAnotherAccount = accountContainer("others", "111111111111", owner);
+        Container ofAnotherFloci = accountContainer("another-floci", "000000000000", "another-floci/1");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(own, ofAnotherAccount, ofAnotherFloci, unlabeled));
+        when(docker.inspectContainerCmd("script").exec().getState().getRunning()).thenAnswer(look -> {
+            runner.purgeAccount("111111111111");
+            verify(lifecycle, never()).removeIfExistsStrict(anyString(), anyBoolean());
+            runner.purgeAccount("000000000000");
+            return true;
+        });
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle).removeIfExistsStrict("script", true);
+        verify(lifecycle, never()).removeIfExistsStrict(eq("others"), anyBoolean());
+        verify(lifecycle, never()).removeIfExistsStrict(eq("another-floci"), anyBoolean());
+        verify(lifecycle, never()).removeIfExistsStrict(eq("unlabeled"), anyBoolean());
+        verify(lifecycle).stopAndRemove("script", null, 0);
+        verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
+    }
+
+    // Catches: a purge while the image is pulled is taken for finished, or the script starts after it.
+    @Test
+    void aPurgeWhileARunStartsFailsAndIsDoneOnceTheRunHasStopped() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(lifecycle.create(any())).thenAnswer(pulling -> {
+            assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+            return "script";
+        });
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle, never()).startCreated(anyString(), any());
+        verify(lifecycle).stopAndRemove("script", null, 0);
+        runner.purgeAccount("000000000000");
+        // A run handed over late starts no container either.
+        assertTrue(runner.run(request(Duration.ZERO), progress).stopped());
+        verify(lifecycle, times(1)).create(any());
+    }
+
+    // Catches: a run that is asked to stop before it has a container pulls an image and creates one all the same.
+    @Test
+    void aPurgeBeforeARunHasItsContainerKeepsItFromCreatingOne() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
+                .thenAnswer(pulling -> {
+                    assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+                    return new LaunchImage(pulling.getArgument(0), null);
+                });
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle, never()).create(any());
+    }
+
+    // Catches: a container that stays after the purge is taken for removed, so the purge is never tried again.
+    @Test
+    void aContainerThatCannotBeRemovedFailsThePurgeUntilItIsGone() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+        runner.run(request(Duration.ZERO), progress);
+        Container left = accountContainer("left", "000000000000", ContainerStorageHelper.ownerIdentity(config));
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(left));
+        doThrow(new IllegalStateException("daemon busy")).doNothing().when(lifecycle)
+                .removeIfExistsStrict("left", true);
+
+        assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+        runner.purgeAccount("000000000000");
+
+        verify(lifecycle, times(2)).removeIfExistsStrict("left", true);
+    }
+
+    // Catches: a run handed to the runner after its account's purge starts a container nothing will ever remove.
+    @Test
+    void aRunOfAPurgedAccountStartsNoContainerUntilTheNextReset() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+
+        runner.purgeAccount("000000000000");
+
+        assertTrue(runner.run(request(Duration.ZERO), progress).stopped());
+        verify(lifecycle, never()).create(any());
+        runner.stopManagedContainers();
+        assertEquals(0, runner.run(request(Duration.ZERO), progress).exitCode());
+        verify(lifecycle).create(any());
+    }
+
+    // Catches: a purge in a deployment that runs no Glue scripts asks for Docker, and never finishes without it.
+    @Test
+    void purgingAnAccountThatRanNoScriptAsksNothingOfDocker() {
+        DockerGlueScriptRunner runner = runner("script");
+
+        runner.purgeAccount("000000000000");
+
+        verify(docker, never()).listContainersCmd();
+    }
+
+    private Container accountContainer(String id, String accountId, String owner) {
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getLabels()).thenReturn(Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, DockerGlueScriptRunner.SERVICE,
+                ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId));
+        return container;
     }
 
     private GlueScriptRunner.Run request(Duration timeout) {

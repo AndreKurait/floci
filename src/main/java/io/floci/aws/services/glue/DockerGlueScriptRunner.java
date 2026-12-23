@@ -2,6 +2,7 @@ package io.floci.aws.services.glue;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
@@ -9,6 +10,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLaunches;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -44,6 +46,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -52,7 +56,7 @@ import java.util.function.BooleanSupplier;
  * Floci with the job role's credentials.
  */
 @ApplicationScoped
-public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardown {
+public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DockerGlueScriptRunner.class);
 
@@ -81,6 +85,12 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
     private final Duration pollInterval;
     private final ContainerLaunches launches = new ContainerLaunches();
     private final ContainerReconciler reconciler;
+    // The account of each run inside run(), by run.
+    private final Map<String, String> runAccounts = new ConcurrentHashMap<>();
+    // The accounts that had a run since the last reset, whose purge looks for their containers.
+    private final Set<String> accountsWithRuns = ConcurrentHashMap.newKeySet();
+    // The accounts purged since the last reset, whose runs start no container.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public DockerGlueScriptRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -149,14 +159,19 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
     public Outcome run(Run run, Progress progress) {
         Instant startedOn = run.startedOn() != null ? run.startedOn() : clock.instant();
         Instant deadline = run.timeout().isZero() ? null : startedOn.plus(run.timeout());
+        runAccounts.put(run.runId(), run.accountId());
         ContainerLaunches.Launch launch = launches.begin(run.runId());
+        // A stop, a reset, a purge or a shutdown is read before the container is created, once it is up, and before
+        // its script starts.
+        BooleanSupplier stopped = () -> launch.stopRequested() || progress.cancelled();
         Optional<SessionCreds> credentials = Optional.empty();
         Closeable logHandle = null;
         try {
-            // A cancel before the run was in launches had nothing to stop, so it is read here.
-            if (progress.cancelled()) {
+            // A cancel before the run was in launches had nothing to stop, so it is read here, and so is a purge.
+            if (purgedAccounts.contains(run.accountId()) || progress.cancelled()) {
                 return Outcome.halted();
             }
+            accountsWithRuns.add(run.accountId());
             if (timedOut(deadline)) {
                 return timedOutOutcome(run);
             }
@@ -171,7 +186,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                     .orElse(null);
             String scriptPath = WORKSPACE + scriptName(script);
             String resolvedImage = launchImage(run);
-            if (progress.cancelled()) {
+            if (stopped.getAsBoolean()) {
                 return Outcome.halted();
             }
             if (timedOut(deadline)) {
@@ -194,8 +209,6 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
                     .build();
             String containerId = lifecycleManager.create(spec);
             launch.started(containerId);
-            // A stop, a reset or a shutdown while the image was pulled is read now, before the script starts.
-            BooleanSupplier stopped = () -> launch.stopRequested() || progress.cancelled();
             if (stopped.getAsBoolean()) {
                 return Outcome.halted();
             }
@@ -224,6 +237,7 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
             LOG.warnv(e, "Glue job run {0} of {1} could not run", run.runId(), run.jobName());
             return Outcome.couldNotStart(e.getMessage());
         } finally {
+            runAccounts.remove(run.runId());
             String unclaimed = launches.end(run.runId(), launch);
             if (unclaimed != null) {
                 lifecycleManager.stopAndRemove(unclaimed, logHandle, STOP_TIMEOUT_SECONDS);
@@ -253,6 +267,36 @@ public class DockerGlueScriptRunner implements GlueScriptRunner, ContainerTeardo
     @Override
     public void stopManagedContainers() {
         launches.stopAll(lifecycleManager, STOP_TIMEOUT_SECONDS);
+        accountsWithRuns.clear();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Each run reads that it was asked to stop and removes its container and gives back its credentials itself; what
+     * it leaves goes here, by the labels Floci put on every container it started, so another account's containers and
+     * ones Floci did not start stay. A run whose container was not up yet may still create it, which only a later
+     * purge can tell.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        List<String> starting = new ArrayList<>();
+        runAccounts.forEach((runId, owner) -> {
+            ContainerLaunches.Launch launch = owner.equals(accountId) ? launches.get(runId) : null;
+            if (launch != null) {
+                launch.requestStop();
+                if (launch.container() == null) {
+                    starting.add(runId);
+                }
+            }
+        });
+        if (accountsWithRuns.contains(accountId)) {
+            new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(component -> true);
+        }
+        if (!starting.isEmpty()) {
+            throw new IllegalStateException("The script runs " + starting + " are still starting");
+        }
+        accountsWithRuns.remove(accountId);
     }
 
     @Override

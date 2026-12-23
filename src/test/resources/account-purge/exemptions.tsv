@@ -54,7 +54,6 @@ services.elasticache.ElastiCacheServerlessService	storage only
 services.elasticbeanstalk.ElasticBeanstalkService	storage only
 services.eventbridgev2.EventBridgeV2DeduplicationSweepScheduler	no account state: a sweep over stored records
 services.floci.duck.FlociDuckManager	no account state: one stateless container that every account shares
-services.glue.DockerGlueScriptRunner	to do: job run containers
 services.glue.GlueJobRunService	to do: running and waiting job runs
 services.identitystore.IdentityStoreService	no account state: its users, groups and memberships sit under one shared partition keyed by identity store id, which only an SSO instance maps to an account, so SsoAdminService.purgeAccount deletes the closed account's own store through deleteIdentityStore
 services.inspector2.Inspector2Service	storage only
