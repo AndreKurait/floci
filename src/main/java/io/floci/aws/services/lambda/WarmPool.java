@@ -498,27 +498,37 @@ public class WarmPool implements ContainerTeardown, Resettable {
     }
 
     /**
-     * Puts one initialized environment of {@code fn} into the pool. One that fails, or that a later deployment or a
-     * deletion overtakes, never gets there, so a call at worst finds what it would have found without it.
+     * Puts one initialized environment of {@code fn} into the pool. One that fails twice, or that a later deployment or
+     * a deletion overtakes, never gets there, so a call at worst finds what it would have found without it.
      */
     private void initializeAhead(LambdaFunction fn, Lease lease, LifecycleState admission) {
         initializingAhead.acquireUninterruptibly();
         try {
             yieldToCalls(admission);
-            if (isStale(lease)) {
-                return;
-            }
-            ContainerHandle handle = lend(fn, null, lease, admission, true);
-            awaitingFirstCall.add(handle);
-            releaseInitialized(handle, Math.max(AHEAD_INIT_SECONDS, fn.getTimeout()) * 1000L);
-            if (awaitingFirstCall.contains(handle)) {
-                LOG.infov("An environment of function {0} waits for its first call", fn.getFunctionName());
+            try {
+                initializeAheadOnce(fn, lease, admission);
+            } catch (ExecutionException failedInitialization) {
+                // A call starts its environment once more, too.
+                initializeAheadOnce(fn, lease, admission);
             }
         } catch (Exception failure) {
             LOG.infov("No environment of function {0} could start ahead of its calls: {1}", fn.getFunctionName(),
                     failure.getMessage() == null ? failure.toString() : failure.getMessage());
         } finally {
             initializingAhead.release();
+        }
+    }
+
+    /** @throws ExecutionException when the environment failed to initialize; it is stopped then */
+    private void initializeAheadOnce(LambdaFunction fn, Lease lease, LifecycleState admission) throws Exception {
+        if (isStale(lease)) {
+            return;
+        }
+        ContainerHandle handle = lend(fn, null, lease, admission, true);
+        awaitingFirstCall.add(handle);
+        releaseInitialized(handle, Math.max(AHEAD_INIT_SECONDS, fn.getTimeout()) * 1000L);
+        if (awaitingFirstCall.contains(handle)) {
+            LOG.infov("An environment of function {0} waits for its first call", fn.getFunctionName());
         }
     }
 

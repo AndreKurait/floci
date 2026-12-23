@@ -1206,7 +1206,8 @@ Each entry is `NAME[:QUALIFIER][=COUNT]`:
 The first entry that matches counts. The environments start in the background when the function is created or
 updated, the version published or the alias pointed at it, and calls that are starting an environment go first.
 Each stays until its first call, longer than `container-idle-timeout-seconds` if need be; after that it is a warm
-container like any other. One that fails to initialize is stopped, and the first call starts its own as usual.
+container like any other. One that fails to initialize is started once more. If that fails too, the first call starts
+its own as usual.
 
 An environment that starts this early runs its initialization code before resources that are created later exist.
 If that code reads one of them, leave the function out. With `ephemeral: true` the setting has no effect.
