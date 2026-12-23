@@ -1535,7 +1535,17 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     private boolean awaitConcurrentRemoval(String containerId) {
-        try (WaitContainerResultCallback callback = new WaitContainerResultCallback()) {
+        try (WaitContainerResultCallback callback = new WaitContainerResultCallback() {
+            @Override
+            public void onError(Throwable failure) {
+                if (failure instanceof NotFoundException) {
+                    // Gone before Docker got the request. docker-java would log that as an error.
+                    onComplete();
+                } else {
+                    super.onError(failure);
+                }
+            }
+        }) {
             dockerClient.waitContainerCmd(containerId).withCondition(WaitContainerCondition.REMOVED).exec(callback);
             removalWait.await(callback, 5, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {
