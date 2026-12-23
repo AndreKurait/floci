@@ -60,6 +60,9 @@ public class DsqlService implements Resettable {
     static final String PENDING_DELETE = "PENDING_DELETE";
 
     private static final int MAX_RESULTS = 100;
+    private static final int MAX_METRIC_GROUPS = 20;
+    private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
+    private static final String STATEMENT_STATISTICS = "STATEMENT_STATISTICS";
     private static final String PUT_POLICY = "dsql:PutClusterPolicy";
     private static final String DELETE_POLICY = "dsql:DeleteClusterPolicy";
     private static final String INVALID_PAGE_TOKEN = "Invalid pagination token. Request a new token and try again.";
@@ -105,10 +108,19 @@ public class DsqlService implements Resettable {
                                      Map<String, String> tags, String clientToken, String witnessRegion,
                                      List<String> linkedClusterArns, String policy,
                                      boolean bypassPolicyLockoutSafetyCheck) {
+        return createCluster(region, deletionProtectionEnabled, kmsEncryptionKey, tags, clientToken, witnessRegion,
+                linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, ClusterSettings.NONE);
+    }
+
+    public DsqlCluster createCluster(String region, Boolean deletionProtectionEnabled, String kmsEncryptionKey,
+                                     Map<String, String> tags, String clientToken, String witnessRegion,
+                                     List<String> linkedClusterArns, String policy,
+                                     boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings) {
+        requireValid(settings);
         String accountId = regionResolver.getAccountId();
         synchronized (lockFor(accountId + "::" + region)) {
             String request = clientRequest(deletionProtectionEnabled, kmsEncryptionKey, tags, witnessRegion,
-                    linkedClusterArns, policy);
+                    linkedClusterArns, policy, settings);
             if (clientToken != null) {
                 Optional<DsqlCluster> earlier = clusters.scan(key -> key.startsWith(region + "::")).stream()
                         .filter(cluster -> clientToken.equals(cluster.getClientToken()))
@@ -141,6 +153,7 @@ public class DsqlService implements Resettable {
             cluster.setClientRequest(clientToken == null ? null : request);
             cluster.setWitnessRegion(blankToNull(witnessRegion));
             cluster.setLinkedClusterArns(linkedClusters(arn, cluster.getWitnessRegion(), linkedClusterArns));
+            apply(cluster, settings);
             // Measured: a multi-Region cluster waits for its peers, a single-Region one is being created.
             cluster.setStatus(cluster.getWitnessRegion() != null ? PENDING_SETUP : CREATING);
             if (keptPolicy != null) {
@@ -195,8 +208,21 @@ public class DsqlService implements Resettable {
     /** A member left null keeps its value. */
     public DsqlCluster updateCluster(String region, String identifier, Boolean deletionProtectionEnabled,
                                      String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns) {
+        return updateCluster(region, identifier, deletionProtectionEnabled, kmsEncryptionKey, witnessRegion,
+                linkedClusterArns, ClusterSettings.NONE);
+    }
+
+    /**
+     * A member left null keeps its value. Metric groups given replace the whole set, so an empty list
+     * turns every group off.
+     */
+    public DsqlCluster updateCluster(String region, String identifier, Boolean deletionProtectionEnabled,
+                                     String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns,
+                                     ClusterSettings settings) {
+        requireValid(settings);
         DsqlCluster cluster = getCluster(region, identifier);
         synchronized (lockFor(cluster.getArn())) {
+            apply(cluster, settings);
             if (deletionProtectionEnabled != null) {
                 cluster.setDeletionProtectionEnabled(deletionProtectionEnabled);
             }
@@ -662,10 +688,53 @@ public class DsqlService implements Resettable {
     /** What a create asked for, which a later create with the same client token must repeat. */
     private static String clientRequest(Boolean deletionProtectionEnabled, String kmsEncryptionKey,
                                         Map<String, String> tags, String witnessRegion,
-                                        List<String> linkedClusterArns, String policy) {
-        return String.join("\n", String.valueOf(deletionProtectionEnabled), String.valueOf(kmsEncryptionKey),
-                String.valueOf(tags == null ? null : new TreeMap<>(tags)), String.valueOf(witnessRegion),
-                String.valueOf(linkedClusterArns), String.valueOf(policy));
+                                        List<String> linkedClusterArns, String policy, ClusterSettings settings) {
+        String request = String.join("\n", String.valueOf(deletionProtectionEnabled),
+                String.valueOf(kmsEncryptionKey), String.valueOf(tags == null ? null : new TreeMap<>(tags)),
+                String.valueOf(witnessRegion), String.valueOf(linkedClusterArns), String.valueOf(policy));
+        // Added only when the request names them, so a request a stored cluster recorded earlier still matches.
+        return settings.metricGroups() == null && settings.recoveryPeriodInDays() == null ? request
+                : String.join("\n", request, String.valueOf(settings.metricGroups()),
+                        String.valueOf(settings.recoveryPeriodInDays()));
+    }
+
+    /**
+     * Refuses a metric group or recovery period DSQL has no such value for, before anything is changed. The
+     * texts follow the wording of DSQL's other member checks and the model's limits; they are not measured.
+     */
+    private static void requireValid(ClusterSettings settings) {
+        List<String> groups = settings.metricGroups();
+        if (groups != null) {
+            if (groups.size() > MAX_METRIC_GROUPS) {
+                throw constraint("metricGroups", "Member must have length less than or equal to " + MAX_METRIC_GROUPS);
+            }
+            for (int i = 0; i < groups.size(); i++) {
+                if (!STATEMENT_STATISTICS.equals(groups.get(i))) {
+                    throw constraint("metricGroups[" + (i + 1) + "].metricGroup",
+                            "Member must satisfy enum value set: [" + STATEMENT_STATISTICS + "]");
+                }
+            }
+        }
+        Integer days = settings.recoveryPeriodInDays();
+        if (days != null && (days < 0 || days > MAX_RECOVERY_PERIOD_DAYS)) {
+            throw constraint("recoveryPeriodInDays", days < 0 ? "Member must have value greater than or equal to 0"
+                    : "Member must have value less than or equal to " + MAX_RECOVERY_PERIOD_DAYS);
+        }
+    }
+
+    private static AwsException constraint(String member, String constraint) {
+        return new AwsException("ValidationException", "1 validation error detected: Value at '" + member
+                + "' failed to satisfy constraint: " + constraint, 400);
+    }
+
+    /** Sets the members {@code settings} names and leaves the others as they are. */
+    private static void apply(DsqlCluster cluster, ClusterSettings settings) {
+        if (settings.metricGroups() != null) {
+            cluster.setMetricGroups(settings.metricGroups().isEmpty() ? null : List.copyOf(settings.metricGroups()));
+        }
+        if (settings.recoveryPeriodInDays() != null) {
+            cluster.setRecoveryPeriodInDays(settings.recoveryPeriodInDays());
+        }
     }
 
     private static String pageToken(DsqlCluster cluster) {
@@ -692,5 +761,13 @@ public class DsqlService implements Resettable {
 
     /** One page of ListClusters. */
     public record Page(List<DsqlCluster> clusters, String nextToken) {
+    }
+
+    /**
+     * The metric groups and the recovery period a request names; a null member is one the request leaves out.
+     * A group list that is empty names no groups.
+     */
+    public record ClusterSettings(List<String> metricGroups, Integer recoveryPeriodInDays) {
+        public static final ClusterSettings NONE = new ClusterSettings(null, null);
     }
 }

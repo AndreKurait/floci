@@ -82,8 +82,6 @@ AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and igno
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
 AWS::Config::ConfigRule	Compliance	accepted and ignored
-AWS::DSQL::Cluster	MetricGroups	accepted and ignored
-AWS::DSQL::Cluster	RecoveryPeriodInDays	accepted and ignored
 AWS::DSQL::Cluster	Source	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableWitnesses	accepted and ignored

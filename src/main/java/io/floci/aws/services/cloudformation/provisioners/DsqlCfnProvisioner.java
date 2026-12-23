@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dsql.DsqlService;
+import io.floci.aws.services.dsql.DsqlService.ClusterSettings;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -26,7 +27,8 @@ import java.util.function.LongSupplier;
  * schema, so a value of the wrong type fails the resource as on AWS. As CloudFormation's handler
  * does, create waits for the cluster to be ACTIVE, or PENDING_SETUP for a multi-Region one, and an
  * update leaves a property the template no longer sets as it was, but for the tags and the policy,
- * which go (measured, eu-west-1, 2026-10-20).
+ * which go (measured, eu-west-1, 2026-10-20), and the recovery period, which falls back to 0 as the
+ * property's documentation says.
  */
 @ApplicationScoped
 public class DsqlCfnProvisioner implements CfnResourceProvisioner {
@@ -74,6 +76,8 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
         JsonNode multiRegion = types.readProperty(TYPE, props, "MultiRegionProperties");
         JsonNode tagList = types.readProperty(TYPE, props, "Tags");
         JsonNode policyDocument = types.readProperty(TYPE, props, "PolicyDocument");
+        JsonNode metricGroupList = types.readProperty(TYPE, props, "MetricGroups");
+        JsonNode recoveryPeriod = types.readProperty(TYPE, props, "RecoveryPeriodInDays");
         types.finish();
         Boolean deletionProtection = protection == null ? null : protection.booleanValue(false);
         String kms = kmsKey == null ? null : JsonNodes.asText(kmsKey);
@@ -83,17 +87,21 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
                 ? strings(multiRegion.get("Clusters")) : null;
         Map<String, String> tags = tags(tagList);
         String policy = policyDocument == null ? null : JsonNodes.asText(policyDocument);
+        List<String> metricGroups = metricGroups(metricGroupList);
+        Integer recoveryPeriodInDays = recoveryPeriod == null ? null : recoveryPeriod.intValue();
 
         DsqlCluster cluster;
         if (ctx.priorPhysicalId() != null) {
             String identifier = ctx.priorPhysicalId();
-            dsqlService.updateCluster(region, identifier, deletionProtection, kms, witnessRegion, linkedClusters);
+            // A recovery period the template no longer declares is 0 (documented); the metric groups stay as they are.
+            dsqlService.updateCluster(region, identifier, deletionProtection, kms, witnessRegion, linkedClusters,
+                    new ClusterSettings(metricGroups, recoveryPeriodInDays == null ? 0 : recoveryPeriodInDays));
             reconcileTags(region, dsqlService.getCluster(region, identifier), tags);
             dsqlService.replaceClusterPolicy(region, identifier, policy);
             cluster = dsqlService.getCluster(region, identifier);
         } else {
             cluster = dsqlService.createCluster(region, deletionProtection, kms, tags, null, witnessRegion,
-                    linkedClusters, policy, false);
+                    linkedClusters, policy, false, new ClusterSettings(metricGroups, recoveryPeriodInDays));
             cluster = awaitSettled(region, cluster.getIdentifier());
         }
 
@@ -164,6 +172,16 @@ public class DsqlCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return tags;
+    }
+
+    /** The groups of a MetricGroups list, empty for an empty list and null when the template has none. */
+    private static List<String> metricGroups(JsonNode metricGroupList) {
+        if (metricGroupList == null || !metricGroupList.isArray()) {
+            return null;
+        }
+        List<String> groups = new ArrayList<>();
+        metricGroupList.forEach(item -> groups.add(JsonNodes.asText(item.path("MetricGroup"))));
+        return groups;
     }
 
     private static List<String> strings(JsonNode array) {

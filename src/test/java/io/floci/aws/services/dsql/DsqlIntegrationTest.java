@@ -126,6 +126,35 @@ class DsqlIntegrationTest {
         dsql().delete("/cluster/" + yes).then().statusCode(200);
     }
 
+    @Test
+    void metricGroupsAndTheRecoveryPeriodAreKeptAndReturned() {
+        String identifier = dsql().body(Map.of("deletionProtectionEnabled", false, "recoveryPeriodInDays", 14,
+                        "metricGroups", List.of(Map.of("metricGroup", "STATEMENT_STATISTICS"))))
+                .post("/cluster").then().statusCode(200)
+                .body("recoveryDetails.recoveryPeriodInDays", equalTo(14))
+                .body("metricGroups.metricGroup", equalTo(List.of("STATEMENT_STATISTICS")))
+                .extract().path("identifier");
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("recoveryDetails.recoveryPeriodInDays", equalTo(14))
+                .body("metricGroups.metricGroup", equalTo(List.of("STATEMENT_STATISTICS")));
+
+        dsql().body(Map.of("metricGroups", List.of())).post("/cluster/" + identifier).then().statusCode(200);
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("recoveryDetails.recoveryPeriodInDays", equalTo(14))
+                .body("metricGroups", nullValue());
+        dsql().body(Map.of("recoveryPeriodInDays", 0)).post("/cluster/" + identifier).then().statusCode(200);
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("recoveryDetails.recoveryPeriodInDays", equalTo(0));
+
+        dsql().body(Map.of("recoveryPeriodInDays", 36)).post("/cluster/" + identifier).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        dsql().body(Map.of("metricGroups", List.of(Map.of("metricGroup", "OTHER")))).post("/cluster")
+                .then().statusCode(400).body("__type", equalTo("ValidationException"));
+        dsql().body(Map.of("recoveryPeriodInDays", "7")).post("/cluster").then().statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+        dsql().delete("/cluster/" + identifier).then().statusCode(200);
+    }
+
     /** Measured (eu-west-1, 2026-10-20): AWS_OWNED_KMS_KEY names AWS's own key, on create and update. */
     @Test
     void theReservedAwsOwnedKeyIsAwsOwned() {

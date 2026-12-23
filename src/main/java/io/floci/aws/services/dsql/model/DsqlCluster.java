@@ -34,6 +34,8 @@ public class DsqlCluster {
     private boolean databaseReady;
     private String backendSecret;
     private List<String> pendingBackendRoles;
+    private List<String> metricGroups;
+    private int recoveryPeriodInDays;
 
     public String getIdentifier() { return identifier; }
     public void setIdentifier(String identifier) { this.identifier = identifier; }
@@ -86,4 +88,10 @@ public class DsqlCluster {
     public void setPendingBackendRoles(List<String> pendingBackendRoles) {
         this.pendingBackendRoles = pendingBackendRoles;
     }
+    /** The metric groups the cluster reports, none when null or empty. */
+    public List<String> getMetricGroups() { return metricGroups; }
+    public void setMetricGroups(List<String> metricGroups) { this.metricGroups = metricGroups; }
+    /** How many days back the cluster can be restored, 0 for no recovery. */
+    public int getRecoveryPeriodInDays() { return recoveryPeriodInDays; }
+    public void setRecoveryPeriodInDays(int recoveryPeriodInDays) { this.recoveryPeriodInDays = recoveryPeriodInDays; }
 }
