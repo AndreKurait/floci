@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A stack's state from before an update, which the rollback of that update restores. A rollback
@@ -12,6 +13,7 @@ import java.util.Map;
  *
  * @param tags prior tags, or null when a legacy snapshot did not capture them
  * @param storedByFailedUpdate true when the failed update stored this snapshot for a retry, null for legacy JSON
+ * @param importedExports the export names the stack imported, or null when a legacy snapshot did not capture them
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -25,7 +27,17 @@ public record StackUpdateSnapshot(
         Map<String, String> outputExportNames,
         Map<String, StackResource> resources,
         Map<String, String> tags,
-        Boolean storedByFailedUpdate) {
+        Boolean storedByFailedUpdate,
+        Set<String> importedExports) {
+
+    public StackUpdateSnapshot(String templateBody, String originalTemplateBody,
+                               Map<String, String> parameters, Map<String, String> resolvedParameters,
+                               Map<String, String> outputs, Map<String, String> exports,
+                               Map<String, String> outputExportNames, Map<String, StackResource> resources,
+                               Map<String, String> tags, Boolean storedByFailedUpdate) {
+        this(templateBody, originalTemplateBody, parameters, resolvedParameters, outputs, exports,
+                outputExportNames, resources, tags, storedByFailedUpdate, null);
+    }
 
     public StackUpdateSnapshot(String templateBody, String originalTemplateBody,
                                Map<String, String> parameters, Map<String, String> resolvedParameters,
@@ -46,7 +58,7 @@ public record StackUpdateSnapshot(
 
     public StackUpdateSnapshot storedByTheFailedUpdate() {
         return new StackUpdateSnapshot(templateBody, originalTemplateBody, parameters, resolvedParameters,
-                outputs, exports, outputExportNames, resources, tags, true);
+                outputs, exports, outputExportNames, resources, tags, true, importedExports);
     }
 
     /** The parameter values the template was deployed with: the resolved ones, else the raw ones of an older stack. */

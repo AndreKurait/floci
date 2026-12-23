@@ -153,6 +153,46 @@ class CloudFormationRuleImportIntegrationTest {
     }
 
     @Test
+    void importThatChangesAnExportAnotherStackImportsIsRolledBackAndGoesThroughOnceItIsGone() {
+        SecurityGroupRule original = authorize(false);
+        String exportName = "rule-import-export-" + name;
+        String user = name + "-user";
+        String exporter = cfn.createStack(request -> request.stackName(name)
+                .templateBody(exporting("first", exportName, false))).stackId();
+        stacks.add(exporter);
+        awaitStatus(exporter, "CREATE_COMPLETE");
+        String importer = cfn.createStack(request -> request.stackName(user).templateBody("""
+                {"Resources":{"Copy":{"Type":"AWS::SSM::Parameter","Properties":{"Type":"String",
+                  "Value":{"Fn::ImportValue":"%s"}}}}}
+                """.formatted(exportName))).stackId();
+        stacks.addFirst(importer);
+        awaitStatus(importer, "CREATE_COMPLETE");
+
+        CreateChangeSetResponse refused = importRule(exporter, false, original.securityGroupRuleId(),
+                exporting("second", exportName, true));
+        ready(refused.id());
+        cfn.executeChangeSet(request -> request.changeSetName(refused.id()));
+        awaitStatus(exporter, "IMPORT_ROLLBACK_COMPLETE");
+
+        assertEquals("Update canceled. Cannot update export " + exportName + " as it is in use by " + user + ".",
+                cfn.describeStacks(request -> request.stackName(exporter)).stacks().getFirst().stackStatusReason());
+        assertEquals("first", exported(exportName));
+        assertEquals(List.of("Foundation"), cfn.describeStackResources(request -> request.stackName(exporter))
+                .stackResources().stream().map(resource -> resource.logicalResourceId()).toList());
+        assertEquals(original, rule(original.securityGroupRuleId()));
+
+        cfn.deleteStack(request -> request.stackName(importer));
+        awaitStatus(importer, "DELETE_COMPLETE");
+        stacks.remove(importer);
+        CreateChangeSetResponse allowed = importRule(exporter, false, original.securityGroupRuleId(),
+                exporting("second", exportName, true));
+        ready(allowed.id());
+        cfn.executeChangeSet(request -> request.changeSetName(allowed.id()));
+        awaitStatus(exporter, "IMPORT_COMPLETE");
+        assertEquals("second", exported(exportName));
+    }
+
+    @Test
     void importDoesNotRewriteLivePropertiesToMatchTheTemplate() {
         SecurityGroupRule original = authorize(false);
         CreateChangeSetResponse changeSet = importRule(name, false, original.securityGroupRuleId(),
@@ -532,6 +572,20 @@ class CloudFormationRuleImportIntegrationTest {
                 {"Type":"%s","DeletionPolicy":"%s","Properties":{
                   "GroupId":"%s","IpProtocol":"tcp","FromPort":443,"ToPort":443,"CidrIp":"%s"}}
                 """.formatted(type(egress), deletionPolicy, groupId, cidr).strip();
+    }
+
+    private String exported(String exportName) {
+        return cfn.listExports().exports().stream().filter(export -> exportName.equals(export.name()))
+                .map(export -> export.value()).findFirst().orElse(null);
+    }
+
+    /** The foundation stack, with the rule when {@code withRule}, and an output that exports {@code label}. */
+    private String exporting(String label, String exportName, boolean withRule) {
+        return """
+                {"Resources":{%s%s},
+                 "Outputs":{"Shared":{"Value":"%s","Export":{"Name":"%s"}}}}
+                """.formatted(foundationEntries().replaceAll(",$", ""),
+                withRule ? ",\"Rule\":" + ruleDefinition(false, "Retain", CIDR) : "", label, exportName);
     }
 
     private String foundationEntries() {

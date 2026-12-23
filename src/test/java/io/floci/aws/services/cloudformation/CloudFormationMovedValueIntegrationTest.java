@@ -185,22 +185,50 @@ class CloudFormationMovedValueIntegrationTest {
         assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
     }
 
-    @Test
-    void anImportedValueThatMovedReadsAsChangedWhenTheResourceIsUpdatedForAnotherReason() {
-        record();
-        String exporter = stack("moved-export");
-        String importer = stack("moved-import");
-        String export = "dlq-arn-" + suffix;
-        CfnStackWaits.createStack(cfn, exporter, EXPORTER_TEMPLATE.formatted(suffix, export), "CREATE_COMPLETE");
-        CfnStackWaits.createStack(cfn, importer, IMPORTER_TEMPLATE.formatted(suffix, "0", export), "CREATE_COMPLETE");
-        CfnStackWaits.updateStack(cfn, exporter, EXPORTER_TEMPLATE.formatted(suffix + "-v2", export), "UPDATE_COMPLETE");
+    /**
+     * The export an importer reads cannot move while it imports it (an update of the exporting stack that changes it
+     * is refused), so a value that reads as another one is another export: the name is built from a parameter,
+     * and the update gives the parameter another value.
+     */
+    private static final String SWITCHING_IMPORTER_TEMPLATE = """
+            {
+              "Parameters": {"Source": {"Type": "String", "Default": "%s"}},
+              "Resources": {
+                "Main": {
+                  "Type": "AWS::SQS::Queue",
+                  "Properties": {
+                    "QueueName": "imp-%s",
+                    "DelaySeconds": "%s",
+                    "RedrivePolicy": {
+                      "deadLetterTargetArn": {"Fn::ImportValue": {"Fn::Sub": "dlq-arn-%s-${Source}"}},
+                      "maxReceiveCount": 3
+                    }
+                  }
+                }
+              }
+            }
+            """;
 
-        CfnStackWaits.updateStack(cfn, importer, IMPORTER_TEMPLATE.formatted(suffix, "5", export), "UPDATE_COMPLETE");
+    @Test
+    void anImportedValueThatNamesAnotherExportReadsAsChangedWhenTheResourceIsUpdatedForAnotherReason() {
+        record();
+        String first = stack("moved-export-a");
+        String second = stack("moved-export-b");
+        String importer = stack("moved-import");
+        CfnStackWaits.createStack(cfn, first,
+                EXPORTER_TEMPLATE.formatted(suffix + "-a", "dlq-arn-" + suffix + "-a"), "CREATE_COMPLETE");
+        CfnStackWaits.createStack(cfn, second,
+                EXPORTER_TEMPLATE.formatted(suffix + "-b", "dlq-arn-" + suffix + "-b"), "CREATE_COMPLETE");
+        CfnStackWaits.createStack(cfn, importer,
+                SWITCHING_IMPORTER_TEMPLATE.formatted("a", suffix, "0", suffix), "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(cfn, importer,
+                SWITCHING_IMPORTER_TEMPLATE.formatted("b", suffix, "5", suffix), "UPDATE_COMPLETE");
 
         PropertyChanges main = lastUpdate("Main", importer);
         assertEquals(Kind.CHANGED, main.kindOf("DelaySeconds"));
         assertEquals(Kind.CHANGED, main.kindOf("RedrivePolicy"),
-                "the export now names another queue than the one the resource was last given");
+                "the export it reads now names another queue than the one the resource was last given");
         assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
     }
 

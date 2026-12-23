@@ -11,6 +11,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -77,6 +79,12 @@ public class Stack {
     private Map<String, String> exports = orderedMap();
     // Maps output key to its export name (when Export.Name is defined on an output)
     private Map<String, String> outputExportNames = orderedMap();
+    /**
+     * The names of the exports the stack's deployed template imports, as of its last committed operation. No
+     * stack can change or remove an export named here while this stack imports it. Empty on a stack stored
+     * before they were kept.
+     */
+    private volatile Set<String> importedExports = Set.of();
     private Map<String, StackResource> resources = orderedMap();
     private List<StackEvent> events = new CopyOnWriteArrayList<>();
     private Map<String, ChangeSet> changeSets = orderedMap();
@@ -186,6 +194,11 @@ public class Stack {
     public void setOutputExportNames(Map<String, String> outputExportNames) { this.outputExportNames = orderedMap(outputExportNames); }
     @JsonProperty("outputExportNames")
     public Map<String, String> outputExportNamesSnapshot() { return snapshot(outputExportNames); }
+    public Set<String> getImportedExports() { return importedExports; }
+    public void setImportedExports(Set<String> importedExports) {
+        this.importedExports = importedExports == null
+                ? Set.of() : Collections.unmodifiableSet(new TreeSet<>(importedExports));
+    }
     @JsonIgnore
     public Map<String, StackResource> getResources() { return resources; }
     @JsonProperty("resources")

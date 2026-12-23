@@ -150,6 +150,11 @@ public class CloudFormationService implements ResourceProvider {
     private static final String RETAIN_DIFFERS_FROM_DELETE = "A delete stack operation is already in progress for"
             + " stack [%s]. Do not submit another delete stack request specifying different resources to retain"
             + " or resources to retain in a different order.";
+    // What an export another stack imports answers to a change of its value, to its removal and to the delete of
+    // its stack, as recorded against a real account: an update ends UPDATE_ROLLBACK_COMPLETE with the first or the
+    // second as the reason, and a delete leaves the stack in the status it had, with the second as its reason.
+    private static final String EXPORT_UPDATE_IN_USE = "Update canceled. Cannot update export %s as it is in use by %s.";
+    private static final String EXPORT_DELETE_IN_USE = "Delete canceled. Cannot delete export %s as it is in use by %s.";
     /** The StackName pattern ContinueUpdateRollback and DescribeStacks validate a name against. */
     private static final Pattern STACK_NAME =
             Pattern.compile("[a-zA-Z][-a-zA-Z0-9]*|arn:[-a-zA-Z0-9:/._+]*"); // partition-literal[arn-regex]: accepts any partition id
@@ -3184,6 +3189,12 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
             }
+            String exportInUse = exportInUseByDelete(existing);
+            if (exportInUse != null) {
+                // AWS accepts the call, then cancels the delete without the stack leaving its status.
+                cancelDelete(existing, exportInUse);
+                return existing;
+            }
             String selectedRole = roleArn != null ? roleArn : existing.getRoleArn();
             stackOutputRoles.validateExecutionRole(
                     selectedRole, accountId, existing.getStackId(), AwsRegions.partitionFor(region));
@@ -4020,6 +4031,100 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
+    /**
+     * Why an update that leaves {@code stack} exporting {@code newExports} cannot proceed, or null. An export another
+     * stack imports keeps its value and stays: an update that changes it, or leaves it out, is rolled back.
+     */
+    private String exportInUseByUpdate(Stack stack, Map<String, String> oldExports, Map<String, String> newExports) {
+        for (Map.Entry<String, String> old : oldExports.entrySet()) {
+            boolean removed = !newExports.containsKey(old.getKey());
+            if (!removed && Objects.equals(old.getValue(), newExports.get(old.getKey()))) {
+                continue;
+            }
+            String importer = importerOf(stack, old.getKey());
+            if (importer != null) {
+                return (removed ? EXPORT_DELETE_IN_USE : EXPORT_UPDATE_IN_USE).formatted(old.getKey(), importer);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Why DeleteStack cannot delete {@code stack}, or null: an export another stack imports goes with it. A stack
+     * nested under another is deleted with it, so only a stack of its own is asked.
+     */
+    private String exportInUseByDelete(Stack stack) {
+        if (stack.getParentId() != null) {
+            return null;
+        }
+        for (String exportName : stack.exportsSnapshot().keySet()) {
+            String importer = importerOf(stack, exportName);
+            if (importer != null) {
+                return EXPORT_DELETE_IN_USE.formatted(exportName, importer);
+            }
+        }
+        return null;
+    }
+
+    /** The delete is answered and not run: the stack keeps its status, and its reason and a stack event say why. */
+    private void cancelDelete(Stack stack, String reason) {
+        LOG.infov("The delete of stack {0} is canceled: {1}", stack.getStackName(), reason);
+        stack.setStatusReason(reason);
+        recordEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, stack.getStatus(), reason);
+        persistStack(stack);
+    }
+
+    /**
+     * The name of the stack that imports {@code exportName} of {@code exporter}, or null: one of the exporter's
+     * account and Region, so a stack of another account or Region, which can only import its own, is never one. The
+     * exporter itself and the stacks nested under it do not count, so a stack that imports its own export's old value
+     * is not held by it. A stack that is deleted, or whose create failed, imports nothing. Of several the first by
+     * name answers, as it is the one a retry names again.
+     */
+    private String importerOf(Stack exporter, String exportName) {
+        String accountId = ownerAccount(exporter);
+        Set<String> own = stackIdsUnder(exporter);
+        String importer = null;
+        for (Stack candidate : stacks.values()) {
+            if (own.contains(candidate.getStackId()) || !accountId.equals(ownerAccount(candidate))
+                    || !Objects.equals(exporter.getRegion(), candidate.getRegion())
+                    || !holdsImports(candidate.getStatus())
+                    || !candidate.getImportedExports().contains(exportName)) {
+                continue;
+            }
+            if (importer == null || candidate.getStackName().compareTo(importer) < 0) {
+                importer = candidate.getStackName();
+            }
+        }
+        return importer;
+    }
+
+    /** Whether a stack in {@code status} still holds the imports it recorded. */
+    private static boolean holdsImports(String status) {
+        return switch (status) {
+            case "CREATE_FAILED", "ROLLBACK_IN_PROGRESS", "ROLLBACK_COMPLETE", "ROLLBACK_FAILED",
+                 "DELETE_COMPLETE" -> false;
+            default -> true;
+        };
+    }
+
+    /** The id of {@code root} and of every stack nested under it, at any depth. */
+    private Set<String> stackIdsUnder(Stack root) {
+        Set<String> ids = new HashSet<>();
+        ids.add(root.getStackId());
+        boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (Stack candidate : stacks.values()) {
+                if (candidate.getParentId() != null && ids.contains(candidate.getParentId())
+                        && ids.add(candidate.getStackId())) {
+                    grew = true;
+                }
+            }
+        }
+        return ids;
+    }
+
     private String exportKey(String region, String exportName) {
         return region + ":" + exportName;
     }
@@ -4200,7 +4305,7 @@ public class CloudFormationService implements ResourceProvider {
                                   Map<String, String> resolvedParameters, Map<String, Boolean> conditions,
                                   Map<String, StackResource> resources, Map<String, String> physicalIds,
                                   Map<String, String> outputs, Map<String, String> exports,
-                                  Map<String, String> outputExportNames) {
+                                  Map<String, String> outputExportNames, Set<String> importedExports) {
     }
 
     private PreparedImport prepareImport(Stack stack, ChangeSet changeSet, String region, String accountId,
@@ -4326,7 +4431,7 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         return new PreparedImport(template, parameters, resolvedParameters, conditions, resources, physicalIds,
-                outputs, newExports, outputExportNames);
+                outputs, newExports, outputExportNames, CfnImports.importedNames(template, engine, conditions));
     }
 
     private void requireUnownedImport(StackResource resource, String region, String accountId) {
@@ -4356,6 +4461,10 @@ public class CloudFormationService implements ResourceProvider {
             // Import providers only read existing resources. Validate the complete set before
             // committing ownership, and never send preexisting resources through create rollback.
             PreparedImport prepared = prepareImport(stack, changeSet, region, accountId, identity);
+            String exportInUse = exportInUseByUpdate(stack, stack.exportsSnapshot(), prepared.exports());
+            if (exportInUse != null) {
+                throw importValidation(exportInUse);
+            }
             stack.setOriginalTemplateBody(changeSet.getTemplateBody());
             stack.setTemplateBody(prepared.template().toString());
             stack.replaceParameters(prepared.parameters());
@@ -4370,6 +4479,7 @@ public class CloudFormationService implements ResourceProvider {
             stack.replaceOutputs(prepared.outputs());
             stack.replaceExports(prepared.exports());
             stack.replaceOutputExportNames(prepared.outputExportNames());
+            stack.setImportedExports(prepared.importedExports());
             prepared.exports().forEach((name, value) -> {
                 String key = exportKey(region, name);
                 exports.put(accountExportKey(accountId, key), value);
@@ -4912,10 +5022,19 @@ public class CloudFormationService implements ResourceProvider {
                 }
             });
 
+            String exportInUse = exportInUseByUpdate(stack, oldExports, newExports);
+            if (exportInUse != null) {
+                LOG.warnv("Stack {0} update refused: {1}", stack.getStackName(), exportInUse);
+                rollbackFailedExecution(stack, region, isCreate, exportInUse, previousState,
+                        attemptedResourceIds, rollbackDeployment);
+                return;
+            }
+
             removeStackExports(stack, region);
             stack.replaceOutputs(newOutputs);
             stack.replaceExports(newExports);
             stack.replaceOutputExportNames(newOutputExportNames);
+            stack.setImportedExports(CfnImports.importedNames(template, finalEngine, conditions));
             recordDynamicReferenceDigests(stack, template, region);
             newExports.forEach((exportName, value) -> {
                 String logicalKey = region + ":" + exportName;
@@ -6033,6 +6152,9 @@ public class CloudFormationService implements ResourceProvider {
         stack.replaceOutputs(previousState.outputs());
         stack.replaceExports(previousState.exports());
         stack.replaceOutputExportNames(previousState.outputExportNames());
+        if (previousState.importedExports() != null) {
+            stack.setImportedExports(previousState.importedExports());
+        }
 
         for (Map.Entry<String, String> entry : previousState.exports().entrySet()) {
             String logicalKey = exportKey(region, entry.getKey());
@@ -6317,7 +6439,9 @@ public class CloudFormationService implements ResourceProvider {
                 stack.exportsSnapshot(),
                 stack.outputExportNamesSnapshot(),
                 copyResources(stack.resourcesSnapshot()),
-                stack.tagsSnapshot());
+                stack.tagsSnapshot(),
+                false,
+                stack.getImportedExports());
     }
 
     private Map<String, StackResource> copyResources(
