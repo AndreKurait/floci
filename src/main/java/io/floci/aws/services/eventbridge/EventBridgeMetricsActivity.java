@@ -12,8 +12,9 @@ import java.util.Map;
 
 /**
  * What the rules did since the last AWS/Events metrics tick: the rules that an event or a schedule triggered, the
- * events that matched a rule, the target invocations and the ones that failed for good. Each is kept for the rule,
- * and the triggered rules and matched events also for the event bus and for all the rules of the account's Region,
+ * events that matched a rule, the target invocations, their attempts including the retries, the ones that failed for
+ * good and the events that went to a dead-letter queue. Each is kept for the rule, and the triggered rules and
+ * matched events also for the event bus and for all the rules of the account's Region,
  * the dimension sets the EventBridge user guide lists. A rule on the default event bus is told by its name alone and
  * a rule on a custom event bus by its bus and name.
  */
@@ -30,7 +31,12 @@ public class EventBridgeMetricsActivity {
     }
 
     /** What one series saw within one tick. */
-    record Snapshot(long triggeredRules, long matchedEvents, long invocations, long failedInvocations) {
+    record Snapshot(long triggeredRules, long matchedEvents, long invocations, long failedInvocations,
+                    long invocationAttempts, long deadLetterInvocations) {
+
+        Snapshot(long triggeredRules, long matchedEvents, long invocations, long failedInvocations) {
+            this(triggeredRules, matchedEvents, invocations, failedInvocations, 0, 0);
+        }
     }
 
     /** One subject's series of a tick, with the tags of the rule the subject's metrics measure. */
@@ -79,9 +85,12 @@ public class EventBridgeMetricsActivity {
         long matchedEvents;
         long invocations;
         long failedInvocations;
+        long invocationAttempts;
+        long deadLetterInvocations;
 
         Snapshot snapshot() {
-            return new Snapshot(triggeredRules, matchedEvents, invocations, failedInvocations);
+            return new Snapshot(triggeredRules, matchedEvents, invocations, failedInvocations, invocationAttempts,
+                    deadLetterInvocations);
         }
     }
 
@@ -152,6 +161,30 @@ public class EventBridgeMetricsActivity {
         synchronized (this) {
             counters(ref.ruleSubject(), ref.ruleDimensions(), null).failedInvocations++;
             counters(ref.regionSubject(), Dimensions.NONE, null).failedInvocations++;
+        }
+    }
+
+    /** An attempt to invoke a target of the rule started: the first one for an event, and each retry of it. */
+    void attempted(String ruleArn) {
+        RuleRef ref = RuleRef.of(ruleArn);
+        if (ref == null) {
+            return;
+        }
+        synchronized (this) {
+            counters(ref.ruleSubject(), ref.ruleDimensions(), null).invocationAttempts++;
+            counters(ref.regionSubject(), Dimensions.NONE, null).invocationAttempts++;
+        }
+    }
+
+    /** An event a target of the rule did not take went to the target's dead-letter queue. */
+    void deadLettered(String ruleArn) {
+        RuleRef ref = RuleRef.of(ruleArn);
+        if (ref == null) {
+            return;
+        }
+        synchronized (this) {
+            counters(ref.ruleSubject(), ref.ruleDimensions(), null).deadLetterInvocations++;
+            counters(ref.regionSubject(), Dimensions.NONE, null).deadLetterInvocations++;
         }
     }
 

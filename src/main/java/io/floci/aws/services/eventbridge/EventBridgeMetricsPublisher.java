@@ -20,11 +20,12 @@ import java.util.Map;
 
 /**
  * Supplies the AWS/Events metrics to the minute publisher: for each rule that an event or a schedule triggered or that
- * invoked a target in the minute, its TriggeredRules, MatchedEvents, Invocations and FailedInvocations, as the
- * EventBridge user guide lists them, under the {@code RuleName} dimension for a rule on the default event bus and
- * {@code EventBusName} with {@code RuleName} for a rule on a custom one. The triggered rules and matched events of an
- * event bus, and the triggered rules, invocations and failed invocations of all the rules of the account's Region,
- * are published for their own dimension sets. A rule nothing happened to in the minute publishes nothing.
+ * invoked a target in the minute, its TriggeredRules, MatchedEvents, Invocations, FailedInvocations,
+ * InvocationAttempts and DeadLetterInvocations, as the EventBridge user guide lists them, under the {@code RuleName}
+ * dimension for a rule on the default event bus and {@code EventBusName} with {@code RuleName} for a rule on a custom
+ * one. The triggered rules and matched events of an event bus, and the triggered rules, invocations, failed
+ * invocations, invocation attempts and dead-letter invocations of all the rules of the account's Region, are
+ * published for their own dimension sets. A rule nothing happened to in the minute publishes nothing.
  */
 @ApplicationScoped
 public class EventBridgeMetricsPublisher {
@@ -108,6 +109,10 @@ public class EventBridgeMetricsPublisher {
                 datums.add(MetricDatum.of("Invocations", COUNT, snapshot.invocations(), dimensions, timestamp));
                 datums.add(MetricDatum.of("FailedInvocations", COUNT, snapshot.failedInvocations(), dimensions,
                         timestamp));
+                datums.add(MetricDatum.of("InvocationAttempts", COUNT, snapshot.invocationAttempts(), dimensions,
+                        timestamp));
+                datums.add(MetricDatum.of("DeadLetterInvocations", COUNT, snapshot.deadLetterInvocations(),
+                        dimensions, timestamp));
             }
         }
         return datums;

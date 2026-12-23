@@ -12,6 +12,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -110,6 +111,23 @@ class EventBridgeMetricsActivityTest {
     }
 
     @Test
+    void attemptsAndDeadLetterInvocationsCountForTheRuleAndForTheRegion() {
+        activity.invoked(CUSTOM_RULE);
+        activity.attempted(CUSTOM_RULE);
+        activity.attempted(CUSTOM_RULE);
+        activity.attempted(CUSTOM_RULE);
+        activity.failed(CUSTOM_RULE);
+        activity.deadLettered(CUSTOM_RULE);
+
+        List<Drained> drained = activity.drain();
+
+        assertEquals(new Snapshot(0, 0, 1, 1, 3, 1),
+                series(subjectOf(drained, CUSTOM_RULE)).get(new Dimensions("sales", "orders")));
+        assertEquals(new Snapshot(0, 0, 1, 1, 3, 1), series(subjectOf(drained, null)).get(Dimensions.NONE));
+        assertNull(series(subjectOf(drained, null)).get(new Dimensions("sales", null)));
+    }
+
+    @Test
     void theRulesOfTwoAccountsAreKeptApart() {
         activity.invoked(DEFAULT_RULE);
         activity.invoked("arn:aws:events:eu-west-1:222222222222:rule/orders");
@@ -140,6 +158,8 @@ class EventBridgeMetricsActivityTest {
         activity.eventMatched(rule("arn:aws:events:eu-west-1:111111111111:event-bus/custom"));
         activity.invoked(null);
         activity.failed("not-an-arn");
+        activity.attempted(null);
+        activity.deadLettered("not-an-arn");
 
         assertTrue(activity.drain().isEmpty());
     }

@@ -218,6 +218,7 @@ public class TargetDispatcher implements Resettable {
 
     private void attempt(Delivery delivery, Target currentTarget, Instant now) {
         Target target = new Target(currentTarget);
+        metrics.attempted(delivery.ruleArn());
         try {
             invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
         } catch (Exception e) {
@@ -298,6 +299,7 @@ public class TargetDispatcher implements Resettable {
                     delivery.region());
             sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), null, null, null,
                     attributes, delivery.region());
+            metrics.deadLettered(ruleArn);
         } catch (RuntimeException e) {
             LOG.warnv(e instanceof AwsException ? null : e, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",
                     delivery.ruleArn(), target.getId(), queueArn, e.getMessage());

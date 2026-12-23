@@ -12,6 +12,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
@@ -39,9 +40,15 @@ import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -59,6 +66,8 @@ class EventBridgeMetricsTest {
     private static final String DEFAULT_RULE = "arn:aws:events:us-east-1:000000000000:rule/orders";
     private static final String CUSTOM_RULE = "arn:aws:events:us-east-1:000000000000:rule/sales/orders";
     private static final String EVERY_MINUTE_CRON = "cron(0/1 * * * ? *)";
+    private static final String DEAD_LETTER_QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders-dlq";
+    private static final String EVENT = "{\"id\":\"e-1\",\"source\":\"orders\"}";
 
     private EventBridgeMetricsActivity activity;
     private ManualClock clock;
@@ -102,9 +111,9 @@ class EventBridgeMetricsTest {
         publish(null, "orders");
 
         Map<String, Drained> drained = drain();
-        assertEquals(Map.of(new Dimensions("default", "orders"), new Snapshot(1, 1, 2, 0)),
+        assertEquals(Map.of(new Dimensions("default", "orders"), new Snapshot(1, 1, 2, 0, 2, 0)),
                 drained.get(DEFAULT_RULE).series());
-        assertEquals(new Snapshot(1, 0, 2, 0), drained.get("region").series().get(Dimensions.NONE));
+        assertEquals(new Snapshot(1, 0, 2, 0, 2, 0), drained.get("region").series().get(Dimensions.NONE));
         assertEquals(new Snapshot(1, 1, 0, 0), drained.get("region").series().get(new Dimensions("default", null)));
         assertEquals(2, invoker.calls());
     }
@@ -120,7 +129,7 @@ class EventBridgeMetricsTest {
 
         Map<Dimensions, Snapshot> region = drain().get("region").series();
         assertEquals(new Snapshot(2, 1, 0, 0), region.get(new Dimensions("default", null)));
-        assertEquals(new Snapshot(2, 0, 2, 0), region.get(Dimensions.NONE));
+        assertEquals(new Snapshot(2, 0, 2, 0, 2, 0), region.get(Dimensions.NONE));
     }
 
     @Test
@@ -132,7 +141,7 @@ class EventBridgeMetricsTest {
         publish("sales", "orders");
 
         Map<String, Drained> drained = drain();
-        assertEquals(Map.of(new Dimensions("sales", "orders"), new Snapshot(1, 1, 1, 0)),
+        assertEquals(Map.of(new Dimensions("sales", "orders"), new Snapshot(1, 1, 1, 0, 1, 0)),
                 drained.get(CUSTOM_RULE).series());
         assertEquals(new Snapshot(1, 1, 0, 0), drained.get("region").series().get(new Dimensions("sales", null)));
         assertNull(drained.get(DEFAULT_RULE));
@@ -177,13 +186,13 @@ class EventBridgeMetricsTest {
         publish(null, "orders");
 
         Map<String, Drained> drained = drain();
-        assertEquals(new Snapshot(1, 1, 1, 1),
+        assertEquals(new Snapshot(1, 1, 1, 1, 1, 0),
                 drained.get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
-        assertEquals(new Snapshot(1, 0, 1, 1), drained.get("region").series().get(Dimensions.NONE));
+        assertEquals(new Snapshot(1, 0, 1, 1, 1, 0), drained.get("region").series().get(Dimensions.NONE));
     }
 
     @Test
-    void aRetriedDeliveryThatSucceedsIsOneInvocationAndNoFailure() {
+    void aRetriedDeliveryThatSucceedsIsOneInvocationOfTwoAttemptsAndNoFailure() {
         service.putRule("orders", null, ORDERS_PATTERN, null, RuleState.ENABLED, null, null, null, REGION);
         service.putTargets("orders", null, List.of(target("t")), REGION);
         invoker.failWith(new AwsException("ServiceUnavailable", "Service is unavailable.", 503));
@@ -193,12 +202,12 @@ class EventBridgeMetricsTest {
         dispatcher.tick();
 
         assertEquals(2, invoker.calls());
-        assertEquals(new Snapshot(1, 1, 1, 0),
+        assertEquals(new Snapshot(1, 1, 1, 0, 2, 0),
                 drain().get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
     }
 
     @Test
-    void aDeliveryOutOfRetriesIsOneInvocationAndOneFailure() {
+    void aDeliveryOutOfRetriesIsOneInvocationOfTwoAttemptsAndOneFailure() {
         service.putRule("orders", null, ORDERS_PATTERN, null, RuleState.ENABLED, null, null, null, REGION);
         Target target = target("t");
         target.setRetryPolicy(new Target.RetryPolicy(1, 3600));
@@ -213,7 +222,46 @@ class EventBridgeMetricsTest {
         dispatcher.tick();
 
         assertEquals(2, invoker.calls());
-        assertEquals(new Snapshot(1, 1, 1, 1),
+        assertEquals(new Snapshot(1, 1, 1, 1, 2, 0),
+                drain().get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
+    }
+
+    @Test
+    void anEventSentToTheDeadLetterQueueIsADeadLetterInvocation() {
+        SqsService queues = mock(SqsService.class);
+        TargetDispatcher withQueue = dispatcherWith(queues);
+        Target target = target("t");
+        target.setRetryPolicy(new Target.RetryPolicy(1, 3600));
+        target.setDeadLetterConfig(new Target.DeadLetterConfig(DEAD_LETTER_QUEUE));
+        AwsException unavailable = new AwsException("ServiceUnavailable", "Service is unavailable.", 503);
+        invoker.failWith(unavailable, unavailable);
+
+        withQueue.dispatch(DEFAULT_RULE, target, EVENT, REGION, () -> List.of(target));
+        clock.advance(Duration.ofSeconds(2));
+        withQueue.tick();
+
+        verify(queues).sendMessage(eq(BASE_URL + "/000000000000/orders-dlq"), eq(EVENT), isNull(), isNull(), isNull(),
+                anyMap(), eq(REGION));
+        Map<String, Drained> drained = drain();
+        assertEquals(new Snapshot(0, 0, 1, 1, 2, 1),
+                drained.get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
+        assertEquals(new Snapshot(0, 0, 1, 1, 2, 1), drained.get("region").series().get(Dimensions.NONE));
+    }
+
+    @Test
+    void aDeadLetterQueueThatTakesNothingIsNotADeadLetterInvocation() {
+        SqsService queues = mock(SqsService.class);
+        when(queues.sendMessage(anyString(), anyString(), isNull(), any(), any(), anyMap(), anyString()))
+                .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+        TargetDispatcher withQueue = dispatcherWith(queues);
+        Target target = target("t");
+        target.setDeadLetterConfig(new Target.DeadLetterConfig(DEAD_LETTER_QUEUE));
+        invoker.failWith(new AwsException("ValidationException", "The target rejects the event.", 400));
+
+        withQueue.dispatch(DEFAULT_RULE, target, EVENT, REGION, () -> List.of(target));
+
+        assertEquals(new Snapshot(0, 0, 1, 1, 1, 0),
                 drain().get(DEFAULT_RULE).series().get(new Dimensions("default", "orders")));
     }
 
@@ -246,9 +294,9 @@ class EventBridgeMetricsTest {
 
         assertEquals(1, invoker.calls());
         Map<String, Drained> drained = drain();
-        assertEquals(Map.of(new Dimensions("default", "timer"), new Snapshot(1, 0, 1, 0)),
+        assertEquals(Map.of(new Dimensions("default", "timer"), new Snapshot(1, 0, 1, 0, 1, 0)),
                 drained.get(rule.getArn()).series());
-        assertEquals(new Snapshot(1, 0, 1, 0), drained.get("region").series().get(Dimensions.NONE));
+        assertEquals(new Snapshot(1, 0, 1, 0, 1, 0), drained.get("region").series().get(Dimensions.NONE));
         assertEquals(new Snapshot(1, 0, 0, 0), drained.get("region").series().get(new Dimensions("default", null)));
     }
 
@@ -270,6 +318,12 @@ class EventBridgeMetricsTest {
             byRule.put(drained.subject().ruleArn() == null ? "region" : drained.subject().ruleArn(), drained);
         }
         return byRule;
+    }
+
+    /** The dispatcher the service uses, with the queues a dead-letter queue is sent to. */
+    private TargetDispatcher dispatcherWith(SqsService queues) {
+        return new TargetDispatcher(invoker, EventBridgeTargetAccess.withoutIam(config()), queues, BASE_URL, clock,
+                null, activity);
     }
 
     private static Target target(String id) {
