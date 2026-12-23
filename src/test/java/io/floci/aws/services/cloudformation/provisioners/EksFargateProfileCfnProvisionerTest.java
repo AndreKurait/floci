@@ -1,0 +1,86 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.eks.EksService;
+import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ClusterStatus;
+import io.floci.aws.services.eks.model.FargateProfile;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+
+import java.util.Map;
+
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class EksFargateProfileCfnProvisionerTest {
+
+    private static final String TYPE = "AWS::EKS::FargateProfile";
+
+    private final EksService eks = mock(EksService.class);
+    private final EksFargateProfileCfnProvisioner provisioner = new EksFargateProfileCfnProvisioner(eks);
+    private final StackResource resource = ProvisionContexts.resource(TYPE, "Profile");
+
+    @BeforeEach
+    void setUp() {
+        Cluster cluster = new Cluster();
+        cluster.setName("c");
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        when(eks.describeCluster("c")).thenReturn(cluster);
+        when(eks.describeFargateProfile(eq("c"), anyString())).thenAnswer(call -> {
+            FargateProfile profile = new FargateProfile();
+            profile.setFargateProfileArn("arn:" + call.getArgument(1));
+            return profile;
+        });
+    }
+
+    @Test
+    void aProfileWithoutANameKeepsItsGeneratedOneUntilItIsReplaced() {
+        // Catches: an unnamed profile made anew by every update, or one replaced under the name it still has.
+        provisioner.provision(resource, template("", "apps", "v1"), standalone(null, null));
+        String first = resource.getPhysicalId();
+        assertTrue(first.startsWith("c/"), first);
+        verify(eks).createFargateProfile(eq("c"), argThat(request ->
+                Map.of("tier", "web").equals(request.getSelectors().getFirst().getLabels())));
+
+        provisioner.provision(resource, template("", "apps", "v2"), standalone(first, template("", "apps", "v1")));
+        assertEquals(first, resource.getPhysicalId());
+        verify(eks).createFargateProfile(anyString(), any());
+
+        provisioner.provision(resource, template("", "jobs", "v2"), standalone(first, template("", "apps", "v2")));
+        assertNotEquals(first, resource.getPhysicalId());
+    }
+
+    @Test
+    void aNamedProfileIsNotReplacedUnderItsName() {
+        // Catches: a replacement that fails halfway because the cluster has the profile it replaces.
+        String named = "\"FargateProfileName\": \"p\", ";
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource,
+                template(named, "jobs", "v1"), standalone("c/p", template(named, "apps", "v1"))));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        verify(eks, never()).createFargateProfile(anyString(), any());
+    }
+
+    private static JsonNode template(String named, String namespace, String stage) {
+        return props("""
+                {"ClusterName": "c", %s"PodExecutionRoleArn": "arn:role",
+                 "Selectors": [{"Namespace": "%s", "Labels": [{"Key": "tier", "Value": "web"}]}],
+                 "Tags": [{"Key": "stage", "Value": "%s"}]}
+                """.formatted(named, namespace, stage));
+    }
+}

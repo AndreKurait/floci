@@ -18,6 +18,7 @@
     "AWS::EKS::AccessEntry": "AWS::EKS::AccessEntry",
     "AWS::EKS::Addon": "AWS::EKS::Addon",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
+    "AWS::EKS::FargateProfile": "AWS::EKS::FargateProfile",
     "AWS::EKS::Nodegroup": "AWS::EKS::Nodegroup",
     "AWS::EKS::PodIdentityAssociation": "AWS::EKS::PodIdentityAssociation",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
@@ -2755,6 +2756,109 @@
       "members": {
         "Enabled": "Boolean"
       }
+    },
+    "AWS::EKS::FargateProfile": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "AWS::EKS::FargateProfile.ClusterName",
+        "FargateProfileName": "AWS::EKS::FargateProfile.FargateProfileName",
+        "PodExecutionRoleArn": "AWS::EKS::FargateProfile.PodExecutionRoleArn",
+        "Arn": "String",
+        "Subnets": "AWS::EKS::FargateProfile.Subnets",
+        "Selectors": "AWS::EKS::FargateProfile.Selectors",
+        "Tags": "AWS::EKS::FargateProfile.Tags"
+      },
+      "required": [
+        "ClusterName",
+        "PodExecutionRoleArn",
+        "Selectors"
+      ]
+    },
+    "AWS::EKS::FargateProfile.ClusterName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::FargateProfile.FargateProfileName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::FargateProfile.PodExecutionRoleArn": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::FargateProfile.Selectors": {
+      "type": "list",
+      "member": "AWS::EKS::FargateProfile/Selector",
+      "minItems": 1
+    },
+    "AWS::EKS::FargateProfile.Subnets": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::EKS::FargateProfile.Tags": {
+      "type": "list",
+      "member": "AWS::EKS::FargateProfile/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EKS::FargateProfile/Label": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::FargateProfile/Label.Key",
+        "Value": "AWS::EKS::FargateProfile/Label.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EKS::FargateProfile/Label.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::EKS::FargateProfile/Label.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::EKS::FargateProfile/Selector": {
+      "type": "structure",
+      "members": {
+        "Namespace": "AWS::EKS::FargateProfile/Selector.Namespace",
+        "Labels": "AWS::EKS::FargateProfile/Selector.Labels"
+      },
+      "required": [
+        "Namespace"
+      ]
+    },
+    "AWS::EKS::FargateProfile/Selector.Labels": {
+      "type": "list",
+      "member": "AWS::EKS::FargateProfile/Label"
+    },
+    "AWS::EKS::FargateProfile/Selector.Namespace": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::FargateProfile/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::FargateProfile/Tag.Key",
+        "Value": "AWS::EKS::FargateProfile/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EKS::FargateProfile/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::EKS::FargateProfile/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "AWS::EKS::Nodegroup": {
       "type": "structure",

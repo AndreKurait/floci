@@ -130,6 +130,20 @@ class EksRolePassCfnIntegrationTest {
         assertFalse(eks.listPodIdentityAssociations(request -> request.clusterName(name)).associations().isEmpty());
     }
 
+    @Test
+    void aFargateProfileNeedsItsRole() {
+        // Catches: a profile's pods given a role by a stack whose caller may not pass it.
+        String role = memberRole();
+        String profile = resource("AWS::EKS::FargateProfile", "\"ClusterName\": \"" + name + "\","
+                + " \"FargateProfileName\": \"p\", \"Selectors\": [{\"Namespace\": \"apps\"}],"
+                + " \"PodExecutionRoleArn\": \"" + role + "\"");
+        assertRefused(profile, role, pass(role, "ec2"));
+
+        allow(pass(role, "eks"));
+        CfnStackWaits.createStack(caller, name, profile, "CREATE_COMPLETE");
+        assertTrue(eks.listFargateProfiles(request -> request.clusterName(name)).fargateProfileNames().contains("p"));
+    }
+
     /** A role that exists, as EKS looks up the ones of its members, and the cluster of the member. */
     private String memberRole() {
         String role = EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, ACCOUNT);

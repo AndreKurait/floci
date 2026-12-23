@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -37,6 +38,7 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<ClusterStatus> CHANGING = EnumSet.of(ClusterStatus.CREATING, ClusterStatus.UPDATING);
     private static final Duration TIMEOUT = Duration.ofMinutes(15);
+    private static final int MAX_GENERATED_NAME = 63;
     static final Runnable NOTHING = () -> { };
 
     /** The member an update starts from, null when there is none, and whether the update replaces it. */
@@ -190,6 +192,18 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
         List<String> dropped = managed.stream()
                 .filter(key -> !desired.containsKey(key) && current.containsKey(key)).toList();
         CfnRollback.reconcileTags(dropped, written, keys -> untag(arn, keys, region), tags -> tag(arn, tags, region));
+    }
+
+    /**
+     * The name of a member whose template may leave it out: {@code declared}, or else the last part of the physical id
+     * of the member the update keeps, or a generated one.
+     */
+    static String memberName(String declared, StackResource r, ProvisionContext ctx, Start start) {
+        if (declared != null) {
+            return declared;
+        }
+        return start.keeps() ? AwsArnUtils.afterLastSlash(start.priorId())
+                : ctx.generatePhysicalName(r.getLogicalId(), MAX_GENERATED_NAME, false);
     }
 
     /** Whether the update gives the property another value, dropping it included. */

@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.Addon;
+import software.amazon.awssdk.services.eks.model.FargateProfile;
 import software.amazon.awssdk.services.eks.model.PodIdentityAssociation;
 import software.amazon.awssdk.services.eks.model.PodIdentityAssociationSummary;
 
@@ -26,6 +27,7 @@ import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -124,6 +126,36 @@ class EksMembersCfnIntegrationTest {
         assertEquals(List.of(), associations());
     }
 
+    @Test
+    void aFargateProfile() {
+        // Catches: a replaced profile left on the cluster, or one the rollback should keep gone.
+        Stack created = create(profile("", "apps", "v1", ""), "Arn");
+        FargateProfile first = profile();
+        assertEquals(name + "/" + first.fargateProfileName(), output(created, "Ref"));
+        assertEquals(first.fargateProfileArn(), output(created, "Arn"));
+        assertEquals("apps", first.selectors().getFirst().namespace());
+        assertEquals(Map.of("tier", "web"), first.selectors().getFirst().labels());
+        assertEquals(role, first.podExecutionRoleArn());
+
+        update(profile("", "apps", "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(first.fargateProfileArn(), profile().fargateProfileArn());
+        assertEquals(Map.of("stage", "v2"), profile().tags());
+
+        update(profile("", "jobs", "v3", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(first.fargateProfileArn(), profile().fargateProfileArn());
+        assertEquals(Map.of("stage", "v2"), profile().tags());
+
+        update(profile("", "jobs", "v2", ""), "UPDATE_COMPLETE");
+        assertNotEquals(first.fargateProfileName(), profile().fargateProfileName());
+        assertEquals("jobs", profile().selectors().getFirst().namespace());
+
+        update(profile("\"FargateProfileName\": \"named\", ", "jobs", "v2", ""), "UPDATE_COMPLETE");
+        update(profile("\"FargateProfileName\": \"named\", ", "apps", "v2", ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("jobs", profile().selectors().getFirst().namespace());
+        deleteStack();
+        assertEquals(List.of(), profiles());
+    }
+
     private Stack create(String member, String arnAttribute) {
         String outputs = """
                 "Outputs": {"Ref": {"Value": {"Ref": "Member"}},
@@ -164,6 +196,13 @@ class EksMembersCfnIntegrationTest {
                 """.formatted(serviceAccount, role), stage, later);
     }
 
+    private String profile(String named, String namespace, String stage, String later) {
+        return member("FargateProfile", named + """
+                "PodExecutionRoleArn": "%s", "Subnets": ["subnet-1"],
+                "Selectors": [{"Namespace": "%s", "Labels": [{"Key": "tier", "Value": "web"}]}]
+                """.formatted(role, namespace), stage, later);
+    }
+
     private Addon addon(String addonName) {
         return eks.describeAddon(request -> request.clusterName(name).addonName(addonName)).addon();
     }
@@ -183,5 +222,14 @@ class EksMembersCfnIntegrationTest {
                 .associations().getFirst();
         return eks.describePodIdentityAssociation(request -> request.clusterName(name)
                 .associationId(only.associationId())).association();
+    }
+
+    private List<String> profiles() {
+        return eks.listFargateProfiles(request -> request.clusterName(name)).fargateProfileNames();
+    }
+
+    private FargateProfile profile() {
+        return eks.describeFargateProfile(request -> request.clusterName(name)
+                .fargateProfileName(profiles().getFirst())).fargateProfile();
     }
 }

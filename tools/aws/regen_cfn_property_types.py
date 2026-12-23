@@ -67,6 +67,7 @@ RESOURCE_TYPES = [
     'AWS::EKS::AccessEntry',
     'AWS::EKS::Addon',
     'AWS::EKS::Cluster',
+    'AWS::EKS::FargateProfile',
     'AWS::EKS::Nodegroup',
     'AWS::EKS::PodIdentityAssociation',
     'AWS::EMR::Cluster',

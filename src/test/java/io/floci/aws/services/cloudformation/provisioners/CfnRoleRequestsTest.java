@@ -91,6 +91,7 @@ class CfnRoleRequestsTest {
             AWS::EKS::Addon | {"ServiceAccountRoleArn":"@a","PodIdentityAssociations":[{"RoleArn":"@b"}]} | \
             a>eks b>eks
             AWS::EKS::Cluster | {"RoleArn":"@a","ComputeConfig":{"NodeRoleArn":"@b"}} | a>eks b>ec2
+            AWS::EKS::FargateProfile | {"PodExecutionRoleArn":"@a"} | a>eks
             AWS::EKS::Nodegroup | {"NodeRole":"@a"} | a>eks
             AWS::EKS::PodIdentityAssociation | {"RoleArn":"@a"} | a>pods.eks
             AWS::EMR::Cluster | {"ServiceRole":"@a","JobFlowRole":"profile","AutoScalingRole":"@b"} | a>elasticmapreduce b>application-autoscaling launched>ec2

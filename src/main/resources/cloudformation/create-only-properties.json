@@ -633,6 +633,13 @@
     "RoleArn",
     "BootstrapSelfManagedAddons"
   ],
+  "AWS::EKS::FargateProfile": [
+    "ClusterName",
+    "FargateProfileName",
+    "PodExecutionRoleArn",
+    "Subnets",
+    "Selectors"
+  ],
   "AWS::EKS::Nodegroup": [
     "CapacityType",
     "NodegroupName",

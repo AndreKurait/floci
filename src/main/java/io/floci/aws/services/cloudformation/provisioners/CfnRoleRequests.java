@@ -93,6 +93,7 @@ final class CfnRoleRequests {
             entry("AWS::EKS::Addon",
                     lower("eks:CreateAddon", "ServiceAccountRoleArn", "PodIdentityAssociations")),
             entry("AWS::EKS::Cluster", lower("eks:CreateCluster", "RoleArn", "ComputeConfig")),
+            entry("AWS::EKS::FargateProfile", lower("eks:CreateFargateProfile", "PodExecutionRoleArn")),
             entry("AWS::EKS::Nodegroup", lower("eks:CreateNodegroup", "NodeRole")),
             entry("AWS::EKS::PodIdentityAssociation", lower("eks:CreatePodIdentityAssociation", "RoleArn")),
             entry("AWS::EMR::Cluster",
