@@ -15,7 +15,10 @@ public final class S3ConditionKeys {
 
     private S3ConditionKeys() {}
 
-    /** The context of a listing under {@code prefix}, offered as the empty string when the listing names none. */
+    /**
+     * The context of a listing under {@code prefix}, offered as the empty string when the listing names none. The check
+     * that tells a missing object apart is such a listing of the object's own key.
+     */
     public static Map<String, List<String>> listing(String prefix) {
         return Map.of(PREFIX, List.of(prefix == null ? "" : prefix));
     }
