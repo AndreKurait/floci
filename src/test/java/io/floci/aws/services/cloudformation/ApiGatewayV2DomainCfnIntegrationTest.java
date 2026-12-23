@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -16,6 +17,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.ChangeAction;
+import software.amazon.awssdk.services.route53.model.RRType;
+import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -456,6 +463,7 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         invokeThroughDomain(CDK_DOMAIN, "/anything");
         invokeThroughDomain(CDK_DOMAIN, "/prod/anything");
 
+        deleteValidationRecord(stack);
         cloudFormation(stack, "DeleteStack", null, Map.of());
         CfnStackWaits.awaitStackDeleted(stack);
         getDomain(CDK_DOMAIN).statusCode(404);
@@ -476,9 +484,25 @@ class ApiGatewayV2DomainCfnIntegrationTest {
             .body("items[0].apiMappingKey", equalTo("orders/v1"));
         invokeThroughDomain(CDK_REST_DOMAIN, "/orders/v1/items");
 
+        deleteValidationRecord(stack);
         cloudFormation(stack, "DeleteStack", null, Map.of());
         CfnStackWaits.awaitStackDeleted(stack);
         getDomain(CDK_REST_DOMAIN).statusCode(404);
+    }
+
+    /**
+     * Takes the certificate's validation record out of the stack's hosted zone: CloudFormation leaves it there, and
+     * Route 53 deletes no zone that has one.
+     */
+    private static void deleteValidationRecord(String stack) {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             Route53Client route53 = AwsTestClients.create(Route53Client.builder(), "test", Region.US_EAST_1)) {
+            String zone = CfnStackTestSupport.physicalId(cfn, stack, "ZoneA5DE4B68");
+            ResourceRecordSet record = route53.listResourceRecordSets(request -> request.hostedZoneId(zone))
+                    .resourceRecordSets().stream().filter(set -> set.type() == RRType.CNAME).findFirst().orElseThrow();
+            route53.changeResourceRecordSets(request -> request.hostedZoneId(zone).changeBatch(batch -> batch
+                    .changes(change -> change.action(ChangeAction.DELETE).resourceRecordSet(record))));
+        }
     }
 
     private static Map<String, String> parameters(String domain, String mappingKey, String mappingStage,
