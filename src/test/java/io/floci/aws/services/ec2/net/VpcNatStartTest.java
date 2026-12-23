@@ -54,6 +54,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -109,6 +110,7 @@ class VpcNatStartTest {
     private volatile Consumer<String> onAttach = gateway -> { };
     private volatile Consumer<String> onInspect = helper -> { };
     private volatile Consumer<String> onRemove = helper -> { };
+    private volatile BiConsumer<String, String> onExec = (helper, script) -> { };
     private String frontend;
 
     @BeforeEach
@@ -413,6 +415,82 @@ class VpcNatStartTest {
         assertEquals(Set.of(), running);
     }
 
+    @Test
+    void aPassWritesItsGatewaysSideBySideEachInOneExec() throws Exception {
+        for (int gateway = 1; gateway <= 4; gateway++) {
+            create(gateway).get(15, TimeUnit.SECONDS);
+        }
+        scripts.clear();
+        CountDownLatch together = new CountDownLatch(4);
+        onExec = (helper, script) -> {
+            if (helper.startsWith("helper-nat-")) {
+                together.countDown();
+                await(together);
+            }
+        };
+
+        async(manager::reconcile).get(15, TimeUnit.SECONDS);
+
+        for (int gateway = 1; gateway <= 4; gateway++) {
+            assertEquals(1, natScripts(gateway).size());
+            String script = natScripts(gateway).getFirst();
+            assertTrue(script.startsWith(VpcRoutingCommands.natGuard()), script);
+            assertTrue(script.contains("ip daddr " + frontend + " snat ip to 203.0.113." + gateway), script);
+        }
+    }
+
+    @Test
+    void callsThatWaitForAPassShareTheNextOne() throws Exception {
+        create(1).get(15, TimeUnit.SECONDS);
+        AtomicInteger passes = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        List<InternetGateway> internet = ec2.describeInternetGateways(REGION, List.of(), Map.of());
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenAnswer(call -> {
+            if (passes.incrementAndGet() == 1) {
+                await(release);
+            }
+            return internet;
+        });
+        CompletableFuture<Void> first = async(manager::reconcile);
+        waitUntil(() -> passes.get() == 1);
+        List<CompletableFuture<Void>> others = new ArrayList<>();
+        for (int call = 0; call < 5; call++) {
+            others.add(async(manager::reconcile));
+        }
+        waitUntil(() -> others.stream().allMatch(call -> callers.get(call).getState() == Thread.State.BLOCKED));
+        release.countDown();
+        first.get(15, TimeUnit.SECONDS);
+        for (CompletableFuture<Void> other : others) {
+            other.get(15, TimeUnit.SECONDS);
+        }
+        assertEquals(2, passes.get());
+
+        manager.reconcile();
+        assertEquals(3, passes.get(), "a later call runs its own pass");
+    }
+
+    @Test
+    void aCallThatWaitedForAFailedPassRunsItsOwn() throws Exception {
+        create(1).get(15, TimeUnit.SECONDS);
+        AtomicInteger writes = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        onExec = (helper, script) -> {
+            if (helper.equals("helper-nat-1") && writes.incrementAndGet() == 1) {
+                await(release);
+                throw new IllegalStateException("Docker is unavailable");
+            }
+        };
+        CompletableFuture<Void> first = async(manager::reconcile);
+        waitUntil(() -> writes.get() == 1);
+        CompletableFuture<Void> second = async(manager::reconcile);
+        waitUntil(() -> callers.get(second).getState() == Thread.State.BLOCKED);
+        release.countDown();
+
+        assertTrue(failure(first).getMessage().contains("Docker is unavailable"));
+        second.get(15, TimeUnit.SECONDS);
+        assertTrue(natScripts(1).getLast().contains("ip daddr " + frontend + " snat ip to 203.0.113.1"));
+    }
+
     /** After the gateways are deleted and the given namespaces and the frontend are gone, routing holds nothing. */
     private void assertNothingIsLeft(int... namespaces) {
         for (int namespace : namespaces) {
@@ -608,6 +686,7 @@ class VpcNatStartTest {
             String helper = id.substring(0, id.indexOf('/'));
             ExecStartCmd start = mock(ExecStartCmd.class);
             when(start.exec(any())).thenAnswer(run -> {
+                onExec.accept(helper, execs.get(id));
                 scripts.computeIfAbsent(helper, ignored -> new CopyOnWriteArrayList<>()).add(execs.get(id));
                 ResultCallback.Adapter<Frame> callback = run.getArgument(0);
                 String address = "10." + number(helper) + (helper.startsWith("helper-nat-") ? ".1.5" : ".0.10");

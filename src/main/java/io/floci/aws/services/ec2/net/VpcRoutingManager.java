@@ -64,6 +64,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
@@ -99,6 +100,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     /** Never held by a thread that waits for the monitor, so a pass may wait for it. */
     private final Semaphore natStartPermits = new Semaphore(NAT_STARTS);
     private final Set<String> deletingNats = ConcurrentHashMap.newKeySet();
+    /** Counts the calls of {@link #reconcile}. */
+    private final AtomicLong passRequests = new AtomicLong();
+    /** The last of those calls that was made before a pass which has succeeded began. Used with the monitor held. */
+    private long coveredRequest;
     /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
     private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
@@ -764,11 +769,25 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    /** Also called for internet-gateway attachment and NAT lifecycle changes. */
-    public synchronized void reconcile() {
+    /**
+     * Also called for internet-gateway attachment and NAT lifecycle changes. Calls that wait for a pass in progress
+     * share the next one, which starts after each of them made its change.
+     */
+    public void reconcile() {
+        long request = passRequests.incrementAndGet();
+        synchronized (this) {
+            if (coveredRequest < request) {
+                runPass();
+            }
+        }
+    }
+
+    /** Called with the monitor held. */
+    private void runPass() {
         if (!enabled() || draining) {
             return;
         }
+        long covers = passRequests.get();
         boolean ends = endsAtShutdown;
         BooleanSupplier overtaken = () -> ends && shuttingDown;
         Set<String> unfinished = ConcurrentHashMap.newKeySet();
@@ -780,6 +799,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 try {
                     attempts++;
                     reconcilePresentNamespaces(overtaken, unfinished);
+                    coveredRequest = covers;
                     return;
                 } catch (NotFoundException | ConflictException | InvalidPublicInterfaceException
                         | RoutingCommandException | UnavailableNamespaceException unavailable) {
@@ -798,6 +818,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 }
             }
         } catch (RuntimeException failure) {
+            // Every call still waiting then runs a pass, which restores what is quarantined here and writes what a
+            // shutdown leaves out.
+            coveredRequest = 0;
             Map<String, RuntimeException> open = new LinkedHashMap<>();
             if (overtaken.getAsBoolean()) {
                 LOG.debugv(failure, "The shutdown ended a VPC routing pass");
@@ -846,10 +869,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             });
         }
         configureAwsApi(reads);
-        for (NatRuntime nat : activeNats()) {
-            RequestScopes.runAs(nat.account, nat.region,
-                    () -> configureNat(nat, reads.topology(nat.account, nat.region)));
-        }
+        configureNats(reads);
         List<EndpointPolicy> policies = new ArrayList<>();
         Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
         for (Endpoint endpoint : activeEndpoints()) {
@@ -962,7 +982,25 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 && !unavailableNamespaces.contains(nat.namespace.id())).toList();
     }
 
-    private void configureNat(NatRuntime nat, Topology topology) {
+    /** Plans every gateway first, then writes the changed ones side by side: each owns its namespace. */
+    private void configureNats(PassReads reads) {
+        Map<NatRuntime, String> changed = new LinkedHashMap<>();
+        for (NatRuntime nat : activeNats()) {
+            String script = RequestScopes.callAs(nat.account, nat.region,
+                    () -> planNat(nat, reads.topology(nat.account, nat.region)));
+            if (!script.equals(nat.applied)) {
+                changed.put(nat, script);
+            }
+        }
+        changed.keySet().forEach(nat -> nat.applied = null);
+        // The guard and the rules go in one exec, with the time the two had.
+        PolicyApplyBatch.run(changed.entrySet().stream().<Runnable>map(write -> () ->
+                run(write.getKey().namespace.id(), VpcRoutingCommands.natGuard() + write.getValue(), 40))
+                .toList(), routeWriteConcurrency());
+        changed.forEach((nat, script) -> nat.applied = script);
+    }
+
+    private String planNat(NatRuntime nat, Topology topology) {
         List<VpcRouteSelection.Entry> routes = routes(nat.region, nat.vpc, nat.subnet, topology);
         List<VpcRoutingCommands.Hop> destinations = new ArrayList<>();
         for (String apiAddress : awsApi.destinations()) {
@@ -985,14 +1023,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                         nat.publicDevice, false));
             }
         }
-        String script = VpcRoutingCommands.nat(nat.publicIp, vpcCidr(nat.account, nat.region, nat.vpc), nat.privateDevice,
+        return VpcRoutingCommands.nat(nat.publicIp, vpcCidr(nat.account, nat.region, nat.vpc), nat.privateDevice,
                 nat.publicDevice, destinations);
-        if (!script.equals(nat.applied)) {
-            run(nat.namespace.id(), VpcRoutingCommands.natGuard());
-            nat.applied = null;
-            run(nat.namespace.id(), script);
-            nat.applied = script;
-        }
     }
 
     private EndpointPolicy planEndpoint(Endpoint endpoint, PassReads reads) {

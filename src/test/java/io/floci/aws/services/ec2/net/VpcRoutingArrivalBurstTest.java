@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -235,6 +236,31 @@ class VpcRoutingArrivalBurstTest {
         manager.prepareNamespaceRemoval("helper-1");
         manager.unregister(ACCOUNT, REGION, "eni-1");
         assertEquals(List.of("helper-1"), written(4));
+    }
+
+    // Catches: a policy change taken as made by the pass it waited for, which the shutdown ended.
+    @Test
+    void aPolicyChangeThatWaitedForAPassTheShutdownEndsStillReachesEveryNamespace() throws Exception {
+        registerOneByOne(4);
+        changeEveryNamespacesRoutes();
+        CountDownLatch pass = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        beforeExec = (helper, guard) -> {
+            pass.countDown();
+            await(release);
+        };
+        CompletableFuture<Void> retirement =
+                CompletableFuture.runAsync(() -> manager.prepareNamespaceRemoval("helper-0"), threads);
+        assertTrue(pass.await(15, TimeUnit.SECONDS));
+        Thread change = Thread.startVirtualThread(manager::reconcile);
+        waitUntil(() -> change.getState() == Thread.State.BLOCKED);
+
+        manager.beginShutdown();
+        release.countDown();
+        retirement.get(15, TimeUnit.SECONDS);
+        assertTrue(change.join(Duration.ofSeconds(15)));
+
+        assertEquals(List.of("helper-1", "helper-1", "helper-2", "helper-3"), written(4));
     }
 
     // Catches: a namespace that may hold half of its new policy being left open, as the others need no quarantine.
