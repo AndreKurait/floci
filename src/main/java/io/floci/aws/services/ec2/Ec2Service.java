@@ -3089,34 +3089,45 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeNetworkAcls(region, ids, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeNetworkAcls documents, with "association.network-acl-association-id" and "tag-value",
+     * which the matcher has always honoured. A name outside this set is refused, because the matcher would otherwise
+     * have answered it for every network ACL.
+     */
+    static final Set<String> DESCRIBE_NETWORK_ACLS_FILTER_NAMES = Set.of(
+            "association.association-id", "association.network-acl-association-id", "association.network-acl-id",
+            "association.subnet-id", "default", "entry.cidr", "entry.egress", "entry.icmp.code", "entry.icmp.type",
+            "entry.ipv6-cidr", "entry.port-range.from", "entry.port-range.to", "entry.protocol",
+            "entry.rule-action", "entry.rule-number", "network-acl-id", "owner-id", "tag-key", "tag-value", "vpc-id");
+
     List<NetworkAcl> describeNetworkAcls(String region, List<String> ids,
                                          List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_NETWORK_ACLS_FILTER_NAMES);
         return networkAcls.scan(k -> true).stream()
                 .filter(a -> region.equals(a.getRegion()))
                 .filter(a -> ids.isEmpty() || ids.contains(a.getNetworkAclId()))
-                .filter(a -> matchesNetworkAclFilters(a, filters))
+                .filter(a -> matchesFilters(a, filters, region))
                 .collect(Collectors.toList());
     }
 
-    private boolean matchesNetworkAclFilters(NetworkAcl acl, List<Map.Entry<String, List<String>>> filters) {
-        for (Map.Entry<String, List<String>> f : filters) {
-            List<String> values = f.getValue();
-            boolean matches = switch (f.getKey()) {
-                case "network-acl-id" -> values.contains(acl.getNetworkAclId());
-                case "vpc-id" -> values.contains(acl.getVpcId());
-                case "default" -> values.contains(String.valueOf(acl.isDefault()));
-                case "association.subnet-id" ->
-                        acl.getAssociations().stream().anyMatch(a -> values.contains(a.getSubnetId()));
-                case "association.network-acl-association-id" ->
-                        acl.getAssociations().stream().anyMatch(a -> values.contains(a.getNetworkAclAssociationId()));
-                default -> true;
-            };
-            if (!matches) {
-                return false;
-            }
-        }
-        return true;
+    /** True when an entry's stored protocol, in any spelling of it, matches one of the filter's values. */
+    private boolean matchesNetworkAclProtocol(List<String> values, String protocol) {
+        String number = switch (protocol.toLowerCase(Locale.ROOT)) {
+            case "tcp" -> "6";
+            case "udp" -> "17";
+            case "icmp" -> "1";
+            case "icmpv6" -> "58";
+            default -> protocol;
+        };
+        String name = switch (number) {
+            case "6" -> "tcp";
+            case "17" -> "udp";
+            case "1" -> "icmp";
+            case "58" -> "icmpv6";
+            default -> protocol;
+        };
+        return matchesValue(values, protocol) || matchesValue(values, number) || matchesValue(values, name);
     }
 
     public void createNetworkAclEntry(String region, String networkAclId, int ruleNumber, String protocol,
@@ -12290,9 +12301,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeVpcEndpoints(region, endpointIds, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeVpcEndpoints documents, with "route-table-id", "subnet-id" and "tag-value", which the
+     * matcher has always honoured. A name outside this set is refused, because the matcher would otherwise have
+     * answered it for every endpoint.
+     */
+    static final Set<String> DESCRIBE_VPC_ENDPOINTS_FILTER_NAMES = Set.of(
+            "ip-address-type", "route-table-id", "service-name", "service-region", "subnet-id", "tag-key", "tag-value",
+            "vpc-endpoint-id", "vpc-endpoint-state", "vpc-endpoint-type", "vpc-id");
+
     List<VpcEndpoint> describeVpcEndpoints(String region, List<String> endpointIds,
                                            List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_VPC_ENDPOINTS_FILTER_NAMES);
         if (!endpointIds.isEmpty()) {
             for (String endpointId : endpointIds) {
                 getRequiredVpcEndpoint(region, endpointId);
@@ -21070,9 +21091,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeVpcPeeringConnections(region, ids, filterList(filters));
     }
 
+    /**
+     * The filter names DescribeVpcPeeringConnections documents, with "accepter-vpc-info.region",
+     * "requester-vpc-info.region" and "tag-value", which the matcher has always honoured. A name outside this set is
+     * refused, because the matcher would otherwise have answered it for every peering connection.
+     */
+    static final Set<String> DESCRIBE_VPC_PEERING_CONNECTIONS_FILTER_NAMES = Set.of(
+            "accepter-vpc-info.cidr-block", "accepter-vpc-info.owner-id", "accepter-vpc-info.region",
+            "accepter-vpc-info.vpc-id", "expiration-time", "requester-vpc-info.cidr-block",
+            "requester-vpc-info.owner-id", "requester-vpc-info.region", "requester-vpc-info.vpc-id", "status-code",
+            "status-message", "tag-key", "tag-value", "vpc-peering-connection-id");
+
     List<VpcPeeringConnection> describeVpcPeeringConnections(String region, List<String> ids,
                                                              List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_VPC_PEERING_CONNECTIONS_FILTER_NAMES);
         String caller = callerAccountId();
         return visibleVpcPeeringConnections(caller, region, ids)
                 .map(pcx -> withStoredTags(pcx, caller, region))
@@ -24181,23 +24214,73 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                         filterName.substring(PERMISSION_FILTER_PREFIX.length()), values);
             };
         }
+        if (resource instanceof NetworkAcl acl) {
+            return switch (filterName) {
+                case "network-acl-id" -> matchesValue(values, acl.getNetworkAclId());
+                case "vpc-id" -> matchesValue(values, acl.getVpcId());
+                case "owner-id" -> acl.getOwnerId() != null && matchesValue(values, acl.getOwnerId());
+                case "default" -> matchesValue(values, String.valueOf(acl.isDefault()));
+                case "association.association-id", "association.network-acl-association-id" ->
+                        acl.getAssociations().stream()
+                                .anyMatch(a -> matchesValue(values, a.getNetworkAclAssociationId()));
+                case "association.network-acl-id" -> acl.getAssociations().stream()
+                        .anyMatch(a -> a.getNetworkAclId() != null && matchesValue(values, a.getNetworkAclId()));
+                case "association.subnet-id" -> acl.getAssociations().stream()
+                        .anyMatch(a -> a.getSubnetId() != null && matchesValue(values, a.getSubnetId()));
+                case "entry.cidr" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getCidrBlock() != null && matchesValue(values, e.getCidrBlock()));
+                case "entry.ipv6-cidr" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getIpv6CidrBlock() != null && matchesValue(values, e.getIpv6CidrBlock()));
+                case "entry.icmp.code" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getIcmpCode() != null
+                                && matchesValue(values, String.valueOf(e.getIcmpCode())));
+                case "entry.icmp.type" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getIcmpType() != null
+                                && matchesValue(values, String.valueOf(e.getIcmpType())));
+                case "entry.port-range.from" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getPortRangeFrom() != null
+                                && matchesValue(values, String.valueOf(e.getPortRangeFrom())));
+                case "entry.port-range.to" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getPortRangeTo() != null
+                                && matchesValue(values, String.valueOf(e.getPortRangeTo())));
+                case "entry.protocol" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getProtocol() != null && matchesNetworkAclProtocol(values, e.getProtocol()));
+                case "entry.rule-action" -> acl.getEntries().stream()
+                        .anyMatch(e -> e.getRuleAction() != null && matchesValue(values, e.getRuleAction()));
+                case "entry.egress" -> acl.getEntries().stream()
+                        .anyMatch(e -> matchesValue(values, String.valueOf(e.isEgress())));
+                case "entry.rule-number" -> acl.getEntries().stream()
+                        .anyMatch(e -> matchesValue(values, String.valueOf(e.getRuleNumber())));
+                default -> false;
+            };
+        }
         if (resource instanceof VpcPeeringConnection pcx) {
             return switch (filterName) {
                 case "vpc-peering-connection-id" -> matchesValue(values, pcx.getVpcPeeringConnectionId());
                 case "status-code" -> pcx.getStatus() != null && matchesValue(values, pcx.getStatus().getCode());
+                case "status-message" -> pcx.getStatus() != null && pcx.getStatus().getMessage() != null
+                        && matchesValue(values, pcx.getStatus().getMessage());
                 case "requester-vpc-info.vpc-id" -> pcx.getRequesterVpcInfo() != null
                         && matchesValue(values, pcx.getRequesterVpcInfo().getVpcId());
                 case "requester-vpc-info.owner-id" -> pcx.getRequesterVpcInfo() != null
                         && matchesValue(values, pcx.getRequesterVpcInfo().getOwnerId());
+                case "requester-vpc-info.cidr-block" -> pcx.getRequesterVpcInfo() != null
+                        && pcx.getRequesterVpcInfo().getCidrBlock() != null
+                        && matchesValue(values, pcx.getRequesterVpcInfo().getCidrBlock());
                 case "requester-vpc-info.region" -> pcx.getRequesterVpcInfo() != null
                         && matchesValue(values, pcx.getRequesterVpcInfo().getRegion());
                 case "accepter-vpc-info.vpc-id" -> pcx.getAccepterVpcInfo() != null
                         && matchesValue(values, pcx.getAccepterVpcInfo().getVpcId());
                 case "accepter-vpc-info.owner-id" -> pcx.getAccepterVpcInfo() != null
                         && matchesValue(values, pcx.getAccepterVpcInfo().getOwnerId());
+                case "accepter-vpc-info.cidr-block" -> pcx.getAccepterVpcInfo() != null
+                        && pcx.getAccepterVpcInfo().getCidrBlock() != null
+                        && matchesValue(values, pcx.getAccepterVpcInfo().getCidrBlock());
                 case "accepter-vpc-info.region" -> pcx.getAccepterVpcInfo() != null
                         && matchesValue(values, pcx.getAccepterVpcInfo().getRegion());
-                default -> true;
+                // "expiration-time" is documented, but a peering connection here never expires, so it has no
+                // value to match.
+                default -> false;
             };
         }
         if (resource instanceof InternetGateway igw) {
@@ -24291,7 +24374,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(routeTableId -> matchesValue(values, routeTableId));
                 case "subnet-id" -> endpoint.getSubnetIds().stream()
                         .anyMatch(subnetId -> matchesValue(values, subnetId));
-                default -> true;
+                case "ip-address-type" -> matchesValue(values, endpoint.getIpAddressType());
+                // "service-region" is documented, but an endpoint here does not record one.
+                default -> false;
             };
         }
         if (resource instanceof NatGateway natGateway) {
@@ -24500,6 +24585,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (resource instanceof InternetGateway igw) return igw.getTags();
         if (resource instanceof EgressOnlyInternetGateway eigw) return eigw.getTags();
         if (resource instanceof RouteTable rt) return rt.getTags();
+        if (resource instanceof NetworkAcl acl) return acl.getTags();
         if (resource instanceof KeyPair kp) return kp.getTags();
         if (resource instanceof Address addr) return addr.getTags();
         if (resource instanceof Volume vol) return vol.getTags();
