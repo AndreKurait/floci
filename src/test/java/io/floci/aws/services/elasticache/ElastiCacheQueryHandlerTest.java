@@ -338,6 +338,89 @@ class ElastiCacheQueryHandlerTest {
     }
 
     @Test
+    void createReplicationGroup_passesDataTieringAndTheZonesToService() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("CacheNodeType", "cache.r6gd.xlarge");
+        p.add("DataTieringEnabled", "true");
+        p.add("NumCacheClusters", "2");
+        p.add("PreferredCacheClusterAZs.AvailabilityZone.2", "us-east-1c");
+        p.add("PreferredCacheClusterAZs.AvailabilityZone.1", "us-east-1b");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertEquals(Boolean.TRUE, captor.getValue().dataTieringEnabled());
+        assertEquals(List.of("us-east-1b", "us-east-1c"), captor.getValue().preferredCacheClusterAzs());
+    }
+
+    @Test
+    void createReplicationGroup_leavesDataTieringAndZonesUnsetWhenAbsent() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertNull(captor.getValue().dataTieringEnabled());
+        assertTrue(captor.getValue().preferredCacheClusterAzs().isEmpty());
+    }
+
+    @Test
+    void describeReplicationGroups_reportsDataTieringAndTheMemberZones() {
+        ReplicationGroup g = group("tiered");
+        g.setDataTiering(true);
+        when(service.listReplicationGroups("tiered")).thenReturn(List.of(g));
+        when(service.memberCacheClusters(g)).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "tiered-001", 6379, true, "us-east-1b"),
+                new ElastiCacheService.MemberCacheCluster(g, "tiered-002", 6379, false, null)));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("ReplicationGroupId", "tiered");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<DataTiering>enabled</DataTiering>"), body);
+        assertTrue(body.contains("<PreferredAvailabilityZone>us-east-1b</PreferredAvailabilityZone>"), body);
+        assertEquals(1, body.split("<PreferredAvailabilityZone>", -1).length - 1,
+                "A member the create placed in no zone reports none");
+    }
+
+    @Test
+    void describeReplicationGroups_reportsDataTieringOffByDefault() {
+        ReplicationGroup g = group("plain");
+        when(service.listReplicationGroups("plain")).thenReturn(List.of(g));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("ReplicationGroupId", "plain");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<DataTiering>disabled</DataTiering>"), body);
+    }
+
+    @Test
+    void describeCacheClusters_reportsTheZoneOfAGroupMember() {
+        ReplicationGroup g = group("placed");
+        when(service.listMemberCacheClusters("placed-002")).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "placed-002", 6379, false, "us-east-1c")));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("CacheClusterId", "placed-002");
+
+        String body = (String) handler.handle("DescribeCacheClusters", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<PreferredAvailabilityZone>us-east-1c</PreferredAvailabilityZone>"), body);
+    }
+
+    @Test
     void createReplicationGroup_readsTheEncryptionFlagAsAwsDoes() {
         when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
                 .thenReturn(group("g1"));

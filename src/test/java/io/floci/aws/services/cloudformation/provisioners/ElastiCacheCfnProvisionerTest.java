@@ -516,6 +516,28 @@ class ElastiCacheCfnProvisionerTest {
     }
 
     @Test
+    void replicationGroupPassesDataTieringAndTheNodeZonesToTheService() throws Exception {
+        ElastiCacheService.CreateReplicationGroupRequest sent = provisionedReplicationGroupRequest("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d","CacheNodeType":"cache.r6gd.xlarge",
+                 "DataTieringEnabled":"true","NumCacheClusters":2,
+                 "PreferredCacheClusterAZs":["us-east-1b","us-east-1c"]}
+                """);
+
+        assertEquals(Boolean.TRUE, sent.dataTieringEnabled());
+        assertEquals(List.of("us-east-1b", "us-east-1c"), sent.preferredCacheClusterAzs());
+    }
+
+    @Test
+    void replicationGroupWithoutDataTieringOrZonesLeavesThemUnset() throws Exception {
+        ElastiCacheService.CreateReplicationGroupRequest sent = provisionedReplicationGroupRequest("""
+                {"ReplicationGroupId":"app-redis","ReplicationGroupDescription":"d"}
+                """);
+
+        assertNull(sent.dataTieringEnabled());
+        assertEquals(List.of(), sent.preferredCacheClusterAzs());
+    }
+
+    @Test
     void replicationGroupWithASnapshotNameRestoresFromThatSnapshot() throws Exception {
         ReplicationGroup created = replicationGroup("app-redis", 1);
         when(cache.createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),

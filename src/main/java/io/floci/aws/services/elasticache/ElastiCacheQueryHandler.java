@@ -160,7 +160,9 @@ public class ElastiCacheQueryHandler {
                             parseTags(params),
                             extractMemberList(params, "UserGroupIds.member."),
                             parseSecurityGroupIds(params),
-                            parseLogDeliveryConfigurations(params));
+                            parseLogDeliveryConfigurations(params),
+                            boolParam(params, "DataTieringEnabled"),
+                            AwsQueryLists.values(params, "PreferredCacheClusterAZs", "AvailabilityZone"));
             ReplicationGroup group = snapshotName != null && !snapshotName.isBlank()
                     ? service.createReplicationGroupFromSnapshot(request, snapshotName)
                     : service.createReplicationGroup(request);
@@ -680,6 +682,9 @@ public class ElastiCacheQueryHandler {
                   .elem("PreferredMaintenanceWindow", g.getPreferredMaintenanceWindow())
                   .elem("NetworkType", g.getNetworkType())
                   .elem("IpDiscovery", g.getIpDiscovery());
+        if (member.availabilityZone() != null) {
+            xml.elem("PreferredAvailabilityZone", member.availabilityZone());
+        }
         if (g.getNotificationTopicArn() != null) {
             xml.start("NotificationConfiguration")
                .elem("TopicArn", g.getNotificationTopicArn())
@@ -1447,6 +1452,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                   .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled())
                   .elem("ClusterEnabled", g.isClusterEnabled())
                   .elem("ClusterMode", g.isClusterEnabled() ? "enabled" : "disabled")
+                  .elem("DataTiering", g.isDataTiering() ? "enabled" : "disabled")
                   .elem("MultiAZ", g.isMultiAzEnabled() ? "enabled" : "disabled")
                   .elem("AutomaticFailover", g.isAutomaticFailoverEnabled() ? "enabled" : "disabled")
                   .elem("AutoMinorVersionUpgrade", g.isAutoMinorVersionUpgrade())
@@ -1538,8 +1544,11 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
         for (ElastiCacheService.MemberCacheCluster member : members) {
             xml.start("NodeGroupMember")
                     .elem("CacheClusterId", member.cacheClusterId())
-                    .elem("CacheNodeId", "0001")
-                    .elem("CurrentRole", member.primary() ? "primary" : "replica");
+                    .elem("CacheNodeId", "0001");
+            if (member.availabilityZone() != null) {
+                xml.elem("PreferredAvailabilityZone", member.availabilityZone());
+            }
+            xml.elem("CurrentRole", member.primary() ? "primary" : "replica");
             if (ep != null) {
                 xml.start("ReadEndpoint")
                         .elem("Address", ep.address())

@@ -1033,6 +1033,101 @@ class ElastiCacheServiceTest {
                 null, null, null, null, null, port, ReplicationGroupSettings.defaults(), Map.of(), null, null);
     }
 
+    private static ElastiCacheService.CreateReplicationGroupRequest tieredRequest(
+            String groupId, String nodeType, Boolean dataTiering, Integer numCacheClusters, List<String> zones) {
+        return new ElastiCacheService.CreateReplicationGroupRequest(groupId, "test",
+                AuthMode.NO_AUTH, null, "us-east-1", null, null, nodeType, null, null, null,
+                null, null, numCacheClusters, null, null, null, ReplicationGroupSettings.defaults(), Map.of(), null,
+                null, List.of(), dataTiering, zones);
+    }
+
+    @Test
+    void dataTieringOnAnR6gdGroupIsStored() {
+        ReplicationGroup group = service.createReplicationGroup(
+                tieredRequest("tiered", "cache.r6gd.xlarge", true, null, List.of()));
+
+        assertTrue(group.isDataTiering());
+        assertTrue(service.getReplicationGroup("tiered").isDataTiering());
+    }
+
+    @Test
+    void aGroupWithoutDataTieringReportsItOff() {
+        ReplicationGroup group = service.createReplicationGroup(
+                tieredRequest("plain", "cache.t4g.micro", null, null, List.of()));
+
+        assertFalse(group.isDataTiering());
+    }
+
+    @Test
+    void dataTieringOnANodeTypeThatLacksItIsRejected() {
+        AwsException thrown = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("tiered", "cache.t4g.micro", true, null, List.of())));
+
+        assertEquals("InvalidParameterCombination", thrown.getErrorCode());
+        assertEquals(400, thrown.getHttpStatus());
+        assertTrue(thrown.getMessage().contains("r6gd"));
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("tiered"));
+    }
+
+    @Test
+    void anR6gdGroupWithoutDataTieringIsRejected() {
+        AwsException unset = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("unset", "cache.r6gd.xlarge", null, null, List.of())));
+        AwsException off = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("off", "cache.r6gd.xlarge", false, null, List.of())));
+
+        assertEquals("InvalidParameterCombination", unset.getErrorCode());
+        assertEquals("InvalidParameterCombination", off.getErrorCode());
+        assertTrue(unset.getMessage().contains("must be true"));
+    }
+
+    @Test
+    void preferredCacheClusterZonesPlaceTheMembersInListOrder() {
+        ReplicationGroup group = service.createReplicationGroup(
+                tieredRequest("placed", null, null, 3, List.of("us-east-1c", "us-east-1a", "us-east-1b")));
+
+        assertEquals(List.of("us-east-1c", "us-east-1a", "us-east-1b"), group.getPreferredCacheClusterAzs());
+        List<ElastiCacheService.MemberCacheCluster> members = service.memberCacheClusters(group);
+        assertEquals(List.of("us-east-1c", "us-east-1a", "us-east-1b"),
+                members.stream().map(ElastiCacheService.MemberCacheCluster::availabilityZone).toList());
+        assertTrue(members.getFirst().primary());
+    }
+
+    @Test
+    void aGroupWithoutZonesReportsNoZoneForItsMembers() {
+        ReplicationGroup group = service.createReplicationGroup(tieredRequest("open", null, null, 2, List.of()));
+
+        assertTrue(service.memberCacheClusters(group).stream().allMatch(m -> m.availabilityZone() == null));
+    }
+
+    @Test
+    void preferredCacheClusterZonesMustMatchTheNumberOfCacheClusters() {
+        AwsException fewer = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("fewer", null, null, 3, List.of("us-east-1a", "us-east-1b"))));
+        AwsException implied = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("implied", null, null, null, List.of("us-east-1a", "us-east-1b"))));
+
+        assertEquals("InvalidParameterCombination", fewer.getErrorCode());
+        assertEquals(400, fewer.getHttpStatus());
+        assertTrue(fewer.getMessage().contains("NumCacheClusters (3)"));
+        assertEquals("InvalidParameterCombination", implied.getErrorCode());
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("fewer"));
+    }
+
+    @Test
+    void preferredCacheClusterZonesAreNotUsedByAClusterModeGroup() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(new ElastiCacheService.CreateReplicationGroupRequest(
+                "sharded", "test", AuthMode.NO_AUTH, null, "us-east-1", "valkey", "8.2", "cache.t4g.micro",
+                "default.valkey8.cluster.on", null, null, 2, 0, null, true, null, null,
+                ReplicationGroupSettings.defaults(), Map.of(), null, null, List.of(), null,
+                List.of("us-east-1a")));
+
+        assertTrue(group.isClusterEnabled());
+        assertTrue(group.getPreferredCacheClusterAzs().isEmpty());
+    }
+
     // botocore models Port as an optional input on CreateReplicationGroup ("the port number on
     // which each member of the replication group accepts connections"). Ignoring it made every
     // caller that pins a port read back a different one, which Terraform treats as

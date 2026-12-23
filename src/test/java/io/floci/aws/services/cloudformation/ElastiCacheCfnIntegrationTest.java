@@ -307,6 +307,35 @@ class ElastiCacheCfnIntegrationTest {
     }
 
     @Test
+    void replicationGroupAppliesDataTieringAndTheNodeZones() {
+        String stack = "elasticache-cfn-tiered-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Tiered": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                           "Properties": {"ReplicationGroupId": "cfn-it-tiered",
+                                          "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                          "CacheNodeType": "cache.r6gd.xlarge", "NumCacheClusters": 2,
+                                          "DataTieringEnabled": true,
+                                          "PreferredCacheClusterAZs": ["us-east-1b", "us-east-1c"]}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-tiered"))
+                    .replicationGroups().getFirst();
+            assertEquals("enabled", group.dataTieringAsString());
+            assertEquals(List.of("us-east-1b", "us-east-1c"), group.nodeGroups().getFirst().nodeGroupMembers()
+                    .stream().map(member -> member.preferredAvailabilityZone()).toList());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    @Test
     void replicationGroupWithBuiltInDefaultUserExposesEndpoints() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
         String stack = "elasticache-cfn-replication-group-it";

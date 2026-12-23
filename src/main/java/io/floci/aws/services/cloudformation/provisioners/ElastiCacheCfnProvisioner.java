@@ -58,8 +58,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> UNSUPPORTED_CLUSTER_PROPERTIES = List.of("CacheSecurityGroupNames",
             "SnapshotArns", "SnapshotName");
     private static final List<String> UNSUPPORTED_REPLICATION_GROUP_PROPERTIES = List.of("CacheSecurityGroupNames",
-            "PreferredCacheClusterAZs", "SnapshotArns", "GlobalReplicationGroupId", "NodeGroupConfiguration",
-            "PrimaryClusterId", "SnapshottingClusterId", "DataTieringEnabled");
+            "SnapshotArns", "GlobalReplicationGroupId", "NodeGroupConfiguration", "PrimaryClusterId",
+            "SnapshottingClusterId");
     private static final List<String> REPLICATION_GROUP_ENDPOINT_ATTRIBUTES = List.of(
             "PrimaryEndPoint.Address", "PrimaryEndPoint.Port", "ReaderEndPoint.Address", "ReaderEndPoint.Port",
             "ReadEndPoint.Addresses", "ReadEndPoint.Addresses.List", "ReadEndPoint.Ports", "ReadEndPoint.Ports.List",
@@ -597,7 +597,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveTags(props, "Tags"),
                 userGroupIds.isEmpty() ? null : userGroupIds,
                 securityGroupIds.isEmpty() ? null : securityGroupIds,
-                logDelivery == null ? List.of() : logDelivery);
+                logDelivery == null ? List.of() : logDelivery,
+                ctx.resolveOptionalBoolean(props, "DataTieringEnabled"),
+                ctx.resolveStringList(props, "PreferredCacheClusterAZs"));
         String snapshotName = ctx.resolveOptional(props, "SnapshotName");
         return snapshotName != null && !snapshotName.isBlank()
                 ? elastiCacheService.createReplicationGroupFromSnapshot(request, snapshotName)

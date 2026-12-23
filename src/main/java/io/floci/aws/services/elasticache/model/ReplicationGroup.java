@@ -59,6 +59,13 @@ public class ReplicationGroup {
     private List<String> securityGroupIds = new ArrayList<>();
     private boolean automaticFailoverEnabled;
     private boolean multiAzEnabled;
+    /** Whether the group tiers data between memory and SSD, which only the r6gd node types do. */
+    private boolean dataTiering;
+    /**
+     * The zones a create listed for a cluster-mode-disabled group's members, in member order; the first holds
+     * the primary. Empty when the create listed none.
+     */
+    private List<String> preferredCacheClusterAzs = new ArrayList<>();
     private List<ClusterNode> clusterNodes = new ArrayList<>();
     private List<LogDeliveryConfiguration> logDeliveryConfigurations = new ArrayList<>();
     // a group persisted before these were stored reads back with the defaults AWS reports
@@ -213,6 +220,21 @@ public class ReplicationGroup {
 
     public boolean isMultiAzEnabled() { return multiAzEnabled; }
     public void setMultiAzEnabled(boolean multiAzEnabled) { this.multiAzEnabled = multiAzEnabled; }
+
+    public boolean isDataTiering() { return dataTiering; }
+    public void setDataTiering(boolean dataTiering) { this.dataTiering = dataTiering; }
+
+    public List<String> getPreferredCacheClusterAzs() { return preferredCacheClusterAzs; }
+    public void setPreferredCacheClusterAzs(List<String> preferredCacheClusterAzs) {
+        this.preferredCacheClusterAzs = preferredCacheClusterAzs == null
+                ? new ArrayList<>() : new ArrayList<>(preferredCacheClusterAzs);
+    }
+
+    /** The zone the member numbered {@code memberNumber} was placed in, or null when the create placed none there. */
+    public String zoneOfMember(int memberNumber) {
+        return memberNumber >= 1 && memberNumber <= preferredCacheClusterAzs.size()
+                ? preferredCacheClusterAzs.get(memberNumber - 1) : null;
+    }
 
     public List<ClusterNode> getClusterNodes() { return clusterNodes; }
     public void setClusterNodes(List<ClusterNode> clusterNodes) {

@@ -257,7 +257,29 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             Map<String, String> tags,
             List<String> userGroupIds,
             List<String> securityGroupIds,
-            List<LogDeliveryConfiguration> logDeliveryConfigurations) {
+            List<LogDeliveryConfiguration> logDeliveryConfigurations,
+            Boolean dataTieringEnabled,
+            List<String> preferredCacheClusterAzs) {
+
+        public CreateReplicationGroupRequest {
+            preferredCacheClusterAzs = preferredCacheClusterAzs == null
+                    ? List.of() : List.copyOf(preferredCacheClusterAzs);
+        }
+
+        public CreateReplicationGroupRequest(String replicationGroupId, String description, AuthMode authMode,
+                                             String authToken, String region, String engine, String engineVersion,
+                                             String cacheNodeType, String cacheParameterGroupName,
+                                             String cacheSubnetGroupName, String clusterMode, Integer numNodeGroups,
+                                             Integer replicasPerNodeGroup, Integer numCacheClusters,
+                                             Boolean automaticFailoverEnabled, Boolean multiAzEnabled, Integer port,
+                                             ReplicationGroupSettings settings, Map<String, String> tags,
+                                             List<String> userGroupIds, List<String> securityGroupIds,
+                                             List<LogDeliveryConfiguration> logDeliveryConfigurations) {
+            this(replicationGroupId, description, authMode, authToken, region, engine, engineVersion, cacheNodeType,
+                    cacheParameterGroupName, cacheSubnetGroupName, clusterMode, numNodeGroups, replicasPerNodeGroup,
+                    numCacheClusters, automaticFailoverEnabled, multiAzEnabled, port, settings, tags, userGroupIds,
+                    securityGroupIds, logDeliveryConfigurations, null, List.of());
+        }
 
         public CreateReplicationGroupRequest(String replicationGroupId, String description, AuthMode authMode,
                                              String authToken, String region, String engine, String engineVersion,
@@ -305,6 +327,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 ? request.settings() : ReplicationGroupSettings.defaults();
         settings.validate();
         request.logDeliveryConfigurations().forEach(LogDeliveryConfiguration::validate);
+        requireDataTieringAndZones(request);
         // In AWS ElastiCache, auth tokens require in-transit encryption.
         // Issue #4502: Reject upfront before provisioning rather than creating plaintext cache.
         requireTransitEncryptionWithAuthToken(request.authMode(), request.authToken(),
@@ -319,6 +342,42 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             return createReplicationGroupWithSettings(request, resolvedSettings, seed);
         } finally {
             releaseUserGroups(userGroupReservation);
+        }
+    }
+
+    /** The node types that tier data between memory and SSD. */
+    private static final String DATA_TIERING_NODE_FAMILY = "cache.r6gd.";
+
+    /**
+     * The DataTieringEnabled and PreferredCacheClusterAZs members of a CreateReplicationGroup request. Data
+     * tiering is only supported on the r6gd node types and must be set on them. The zones list one per node, so
+     * their number must equal NumCacheClusters; a group with several node groups does not use them.
+     */
+    private void requireDataTieringAndZones(CreateReplicationGroupRequest request) {
+        boolean tieredNodes = request.cacheNodeType() != null
+                && request.cacheNodeType().startsWith(DATA_TIERING_NODE_FAMILY);
+        boolean tieringRequested = Boolean.TRUE.equals(request.dataTieringEnabled());
+        if (tieringRequested && !tieredNodes) {
+            throw new AwsException("InvalidParameterCombination",
+                    "DataTieringEnabled is only supported for the r6gd node types.", 400);
+        }
+        if (tieredNodes && !tieringRequested) {
+            throw new AwsException("InvalidParameterCombination",
+                    "DataTieringEnabled must be true when the node type is " + request.cacheNodeType() + ".", 400);
+        }
+        List<String> zones = request.preferredCacheClusterAzs();
+        if (zones.isEmpty()) {
+            return;
+        }
+        if (resolveClusterEnabled(request)) {
+            LOG.warnv("Replication group {0} has several node groups, so PreferredCacheClusterAZs is not used",
+                    request.replicationGroupId());
+            return;
+        }
+        int nodes = request.numCacheClusters() != null ? request.numCacheClusters() : 1;
+        if (zones.size() != nodes) {
+            throw new AwsException("InvalidParameterCombination", "The number of Availability Zones listed ("
+                    + zones.size() + ") must equal the value of NumCacheClusters (" + nodes + ").", 400);
         }
     }
 
@@ -510,6 +569,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             group.setNumCacheClusters(request.numCacheClusters() != null
                     ? validateRange("NumCacheClusters", request.numCacheClusters(), 1, 6)
                     : 1);
+            group.setPreferredCacheClusterAzs(request.preferredCacheClusterAzs());
             applyCommonAttributes(group, request, resolvedSettings);
 
             if (handle != null) {
@@ -679,6 +739,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 .map(c -> settleLogDelivery(c, request.region())).toList());
         group.setAutomaticFailoverEnabled(Boolean.TRUE.equals(request.automaticFailoverEnabled()));
         group.setMultiAzEnabled(Boolean.TRUE.equals(request.multiAzEnabled()));
+        group.setDataTiering(Boolean.TRUE.equals(request.dataTieringEnabled()));
         group.setSnapshotWindow(ReplicationGroupSettings.DEFAULT_SNAPSHOT_WINDOW);
         resolvedSettings.applyTo(group);
         if (request.tags() != null && !request.tags().isEmpty()) {
@@ -2313,7 +2374,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * a describe hands out must answer there.
      */
     public record MemberCacheCluster(ReplicationGroup group, String cacheClusterId,
-                                     int port, boolean primary) {}
+                                     int port, boolean primary, String availabilityZone) {
+
+        public MemberCacheCluster(ReplicationGroup group, String cacheClusterId, int port, boolean primary) {
+            this(group, cacheClusterId, port, primary, null);
+        }
+    }
 
     public List<MemberCacheCluster> listMemberCacheClusters(String filterClusterId) {
         List<MemberCacheCluster> members = new ArrayList<>();
@@ -2345,7 +2411,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         for (int number : numbers) {
             members.add(new MemberCacheCluster(group,
                     group.getReplicationGroupId() + "-" + String.format("%03d", number),
-                    group.getProxyPort(), number == primary));
+                    group.getProxyPort(), number == primary, group.zoneOfMember(number)));
         }
         return members;
     }
