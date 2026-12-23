@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.batch.BatchTagHandler;
 import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -64,6 +65,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
@@ -802,19 +804,21 @@ class ScheduleInvokerTest {
         invoke(universalTarget("cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
                 + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\",\"/b\"]}}}"), "us-east-1");
 
-        verify(cloudFrontService).createInvalidation(eq("E1"), argThat(invalidation ->
-                "r".equals(invalidation.getCallerReference())
-                        && List.of("/a", "/b").equals(invalidation.getPaths())));
+        verify(cloudFrontService).createInvalidation(eq("E1"), argThat(batch ->
+                "r".equals(batch.get().getCallerReference())
+                        && List.of("/a", "/b").equals(batch.get().getPaths())));
     }
 
     @Test
-    void universalCloudFrontCreateInvalidationWithAWrongQuantityNeverCallsTheService() {
+    void universalCloudFrontCreateInvalidationLeavesAWrongQuantityToTheService() {
+        when(cloudFrontService.createInvalidation(anyString(), any())).thenAnswer(
+                call -> call.<Supplier<Invalidation>>getArgument(1).get());
+
         AwsException thrown = assertThrows(AwsException.class, () -> invoke(universalTarget(
                 "cloudfront:createInvalidation", "{\"DistributionId\":\"E1\",\"InvalidationBatch\":"
                         + "{\"CallerReference\":\"r\",\"Paths\":{\"Quantity\":2,\"Items\":[\"/a\"]}}}"), "us-east-1"));
 
         assertEquals("InconsistentQuantities", thrown.getErrorCode());
-        verifyNoInteractions(cloudFrontService);
     }
 
     @ParameterizedTest

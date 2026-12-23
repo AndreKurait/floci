@@ -1569,7 +1569,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$snsdefaultpolicy -ne 0 ] \
 			|| [ $$taggingapi -ne 0 ] || [ $$sartagging -ne 0 ] || [ $$taggingexceptions -ne 0 ] || [ $$lambdacrossaccount -ne 0 ]; then \
 		echo ""; \
-		echo "error: vendored IAM data does not match upstream:"; \
+		echo "error: verification failed for the following vendored IAM data:"; \
 		if [ $$namespaces -ne 0 ]; then \
 			echo "       the service namespace list, see its message above"; \
 		fi; \
@@ -1643,8 +1643,6 @@ iam-authorized-actions-check: ## CI gate (offline): the vendored map of operatio
 iam-authorized-actions-verify: ## CI gate (online): every vendored operation must still be authorized as AWS says
 	@$(PYTHON) tools/aws/regen_iam_authorized_actions.py --verify; status=$$?; \
 	if [ $$status -eq 2 ]; then \
-		echo ""; \
-		echo "error: could not reach AWS's service reference, so nothing was verified."; \
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \
