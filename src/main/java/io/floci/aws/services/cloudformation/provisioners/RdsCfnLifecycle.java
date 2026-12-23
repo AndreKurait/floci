@@ -1,0 +1,159 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.rds.RdsService;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+
+/**
+ * What the RDS types with a provisioner of their own share: the engine records their replacement, an update changes
+ * only the tags the stack owns, and an in-place update is undone from the snapshot taken before it.
+ */
+abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
+
+    static final String SNAPSHOT_ATTR = "__FlociRdsUpdateSnapshot";
+    static final String TAG_KEYS_ATTR = "__FlociRdsTagKeys";
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    abstract RdsService rds();
+
+    abstract String type();
+
+    /** Puts back what {@link #updateInPlace} had recorded, the tags aside, and answers the resource's ARN. */
+    abstract String restoreSettings(String name, String region, JsonNode snapshot);
+
+    @Override
+    public Set<String> resourceTypes() {
+        return Set.of(type());
+    }
+
+    static void begin(StackResource r, ProvisionContext ctx) {
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
+        }
+    }
+
+    /** Whether a stack from before the type had a provisioner holds the dispatcher's stub, which names no resource. */
+    static boolean isStub(StackResource r, ProvisionContext ctx) {
+        return ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+    }
+
+    static String required(ProvisionContext ctx, JsonNode props, String name) {
+        String value = ctx.resolveOptional(props, name);
+        if (value == null || value.isBlank()) {
+            throw CfnPropertyTypes.modelValidation("#: required key [" + name + "] not found)");
+        }
+        return value;
+    }
+
+    /** Runs {@code create}. When it fails, the resource a replacing update started from is untouched. */
+    static void create(StackResource r, ProvisionContext ctx, boolean stub, Runnable create) {
+        try {
+            create.run();
+        } catch (RuntimeException failure) {
+            if (ctx.isUpdate() && !stub) {
+                r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Runs {@code change} and moves the stack's tags, after {@code record} wrote what
+     * {@link #restoreSettings} needs. A failure puts both back.
+     */
+    void updateInPlace(StackResource r, ProvisionContext ctx, String name, String arn, Map<String, String> current,
+                       Map<String, String> tags, Consumer<ObjectNode> record, Runnable change) {
+        Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("region", ctx.region());
+        snapshot.put("name", name);
+        record.accept(snapshot);
+        Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
+            change.run();
+            retag(arn, owned, tags);
+        });
+    }
+
+    private void restore(JsonNode snapshot) {
+        String arn = restoreSettings(JsonNodes.asText(snapshot.path("name")), JsonNodes.asText(snapshot.path("region")),
+                snapshot);
+        retag(arn, texts(snapshot.path("touched")), CfnRollback.snapshotTags(snapshot));
+    }
+
+    private void retag(String arn, Iterable<String> managed, Map<String, String> desired) {
+        List<String> dropped = new ArrayList<>();
+        managed.forEach(key -> {
+            if (!desired.containsKey(key)) {
+                dropped.add(key);
+            }
+        });
+        if (!dropped.isEmpty() || !desired.isEmpty()) {
+            rds().replaceTags(arn, desired, dropped);
+        }
+    }
+
+    static List<String> texts(JsonNode values) {
+        List<String> texts = new ArrayList<>();
+        values.forEach(value -> texts.add(JsonNodes.asText(value)));
+        return texts;
+    }
+
+    @Override
+    public boolean hasReplacementUpdate(StackResource resource) {
+        return ReplacementCleanup.hasReplacement(resource);
+    }
+
+    @Override
+    public String updateCleanupPhysicalId(StackResource resource) {
+        return ReplacementCleanup.cleanupPhysicalId(resource);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+
+    /** Keeps the snapshot of an in-place undo that failed, for ContinueUpdateRollback to retry. */
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    /**
+     * A replacement is undone through the cleanup record, an in-place update from the snapshot taken before it, which
+     * survives a failed restore for ContinueUpdateRollback to retry.
+     */
+    boolean undoUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        restore(snapshot);
+        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return true;
+    }
+}

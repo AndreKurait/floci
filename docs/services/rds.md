@@ -431,6 +431,12 @@ member. Adding an id twice is a no-op, because the model declares no fault that 
 against the model's valid values, and a request naming `SourceIds` must also name the `SourceType`
 they belong to, as the model requires. An omitted `Enabled` activates the subscription.
 
+A CloudFormation stack makes the subscription with `AWS::RDS::EventSubscription`; `Ref` is its name.
+An update adds the `SourceIds` the template gained and removes the ones it dropped, and leaves source
+ids and tags added outside the stack alone. A dropped `SourceType` or `EventCategories` keeps its
+value, as `ModifyEventSubscription` has no way to unset one, and a dropped `Enabled` turns the
+subscription on again. Another `SubscriptionName` or `SnsTopicArn` replaces the subscription.
+
 ## Configuration
 
 | Variable | Default | Description |

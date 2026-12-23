@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -12,8 +11,6 @@ import io.floci.aws.services.rds.model.OptionGroupOption;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,13 +28,10 @@ import java.util.stream.Collectors;
  * an option or a tag added outside the stack stays.
  */
 @ApplicationScoped
-public class RdsOptionGroupCfnProvisioner implements CfnResourceProvisioner {
+public class RdsOptionGroupCfnProvisioner extends RdsCfnLifecycle implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::RDS::OptionGroup";
     private static final int NAME_MAX_LENGTH = 255;
-    static final String SNAPSHOT_ATTR = "__FlociRdsOptionGroupUpdateSnapshot";
-    static final String TAG_KEYS_ATTR = "__FlociRdsOptionGroupTagKeys";
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final RdsService rds;
 
@@ -47,47 +41,40 @@ public class RdsOptionGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Set<String> resourceTypes() {
-        return Set.of(TYPE);
+    RdsService rds() {
+        return rds;
+    }
+
+    @Override
+    String type() {
+        return TYPE;
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        r.getAttributes().remove(SNAPSHOT_ATTR);
-        if (ctx.isUpdate()) {
-            ReplacementCleanup.endRollbackRetry(r);
-        }
+        begin(r, ctx);
         // Resolved before anything changes, so a template that cannot be read changes nothing.
         String engineName = required(ctx, props, "EngineName");
         String majorEngineVersion = required(ctx, props, "MajorEngineVersion");
         String description = required(ctx, props, "OptionGroupDescription");
         List<OptionGroupOption> options = options(props, ctx.engine());
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        // A stack from before this type had a provisioner holds the dispatcher's stub, which names no group.
-        boolean stub = ctx.isUpdate()
-                && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        boolean stub = isStub(r, ctx);
         NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "OptionGroupName"),
                 r.getLogicalId(), NAME_MAX_LENGTH, true, name -> name.toLowerCase(Locale.ROOT), stub);
         if (ctx.isUpdate() && !change.replaces()) {
-            updateInPlace(r, ctx, change.name(), options, tags);
+            update(r, ctx, change.name(), options, tags);
         } else {
-            try {
-                create(r, ctx, change.name(), engineName, majorEngineVersion, description, options, tags);
-            } catch (RuntimeException failure) {
-                if (ctx.isUpdate() && !stub) {
-                    // The replacement is not there, so the group the update started from is untouched.
-                    r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
-                }
-                throw failure;
-            }
+            create(r, ctx, stub, () -> createGroup(r, ctx, change.name(), engineName, majorEngineVersion, description,
+                    options, tags));
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
     }
 
-    private void create(StackResource r, ProvisionContext ctx, String name, String engineName,
-                        String majorEngineVersion, String description, List<OptionGroupOption> options,
-                        Map<String, String> tags) {
+    private void createGroup(StackResource r, ProvisionContext ctx, String name, String engineName,
+                             String majorEngineVersion, String description, List<OptionGroupOption> options,
+                             Map<String, String> tags) {
         rds.createOptionGroup(name, engineName, majorEngineVersion, description, tags, ctx.region());
         r.setPhysicalId(name);
         CfnRollback.guarded(r, ctx, true, () -> delete(TYPE, name, ctx.region()), () -> { }, () -> {
@@ -97,8 +84,8 @@ public class RdsOptionGroupCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    private void updateInPlace(StackResource r, ProvisionContext ctx, String name, List<OptionGroupOption> options,
-                               Map<String, String> tags) {
+    private void update(StackResource r, ProvisionContext ctx, String name, List<OptionGroupOption> options,
+                        Map<String, String> tags) {
         OptionGroup group = rds.getOptionGroup(name, ctx.region());
         List<OptionGroupOption> before = options(ctx.priorProperties(), ctx.priorEngine());
         Set<JsonNode> unchanged = before.stream().map(option -> (JsonNode) MAPPER.valueToTree(option))
@@ -109,52 +96,19 @@ public class RdsOptionGroupCfnProvisioner implements CfnResourceProvisioner {
         List<String> remove = before.stream().map(OptionGroupOption::getOptionName)
                 .filter(option -> !declared.contains(option)).distinct().toList();
 
-        Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
-        ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.put("region", ctx.region());
-        snapshot.put("name", name);
-        snapshot.set("options", MAPPER.valueToTree(group.getOptions()));
-        Ec2Tags.snapshotOwned(snapshot, owned, tags, new HashMap<>(group.getTags()),
-                r.getAttributes().get(TAG_KEYS_ATTR));
-        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
-            if (!include.isEmpty() || !remove.isEmpty()) {
-                rds.modifyOptionGroup(name, include, remove, ctx.region());
-            }
-            retag(group.getOptionGroupArn(), owned, tags);
-        });
+        updateInPlace(r, ctx, name, group.getOptionGroupArn(), new HashMap<>(group.getTags()), tags,
+                snapshot -> snapshot.set("options", MAPPER.valueToTree(group.getOptions())), () -> {
+                    if (!include.isEmpty() || !remove.isEmpty()) {
+                        rds.modifyOptionGroup(name, include, remove, ctx.region());
+                    }
+                });
     }
 
-    /** Puts the options and the tags the stack owns back as they were when the update began. */
-    private void restore(JsonNode snapshot) {
-        String name = JsonNodes.asText(snapshot.path("name"));
-        String region = JsonNodes.asText(snapshot.path("region"));
+    @Override
+    String restoreSettings(String name, String region, JsonNode snapshot) {
         List<OptionGroupOption> options = new ArrayList<>();
         snapshot.path("options").forEach(option -> options.add(MAPPER.convertValue(option, OptionGroupOption.class)));
-        OptionGroup group = rds.replaceOptionGroupOptions(name, options, region);
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        retag(group.getOptionGroupArn(), touched, CfnRollback.snapshotTags(snapshot));
-    }
-
-    private void retag(String arn, Iterable<String> managed, Map<String, String> desired) {
-        List<String> dropped = new ArrayList<>();
-        managed.forEach(key -> {
-            if (!desired.containsKey(key)) {
-                dropped.add(key);
-            }
-        });
-        if (!dropped.isEmpty() || !desired.isEmpty()) {
-            rds.replaceTags(arn, desired, dropped);
-        }
-    }
-
-    private static String required(ProvisionContext ctx, JsonNode props, String name) {
-        String value = ctx.resolveOptional(props, name);
-        if (value == null || value.isBlank()) {
-            throw CfnPropertyTypes.modelValidation("#: required key [" + name + "] not found)");
-        }
-        return value;
+        return rds.replaceOptionGroupOptions(name, options, region).getOptionGroupArn();
     }
 
     /** The template's options, each with its security groups in one order, so that a reordered list is no change. */
@@ -214,55 +168,13 @@ public class RdsOptionGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return undoUpdate(resource);
+    }
+
+    @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("option group", physicalId, () -> rds.deleteOptionGroup(physicalId, region),
                 "OptionGroupNotFoundFault");
-    }
-
-    @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
-    }
-
-    @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        ReplacementCleanup.clear(resource);
-    }
-
-    /** Keeps the snapshot of an in-place undo that failed, for ContinueUpdateRollback to retry. */
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
-    }
-
-    /**
-     * A replacement is undone through the cleanup record, an in-place update from the snapshot taken before it, which
-     * survives a failed restore for ContinueUpdateRollback to retry.
-     */
-    @Override
-    public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
-            return true;
-        }
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot == null) {
-            return false;
-        }
-        restore(snapshot);
-        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return true;
     }
 }

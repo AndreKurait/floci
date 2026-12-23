@@ -1061,6 +1061,10 @@
   "AWS::RDS::DBSubnetGroup": [
     "DBSubnetGroupName"
   ],
+  "AWS::RDS::EventSubscription": [
+    "SubscriptionName",
+    "SnsTopicArn"
+  ],
   "AWS::RDS::OptionGroup": [
     "EngineName",
     "MajorEngineVersion",

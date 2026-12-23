@@ -130,6 +130,7 @@ import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelem
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RdsEventSubscriptionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsOptionGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
@@ -690,6 +691,7 @@ final class CfnProvisionerFixture {
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
                 discovered.add(new RdsOptionGroupCfnProvisioner(rdsService));
+                discovered.add(new RdsEventSubscriptionCfnProvisioner(rdsService));
             }
             if (secretsManagerService != null) {
                 discovered.add(new SecretsManagerCfnProvisioner(secretsManagerService,

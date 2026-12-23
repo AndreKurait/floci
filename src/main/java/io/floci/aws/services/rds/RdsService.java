@@ -14318,6 +14318,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /** Gives the subscription exactly these settings, as a rollback puts back the ones it had. */
+    public synchronized EventSubscription replaceEventSubscriptionSettings(
+            String region, String subscriptionName, String sourceType, List<String> sourceIds,
+            List<String> eventCategories, boolean enabled) {
+        EventSubscription subscription = requireEventSubscription(region, subscriptionName);
+        subscription.setSourceType(sourceType);
+        subscription.setSourceIdsList(new ArrayList<>(sourceIds));
+        subscription.setEventCategoriesList(new ArrayList<>(eventCategories));
+        subscription.setEnabled(enabled);
+        eventSubscriptions.put(eventSubscriptionKey(region, subscriptionName), subscription);
+        return subscription;
+    }
+
     public synchronized EventSubscription deleteEventSubscription(String region, String subscriptionName) {
         EventSubscription subscription = requireEventSubscription(region, subscriptionName);
         eventSubscriptions.delete(eventSubscriptionKey(region, subscriptionName));
