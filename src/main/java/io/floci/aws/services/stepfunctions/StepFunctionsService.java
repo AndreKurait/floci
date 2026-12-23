@@ -99,6 +99,7 @@ public class StepFunctionsService
     private final StorageBackend<String, Activity> activityStore;
     private final StorageBackend<String, MapRun> mapRunStore;
     private final Map<String, ExecutionHistory> historyCache = new ConcurrentHashMap<>();
+    private final MapRunChildren mapRunChildren = new MapRunChildren();
     private final Map<String, BlockingQueue<ActivityTask>> activityQueues = new ConcurrentHashMap<>();
     private final Map<String, QueuedActivityTask> queuedActivityTasks = new HashMap<>();
     private final Map<String, PendingTask> pendingTaskTokens = new ConcurrentHashMap<>();
@@ -375,6 +376,7 @@ public class StepFunctionsService
             purgedAccounts.clear();
         }
         historyCache.clear();
+        mapRunChildren.clear();
         executionActivity.reset();
         traces.reset();
         Map<String, PendingTask> pending;
@@ -1566,7 +1568,14 @@ public class StepFunctionsService
 
     public Execution describeExecution(String arn) {
         return executionStore.get(arn)
+                .or(() -> mapRunChild(arn).map(MapRunChildren.Child::execution))
                 .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
+    }
+
+    /** The child execution of a Distributed Map run that the request's account owns. */
+    private Optional<MapRunChildren.Child> mapRunChild(String executionArn) {
+        return mapRunChildren.find(executionArn)
+                .filter(child -> child.accountId().equals(regionResolver.getAccountId()));
     }
 
     public Execution describeExecutionForApi(String arn) {
@@ -1576,7 +1585,7 @@ public class StepFunctionsService
 
     private Execution visibleExecution(String arn) {
         Execution execution = describeExecution(arn);
-        if (StepFunctionsEventPublisher.isStandard(execution)) {
+        if (execution.getMapRunArn() == null && StepFunctionsEventPublisher.isStandard(execution)) {
             StateMachine owner = stateMachineStore.get(execution.getStateMachineArn())
                     .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
             if (!Objects.equals(owner.getIncarnationId(), execution.getStateMachineIncarnationId())) {
@@ -1699,10 +1708,14 @@ public class StepFunctionsService
                 DEFAULT_DATA_KEY_REUSE_SECONDS));
     }
 
-    /** The customer managed key {@code execution}'s data is encrypted with: its state machine's when it started. */
+    /**
+     * The customer managed key {@code execution}'s data is encrypted with: its state machine's when it started. A
+     * child of a Distributed Map run is encrypted with the key of the state machine whose Map started it, under that
+     * state machine's ARN rather than its own.
+     */
     Optional<EncryptionKey> encryptionKey(Execution execution) {
-        return executionConfiguration(execution).flatMap(ran ->
-                EncryptionKey.of(ran.getEncryptionConfiguration(), execution.getStateMachineArn()));
+        return executionConfiguration(execution).flatMap(ran -> EncryptionKey.of(ran.getEncryptionConfiguration(),
+                execution.getMapRunArn() == null ? execution.getStateMachineArn() : unqualifiedArn(ran)));
     }
 
     /**
@@ -1773,7 +1786,41 @@ public class StepFunctionsService
                 .map(execution -> new ExecutionSnapshot(execution, execution.getStatus()))
                 .filter(snapshot -> statusFilter == null || statusFilter.equals(snapshot.status()))
                 .toList();
-        String scope = "states:executions:" + regionResolver.getAccountId() + ":" + stateMachineArn + ":"
+        return pageOfExecutions(matching, stateMachineArn, statusFilter, pageSize, nextToken);
+    }
+
+    /**
+     * Returns a filtered, newest-first page of the child executions of a Distributed Map run, for ListExecutions with
+     * a {@code mapRunArn}. Floci has no redrive, so a run's children are all not redriven.
+     */
+    public PaginatedResult<ExecutionSnapshot> listMapRunExecutions(String mapRunArn, String statusFilter,
+                                                                    boolean redrivenOnly, Integer maxResults,
+                                                                    String nextToken) {
+        if (mapRunArn.length() > MAX_ARN_LENGTH
+                || !AwsArnUtils.isArnFor(mapRunArn, "states", StepFunctionsResourceType.MAP_RUN.typeName())) {
+            throw new AwsException("InvalidArn", "Invalid Arn: '" + mapRunArn + "'", 400);
+        }
+        int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
+        String accountId = regionResolver.getAccountId();
+        boolean ownRunInProgress = mapRunChildren.knows(mapRunArn)
+                && accountId.equals(AwsArnUtils.parse(mapRunArn).accountId());
+        if (!ownRunInProgress && mapRunStore.get(mapRunArn).isEmpty()) {
+            throw new AwsException("ResourceNotFound", "Resource not found: '" + mapRunArn + "'", 400);
+        }
+        List<ExecutionSnapshot> matching = redrivenOnly ? List.of()
+                : mapRunChildren.childrenOf(mapRunArn).stream()
+                        .filter(child -> child.accountId().equals(accountId))
+                        .map(child -> new ExecutionSnapshot(child.execution(), child.execution().getStatus()))
+                        .filter(snapshot -> statusFilter == null || statusFilter.equals(snapshot.status()))
+                        .toList();
+        return pageOfExecutions(matching, mapRunArn + (redrivenOnly ? ":redriven" : ""), statusFilter, pageSize,
+                nextToken);
+    }
+
+    private PaginatedResult<ExecutionSnapshot> pageOfExecutions(List<ExecutionSnapshot> matching, String scopeKey,
+                                                                String statusFilter, int pageSize,
+                                                                String nextToken) {
+        String scope = "states:executions:" + regionResolver.getAccountId() + ":" + scopeKey + ":"
                 + (statusFilter == null ? "*" : statusFilter);
         String namespace = "states:executions:" + Base64Url.encode(
                 Digests.sha256(scope.getBytes(StandardCharsets.UTF_8)));
@@ -1820,6 +1867,13 @@ public class StepFunctionsService
         Execution exec = describeExecution(arn);
         if (carriesData(cause, error) && running(exec)) {
             encryptionKey(exec).ifPresent(keyCheck);
+        }
+        Optional<MapRunChildren.Child> child = exec.getMapRunArn() == null ? Optional.empty() : mapRunChild(arn);
+        if (child.isPresent()) {
+            if (markChildAborted(child.get(), error, cause)) {
+                child.get().interrupt();
+            }
+            return exec;
         }
         if (!markAborted(arn, exec, error, cause)) {
             return exec;
@@ -1952,6 +2006,10 @@ public class StepFunctionsService
 
     public List<HistoryEvent> getExecutionHistory(String arn) {
         Execution exec = describeExecution(arn);
+        Optional<MapRunChildren.Child> child = exec.getMapRunArn() == null ? Optional.empty() : mapRunChild(arn);
+        if (child.isPresent()) {
+            return child.get().history();
+        }
         return historyCache.computeIfAbsent(arn,
                 key -> new ExecutionHistory(exec.getHistory(), logged(exec), isTerminal(exec.getStatus())));
     }
@@ -2552,6 +2610,73 @@ public class StepFunctionsService
         return mapRunStore.get(mapRunArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFound",
                         "Resource not found: '" + mapRunArn + "'", 400));
+    }
+
+    /** Opens a Distributed Map run, whose child executions {@link #startMapRunChild} then registers. */
+    void openMapRun(String mapRunArn) {
+        mapRunChildren.open(mapRunArn);
+    }
+
+    /**
+     * Registers the running child execution of a Distributed Map run so DescribeExecution, GetExecutionHistory,
+     * ListExecutions and StopExecution find it, or returns null when the run is already over.
+     */
+    MapRunChildren.Child startMapRunChild(String mapRunArn, Execution child, StateMachine stateMachine) {
+        if (stateMachine.getEncryptionConfiguration() != null) {
+            child.setStateMachineConfiguration(
+                    ExecutionConfiguration.capture(stateMachine, stateMachine.getStateMachineArn()));
+        }
+        return mapRunChildren.add(mapRunArn, child, new ExecutionHistory());
+    }
+
+    /**
+     * Counts a child whose worker is done among the finished children the registry keeps, oldest first out. A child
+     * still running at that point was cut by its Map or by its parent's end, so it is aborted first.
+     */
+    void finishMapRunChild(MapRunChildren.Child child) {
+        markChildAborted(child, null, null);
+        mapRunChildren.finish(child);
+    }
+
+    /**
+     * Closes a Distributed Map run, as AWS ends the child executions still running when the run does: each is
+     * aborted and its worker interrupted. Finished children stay with the run, which has no new child from here.
+     */
+    void closeMapRun(String mapRunArn) {
+        for (MapRunChildren.Child child : mapRunChildren.close(mapRunArn)) {
+            if (markChildAborted(child, null, null)) {
+                child.interrupt();
+            }
+        }
+    }
+
+    /**
+     * Writes the terminal ABORTED status on a running child and seals its history, returning false when the child is
+     * already over. The worker shares the child's Execution and takes the same monitor for its own terminal write, so
+     * whichever writes first stands.
+     */
+    private boolean markChildAborted(MapRunChildren.Child child, String error, String cause) {
+        Execution execution = child.execution();
+        double stoppedAt;
+        synchronized (execution) {
+            if (!"RUNNING".equals(execution.getStatus())) {
+                return false;
+            }
+            execution.setError(error);
+            execution.setCause(cause);
+            stoppedAt = nowEpochSeconds();
+            execution.setStopDate(stoppedAt);
+            execution.setStatus("ABORTED");
+        }
+        Map<String, Object> details = new HashMap<>();
+        if (error != null) {
+            details.put("error", error);
+        }
+        if (cause != null) {
+            details.put("cause", cause);
+        }
+        child.history().sealWith("ExecutionAborted", details, stoppedAt);
+        return true;
     }
 
     // ──────────────────────────── Tags ────────────────────────────

@@ -29,6 +29,8 @@ public class Execution {
     private String error;
     private String cause;
     private String traceHeader;
+    private String mapRunArn;
+    private Integer itemCount;
     private List<HistoryEvent> history = new ArrayList<>();
     @JsonIgnore
     private transient Set<ExecutionStatusSubscription> statusSubscriptions;
@@ -125,6 +127,14 @@ public class Execution {
     /** The X-Ray trace header the execution runs under: the one it was started with, else the trace it began. */
     public String getTraceHeader() { return traceHeader; }
     public void setTraceHeader(String traceHeader) { this.traceHeader = traceHeader; }
+
+    /** The Map Run whose Distributed Map started this execution as one of its children, or null for any other. */
+    public String getMapRunArn() { return mapRunArn; }
+    public void setMapRunArn(String mapRunArn) { this.mapRunArn = mapRunArn; }
+
+    /** The items of the Map Run this child execution processes: one, or the size of its batch. */
+    public Integer getItemCount() { return itemCount; }
+    public void setItemCount(Integer itemCount) { this.itemCount = itemCount; }
 
     public List<HistoryEvent> getHistory() { return history; }
     public void setHistory(List<HistoryEvent> history) {

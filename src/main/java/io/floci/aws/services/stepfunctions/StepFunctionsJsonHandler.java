@@ -540,6 +540,9 @@ public class StepFunctionsJsonHandler {
         if (exec.getTraceHeader() != null) {
             response.put("traceHeader", exec.getTraceHeader());
         }
+        if (exec.getMapRunArn() != null) {
+            response.put("mapRunArn", exec.getMapRunArn());
+        }
         if (metadataOnly) {
             return response;
         }
@@ -616,10 +619,26 @@ public class StepFunctionsJsonHandler {
                     "PENDING_REDRIVE execution listing is not supported.", 400);
         }
         String stateMachineArn = optionalText(request, "stateMachineArn");
+        String mapRunArn = optionalText(request, "mapRunArn");
+        String redriveFilter = optionalText(request, "redriveFilter");
+        if (redriveFilter != null && !REDRIVE_FILTERS.contains(redriveFilter)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(redriveFilter, "redriveFilter", REDRIVE_FILTERS));
+        }
+        if (mapRunArn != null && stateMachineArn != null) {
+            throw new AwsException("ValidationException",
+                    "Only one of stateMachineArn and mapRunArn can be specified.", 400);
+        }
+        if (mapRunArn == null && redriveFilter != null) {
+            throw new AwsException("ValidationException",
+                    "redriveFilter can only be specified with mapRunArn.", 400);
+        }
         Integer maxResults = parseOptionalInt(request, "maxResults");
         String nextToken = optionalText(request, "nextToken");
-        PaginatedResult<StepFunctionsService.ExecutionSnapshot> page = service.listExecutions(
-                stateMachineArn, statusFilter, maxResults, nextToken);
+        PaginatedResult<StepFunctionsService.ExecutionSnapshot> page = mapRunArn == null
+                ? service.listExecutions(stateMachineArn, statusFilter, maxResults, nextToken)
+                : service.listMapRunExecutions(mapRunArn, statusFilter, "REDRIVEN".equals(redriveFilter),
+                        maxResults, nextToken);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("executions");
         for (StepFunctionsService.ExecutionSnapshot snapshot : page.items()) {
@@ -637,6 +656,12 @@ public class StepFunctionsJsonHandler {
             item.put("status", snapshot.status());
             item.put("startDate", e.getStartDate());
             if (e.getStopDate() != null) item.put("stopDate", e.getStopDate());
+            if (e.getMapRunArn() != null) {
+                item.put("mapRunArn", e.getMapRunArn());
+            }
+            if (e.getItemCount() != null) {
+                item.put("itemCount", e.getItemCount());
+            }
         }
         if (page.nextToken() != null) {
             response.put("nextToken", page.nextToken());
@@ -717,6 +742,7 @@ public class StepFunctionsJsonHandler {
             Set.of("input", "inputDetails", "output", "outputDetails");
     private static final List<String> EXECUTION_STATUSES =
             List.of("SUCCEEDED", "TIMED_OUT", "PENDING_REDRIVE", "ABORTED", "FAILED", "RUNNING");
+    private static final List<String> REDRIVE_FILTERS = List.of("REDRIVEN", "NOT_REDRIVEN");
 
     static String historyEventDetailsField(String type) {
         if (type.endsWith("StateEntered")) {

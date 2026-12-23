@@ -153,6 +153,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -4118,28 +4119,31 @@ public class AslExecutor {
         AtomicInteger failedExecutions = new AtomicInteger();
         List<Integer> succeededChildren = new ArrayList<>(childCount);
         FailedChild[] failedByIndex = hasResultWriter ? new FailedChild[childCount] : null;
-        ArrayList<HistoryChain> iterationChains = new ArrayList<>(childCount);
-        String[] childNames = distributed ? new String[childCount] : null;
-        // AWS documents that the parent's logging covers Express children, and says nothing of Standard ones.
-        BiConsumer<String, HistoryEvent> childLog = distributed && "EXPRESS".equals(JsonNodes.asText(
-                stateDef.path("ItemProcessor").path("ProcessorConfig").path("ExecutionType"), null))
-                ? sfnService.get().loggedChildren(sm) : null;
-        for (int i = 0; i < childCount; i++) {
-            if (!distributed) {
+        ArrayList<HistoryChain> iterationChains = new ArrayList<>(distributed ? 0 : childCount);
+        String[] childNames = hasResultWriter ? new String[childCount] : null;
+        boolean expressChildren = distributed && "EXPRESS".equals(JsonNodes.asText(
+                stateDef.path("ItemProcessor").path("ProcessorConfig").path("ExecutionType"), null));
+        DistributedChildren distributedChildren = null;
+        if (distributed) {
+            // AWS documents that the parent's logging covers Express children, and says nothing of Standard ones.
+            // It lists none of an Express child's own, so only a Standard child is kept for the API to find.
+            distributedChildren = new DistributedChildren(mapRun, chain,
+                    expressChildren || childCount == 0 ? null : childStore(),
+                    expressChildren ? sfnService.get().loggedChildren(sm) : null, childCount);
+            distributedChildren.open();
+        } else {
+            for (int i = 0; i < childCount; i++) {
                 iterationChains.add(chain.fork());
-                continue;
-            }
-            childNames[i] = UUID.randomUUID().toString();
-            if (childLog == null) {
-                iterationChains.add(chain.childExecution());
-            } else {
-                String childArn = mapRun.childExecutionArn(childNames[i]);
-                iterationChains.add(chain.childExecution(event -> childLog.accept(childArn, event)));
             }
         }
+        DistributedChildren children = distributedChildren;
 
         IntFunction<Callable<JsonNode>> makeTask = (i) -> () -> {
-            HistoryChain iterationChain = iterationChains.get(i);
+            HistoryChain iterationChain = distributed ? null : iterationChains.get(i);
+            String childName = distributed ? UUID.randomUUID().toString() : null;
+            if (childNames != null) {
+                childNames[i] = childName;
+            }
             boolean batchedChild = batches != null;
             JsonNode item = batchedChild ? batches.get(i) : items.get(i);
             int itemsInChild = batchedChild ? item.path("Items").size() : 1;
@@ -4174,7 +4178,7 @@ public class AslExecutor {
                 // Same rule as the Parallel branches above: an ItemProcessor state declaring no
                 // QueryLanguage runs as the state machine's, never as this Map's.
                 branchOutput = distributed
-                        ? executeChild(mapRun.child(childNames[i]), startAt, iteratorStates, iterInput, iterationChain, sm,
+                        ? children.run(i, childName, itemsInChild, startAt, iteratorStates, iterInput, sm,
                                 topLevelQueryLanguage, iterContext, variables.deepCopy())
                         : executeBranch(startAt, iteratorStates, iterInput, iterationChain, sm,
                                 topLevelQueryLanguage, iterContext, variables.deepCopy());
@@ -4198,7 +4202,7 @@ public class AslExecutor {
                     iterationChain.publishIterationEndAside("MapIterationFailed", Map.of("name", name, "index", i));
                 }
                 if (hasResultWriter) {
-                    failedByIndex[i] = new FailedChild(childNames[i], childInputsByIndex[i],
+                    failedByIndex[i] = new FailedChild(childName, childInputsByIndex[i],
                             new long[]{startMs, clock.millis()}, e.error, e.cause);
                 }
                 return null;
@@ -4226,7 +4230,13 @@ public class AslExecutor {
                         childCount, Math.max(1, effectiveConcurrency),
                         i -> () -> callUnderExecutionAccount(sm, makeTask.apply(i)),
                         executionDeadlineNanos,
-                        i -> cutIteration(iterationChains.get(i), i, cutIterations), nanoTime, waits);
+                        i -> {
+                            if (distributed) {
+                                children.cut(i);
+                            } else {
+                                cutIteration(iterationChains.get(i), i, cutIterations);
+                            }
+                        }, nanoTime, waits);
             } catch (TimeoutException e) {
                 // The only deadline the scheduler is given is the state machine's budget, so its
                 // expiry ends the execution rather than failing the Map state.
@@ -4255,7 +4265,11 @@ public class AslExecutor {
                 }
                 throw e.failure;
             } finally {
-                iterationChains.forEach(HistoryChain::abandon);
+                if (distributed) {
+                    children.close();
+                } else {
+                    iterationChains.forEach(HistoryChain::abandon);
+                }
             }
             for (int i = 0; i < itemOutputs.size(); i++) {
                 if (itemOutputs.get(i) != null) {
@@ -4611,11 +4625,15 @@ public class AslExecutor {
             return arn(StepFunctionsResourceType.EXECUTION, ":" + childName);
         }
 
-        /** The child execution of that name, before it starts. */
-        Execution child(String childName) {
+        /** The child execution of that name, before it starts, for the {@code itemCount} items it runs. */
+        Execution child(String childName, int itemCount) {
             Execution child = new Execution();
             child.setExecutionArn(childExecutionArn(childName));
+            child.setStateMachineArn(childStateMachineArn());
             child.setName(childName);
+            child.setStatus("RUNNING");
+            child.setMapRunArn(arn);
+            child.setItemCount(itemCount);
             return child;
         }
 
@@ -4637,6 +4655,100 @@ public class AslExecutor {
         String id = UUID.randomUUID().toString();
         return new MapRunIdentity(smName, label, id, AwsArnUtils.Arn.of("states", region, account,
                 StepFunctionsResourceType.MAP_RUN.prefix() + smName + "/" + label + ":" + id).toString());
+    }
+
+    /** Where a Standard child execution is kept for the API to find, null where there is no service to keep it. */
+    private StepFunctionsService childStore() {
+        return sfnService == null || !sfnService.isResolvable() ? null : sfnService.get();
+    }
+
+    /**
+     * The child executions of one Distributed Map run. A Standard child is kept by {@link StepFunctionsService} for
+     * as long as the run and its retained children are, so DescribeExecution, GetExecutionHistory, ListExecutions
+     * and StopExecution find it. An Express child's events go to the log group of the parent, as AWS documents, and
+     * the API lists none of them.
+     */
+    private final class DistributedChildren {
+        private final MapRunIdentity mapRun;
+        private final HistoryChain parent;
+        private final StepFunctionsService store;
+        private final BiConsumer<String, HistoryEvent> log;
+        private final AtomicReferenceArray<HistoryChain> chains;
+        private final HistoryChain released;
+
+        DistributedChildren(MapRunIdentity mapRun, HistoryChain parent, StepFunctionsService store,
+                            BiConsumer<String, HistoryEvent> log, int childCount) {
+            this.mapRun = mapRun;
+            this.parent = parent;
+            this.store = store;
+            this.log = log;
+            this.chains = new AtomicReferenceArray<>(childCount);
+            this.released = parent.childExecution();
+            this.released.abandon();
+        }
+
+        void open() {
+            if (store != null) {
+                store.openMapRun(mapRun.arn());
+            }
+        }
+
+        /** Runs the child of the item at {@code index}, which an interrupt from its Map or its stop ends. */
+        JsonNode run(int index, String childName, int itemsInChild, String startAt, JsonNode states, JsonNode input,
+                     StateMachine sm, String topLevelQueryLanguage, ObjectNode context, ObjectNode variables)
+                throws Exception {
+            Execution child = mapRun.child(childName, itemsInChild);
+            child.setStartDate(EpochSeconds.fromMillis(clock.millis()));
+            child.setInput(input.toString());
+            MapRunChildren.Child registered = null;
+            HistoryChain chain;
+            if (store == null) {
+                chain = log == null
+                        ? parent.childExecution()
+                        : parent.childExecution(event -> log.accept(child.getExecutionArn(), event));
+            } else {
+                registered = store.startMapRunChild(mapRun.arn(), child, sm);
+                if (registered == null) {
+                    throw new InterruptedException("The map run " + mapRun.arn() + " has ended.");
+                }
+                registered.bind(Thread.currentThread());
+                chain = parent.childExecution(registered.history());
+            }
+            // Recorded before the child can be cut, so a child cut before its first state still has its start.
+            chain.startChild(StepFunctionsService.startedEvent(child, sm));
+            try {
+                if (!chains.compareAndSet(index, null, chain)) {
+                    throw new InterruptedException("The child execution " + child.getExecutionArn() + " was cut.");
+                }
+                return executeChild(child, startAt, states, input, chain, sm, mapRun, topLevelQueryLanguage, context,
+                        variables);
+            } finally {
+                chains.compareAndSet(index, chain, released);
+                if (registered != null) {
+                    registered.unbind();
+                    store.finishMapRunChild(registered);
+                }
+            }
+        }
+
+        /** Cuts the child of the item at {@code index}, as its Map does to the ones a failure leaves running. */
+        void cut(int index) {
+            HistoryChain live = chains.getAndSet(index, released);
+            if (live != null) {
+                // Under the chain's lock, so the child is either ended with its outcome or cut with none.
+                live.abandonInState();
+            }
+        }
+
+        /** Ends the run: nothing more is recorded on a child, and a child still running is stopped. */
+        void close() {
+            for (int i = 0; i < chains.length(); i++) {
+                cut(i);
+            }
+            if (store != null) {
+                store.closeMapRun(mapRun.arn());
+            }
+        }
     }
 
     private JsonNode applyResultWriter(String mapStateName, JsonNode stateDef, JsonNode input,
@@ -5140,31 +5252,53 @@ public class AslExecutor {
 
     /**
      * Runs a child execution of a Distributed Map, whose history begins and ends as that of any execution does, and
-     * whose Context Object, {@code context}, describes it as its {@code Execution} rather than the one that started
-     * it. One its Map cuts records no end.
+     * whose Context Object, {@code context}, describes it as its {@code Execution} and its {@code StateMachine}
+     * rather than the ones that started it. One its Map cuts records no end. One a caller stops through
+     * StopExecution fails its item.
      */
     private JsonNode executeChild(Execution child, String startAt, JsonNode states, JsonNode input,
-                                  HistoryChain chain, StateMachine sm, String topLevelQueryLanguage,
-                                  ObjectNode context, ObjectNode variables) throws Exception {
-        child.setStartDate(EpochSeconds.fromMillis(clock.millis()));
-        child.setInput(input.toString());
+                                  HistoryChain chain, StateMachine sm, MapRunIdentity mapRun,
+                                  String topLevelQueryLanguage, ObjectNode context, ObjectNode variables)
+            throws Exception {
         context.set("Execution", executionContext(child, sm));
-        chain.startChild(StepFunctionsService.startedEvent(child, sm));
+        ObjectNode childStateMachine = objectMapper.createObjectNode();
+        childStateMachine.put("Id", mapRun.childStateMachineArn());
+        childStateMachine.put("Name", mapRun.stateMachineName() + "/" + mapRun.label());
+        context.set("StateMachine", childStateMachine);
+        if (abortedByCaller(child)) {
+            throw stoppedChildFailure(child);
+        }
+        JsonNode output;
         try {
-            JsonNode output = executeBranch(startAt, states, input, chain, sm, topLevelQueryLanguage, context,
-                    variables);
-            chain.endChild("ExecutionSucceeded", outputDetails(output));
-            return output;
-        } catch (InterruptedException | ExecutionAbortedException e) {
+            output = executeBranch(startAt, states, input, chain, sm, topLevelQueryLanguage, context, variables);
+        } catch (InterruptedException e) {
+            if (abortedByCaller(child)) {
+                // The interrupt was the stop's; the failure below carries it on.
+                Thread.interrupted();
+                throw stoppedChildFailure(child);
+            }
+            throw e;
+        } catch (ExecutionAbortedException e) {
             throw e;
         } catch (FailStateException e) {
-            chain.endChild("ExecutionFailed", failureDetails(e));
+            chain.endChild("ExecutionFailed", failureDetails(e), () -> markFailed(child, e.error, e.cause));
             throw e;
         } catch (Exception e) {
-            chain.endChild("ExecutionFailed", failureDetails("States.Runtime",
-                    e.getMessage() != null ? e.getMessage() : "Unknown error"));
+            String cause = e.getMessage() != null ? e.getMessage() : "Unknown error";
+            chain.endChild("ExecutionFailed", failureDetails("States.Runtime", cause),
+                    () -> markFailed(child, "States.Runtime", cause));
             throw e;
         }
+        chain.endChild("ExecutionSucceeded", outputDetails(output), () -> markSucceeded(child, output));
+        if (abortedByCaller(child)) {
+            throw stoppedChildFailure(child);
+        }
+        return output;
+    }
+
+    private static FailStateException stoppedChildFailure(Execution child) {
+        return new FailStateException("States.TaskFailed",
+                "The child execution " + child.getExecutionArn() + " was stopped.");
     }
 
     /**
@@ -7193,16 +7327,23 @@ public class AslExecutor {
      * Cause, arrives here without one.
      */
     private void failExecution(Execution exec, HistoryChain chain, String error, String cause) {
+        if (markFailed(exec, error, cause)) {
+            chain.end("ExecutionFailed", failureDetails(error, cause));
+        }
+    }
+
+    /** The status write of {@link #failExecution}, false when an outcome already stands. */
+    private boolean markFailed(Execution exec, String error, String cause) {
         synchronized (exec) {
             if (hasEnded(exec)) {
-                return;
+                return false;
             }
             exec.setError(error);
             exec.setCause(cause);
             exec.setStopDate(EpochSeconds.fromMillis(clock.millis()));
             exec.setStatus("FAILED");
+            return true;
         }
-        chain.end("ExecutionFailed", failureDetails(error, cause));
     }
 
     private static void publishMapRunFailedEvent(HistoryChain chain, FailStateException failure) {
@@ -7256,15 +7397,22 @@ public class AslExecutor {
      * a terminal execution with a null output, which real Step Functions never returns.
      */
     private void succeedExecution(Execution exec, HistoryChain chain, JsonNode output) {
+        if (markSucceeded(exec, output)) {
+            chain.end("ExecutionSucceeded", outputDetails(output));
+        }
+    }
+
+    /** The status write of {@link #succeedExecution}, false when an outcome already stands. */
+    private boolean markSucceeded(Execution exec, JsonNode output) {
         synchronized (exec) {
             if (hasEnded(exec)) {
-                return;
+                return false;
             }
             exec.setOutput(output.toString());
             exec.setStopDate(EpochSeconds.fromMillis(clock.millis()));
             exec.setStatus("SUCCEEDED");
+            return true;
         }
-        chain.end("ExecutionSucceeded", outputDetails(output));
     }
 
     private static Map<String, Object> outputDetails(JsonNode output) {
