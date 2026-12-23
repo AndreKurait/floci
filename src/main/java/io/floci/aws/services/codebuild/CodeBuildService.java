@@ -875,12 +875,17 @@ public class CodeBuildService {
         runner.stopBuild(build.getArn());
     }
 
+    /**
+     * Starts a build with the settings of {@code buildId}, its service role and encryption key included: a build
+     * StartBuild gave a narrower role than the project's is retried with that role, not the project's.
+     */
     public Build retryBuild(String region, String account, String buildId) {
         Build original = getBuild(region, account, buildId);
         String buildspecOverride = buildspecOverridesFor(account, region).get(original.getId());
         return startBuild(region, account, original.getProjectName(),
                 buildspecOverride, original.getEnvironment(), original.getArtifacts(),
-                null, original.getTimeoutInMinutes(), null, null);
+                null, original.getTimeoutInMinutes(), null, null,
+                original.getServiceRole(), original.getEncryptionKey());
     }
 
     private Build copyBuild(Build source) {

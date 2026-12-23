@@ -22,12 +22,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * The service role and the encryption key a build is started with are the ones StartBuild names, else the project's:
- * the role the build's calls are decided as and the key its artifacts are encrypted under are read from the build.
+ * the role the build's calls are decided as and the key its artifacts are encrypted under are read from the build,
+ * and a retry runs with those of the build it retries.
  */
 class CodeBuildStartBuildOverrideTest {
 
@@ -111,9 +113,45 @@ class CodeBuildStartBuildOverrideTest {
         assertEquals(pathed, start(request).path("serviceRole").asString());
     }
 
+    @Test
+    void aRetryRunsWithTheRoleAndKeyTheBuildWasStartedWith() throws Exception {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("serviceRoleOverride", OTHER_ROLE);
+        request.put("encryptionKeyOverride", OTHER_KEY);
+        String id = start(request).path("id").asString();
+
+        JsonNode retried = retry(id);
+
+        assertEquals(OTHER_ROLE, retried.path("serviceRole").asString());
+        assertEquals(OTHER_KEY, retried.path("encryptionKey").asString());
+        Build run = retriedRun();
+        assertEquals(OTHER_ROLE, run.getServiceRole());
+        assertEquals(OTHER_KEY, run.getEncryptionKey());
+    }
+
+    @Test
+    void aRetryOfABuildWithNoOverrideRunsWithTheProjectsRoleAndKey() throws Exception {
+        String id = start(mapper.createObjectNode()).path("id").asString();
+
+        JsonNode retried = retry(id);
+
+        assertEquals(PROJECT_ROLE, retried.path("serviceRole").asString());
+        assertEquals(PROJECT_KEY, retried.path("encryptionKey").asString());
+        Build run = retriedRun();
+        assertEquals(PROJECT_ROLE, run.getServiceRole());
+        assertEquals(PROJECT_KEY, run.getEncryptionKey());
+    }
+
     private JsonNode start(ObjectNode request) throws Exception {
         request.put("projectName", PROJECT);
         Response response = handler.handle("StartBuild", request, REGION, ACCOUNT);
+        return mapper.valueToTree(response.getEntity()).path("build");
+    }
+
+    private JsonNode retry(String buildId) throws Exception {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("id", buildId);
+        Response response = handler.handle("RetryBuild", request, REGION, ACCOUNT);
         return mapper.valueToTree(response.getEntity()).path("build");
     }
 
@@ -121,5 +159,11 @@ class CodeBuildStartBuildOverrideTest {
         ArgumentCaptor<Build> build = ArgumentCaptor.forClass(Build.class);
         verify(runner).startBuild(eq(REGION), build.capture(), any(), any());
         return build.getValue();
+    }
+
+    private Build retriedRun() {
+        ArgumentCaptor<Build> builds = ArgumentCaptor.forClass(Build.class);
+        verify(runner, times(2)).startBuild(eq(REGION), builds.capture(), any(), any());
+        return builds.getAllValues().get(1);
     }
 }

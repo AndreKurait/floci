@@ -139,7 +139,7 @@ refused fails the build in its `DOWNLOAD_SOURCE` phase or its `UPLOAD_ARTIFACTS`
 
 `StartBuild` may name another service role (`serviceRoleOverride`, by ARN or by name) or another artifact key
 (`encryptionKeyOverride`) for one build. The build then runs as that role, and its artifacts are encrypted under that key,
-instead of the project's.
+instead of the project's. `RetryBuild` starts the new build with the role and key of the build it retries.
 
 ## IAM Condition Keys
 
