@@ -70,6 +70,16 @@ public abstract class LegacyOwnerContract {
                     reference -> key, value);
         }
 
+        /**
+         * A store whose keys are an ARN of {@code service}, the owner's, followed by {@code suffix}, and whose values
+         * tell no owner.
+         */
+        public static Saved byArnInKey(String file, String service, String resource, String suffix, Object value) {
+            Function<String, String> key = account -> arn(service, account, resource) + suffix;
+            return new Saved(file, key, List.of("not-an-arn", key.apply(""), key.apply("12345")),
+                    reference -> reference, reference -> value);
+        }
+
         private static String arn(String service, String account, String resource) {
             return "arn:aws:" + service + ":" + REGION + ":" + account + ":" + resource;
         }

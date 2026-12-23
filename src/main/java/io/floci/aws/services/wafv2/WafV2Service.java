@@ -109,13 +109,20 @@ public class WafV2Service {
     }
 
     /**
-     * Moves the web ACLs, IP sets, regex pattern sets and rule groups stored before they were keyed by Region, in
+     * Gives what was saved before stores kept accounts apart to the account its ARN names: a logging configuration's
+     * web ACL, a policy's rule group, and the web ACL an association uses, which is always the caller's own. Then
+     * moves the web ACLs, IP sets, regex pattern sets and rule groups stored before they were keyed by Region, in
      * every account, from {@code Scope:Id} onto the key of the Region they live in: the one their ARN names for a
      * {@code REGIONAL} resource, that Region's partition's CloudFront Region for a {@code CLOUDFRONT} one, and the
      * default Region for a resource without an ARN, so each is listed and found again.
      */
     @PostConstruct
     void migrateLegacyKeys() {
+        List.of(webAclStore, ipSetStore, regexStore, ruleGroupStore).forEach(store ->
+                store.registerLegacyOwner(resource -> accountOf(resource.getArn())));
+        AccountAwareStorageBackend.registerLegacyOwner(associationStore, WafV2Service::accountOf);
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(loggingStore, WafV2Service::accountOf);
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(policyStore, WafV2Service::accountOf);
         webAclStore.migrateLegacyEntriesInAllAccounts(k -> !k.contains(KEY_SEPARATOR), this::keyOf);
         ipSetStore.migrateLegacyEntriesInAllAccounts(k -> !k.contains(KEY_SEPARATOR), this::keyOf);
         regexStore.migrateLegacyEntriesInAllAccounts(k -> !k.contains(KEY_SEPARATOR), this::keyOf);
@@ -749,6 +756,10 @@ public class WafV2Service {
                     .filter(v -> arn.equals(v.getArn()))
                     .findFirst().orElse(null);
         }).orElse(null);
+    }
+
+    private static String accountOf(String arn) {
+        return AwsArnUtils.accountOrDefault(arn, null);
     }
 
     private boolean reachable(String arn) {

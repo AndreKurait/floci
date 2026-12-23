@@ -108,6 +108,30 @@ class AccountAwareLegacyOwnerTest {
     }
 
     @Test
+    void aStoreWhoseKeysNameTheOwnerGivesAnEntryToThatAccountWhateverItsValueNames() {
+        Item owned = new Item(OTHER, "owned");
+        Item unnamed = new Item(OTHER, "unnamed");
+        raw.put("policy/" + OWNER, owned);
+        raw.put("policy/none", unnamed);
+
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(storage, key -> key.substring("policy/".length()));
+
+        assertEquals(Set.of(OWNER + "/policy/" + OWNER, DEFAULT_ACCOUNT + "/policy/none"), raw.keys());
+        raw.clear();
+        raw.put("policy/" + OWNER, owned);
+        assertAll(
+                () -> assertEquals(List.of(new AccountAwareStorageBackend.AccountEntry<>(OWNER, "policy/" + OWNER,
+                        owned)), storage.scanAllAccountEntries(key -> true)),
+                () -> assertEquals(List.of(new AccountAwareStorageBackend.AccountEntry<>(OWNER, "policy/" + OWNER,
+                        owned)), storage.findAllAccountEntries("policy/" + OWNER)),
+                () -> assertTrue(storage.getLegacyForAccount(OTHER, "policy/" + OWNER).isEmpty()),
+                () -> assertTrue(storage.getForAccountMigratingLegacy(OTHER, "policy/" + OWNER, value -> true)
+                        .isEmpty()),
+                () -> assertTrue(readAs(OTHER, "policy/" + OWNER).isEmpty()),
+                () -> assertSame(owned, readAs(OWNER, "policy/" + OWNER).orElseThrow()));
+    }
+
+    @Test
     void loadingEntriesFromBeforeAccountsMovesThemToTheirOwners() {
         storage.registerLegacyOwner(Item::account);
         Item owned = new Item(OWNER, "owned");
