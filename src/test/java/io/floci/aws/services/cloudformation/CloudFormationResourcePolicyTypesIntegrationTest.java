@@ -5,6 +5,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,7 +14,11 @@ import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourcePolicy;
+import software.amazon.awssdk.services.ecr.EcrClient;
+import software.amazon.awssdk.services.ecr.model.RegistryPolicyNotFoundException;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.s3vectors.S3VectorsClient;
+import software.amazon.awssdk.services.s3vectors.model.NotFoundException;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -22,14 +27,16 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * The types that put one resource policy on a secret, queue, topic or stream the stack need not own, or in CloudWatch
- * Logs under a name, as far as the caller of the stack operation may do so through the service.
+ * The types that put one resource policy on a resource the stack need not own, on the account's ECR registry or in
+ * CloudWatch Logs under a name, as far as the caller of the stack operation may do so through the service.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -48,7 +55,15 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         LOGS("AWS::Logs::ResourcePolicy", "PolicyName", "PolicyDocument", "logs:PutResourcePolicy",
                 "logs:DeleteResourcePolicy", "logs:PutLogEvents", "logs:CreateLogStream"),
         STREAM("AWS::Kinesis::ResourcePolicy", "ResourceArn", "ResourcePolicy", "kinesis:PutResourcePolicy",
-                "kinesis:DeleteResourcePolicy", "kinesis:PutRecord", "kinesis:DescribeStreamSummary");
+                "kinesis:DeleteResourcePolicy", "kinesis:PutRecord", "kinesis:DescribeStreamSummary"),
+        VECTOR_BUCKET("AWS::S3Vectors::VectorBucketPolicy", "VectorBucketArn", "Policy",
+                "s3vectors:PutVectorBucketPolicy", "s3vectors:DeleteVectorBucketPolicy", "s3vectors:GetVectorBucket",
+                "s3vectors:ListIndexes"),
+        REGISTRY("AWS::ECR::RegistryPolicy", null, "PolicyText", "ecr:PutRegistryPolicy", "ecr:DeleteRegistryPolicy",
+                "ecr:ReplicateImage", "ecr:CreateRepository"),
+        AGENT_CORE("AWS::BedrockAgentCore::ResourcePolicy", "ResourceArn", "Policy",
+                "bedrock-agentcore:PutResourcePolicy", "bedrock-agentcore:DeleteResourcePolicy",
+                "bedrock-agentcore:InvokeGateway", "bedrock-agentcore:GetGateway");
 
         final String type;
         final String target;
@@ -74,6 +89,8 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     private SnsClient topics;
     private CloudWatchLogsClient logs;
     private KinesisClient streams;
+    private S3VectorsClient vectors;
+    private EcrClient registry;
 
     @BeforeEach
     void clients() {
@@ -82,11 +99,13 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         topics = AwsTestClients.create(SnsClient.builder(), account, REGION, baseUri);
         logs = AwsTestClients.create(CloudWatchLogsClient.builder(), account, REGION, baseUri);
         streams = AwsTestClients.create(KinesisClient.builder(), account, REGION, baseUri);
+        vectors = AwsTestClients.create(S3VectorsClient.builder(), account, REGION, baseUri);
+        registry = AwsTestClients.create(EcrClient.builder(), account, REGION, baseUri);
     }
 
     @AfterEach
     void closeClients() {
-        List.<SdkClient>of(secrets, queues, topics, logs, streams).forEach(SdkClient::close);
+        List.<SdkClient>of(secrets, queues, topics, logs, streams, vectors, registry).forEach(SdkClient::close);
     }
 
     /** The caller may put and take off this policy on these two resources, and nothing else in the service. */
@@ -102,9 +121,11 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         assertHolds(kind, one, kind.first);
         deploy("UpdateStack", caller, template(kind, one, kind.second), "UPDATE_COMPLETE");
         assertHolds(kind, one, kind.second);
-        deploy("UpdateStack", caller, template(kind, two, kind.second), "UPDATE_COMPLETE");
-        assertHolds(kind, two, kind.second);
-        assertNull(policy(kind, one));
+        if (kind.target != null) {
+            deploy("UpdateStack", caller, template(kind, two, kind.second), "UPDATE_COMPLETE");
+            assertHolds(kind, two, kind.second);
+            assertNull(policy(kind, one));
+        }
 
         deleteStack(caller);
         assertNull(policy(kind, two));
@@ -146,7 +167,9 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
             deploy("UpdateStack", root, failing, "UPDATE_ROLLBACK_COMPLETE");
             assertHolds(kind, one, kind.first);
         }
-        assertNull(policy(kind, two));
+        if (kind.target != null) {
+            assertNull(policy(kind, two));
+        }
     }
 
     @ParameterizedTest
@@ -162,7 +185,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         assertHolds(kind, one, kind.first);
     }
 
-    /** What the template names: a new resource, or for CloudWatch Logs the name of a policy. */
+    /** What the template names: a new resource, or for CloudWatch Logs the name of a policy. The registry has none. */
     private String target(Kind kind, String which) {
         String name = which + "-" + suffix;
         return switch (kind) {
@@ -189,6 +212,13 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 yield streams.waiter().waitUntilStreamExists(request -> request.streamName(name)).matched().response()
                         .orElseThrow().streamDescription().streamARN();
             }
+            case VECTOR_BUCKET -> {
+                String arn = vectors.createVectorBucket(request -> request.vectorBucketName(name)).vectorBucketArn();
+                cleanup.register(() -> vectors.deleteVectorBucket(request -> request.vectorBucketArn(arn)));
+                yield arn;
+            }
+            case REGISTRY -> account;
+            case AGENT_CORE -> "arn:aws:bedrock-agentcore:" + REGION.id() + ":" + account + ":gateway/" + name;
         };
     }
 
@@ -196,7 +226,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         return switch (kind) {
             case QUEUE -> "arn:aws:sqs:" + REGION.id() + ":" + account + ":"
                     + target.substring(target.lastIndexOf('/') + 1);
-            case LOGS -> "*";
+            case LOGS, REGISTRY -> "*";
             default -> target;
         };
     }
@@ -218,6 +248,21 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 String policy = streams.getResourcePolicy(request -> request.resourceARN(target)).policy();
                 yield "{}".equals(policy) ? null : policy;
             }
+            case VECTOR_BUCKET -> {
+                try {
+                    yield vectors.getVectorBucketPolicy(request -> request.vectorBucketArn(target)).policy();
+                } catch (NotFoundException e) {
+                    yield null;
+                }
+            }
+            case REGISTRY -> {
+                try {
+                    yield registry.getRegistryPolicy(request -> { }).policyText();
+                } catch (RegistryPolicyNotFoundException e) {
+                    yield null;
+                }
+            }
+            case AGENT_CORE -> agentCore().get("/resourcepolicy/" + target).then().extract().path("policy");
         };
     }
 
@@ -230,7 +275,18 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                     .attributeValue(document));
             case LOGS -> logs.putResourcePolicy(request -> request.policyName(target).policyDocument(document));
             case STREAM -> streams.putResourcePolicy(request -> request.resourceARN(target).policy(document));
+            case VECTOR_BUCKET -> vectors.putVectorBucketPolicy(request -> request.vectorBucketArn(target)
+                    .policy(document));
+            case REGISTRY -> registry.putRegistryPolicy(request -> request.policyText(document));
+            case AGENT_CORE -> agentCore().body(Map.of("policy", document)).put("/resourcepolicy/" + target)
+                    .then().statusCode(201);
         }
+    }
+
+    /** The SDK of the tests has no client for the control plane of Bedrock AgentCore. */
+    private RequestSpecification agentCore() {
+        return given().port(port()).header("Authorization", auth(account, "bedrock-agentcore"))
+                .contentType("application/json");
     }
 
     private void assertHolds(Kind kind, String target, String action) {
@@ -238,8 +294,12 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     }
 
     private static String template(Kind kind, String target, String action) {
-        return resource(kind.type, "\"" + kind.target + "\":\"" + target + "\",\"" + kind.document + "\":"
-                + document(action));
+        String document = document(action);
+        if (kind == Kind.AGENT_CORE) {
+            document = "\"" + document.replace("\"", "\\\"") + "\"";
+        }
+        return resource(kind.type, (kind.target == null ? "" : "\"" + kind.target + "\":\"" + target + "\",")
+                + "\"" + kind.document + "\":" + document);
     }
 
     private static String document(String action) {

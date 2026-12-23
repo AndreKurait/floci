@@ -18,9 +18,11 @@ import java.util.Set;
 
 /**
  * Provisions the types that put one resource policy on one resource: {@code AWS::SecretsManager::ResourcePolicy},
- * {@code AWS::SQS::QueueInlinePolicy}, {@code AWS::SNS::TopicInlinePolicy} and {@code AWS::Kinesis::ResourcePolicy},
- * and {@code AWS::Logs::ResourcePolicy}, which CloudWatch Logs keeps under a name. The physical id is the resource,
- * or that name ({@link CfnResourcePolicies}).
+ * {@code AWS::SQS::QueueInlinePolicy}, {@code AWS::SNS::TopicInlinePolicy}, {@code AWS::Kinesis::ResourcePolicy},
+ * {@code AWS::S3Vectors::VectorBucketPolicy} and {@code AWS::BedrockAgentCore::ResourcePolicy},
+ * {@code AWS::ECR::RegistryPolicy}, of the account's own registry, and {@code AWS::Logs::ResourcePolicy}, which
+ * CloudWatch Logs keeps under a name. The physical id is the resource, the registry's account or that name
+ * ({@link CfnResourcePolicies}).
  *
  * <p>The document updates in place. Another resource or name requires replacement: the policy is put there and the old
  * one is deleted once the update commits. A create fails where there is a policy already, which is not the stack's to
@@ -34,9 +36,12 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
     static final String TOPIC = "AWS::SNS::TopicInlinePolicy";
     static final String LOGS = "AWS::Logs::ResourcePolicy";
     static final String STREAM = "AWS::Kinesis::ResourcePolicy";
+    static final String VECTOR_BUCKET = "AWS::S3Vectors::VectorBucketPolicy";
+    static final String REGISTRY = "AWS::ECR::RegistryPolicy";
+    static final String AGENT_CORE = "AWS::BedrockAgentCore::ResourcePolicy";
     private static final String BLOCK_PUBLIC_POLICY = "BlockPublicPolicy";
     private static final String SNAPSHOT_ATTR = "__FlociResourcePolicyUpdateSnapshot";
-    private static final String[] MISSING_CODES = {"ResourceNotFoundException", "NotFound",
+    private static final String[] MISSING_CODES = {"ResourceNotFoundException", "NotFound", "NotFoundException",
         "AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"};
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -49,7 +54,7 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(SECRET, QUEUE, TOPIC, LOGS, STREAM);
+        return Set.of(SECRET, QUEUE, TOPIC, LOGS, STREAM, VECTOR_BUCKET, REGISTRY, AGENT_CORE);
     }
 
     @Override
@@ -64,6 +69,12 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
             case TOPIC -> provisionPolicy(r, props, "TopicArn", "PolicyDocument", null, ctx);
             case LOGS -> provisionPolicy(r, props, "PolicyName", "PolicyDocument", null, ctx);
             case STREAM -> provisionPolicy(r, props, "ResourceArn", "ResourcePolicy", null, ctx);
+            case VECTOR_BUCKET -> putPolicy(r, props, vectorBucket(props, ctx), "Policy", null, ctx);
+            case REGISTRY -> {
+                putPolicy(r, props, ctx.accountId(), "PolicyText", null, ctx);
+                r.getAttributes().put("RegistryId", r.getPhysicalId());
+            }
+            case AGENT_CORE -> provisionPolicy(r, props, "ResourceArn", "Policy", null, ctx);
             default -> throw new IllegalStateException(
                     "ResourcePolicyCfnProvisioner cannot handle " + r.getResourceType());
         }
@@ -71,14 +82,31 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionPolicy(StackResource r, JsonNode props, String targetProperty, String documentProperty,
                                  Boolean blockPublic, ProvisionContext ctx) {
+        String target = ctx.resolveOptional(props, targetProperty);
+        if (target == null || target.isBlank()) {
+            throw new AwsException("ValidationError", r.getResourceType() + " requires " + targetProperty + ".", 400);
+        }
+        putPolicy(r, props, target, documentProperty, blockPublic, ctx);
+    }
+
+    /** The bucket by the one of its ARN and its name the template gives. */
+    private static String vectorBucket(JsonNode props, ProvisionContext ctx) {
+        String arn = ctx.resolveOptional(props, "VectorBucketArn");
+        String name = ctx.resolveOptional(props, "VectorBucketName");
+        boolean named = name != null && !name.isBlank();
+        if (named == (arn != null && !arn.isBlank())) {
+            throw new AwsException("ValidationError",
+                    VECTOR_BUCKET + " requires either VectorBucketName or VectorBucketArn.", 400);
+        }
+        return named ? name : arn;
+    }
+
+    private void putPolicy(StackResource r, JsonNode props, String target, String documentProperty,
+                           Boolean blockPublic, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
         r.getAttributes().remove(SNAPSHOT_ATTR);
         String type = r.getResourceType();
         Store store = policies.store(type);
-        String target = ctx.resolveOptional(props, targetProperty);
-        if (target == null || target.isBlank()) {
-            throw new AwsException("ValidationError", type + " requires " + targetProperty + ".", 400);
-        }
         Policy policy = new Policy(document(props, documentProperty, ctx.engine()), blockPublic);
 
         store.requirePut(target, policy, ctx.region());
@@ -170,15 +198,15 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    /** The id is the resource's the policy is on; one of CloudWatch Logs is on none. */
+    /** The id is the resource's the policy is on; one of CloudWatch Logs or of the registry is on none. */
     @Override
     public boolean takesParentPhysicalId(String resourceType) {
-        return !LOGS.equals(resourceType);
+        return !LOGS.equals(resourceType) && !REGISTRY.equals(resourceType);
     }
 
     @Override
     public boolean idPrefixCanNameParent(String resourceType) {
-        return !LOGS.equals(resourceType);
+        return takesParentPhysicalId(resourceType);
     }
 
     @Override

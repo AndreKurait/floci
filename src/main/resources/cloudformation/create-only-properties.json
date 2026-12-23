@@ -228,6 +228,9 @@
     "Name",
     "EncryptionKeyArn"
   ],
+  "AWS::BedrockAgentCore::ResourcePolicy": [
+    "ResourceArn"
+  ],
   "AWS::BedrockAgentCore::Runtime": [
     "AgentRuntimeName",
     "CpuConfigurations"
@@ -553,6 +556,7 @@
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::ECR::RegistryPolicy": [],
   "AWS::ECR::Repository": [
     "RepositoryName",
     "EncryptionConfiguration",
@@ -1237,6 +1241,10 @@
   "AWS::S3Vectors::VectorBucket": [
     "VectorBucketName",
     "EncryptionConfiguration"
+  ],
+  "AWS::S3Vectors::VectorBucketPolicy": [
+    "VectorBucketArn",
+    "VectorBucketName"
   ],
   "AWS::SES::ConfigurationSet": [
     "Name"

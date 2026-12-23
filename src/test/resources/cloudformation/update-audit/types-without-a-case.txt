@@ -71,6 +71,7 @@ AWS::EC2::SubnetRouteTableAssociation
 AWS::EC2::VPCCidrBlock
 AWS::EC2::VPCDHCPOptionsAssociation
 AWS::EC2::VPCGatewayAttachment
+AWS::ECR::RegistryPolicy
 AWS::ECS::CapacityProvider
 AWS::EMR::Cluster
 AWS::EMR::InstanceFleetConfig

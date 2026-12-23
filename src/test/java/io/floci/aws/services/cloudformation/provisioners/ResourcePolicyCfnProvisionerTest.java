@@ -5,10 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
@@ -46,6 +49,7 @@ class ResourcePolicyCfnProvisionerTest {
 
     private StorageFactory storage;
     private SecretsManagerService secrets;
+    private S3VectorsService vectors;
     private ResourcePolicyCfnProvisioner provisioner;
     private String arn;
 
@@ -53,10 +57,13 @@ class ResourcePolicyCfnProvisionerTest {
     void openSecrets() {
         EmulatorConfig config = StorageFactories.config(directory, "000000000000");
         storage = StorageFactories.open(config, "memory");
-        secrets = new SecretsManagerService(storage, config, new RegionResolver(REGION, "000000000000"), null,
+        RegionResolver regions = new RegionResolver(REGION, "000000000000");
+        vectors = new S3VectorsService(storage, regions);
+        secrets = new SecretsManagerService(storage, config, regions, null,
                 JacksonConfig.jsonMapper(), null);
         provisioner = new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secrets, mock(SqsService.class),
                 mock(SnsService.class), mock(CloudWatchLogsService.class), mock(KinesisService.class),
+                vectors, mock(EcrService.class), mock(BedrockAgentCoreResourcePolicyService.class),
                 CfnResourceAccesses.unchecked()));
         arn = secrets.createSecret("app", "value", null, null, null, List.of(), REGION).getArn();
     }
@@ -155,8 +162,42 @@ class ResourcePolicyCfnProvisionerTest {
         assertNull(policy());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"\"VectorBucketName\":\"vectors\"",
+        "\"VectorBucketArn\":\"arn:aws:s3vectors:us-east-1:000000000000:bucket/vectors\""})
+    void aVectorBucketNamedEitherWayIsKnownByItsArn(String bucket) {
+        String bucketArn = vectors.createVectorBucket("vectors", null, REGION).getVectorBucketArn();
+
+        StackResource resource = created("AWS::S3Vectors::VectorBucketPolicy",
+                json("{" + bucket + ",\"Policy\":" + document(TEAM) + "}"));
+
+        assertEquals(bucketArn, resource.getPhysicalId());
+        assertEquals(document(TEAM), vectors.getVectorBucketPolicy("vectors", null, REGION));
+        provisioner.delete(resource, REGION);
+        assertNull(vectors.getVectorBucket("vectors", REGION).getPolicy());
+        vectors.deleteVectorBucket("vectors", REGION);
+        provisioner.delete(resource, REGION);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "\"VectorBucketName\":\"vectors\",\"VectorBucketArn\":"
+            + "\"arn:aws:s3vectors:us-east-1:000000000000:bucket/other\","})
+    void aVectorBucketNamedByNeitherOrBothIsRefused(String bucket) {
+        vectors.createVectorBucket("vectors", null, REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> created("AWS::S3Vectors::VectorBucketPolicy",
+                json("{" + bucket + "\"Policy\":" + document(TEAM) + "}")));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertNull(vectors.getVectorBucket("vectors", REGION).getPolicy());
+    }
+
     private StackResource created(JsonNode props) {
-        StackResource resource = ProvisionContexts.resource(TYPE, "Policy");
+        return created(TYPE, props);
+    }
+
+    private StackResource created(String type, JsonNode props) {
+        StackResource resource = ProvisionContexts.resource(type, "Policy");
         provisioner.provision(resource, props, standalone(null, null));
         return resource;
     }

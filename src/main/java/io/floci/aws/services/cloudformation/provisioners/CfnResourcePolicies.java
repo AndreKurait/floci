@@ -3,10 +3,13 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
+import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.secretsmanager.ResourcePolicyValidator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
@@ -20,7 +23,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The resource policies a stack puts on a secret, a queue, a topic or a stream, or in CloudWatch Logs under a name.
+ * The resource policies a stack puts on a secret, a queue, a topic, a stream, a vector bucket, a resource of Bedrock
+ * AgentCore or the ECR registry, or in CloudWatch Logs under a name.
  * Such a policy says who may use the resource, so every write first asks whether the stack's service role, or the
  * caller of the operation, may make the same request of the service itself ({@link CfnResourceAccess}), as
  * {@link CfnIam} does for IAM, the writes that undo a failed change among them.
@@ -30,17 +34,25 @@ public class CfnResourcePolicies {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    /** What Kinesis answers for a stream or consumer without a policy. */
+    private static final String NO_POLICY = "{}";
+
     private final Map<String, Store> stores;
 
     @Inject
     public CfnResourcePolicies(SecretsManagerService secrets, SqsService queues, SnsService topics,
-                               CloudWatchLogsService logs, KinesisService streams, CfnResourceAccess access) {
+                               CloudWatchLogsService logs, KinesisService streams, S3VectorsService vectors,
+                               EcrService registry, BedrockAgentCoreResourcePolicyService agentCore,
+                               CfnResourceAccess access) {
         this.stores = Map.of(
                 ResourcePolicyCfnProvisioner.SECRET, new Secrets(secrets, access),
                 ResourcePolicyCfnProvisioner.QUEUE, new Queues(queues, access),
                 ResourcePolicyCfnProvisioner.TOPIC, new Topics(topics, access),
                 ResourcePolicyCfnProvisioner.LOGS, new LogsPolicies(logs, access),
-                ResourcePolicyCfnProvisioner.STREAM, new Streams(streams, access));
+                ResourcePolicyCfnProvisioner.STREAM, new Streams(streams, access),
+                ResourcePolicyCfnProvisioner.VECTOR_BUCKET, new VectorBuckets(vectors, access),
+                ResourcePolicyCfnProvisioner.REGISTRY, new Registry(registry, access),
+                ResourcePolicyCfnProvisioner.AGENT_CORE, new AgentCore(agentCore, access));
     }
 
     Store store(String type) {
@@ -203,9 +215,6 @@ public class CfnResourcePolicies {
 
     private record Streams(KinesisService streams, CfnResourceAccess access) implements Store {
 
-        /** What GetResourcePolicy answers for a stream or consumer without a policy. */
-        private static final String NO_POLICY = "{}";
-
         @Override
         public String find(String id, String region) {
             String policy = AwsArnUtils.isArn(id) ? streams.getResourcePolicy(id, region) : NO_POLICY;
@@ -227,6 +236,98 @@ public class CfnResourcePolicies {
         public void delete(String id, String region) {
             access.require("kinesis:DeleteResourcePolicy", MAPPER.createObjectNode().put("ResourceARN", id), region);
             streams.deleteResourcePolicy(id, region);
+        }
+    }
+
+    private record VectorBuckets(S3VectorsService vectors, CfnResourceAccess access) implements Store {
+
+        @Override
+        public String id(String target, String region) {
+            return AwsArnUtils.isArn(target) ? target : vectors.getVectorBucket(target, region).getVectorBucketArn();
+        }
+
+        @Override
+        public String find(String id, String region) {
+            return vectors.getVectorBucket(vectors.bucketTarget(null, id, region).bucketName(), region).getPolicy();
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            access.require("s3vectors:PutVectorBucketPolicy", MAPPER.createObjectNode()
+                    .put(AwsArnUtils.isArn(target) ? "vectorBucketArn" : "vectorBucketName", target)
+                    .put("policy", policy.document()), region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            vectors.putVectorBucketPolicy(null, id, policy.document(), region);
+        }
+
+        @Override
+        public void delete(String id, String region) {
+            access.require("s3vectors:DeleteVectorBucketPolicy",
+                    MAPPER.createObjectNode().put("vectorBucketArn", id), region);
+            vectors.deleteVectorBucketPolicy(null, id, region);
+        }
+    }
+
+    /** The one policy of the account's registry in the Region, whose id is the account's. */
+    private record Registry(EcrService registry, CfnResourceAccess access) implements Store {
+
+        @Override
+        public String find(String id, String region) {
+            return registry.storedRegistryPolicy(id, region).orElse(null);
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            access.require("ecr:PutRegistryPolicy", MAPPER.createObjectNode().put("policyText", policy.document()),
+                    region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            registry.putRegistryPolicy(policy.document(), region);
+        }
+
+        @Override
+        public void delete(String id, String region) {
+            access.require("ecr:DeleteRegistryPolicy", MAPPER.createObjectNode(), region);
+            registry.deleteRegistryPolicy(region);
+        }
+    }
+
+    private record AgentCore(BedrockAgentCoreResourcePolicyService policies, CfnResourceAccess access)
+            implements Store {
+
+        @Override
+        public String find(String id, String region) {
+            try {
+                return policies.get(id);
+            } catch (AwsException e) {
+                if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                    return null;
+                }
+                throw e;
+            }
+        }
+
+        @Override
+        public void requirePut(String target, Policy policy, String region) {
+            access.require("bedrock-agentcore:PutResourcePolicy", MAPPER.createObjectNode().put("resourceArn", target)
+                    .put("policy", policy.document()), region);
+        }
+
+        @Override
+        public void put(String id, Policy policy, String region) {
+            policies.put(id, policy.document());
+        }
+
+        @Override
+        public void delete(String id, String region) {
+            access.require("bedrock-agentcore:DeleteResourcePolicy",
+                    MAPPER.createObjectNode().put("resourceArn", id), region);
+            policies.delete(id);
         }
     }
 }

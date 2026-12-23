@@ -260,6 +260,7 @@ Floci provisions these resource types:
 - `AWS::BedrockAgentCore::Runtime`
 - `AWS::BedrockAgentCore::RuntimeEndpoint`
 - `AWS::BedrockAgentCore::Memory`
+- [`AWS::BedrockAgentCore::ResourcePolicy`](cloudformation.md#resource-policy-types)
 
 `Ref` follows each registry schema's `primaryIdentifier`: the runtime's `AgentRuntimeId`, the
 endpoint's `AgentRuntimeEndpointArn` and the memory's `MemoryArn`. Every read-only attribute the
