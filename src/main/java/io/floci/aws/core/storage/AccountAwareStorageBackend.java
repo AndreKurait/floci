@@ -1,5 +1,6 @@
 package io.floci.aws.core.storage;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.core.storage.ScopeSupplier;
@@ -16,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -44,6 +46,11 @@ import java.util.stream.Collectors;
  * created before multi-account support was added. A key already carrying an account prefix
  * is only read inside the caller's explicit namespace, never as a raw legacy key.
  *
+ * <p>An entry under an un-prefixed key is given out or moved only to its owner: the account its value names,
+ * through the function the store's service registers ({@link #registerLegacyOwner}), or the default account where
+ * the value names none or the store registers no function. No other account gets one by asking first, by
+ * {@link #get} or by any of the legacy lookups below.
+ *
  * <p>What only AWS needs sits here, on core's {@link #delegate()} and {@link #scopeWritten}: the legacy-key
  * lookups and migrations (each {@code synchronized}, so they share the monitor core's migrate-on-read holds), the
  * index of the accounts that own keys, and the map-entry writes of partitioned stores.
@@ -58,6 +65,10 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     public record AccountEntry<T>(String accountId, String key, T value) {}
 
     private final String defaultAccountId;
+
+    // The account a value names as its owner, set by the store's service. Without it every entry under a key with no
+    // account prefix is the default account's.
+    private volatile Function<V, String> legacyEntryOwner;
 
     // Accounts that own keys here, so a cross-account lookup does one get per account instead of a scan.
     // Tracking starts on the first cross-account lookup, so other stores pay one volatile read per write.
@@ -332,9 +343,80 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     @Override
     public void load() {
         super.load();
+        if (legacyEntryOwner != null) {
+            moveLegacyEntriesToTheirOwners();
+        }
         if (trackingOwners) {
             addOwnersFromKeys();
         }
+    }
+
+    /**
+     * Reads {@code key} in the request's account, or moves into it an entry under the key from before accounts when
+     * that account owns it ({@link #registerLegacyOwner}). An entry another account owns is neither given out nor
+     * moved: the lookup is empty and the owner finds it later. A hit on the account's own key costs one read, as in
+     * core.
+     */
+    @Override
+    public Optional<V> get(String key) {
+        String account = currentScope();
+        String scopedKey = codec().prefix(account) + key;
+        Optional<V> scoped = delegate().get(scopedKey);
+        if (scoped.isPresent() || !codec().migratesOnRead(key)) {
+            return scoped;
+        }
+        synchronized (this) {
+            scoped = delegate().get(scopedKey);
+            if (scoped.isPresent()) {
+                return scoped;
+            }
+            Optional<V> legacy = delegate().get(key);
+            if (legacy.isEmpty() || !account.equals(legacyOwnerOf(legacy.get()))) {
+                return Optional.empty();
+            }
+            delegate().put(scopedKey, legacy.get());
+            scopeWritten(account);
+            delegate().delete(key);
+            return legacy;
+        }
+    }
+
+    /**
+     * Sets how this store tells, from a value, the account that owns an entry saved before accounts under a key with
+     * no account prefix: the account the value's ARN names, for a value that has one. A value for which {@code owner}
+     * returns no account ID (null, blank, not 12 digits) is the default account's, as is every entry of a store that
+     * registers no function. Entries already here under such a key move to their owners now, and those a later
+     * {@link #load()} brings in move then.
+     */
+    public synchronized void registerLegacyOwner(Function<V, String> owner) {
+        this.legacyEntryOwner = Objects.requireNonNull(owner, "owner");
+        moveLegacyEntriesToTheirOwners();
+    }
+
+    /**
+     * {@link #registerLegacyOwner(Function)} on {@code store}, when it is account-aware; any other store keeps one
+     * account's entries and has no owners to tell apart.
+     */
+    public static <V> void registerLegacyOwner(StorageBackend<String, V> store, Function<V, String> owner) {
+        if (store instanceof AccountAwareStorageBackend<V> aware) {
+            aware.registerLegacyOwner(owner);
+        }
+    }
+
+    /** The account owning an entry under a key with no account prefix, from its value. Never null. */
+    private String legacyOwnerOf(V value) {
+        Function<V, String> owner = legacyEntryOwner;
+        String account = owner == null ? null : owner.apply(value);
+        return AccountResolver.isAccountId(account) ? account : defaultAccountId;
+    }
+
+    /**
+     * Whether {@code accountId} may be given, or have moved into it, the entry {@code value} under the key from before
+     * accounts. A store with no registered owner function leaves that to the caller's own check, which each of the
+     * lookups taking one runs besides.
+     */
+    private boolean mayHaveLegacy(String accountId, V value) {
+        return legacyEntryOwner == null || accountId.equals(legacyOwnerOf(value));
     }
 
     // --- Explicit-account methods for async workers ---
@@ -422,11 +504,31 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
 
     /**
      * Moves every entry saved before stores kept accounts apart, one under a key with no account prefix, into the
-     * default account, which owns all of them, under the same key. A service whose keys kept their shape calls this
-     * at load, so no later {@link #get} can move such an entry into whichever account happens to ask.
+     * account that owns it ({@link #registerLegacyOwner}), under the same key: the default account for a store that
+     * registers no owner function. Where the owner already holds the key, its entry stays, the old one is dropped and
+     * one warning says so. A service whose keys kept their shape calls this at load, so no later {@link #get} can move
+     * such an entry into whichever account happens to ask.
      */
-    public synchronized void moveLegacyEntriesToTheDefaultAccount() {
-        migrateLegacyEntries(defaultAccountId, key -> true, (key, value) -> key, value -> true);
+    public synchronized void moveLegacyEntriesToTheirOwners() {
+        for (String rawKey : new ArrayList<>(delegate().keys())) {
+            if (hasAccountPrefix(rawKey)) {
+                continue;
+            }
+            Optional<V> value = delegate().get(rawKey);
+            if (value.isEmpty()) {
+                continue;
+            }
+            String owner = legacyOwnerOf(value.get());
+            String destination = owner + "/" + rawKey;
+            if (delegate().get(destination).isEmpty()) {
+                delegate().put(destination, value.get());
+                scopeWritten(owner);
+            } else {
+                LOG.warnv("Legacy storage migration skipped stale value at {0}; destination {1} already exists",
+                        rawKey, destination);
+            }
+            delegate().delete(rawKey);
+        }
     }
 
     /**
@@ -573,13 +675,25 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     }
 
     /**
-     * An unprefixed pre-multi-account entry, read in place (never migrated). Such entries belong
-     * to {@code defaultAccountId}, as in {@link #scanAllAccountEntries}, so any other account
+     * An unprefixed pre-multi-account entry, read in place (never migrated), when {@code accountId} owns it
+     * ({@link #registerLegacyOwner}). Such entries belong to {@code defaultAccountId}, as in
+     * {@link #scanAllAccountEntries}, unless the store tells another owner from the value, so any other account
      * gets empty.
      */
     public Optional<V> getLegacyForAccount(String accountId, String key) {
-        return defaultAccountId.equals(accountId) && !hasAccountPrefix(key)
-                ? delegate().get(key) : Optional.empty();
+        if (hasAccountPrefix(key) || (legacyEntryOwner == null && !defaultAccountId.equals(accountId))) {
+            return Optional.empty();
+        }
+        return delegate().get(key).filter(value -> accountId.equals(legacyOwnerOf(value)));
+    }
+
+    /**
+     * {@code rawKey}'s value that {@code legacyOwner} accepts, when it may be given to {@code accountId}: any value
+     * under an account-prefixed key, and one under an unprefixed key only for its owner.
+     */
+    private Optional<V> legacyCandidateFor(String accountId, String rawKey, Predicate<V> legacyOwner) {
+        Optional<V> value = delegate().get(rawKey).filter(legacyOwner);
+        return hasAccountPrefix(rawKey) ? value : value.filter(found -> mayHaveLegacy(accountId, found));
     }
 
     /**
@@ -596,7 +710,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
         if (scoped.isPresent() || hasAccountPrefix(key)) {
             return scoped;
         }
-        Optional<V> legacy = delegate().get(key).filter(legacyOwner);
+        Optional<V> legacy = legacyCandidateFor(accountId, key, legacyOwner);
         if (legacy.isEmpty()) {
             return Optional.empty();
         }
@@ -641,7 +755,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
                 return Optional.empty();
             }
             for (String candidateKey : candidates) {
-                if (delegate().get(candidateKey).filter(legacyOwner).isPresent()) {
+                if (legacyCandidateFor(accountId, candidateKey, legacyOwner).isPresent()) {
                     delegate().delete(candidateKey);
                 }
             }
@@ -649,7 +763,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
         }
 
         for (String candidateKey : candidates) {
-            Optional<V> legacy = delegate().get(candidateKey).filter(legacyOwner);
+            Optional<V> legacy = legacyCandidateFor(accountId, candidateKey, legacyOwner);
             if (legacy.isEmpty()) {
                 continue;
             }
@@ -675,7 +789,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
             return scoped.filter(legacyOwner);
         }
         for (String candidateKey : legacyCandidates(accountId, key, legacyKeys, true)) {
-            Optional<V> legacy = delegate().get(candidateKey).filter(legacyOwner);
+            Optional<V> legacy = legacyCandidateFor(accountId, candidateKey, legacyOwner);
             if (legacy.isPresent()) {
                 return legacy;
             }
@@ -1086,14 +1200,15 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
      */
     public synchronized Optional<V> getForAccountIncludingLegacyReadOnly(String accountId, String key, Predicate<V> legacyOwner) {
         Optional<V> scoped = getForAccount(accountId, key);
-        return scoped.isPresent() ? scoped : getLegacyMatching(key, legacyOwner);
+        return scoped.isPresent() ? scoped : getLegacyMatching(accountId, key, legacyOwner);
     }
 
     /**
-     * Reads an unprefixed entry without migration when its stored metadata proves ownership.
+     * Reads an unprefixed entry without migration when its stored metadata proves ownership and {@code accountId}
+     * owns it ({@link #registerLegacyOwner}).
      */
-    public synchronized Optional<V> getLegacyMatching(String key, Predicate<V> legacyOwner) {
-        return hasAccountPrefix(key) ? Optional.empty() : delegate().get(key).filter(legacyOwner);
+    public synchronized Optional<V> getLegacyMatching(String accountId, String key, Predicate<V> legacyOwner) {
+        return hasAccountPrefix(key) ? Optional.empty() : legacyCandidateFor(accountId, key, legacyOwner);
     }
 
 

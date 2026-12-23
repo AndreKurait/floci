@@ -1,0 +1,254 @@
+package io.floci.aws.core.storage;
+
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.InMemoryStorage;
+import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class AccountAwareLegacyOwnerTest {
+    private static final String DEFAULT_ACCOUNT = "000000000000";
+    private static final String OWNER = "111111111111";
+    private static final String OTHER = "222222222222";
+
+    private final RequestContext request = new RequestContext();
+    private final InMemoryStorage<String, Item> raw = new InMemoryStorage<>();
+    private final AccountAwareStorageBackend<Item> storage = new AccountAwareStorageBackend<>(raw, requests(request),
+            DEFAULT_ACCOUNT);
+
+    @Test
+    void anEntryUnderAKeyWithNoAccountPrefixGoesToItsOwnerAndNoOtherAccountGetsItByAskingFirst() {
+        storage.registerLegacyOwner(Item::account);
+        Item item = new Item(OWNER, "kept");
+        raw.put("key", item);
+
+        assertTrue(readAs(OTHER, "key").isEmpty());
+        assertTrue(readAs(DEFAULT_ACCOUNT, "key").isEmpty());
+        assertEquals(Set.of("key"), raw.keys());
+
+        assertSame(item, readAs(OWNER, "key").orElseThrow());
+        assertEquals(Set.of(OWNER + "/key"), raw.keys());
+        assertTrue(readAs(OTHER, "key").isEmpty());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "  ", "not-an-account", "12345", "abcdefghijkl", "1111111111111"})
+    void anEntryNamingNoUsableAccountBelongsToTheDefaultAccountOnly(String named) {
+        storage.registerLegacyOwner(Item::account);
+        Item item = new Item(named, "kept");
+        raw.put("key", item);
+
+        assertTrue(readAs(OWNER, "key").isEmpty());
+        assertTrue(readAs(OTHER, "key").isEmpty());
+        assertEquals(Set.of("key"), raw.keys());
+
+        assertSame(item, readAs(DEFAULT_ACCOUNT, "key").orElseThrow());
+        assertEquals(Set.of(DEFAULT_ACCOUNT + "/key"), raw.keys());
+    }
+
+    @Test
+    void aStoreRegisteringNoOwnerGivesAnEntryUnderAKeyWithNoAccountPrefixToTheDefaultAccountOnly() {
+        Item item = new Item(OWNER, "kept");
+        raw.put("key", item);
+
+        assertTrue(readAs(OWNER, "key").isEmpty());
+        assertTrue(readAs(OTHER, "key").isEmpty());
+        assertEquals(Set.of("key"), raw.keys());
+
+        assertSame(item, readAs(DEFAULT_ACCOUNT, "key").orElseThrow());
+        assertEquals(Set.of(DEFAULT_ACCOUNT + "/key"), raw.keys());
+    }
+
+    @Test
+    void registeringMovesEntriesAlreadyStoredToTheirOwnersAndTheOwnerFindsThemAfterARestart() {
+        Item owned = new Item(OWNER, "owned");
+        Item other = new Item(OTHER, "other");
+        Item unnamed = new Item(null, "unnamed");
+        Item prefixed = new Item(OWNER, "prefixed");
+        raw.put("owned", owned);
+        raw.put("other", other);
+        raw.put("unnamed", unnamed);
+        raw.put(OWNER + "/prefixed", prefixed);
+
+        storage.registerLegacyOwner(Item::account);
+
+        assertAll(
+                () -> assertEquals(Set.of(OWNER + "/owned", OTHER + "/other", DEFAULT_ACCOUNT + "/unnamed",
+                        OWNER + "/prefixed"), raw.keys()),
+                () -> assertSame(owned, readAs(OWNER, "owned").orElseThrow()),
+                () -> assertSame(other, readAs(OTHER, "other").orElseThrow()),
+                () -> assertSame(unnamed, readAs(DEFAULT_ACCOUNT, "unnamed").orElseThrow()),
+                () -> assertSame(prefixed, readAs(OWNER, "prefixed").orElseThrow()),
+                () -> assertTrue(readAs(DEFAULT_ACCOUNT, "owned").isEmpty()),
+                () -> assertTrue(readAs(OWNER, "other").isEmpty()));
+    }
+
+    @Test
+    void loadingEntriesFromBeforeAccountsMovesThemToTheirOwners() {
+        storage.registerLegacyOwner(Item::account);
+        Item owned = new Item(OWNER, "owned");
+        raw.put("owned", owned);
+
+        storage.load();
+
+        assertEquals(Set.of(OWNER + "/owned"), raw.keys());
+        assertSame(owned, readAs(OWNER, "owned").orElseThrow());
+    }
+
+    @Test
+    void whereTheOwnerAlreadyHoldsTheKeyItsEntryStaysTheOldOneIsDroppedAndOneWarningSaysSo() {
+        Item stale = new Item(OWNER, "stale");
+        Item current = new Item(OWNER, "current");
+        raw.put("key", stale);
+        raw.put(OWNER + "/key", current);
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(
+                AccountAwareStorageBackend.class, () -> storage.registerLegacyOwner(Item::account)));
+
+        assertAll(
+                () -> assertEquals(Set.of(OWNER + "/key"), raw.keys()),
+                () -> assertSame(current, readAs(OWNER, "key").orElseThrow()),
+                () -> assertEquals(1, warnings.size(), warnings::toString));
+    }
+
+    @Test
+    void anEntryTheDefaultAccountOwnsLeavesTheDefaultAccountsOwnEntryWhenItHoldsTheKey() {
+        Item stale = new Item(null, "stale");
+        Item current = new Item(null, "current");
+        raw.put("key", stale);
+        raw.put(DEFAULT_ACCOUNT + "/key", current);
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(
+                AccountAwareStorageBackend.class, () -> storage.registerLegacyOwner(Item::account)));
+
+        assertAll(
+                () -> assertEquals(Set.of(DEFAULT_ACCOUNT + "/key"), raw.keys()),
+                () -> assertSame(current, readAs(DEFAULT_ACCOUNT, "key").orElseThrow()),
+                () -> assertEquals(1, warnings.size(), warnings::toString));
+    }
+
+    @Test
+    void movingAnEntryToItsOwnerLeavesNoCopyKeyForAnyScanToTrip() {
+        storage.registerLegacyOwner(Item::account);
+        raw.put("key", new Item(OWNER, "kept"));
+        raw.put(OWNER + "/other", new Item(OWNER, "other"));
+        storage.load();
+
+        assertEquals(Set.of(OWNER + "/key", OWNER + "/other"), raw.keys());
+        assertEquals(2, storage.scanForAccount(OWNER, key -> true).size());
+        assertTrue(storage.scanForAccount(OTHER, key -> true).isEmpty());
+    }
+
+    @Test
+    void theLookupsTakingAPredicateGiveAnEntryToItsOwnerOnlyOnceTheStoreRegistersOne() {
+        storage.registerLegacyOwner(Item::account);
+        Item item = new Item(OWNER, "kept");
+        raw.put("key", item);
+
+        assertAll(
+                () -> assertTrue(storage.getForAccountMigratingLegacy(OTHER, "key", value -> true).isEmpty()),
+                () -> assertTrue(storage.getForAccountMigratingLegacyKeys(OTHER, "key", List.of(), value -> true)
+                        .isEmpty()),
+                () -> assertTrue(storage.getForAccountWithLegacyKeys(OTHER, "key", List.of(), value -> true)
+                        .isEmpty()),
+                () -> assertTrue(storage.getForAccountIncludingLegacyReadOnly(OTHER, "key", value -> true)
+                        .isEmpty()),
+                () -> assertTrue(storage.getLegacyMatching(OTHER, "key", value -> true).isEmpty()),
+                () -> assertTrue(storage.getLegacyForAccount(OTHER, "key").isEmpty()),
+                () -> assertTrue(storage.getLegacyForAccount(DEFAULT_ACCOUNT, "key").isEmpty()),
+                () -> assertTrue(AccountAwareStorageBackend.readInAccount(storage, OTHER, "key").isEmpty()),
+                () -> assertEquals(Set.of("key"), raw.keys()));
+
+        assertAll(
+                () -> assertSame(item, storage.getLegacyForAccount(OWNER, "key").orElseThrow()),
+                () -> assertSame(item, storage.getForAccountIncludingLegacyReadOnly(OWNER, "key", value -> true)
+                        .orElseThrow()),
+                () -> assertEquals(Set.of("key"), raw.keys()));
+
+        assertSame(item, storage.getForAccountMigratingLegacy(OWNER, "key", value -> true).orElseThrow());
+        assertEquals(Set.of(OWNER + "/key"), raw.keys());
+    }
+
+    @Test
+    void aPredicateStillHasToAcceptTheEntryForItsOwner() {
+        storage.registerLegacyOwner(Item::account);
+        raw.put("key", new Item(OWNER, "kept"));
+
+        assertTrue(storage.getForAccountMigratingLegacy(OWNER, "key", value -> false).isEmpty());
+        assertEquals(Set.of("key"), raw.keys());
+    }
+
+    @Test
+    void aStoreRegisteringNoOwnerLeavesTheLookupsTakingAPredicateToThatPredicate() {
+        Item item = new Item(OTHER, "kept");
+        raw.put("key", item);
+
+        assertSame(item, storage.getForAccountMigratingLegacy(OTHER, "key", value -> OTHER.equals(value.account()))
+                .orElseThrow());
+        assertEquals(Set.of(OTHER + "/key"), raw.keys());
+    }
+
+    @Test
+    void aHitOnTheCallersOwnKeyCostsOneReadAndNoScan() {
+        InMemoryStorage<String, Item> spied = spy(new InMemoryStorage<>());
+        AccountAwareStorageBackend<Item> store = new AccountAwareStorageBackend<>(spied, null, DEFAULT_ACCOUNT);
+        store.registerLegacyOwner(Item::account);
+        store.put("key", new Item(null, "kept"));
+        clearInvocations(spied);
+
+        assertTrue(store.get("key").isPresent());
+
+        verify(spied, times(1)).get(any());
+        verify(spied, never()).scan(any());
+        verify(spied, never()).keys();
+    }
+
+    @Test
+    void aMissReadsTheScopedKeyAgainUnderTheLockAndTheBareKeyAndNeverScans() {
+        InMemoryStorage<String, Item> spied = spy(new InMemoryStorage<>());
+        AccountAwareStorageBackend<Item> store = new AccountAwareStorageBackend<>(spied, null, DEFAULT_ACCOUNT);
+        store.registerLegacyOwner(Item::account);
+        clearInvocations(spied);
+
+        assertTrue(store.get("key").isEmpty());
+
+        verify(spied, times(3)).get(any());
+        verify(spied, never()).scan(any());
+        verify(spied, never()).keys();
+    }
+
+    private Optional<Item> readAs(String account, String key) {
+        request.setAccountId(account);
+        return storage.get(key);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Instance<RequestContext> requests(RequestContext request) {
+        Instance<RequestContext> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(request);
+        return instance;
+    }
+
+    private record Item(String account, String marker) {}
+}

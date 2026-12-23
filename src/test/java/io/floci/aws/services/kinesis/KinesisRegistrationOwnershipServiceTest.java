@@ -40,15 +40,17 @@ class KinesisRegistrationOwnershipServiceTest {
         Path file = directory.resolve("streams.json");
         PersistentStorage<String, KinesisStream> raw = new PersistentStorage<>(file, new TypeReference<>() {});
         raw.load();
+        AccountAwareStorageBackend<KinesisStream> streams = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
+        InMemoryStorage<String, KinesisConsumer> consumers = new InMemoryStorage<>();
+        KinesisService service = new KinesisService(streams, consumers, new RegionResolver(REGION, ACCOUNT));
+        // The entry is stored after the service has started: a start moves each entry it finds to its ARN's account,
+        // and what is under test here is that the refused registration itself moves nothing.
         String key = REGION + "::legacy";
         raw.put(key, legacy);
         raw.flush();
         byte[] before = Files.readAllBytes(file);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         String serialized = mapper.writeValueAsString(legacy);
-        AccountAwareStorageBackend<KinesisStream> streams = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
-        InMemoryStorage<String, KinesisConsumer> consumers = new InMemoryStorage<>();
-        KinesisService service = new KinesisService(streams, consumers, new RegionResolver(REGION, ACCOUNT));
         String target = requested;
         AwsException refusal = assertThrows(AwsException.class,
                 () -> service.registerStreamConsumer(target, "child", REGION));
