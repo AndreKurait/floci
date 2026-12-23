@@ -2342,8 +2342,8 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 
 | Action | Description |
 |--------|-------------|
-| DescribeInstanceTypes | Returns instance type metadata known to the local EC2 service, including `burstablePerformanceSupported` for the T families. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DescribeInstanceTypeOfferings | Returns instance type offerings for the requested location filters. An `instance-type` filter value may hold `*` and `?` wildcards, such as `t3.*`. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeInstanceTypes | Returns instance type metadata known to the local EC2 service, including `burstablePerformanceSupported` for the T families. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. A filter name the API reference does not list is refused with `InvalidParameterValue`. A listed name the catalog holds no value for (for example `hypervisor`, `bare-metal` or `ebs-info.encryption-support`) answers no instance type when the filter has a value. |
+| DescribeInstanceTypeOfferings | Returns instance type offerings for the requested location filters. An `instance-type` filter value may hold `*` and `?` wildcards, such as `t3.*`. A filter name other than `instance-type` and `location` is refused with `InvalidParameterValue`. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 
 ### Launch Templates
 

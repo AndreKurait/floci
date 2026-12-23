@@ -23883,8 +23883,83 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeInstanceTypes(instanceTypeNames, List.of());
     }
 
+    /** The Filter.N names of the API reference for DescribeInstanceTypes that the catalog stores a value for. */
+    private static final Set<String> INSTANCE_TYPE_FILTERS_ANSWERED = Set.of(
+            "burstable-performance-supported",
+            "current-generation",
+            "instance-storage-info.disk.count",
+            "instance-storage-info.disk.size-in-gb",
+            "instance-storage-info.disk.type",
+            "instance-storage-info.nvme-support",
+            "instance-storage-info.total-size-in-gb",
+            "instance-storage-supported",
+            "instance-type",
+            "memory-info.size-in-mib",
+            "network-info.encryption-in-transit-supported",
+            "network-info.ipv4-addresses-per-interface",
+            "network-info.maximum-network-cards",
+            "network-info.maximum-network-interfaces",
+            "processor-info.supported-architecture",
+            "supported-usage-class",
+            "vcpu-info.default-vcpus");
+
+    /** The other names of that list: the catalog holds no value for them, so a filter that names one matches nothing. */
+    private static final Set<String> INSTANCE_TYPE_FILTERS_NOT_STORED = Set.of(
+            "auto-recovery-supported",
+            "bare-metal",
+            "dedicated-hosts-supported",
+            "ebs-info.attachment-limit-type",
+            "ebs-info.ebs-optimized-info.baseline-bandwidth-in-mbps",
+            "ebs-info.ebs-optimized-info.baseline-iops",
+            "ebs-info.ebs-optimized-info.baseline-throughput-in-mbps",
+            "ebs-info.ebs-optimized-info.maximum-bandwidth-in-mbps",
+            "ebs-info.ebs-optimized-info.maximum-iops",
+            "ebs-info.ebs-optimized-info.maximum-throughput-in-mbps",
+            "ebs-info.ebs-optimized-support",
+            "ebs-info.encryption-support",
+            "ebs-info.maximum-ebs-attachments",
+            "ebs-info.nvme-support",
+            "free-tier-eligible",
+            "hibernation-supported",
+            "hypervisor",
+            "instance-storage-info.encryption-support",
+            "network-info.bandwidth-weightings",
+            "network-info.efa-info.maximum-efa-interfaces",
+            "network-info.efa-supported",
+            "network-info.ena-support",
+            "network-info.flexible-ena-queues-support",
+            "network-info.ipv6-addresses-per-interface",
+            "network-info.ipv6-supported",
+            "network-info.network-performance",
+            "nitro-enclaves-support",
+            "nitro-tpm-info.supported-versions",
+            "nitro-tpm-support",
+            "processor-info.supported-features",
+            "processor-info.sustained-clock-speed-in-ghz",
+            "reboot-migration-support",
+            "supported-boot-mode",
+            "supported-root-device-type",
+            "supported-virtualization-type",
+            "vcpu-info.default-cores",
+            "vcpu-info.default-threads-per-core",
+            "vcpu-info.valid-cores",
+            "vcpu-info.valid-threads-per-core");
+
+    /**
+     * The names of the Filter.N list in the API reference for DescribeInstanceTypes. Any other name is refused, as
+     * AWS refuses it, rather than left out of the match.
+     */
+    static final Set<String> DESCRIBE_INSTANCE_TYPES_FILTER_NAMES = Stream.concat(
+                    INSTANCE_TYPE_FILTERS_ANSWERED.stream(), INSTANCE_TYPE_FILTERS_NOT_STORED.stream())
+            .collect(Collectors.toUnmodifiableSet());
+
     List<Map<String, Object>> describeInstanceTypes(List<String> instanceTypeNames,
                                                    List<Map.Entry<String, List<String>>> filters) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_INSTANCE_TYPES_FILTER_NAMES);
+        if (filters != null && filters.stream().anyMatch(filter ->
+                INSTANCE_TYPE_FILTERS_NOT_STORED.contains(filter.getKey()) && !filter.getValue().isEmpty())) {
+            return List.of();
+        }
         Stream<CatalogInstanceType> types = instanceTypeNames.isEmpty()
                 ? instanceTypeCatalog.instanceTypes().stream()
                 : instanceTypeNames.stream().distinct().map(instanceTypeCatalog::find).flatMap(Optional::stream);
@@ -23971,10 +24046,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 maxResults, nextToken);
     }
 
+    /** The names of the Filter.N list in the API reference for DescribeInstanceTypeOfferings. */
+    static final Set<String> DESCRIBE_INSTANCE_TYPE_OFFERINGS_FILTER_NAMES = Set.of("instance-type", "location");
+
     PaginatedResult<Map<String, String>> describeInstanceTypeOfferings(String region, List<String> instanceTypeNames,
                                                             String locationType,
                                                             List<Map.Entry<String, List<String>>> filters,
                                                             Integer maxResults, String nextToken) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_INSTANCE_TYPE_OFFERINGS_FILTER_NAMES);
         if (maxResults != null && (maxResults < 5 || maxResults > 1000)) {
             throw new AwsException("InvalidMaxResults", "MaxResults must be between 5 and 1000", 400);
         }
