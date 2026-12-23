@@ -22,6 +22,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -220,6 +221,54 @@ class AcmCfnIntegrationTest {
         describeCertificate(replacement).then()
             .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    // Catches: a certificate requested without the CA, root or usage its template gives, or kept when one changes.
+    @Test
+    void theCaTheRootAndTheUsageAreRequestedAndAChangeReplacesTheCertificate() {
+        String stack = "acm-cfn-issuer-it";
+        String authority = "arn:aws:acm-pca:us-east-1:000000000000:certificate-authority/" + UUID.randomUUID();
+        cloudFormation(stack, "CreateStack", issuerTemplate("\"CertificateAuthorityArn\": \"" + authority + "\""),
+                Map.of());
+        String issuedByCa = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "CertArn");
+        describeCertificate(issuedByCa).then()
+            .statusCode(200)
+            .body("Certificate.Type", equalTo("PRIVATE"))
+            .body("Certificate.CertificateAuthorityArn", equalTo(authority))
+            .body("Certificate.RootHierarchyType", nullValue());
+
+        cloudFormation(stack, "UpdateStack", issuerTemplate("""
+                "RootHierarchyType": "N2_AMAZON_MANAGED", "CertificateUsage": "CLIENT_AUTH_ONLY\""""), Map.of());
+        String clientOnly = outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "CertArn");
+        assertNotEquals(issuedByCa, clientOnly);
+        describeCertificate(issuedByCa).then().statusCode(400);
+        describeCertificate(clientOnly).then()
+            .statusCode(200)
+            .body("Certificate.Type", equalTo("AMAZON_ISSUED"))
+            .body("Certificate.RootHierarchyType", equalTo("N2_AMAZON_MANAGED"))
+            .body("Certificate.CertificateUsage", equalTo("CLIENT_AUTH_ONLY"))
+            .body("Certificate.ExtendedKeyUsages.Name", equalTo(List.of("TLS_WEB_CLIENT_AUTHENTICATION")));
+
+        cloudFormation(stack, "UpdateStack", issuerTemplate("""
+                "RootHierarchyType": "N2_AMAZON_MANAGED", "CertificateUsage": "CLIENT_AUTH_ONLY",
+                "Tags": [{"Key": "k", "Value": "v"}]"""), Map.of());
+        assertEquals(clientOnly, outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "CertArn"));
+
+        cloudFormation(stack, "UpdateStack", issuerTemplate("\"RootHierarchyType\": \"N2_AMAZON_MANAGED\""), Map.of());
+        String both = outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "CertArn");
+        assertNotEquals(clientOnly, both);
+        describeCertificate(both).then().body("Certificate.CertificateUsage", equalTo("CLIENT_AND_SERVER_AUTH"));
+
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    private static String issuerTemplate(String properties) {
+        return """
+            {"Resources": {"Cert": {"Type": "AWS::CertificateManager::Certificate", "Properties": {
+               "DomainName": "issuer.cfn-it.example.com", "ValidationMethod": "DNS", %s}}},
+             "Outputs": {"CertArn": {"Value": {"Ref": "Cert"}}}}
+            """.formatted(properties);
     }
 
     private static Map<String, String> options(String export, String transparencyLogging) {

@@ -15,10 +15,12 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.acm.model.AmazonN2;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.CertificateType;
+import io.floci.aws.services.acm.model.CertificateUsage;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.HttpRedirect;
 import io.floci.aws.services.acm.model.IdempotencyTokenEntry;
@@ -186,7 +188,33 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                                           Map<String, String> tags, Map<String, String> validationDomains,
                                           String region) {
         return requestCertificate(domainName, sans, validationMethod, idempotencyToken, keyAlgorithm,
-            certAuthorityArn, options, tags, validationDomains, region, null);
+            certAuthorityArn, options, tags, validationDomains, null, region);
+    }
+
+    /** As above, for an Amazon N2 certificate when {@code amazonN2} is not null. */
+    public Certificate requestCertificate(String domainName, List<String> sans, ValidationMethod validationMethod,
+                                          String idempotencyToken, KeyAlgorithm keyAlgorithm,
+                                          String certAuthorityArn, CertificateOptions options,
+                                          Map<String, String> tags, Map<String, String> validationDomains,
+                                          AmazonN2 amazonN2, String region) {
+        requireRequestableN2(amazonN2, certAuthorityArn, validationMethod);
+        return requestCertificate(domainName, sans, validationMethod, idempotencyToken, keyAlgorithm,
+            certAuthorityArn, options, tags, validationDomains, amazonN2, region, null);
+    }
+
+    private static void requireRequestableN2(AmazonN2 amazonN2, String certAuthorityArn,
+                                             ValidationMethod validationMethod) {
+        if (amazonN2 == null) {
+            return;
+        }
+        if (certAuthorityArn != null && !certAuthorityArn.isEmpty()) {
+            throw new AwsException("ValidationException",
+                "RootHierarchyType and CertificateAuthorityArn can't be specified together.", 400);
+        }
+        if (validationMethod != ValidationMethod.DNS) {
+            throw new AwsException("ValidationException",
+                "A certificate with a RootHierarchyType must specify the ValidationMethod DNS.", 400);
+        }
     }
 
     /**
@@ -199,14 +227,14 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     public Certificate requestCloudFrontManagedCertificate(String domainName, List<String> sans,
                                                            String transparencyLogging, String region) {
         return requestCertificate(domainName, sans, ValidationMethod.HTTP, null, null, null,
-            new CertificateOptions(transparencyLogging, "DISABLED"), Map.of(), Map.of(), region, "CLOUDFRONT");
+            new CertificateOptions(transparencyLogging, "DISABLED"), Map.of(), Map.of(), null, region, "CLOUDFRONT");
     }
 
     private Certificate requestCertificate(String domainName, List<String> sans, ValidationMethod validationMethod,
                                            String idempotencyToken, KeyAlgorithm keyAlgorithm,
                                            String certAuthorityArn, CertificateOptions options,
                                            Map<String, String> tags, Map<String, String> validationDomains,
-                                           String region, String managedBy) {
+                                           AmazonN2 amazonN2, String region, String managedBy) {
         logSecurityWarningOnce();
         validateDomainName(domainName);
         validateSans(sans);
@@ -220,7 +248,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
         // Check idempotency with parameter validation
         if (idempotencyToken != null && !idempotencyToken.isEmpty()) {
-            int requestHash = computeRequestHash(domainName, sans, alg);
+            int requestHash = computeRequestHash(domainName, sans, alg, amazonN2);
             Optional<Certificate> existing = findByIdempotencyToken(idempotencyToken, region, requestHash);
             if (existing.isPresent()) {
                 return existing.get();
@@ -260,7 +288,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 authority.get().issuer(), CertificateGenerator.LeafUsage.SERVER, privateNotAfter(authority.get()));
             chainPem = authority.get().chainPem();
         } else if (status == CertificateStatus.ISSUED) {
-            generated = certificateAuthority.issueServerCertificate(domainName, sans, alg.toCore(), null);
+            generated = issueLocally(domainName, sans, alg, amazonN2);
         }
 
         Instant now = clock.instant();
@@ -281,6 +309,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         cert.setType(type);
         cert.setValidationMethod(method);
         cert.setManagedBy(managedBy);
+        cert.setAmazonN2(amazonN2);
         cert.setCreatedAt(now);
         cert.setIssuedAt(status == CertificateStatus.ISSUED ? now : null);
         if (generated != null) {
@@ -309,7 +338,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
         // Index idempotency token for fast lookups with TTL
         if (idempotencyToken != null && !idempotencyToken.isEmpty()) {
-            int requestHash = computeRequestHash(domainName, sans, alg);
+            int requestHash = computeRequestHash(domainName, sans, alg, amazonN2);
             idempotencyTokenIndex.put(region + "::" + idempotencyToken,
                 IdempotencyTokenEntry.create(arn, requestHash, now));
         }
@@ -1080,10 +1109,22 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         List<String> sans = new ArrayList<>(cert.getSubjectAlternativeNames());
         sans.remove(cert.getDomainName());
         applyIssuedMaterial(cert, cert.getKeyAlgorithm(),
-            certificateAuthority.issueServerCertificate(cert.getDomainName(), sans, cert.getKeyAlgorithm().toCore(), null),
+            issueLocally(cert.getDomainName(), sans, cert.getKeyAlgorithm(), cert.getAmazonN2()),
             certificateAuthority.caPem());
         cert.setStatus(CertificateStatus.ISSUED);
         cert.setIssuedAt(clock.instant());
+    }
+
+    /** A leaf the local CA signs: an Amazon N2 one for its usage and as long as its root allows, else a server's. */
+    private CertificateGenerator.GeneratedCertificate issueLocally(String domainName, List<String> sans,
+                                                                   KeyAlgorithm alg, AmazonN2 amazonN2) {
+        if (amazonN2 == null) {
+            return certificateAuthority.issueServerCertificate(domainName, sans, alg.toCore(), null);
+        }
+        return certificateAuthority.issueCertificate(domainName, sans, alg.toCore(),
+            amazonN2.certificateUsage() == CertificateUsage.CLIENT_AUTH_ONLY
+                ? CertificateGenerator.LeafUsage.CLIENT : CertificateGenerator.LeafUsage.SERVER,
+            clock.instant().plus(amazonN2.rootHierarchyType().validityDays(), ChronoUnit.DAYS));
     }
 
     /**
@@ -1139,13 +1180,15 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Computes a hash of request parameters for idempotency validation.
-     * Parameters include: domainName, SANs (order-independent), keyAlgorithm.
+     * Parameters include: domainName, SANs (order-independent), keyAlgorithm, the N2 root and usage.
      */
-    private int computeRequestHash(String domainName, List<String> sans, KeyAlgorithm keyAlgorithm) {
+    private int computeRequestHash(String domainName, List<String> sans, KeyAlgorithm keyAlgorithm,
+                                   AmazonN2 amazonN2) {
         return Objects.hash(
             domainName,
             sans != null ? new HashSet<>(sans) : null,
-            keyAlgorithm
+            keyAlgorithm,
+            amazonN2
         );
     }
 

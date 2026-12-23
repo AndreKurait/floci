@@ -7,10 +7,12 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
+import io.floci.aws.services.acm.model.AmazonN2;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.CertificateType;
+import io.floci.aws.services.acm.model.CertificateUsage;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ResourceRecord;
@@ -21,6 +23,7 @@ import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -42,6 +45,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -652,6 +656,59 @@ class AcmServiceTest {
         assertEquals("SUCCESS", validation.validationStatus());
         assertNull(validation.resourceRecord());
         assertEquals(5, validation.validationEmails().size());
+    }
+
+    // Catches: an N2 certificate signed as any other, at once or after its wait: no client-only usage, the wrong end.
+    @Test
+    void anAmazonN2CertificateHasItsUsageAndTheValidityOfItsRoot() throws Exception {
+        for (int wait : new int[] {0, -1}) {
+            AcmService acm = newService(wait);
+            Certificate client = requestN2(acm, "client.example.test", "N2_AMAZON_MANAGED", "CLIENT_AUTH_ONLY");
+            acm.completeValidation(client.getArn(), REGION);
+            client = acm.describeCertificate(client.getArn(), REGION);
+            X509Certificate clientLeaf = Pem.parseCertificate(client.getCertificateBody());
+            assertEquals(List.of("1.3.6.1.5.5.7.3.2"), clientLeaf.getExtendedKeyUsage());
+            assertEquals(395, daysFromNow(clientLeaf));
+            assertEquals(CertificateType.AMAZON_ISSUED, client.getType());
+
+            Certificate both = requestN2(acm, "both.example.test", "N2_SFG2_AMAZON_MANAGED", null);
+            acm.completeValidation(both.getArn(), REGION);
+            both = acm.describeCertificate(both.getArn(), REGION);
+            X509Certificate bothLeaf = Pem.parseCertificate(both.getCertificateBody());
+            assertEquals(List.of("1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"), bothLeaf.getExtendedKeyUsage());
+            assertEquals(98, daysFromNow(bothLeaf));
+            assertEquals(CertificateUsage.CLIENT_AND_SERVER_AUTH, both.getAmazonN2().certificateUsage());
+        }
+    }
+
+    private static long daysFromNow(X509Certificate leaf) {
+        return Math.round(Duration.between(Instant.now(), leaf.getNotAfter().toInstant()).toMinutes() / 1440.0);
+    }
+
+    private static Certificate requestN2(AcmService acm, String domain, String root, String usage) {
+        return acm.requestCertificate(domain, List.of(), ValidationMethod.DNS, null, KeyAlgorithm.RSA_2048, null, null,
+                null, Map.of(), AmazonN2.requested(root, usage), REGION);
+    }
+
+    // Catches: an N2 request ACM refuses that Floci answers with a certificate.
+    @Test
+    void anAmazonN2RequestAcmRefusesIsRefused() {
+        assertInvalid(() -> AmazonN2.requested(null, "CLIENT_AUTH_ONLY"));
+        assertInvalid(() -> AmazonN2.requested("N2_SFG2_AMAZON_MANAGED", "CLIENT_AUTH_ONLY"));
+        assertInvalid(() -> AmazonN2.requested("N3", null));
+        assertInvalid(() -> AmazonN2.requested("N2_AMAZON_MANAGED", "SERVER_AUTH_ONLY"));
+        AmazonN2 n2 = AmazonN2.requested("N2_AMAZON_MANAGED", null);
+        for (ValidationMethod method : Arrays.asList(ValidationMethod.EMAIL, null)) {
+            assertInvalid(() -> service.requestCertificate("n2.example.test", List.of(), method, null,
+                    KeyAlgorithm.RSA_2048, null, null, null, Map.of(), n2, REGION));
+        }
+        assertInvalid(() -> service.requestCertificate("n2.example.test", List.of(), ValidationMethod.DNS, null,
+                KeyAlgorithm.RSA_2048, "arn:aws:acm-pca:us-east-1:000000000000:certificate-authority/a", null, null,
+                Map.of(), n2, REGION));
+    }
+
+    private static void assertInvalid(Executable request) {
+        assertEquals("ValidationException", assertThrows(AwsException.class, request).getErrorCode());
     }
 
     @Test

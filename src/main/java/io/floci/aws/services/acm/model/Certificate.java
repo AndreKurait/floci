@@ -28,6 +28,8 @@ public class Certificate {
     private ValidationMethod validationMethod;
     /** The service that manages the certificate, {@code CLOUDFRONT} for one a distribution tenant requested. */
     private String managedBy;
+    /** Null for a certificate that is no Amazon N2 one. */
+    private AmazonN2 amazonN2;
     private Instant createdAt;
     private Instant issuedAt;
     private Instant importedAt;
@@ -109,6 +111,14 @@ public class Certificate {
 
     public void setManagedBy(String managedBy) {
         this.managedBy = managedBy;
+    }
+
+    public AmazonN2 getAmazonN2() {
+        return amazonN2;
+    }
+
+    public void setAmazonN2(AmazonN2 amazonN2) {
+        this.amazonN2 = amazonN2;
     }
 
     public ValidationMethod getValidationMethod() {

@@ -1,7 +1,9 @@
 package io.floci.aws.services.acm;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
+import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
@@ -14,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -49,13 +52,33 @@ class AcmCfnCompletionTest {
     void aCertificateWhoseValidationFailsIsDeletedSoARollbackLeavesNothingBehind() {
         Certificate cert = new Certificate();
         cert.setArn(ARN);
-        when(acm.requestCertificate(anyString(), any(), any(), any(), any(), any(), any(), anyMap(), eq(REGION)))
-                .thenReturn(cert);
+        whenRequested(cert);
         doThrow(new IllegalStateException("sign failed")).when(acm).completeValidation(ARN, REGION);
 
         assertThrows(IllegalStateException.class, () -> provision(null));
 
         verify(acm).deleteCertificate(ARN, REGION);
+    }
+
+    private void whenRequested(Certificate cert) {
+        when(acm.requestCertificate(anyString(), any(), any(), any(), any(), any(), any(), anyMap(), anyMap(), any(),
+                eq(REGION))).thenReturn(cert);
+    }
+
+    // Catches: a stack that completes with a certificate its private CA could not sign, or leaves it behind.
+    @Test
+    void aCertificateItsPrivateCaCannotSignFailsTheResourceAndIsDeleted() {
+        Certificate cert = new Certificate();
+        cert.setArn(ARN);
+        cert.setStatus(CertificateStatus.FAILED);
+        cert.setFailureReason("PCA_INVALID_STATE");
+        whenRequested(cert);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provision(null));
+
+        assertEquals("The certificate for cfn.example.com was not issued: PCA_INVALID_STATE", refused.getMessage());
+        verify(acm).deleteCertificate(ARN, REGION);
+        verify(acm, never()).completeValidation(ARN, REGION);
     }
 
     @Test
@@ -72,6 +95,6 @@ class AcmCfnCompletionTest {
 
         verify(acm).completeValidation(ARN, REGION);
         verify(acm, never()).requestCertificate(anyString(), any(), any(), any(), any(), any(), any(), anyMap(),
-                anyString());
+                anyMap(), any(), anyString());
     }
 }

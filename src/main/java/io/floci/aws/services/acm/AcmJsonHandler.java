@@ -6,10 +6,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.acm.model.AmazonN2;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.CertificateType;
+import io.floci.aws.services.acm.model.CertificateUsage;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ListResult;
@@ -122,7 +124,12 @@ public class AcmJsonHandler {
                     + "constraint: Member must have length greater than or equal to 1");
         }
         List<String> sans = parseStringList(sanNode);
-        ValidationMethod validationMethod = parseValidationMethod(JsonNodes.asText(request.path("ValidationMethod"), null));
+        AmazonN2 amazonN2 = AmazonN2.requested(JsonNodes.asText(request.path("RootHierarchyType"), null),
+            JsonNodes.asText(request.path("CertificateUsage"), null));
+        String requestedMethod = JsonNodes.asText(request.path("ValidationMethod"), null);
+        // An N2 certificate has no default method: the service refuses a request that names none.
+        ValidationMethod validationMethod = amazonN2 != null && requestedMethod == null
+            ? null : parseValidationMethod(requestedMethod);
         String idempotencyToken = JsonNodes.asText(request.path("IdempotencyToken"), null);
         KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(JsonNodes.asText(request.path("KeyAlgorithm"), null));
         String certAuthorityArn = JsonNodes.asText(request.path("CertificateAuthorityArn"), null);
@@ -131,7 +138,7 @@ public class AcmJsonHandler {
         Map<String, String> validationDomains = parseDomainValidationOptions(request.path("DomainValidationOptions"));
 
         Certificate cert = service.requestCertificate(domainName, sans, validationMethod,
-            idempotencyToken, keyAlgorithm, certAuthorityArn, options, tags, validationDomains, region);
+            idempotencyToken, keyAlgorithm, certAuthorityArn, options, tags, validationDomains, amazonN2, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("CertificateArn", cert.getArn());
@@ -393,6 +400,7 @@ public class AcmJsonHandler {
         if (cert.getManagedBy() != null) {
             node.put("ManagedBy", cert.getManagedBy());
         }
+        putAmazonN2(node, cert);
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -477,10 +485,12 @@ public class AcmJsonHandler {
         node.set("KeyUsages", keyUsages);
 
         ArrayNode extKeyUsages = objectMapper.createArrayNode();
-        ObjectNode eku1 = objectMapper.createObjectNode();
-        eku1.put("Name", "TLS_WEB_SERVER_AUTHENTICATION");
-        eku1.put("OID", "1.3.6.1.5.5.7.3.1");
-        extKeyUsages.add(eku1);
+        if (authenticatesServers(cert)) {
+            ObjectNode eku1 = objectMapper.createObjectNode();
+            eku1.put("Name", "TLS_WEB_SERVER_AUTHENTICATION");
+            eku1.put("OID", "1.3.6.1.5.5.7.3.1");
+            extKeyUsages.add(eku1);
+        }
         ObjectNode eku2 = objectMapper.createObjectNode();
         eku2.put("Name", "TLS_WEB_CLIENT_AUTHENTICATION");
         eku2.put("OID", "1.3.6.1.5.5.7.3.2");
@@ -515,6 +525,7 @@ public class AcmJsonHandler {
         if (cert.getManagedBy() != null) {
             node.put("ManagedBy", cert.getManagedBy());
         }
+        putAmazonN2(node, cert);
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -526,7 +537,9 @@ public class AcmJsonHandler {
         node.set("KeyUsages", keyUsages);
 
         ArrayNode extKeyUsages = objectMapper.createArrayNode();
-        extKeyUsages.add("TLS_WEB_SERVER_AUTHENTICATION");
+        if (authenticatesServers(cert)) {
+            extKeyUsages.add("TLS_WEB_SERVER_AUTHENTICATION");
+        }
         extKeyUsages.add("TLS_WEB_CLIENT_AUTHENTICATION");
         node.set("ExtendedKeyUsages", extKeyUsages);
 
@@ -550,6 +563,19 @@ public class AcmJsonHandler {
         node.put("InUse", !consumers.isEmpty());
 
         return node;
+    }
+
+    /** The members only an Amazon N2 certificate has. */
+    private static void putAmazonN2(ObjectNode node, Certificate cert) {
+        if (cert.getAmazonN2() != null) {
+            node.put("RootHierarchyType", cert.getAmazonN2().rootHierarchyType().name());
+            node.put("CertificateUsage", cert.getAmazonN2().certificateUsage().name());
+        }
+    }
+
+    private static boolean authenticatesServers(Certificate cert) {
+        return cert.getAmazonN2() == null
+            || cert.getAmazonN2().certificateUsage() != CertificateUsage.CLIENT_AUTH_ONLY;
     }
 
     private List<String> parseStringList(JsonNode node) {

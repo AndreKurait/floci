@@ -217,6 +217,17 @@ public final class FlociCertificateAuthority {
                 TlsCertificateGenerator.LeafUsage.SERVER);
     }
 
+    /** A leaf for {@code usage} with a new key, valid until {@code notAfter} but never past this CA's own end. */
+    public TlsCertificateGenerator.GeneratedCertificate issueCertificate(String commonName, List<String> sans,
+                                                                         TlsKeyAlgorithm keyAlgorithm,
+                                                                         TlsCertificateGenerator.LeafUsage usage,
+                                                                         Instant notAfter) {
+        TlsCertificateGenerator.Issuer issuer = issuer();
+        Instant caEnd = issuer.certificate().getNotAfter().toInstant();
+        return generator.generateIssuedCertificate(commonName, sans, keyAlgorithm, null, issuer, usage,
+                notAfter.isAfter(caEnd) ? caEnd : notAfter);
+    }
+
     /**
      * A TLS server context presenting {@code certificate}, issued by this CA, with its
      * {@code key}, the chain ending at this CA, so a client that trusts Floci's CA verifies it.

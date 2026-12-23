@@ -3,8 +3,10 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.acm.model.AmazonN2;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
+import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ValidationMethod;
@@ -23,6 +25,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -43,6 +46,10 @@ import java.util.Set;
  * certificate's options. The first is createOnly in the registry schema, so a change replaces the
  * certificate; the second updates in place through {@code UpdateCertificateOptions}, as
  * CloudFormation does.
+ *
+ * <p>{@code CertificateAuthorityArn}, {@code RootHierarchyType} and {@code CertificateUsage} are requested as they
+ * are for {@code RequestCertificate}, and a change to one replaces the certificate. A private CA that cannot sign
+ * fails the resource.
  *
  * <p>A replacement creates the new certificate and leaves the displaced one to
  * {@link ReplacementCleanup}: it is deleted once the stack update commits, after the resources that
@@ -95,14 +102,20 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         String export = optionValue(ctx, props, "CertificateExport", "DISABLED");
         String transparencyLogging = optionValue(ctx, props, "CertificateTransparencyLoggingPreference", "ENABLED");
         CertificateOptions options = new CertificateOptions(transparencyLogging, export);
+        String authority = presentOrNull(ctx.resolveOptional(props, "CertificateAuthorityArn"));
+        AmazonN2 amazonN2 = AmazonN2.requested(presentOrNull(ctx.resolveOptional(props, "RootHierarchyType")),
+                presentOrNull(ctx.resolveOptional(props, "CertificateUsage")));
         List<ZonedDomain> zoned = zonedDomains(ctx, props, domainName, sans, validationMethod);
 
-        // DomainName, SubjectAlternativeNames, KeyAlgorithm and CertificateExport are createOnly in
-        // the schema: a change to any of them replaces the certificate, and the previous one is left
-        // to ReplacementCleanup. Anything else updates in place.
+        // DomainName, SubjectAlternativeNames, KeyAlgorithm, CertificateExport, CertificateAuthorityArn,
+        // RootHierarchyType and CertificateUsage are createOnly in the schema: a change to any of them
+        // replaces the certificate, and the previous one is left to ReplacementCleanup. Anything else
+        // updates in place.
         Certificate existing = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId(), ctx.region()) : null;
         String arn;
-        if (existing != null && sameCreateOnlyProperties(existing, domainName, sans, keyAlgorithm, export)) {
+        if (existing != null && sameCreateOnlyProperties(existing, domainName, sans, keyAlgorithm, export)
+                && Objects.equals(authority, presentOrNull(existing.getCertAuthorityArn()))
+                && Objects.equals(amazonN2, existing.getAmazonN2())) {
             arn = existing.getArn();
             // A reused certificate still inside its validation wait is completed first, as a new
             // one is, so the stack does not move on with it pending.
@@ -111,12 +124,17 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             reconcileTags(arn, tags, ctx.region());
             reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
         } else {
-            arn = acmService.requestCertificate(domainName, sans, validationMethod, null,
-                    keyAlgorithm, null, options, tags, ctx.region()).getArn();
+            Certificate requested = acmService.requestCertificate(domainName, sans, validationMethod, null,
+                    keyAlgorithm, authority, options, tags, Map.of(), amazonN2, ctx.region());
+            arn = requested.getArn();
             // CloudFormation holds this resource until the certificate is issued and a stack's
             // dependents (a listener, a distribution) are only created after that, which this
             // engine, creating resources in one step, stands in for by completing validation.
             try {
+                if (requested.getStatus() == CertificateStatus.FAILED) {
+                    throw new AwsException("ValidationError", "The certificate for " + domainName
+                            + " was not issued: " + requested.getFailureReason(), 400);
+                }
                 acmService.completeValidation(arn, ctx.region());
                 publishValidationRecords(arn, zoned, ctx.region());
             } catch (RuntimeException e) {
@@ -276,6 +294,11 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
                     + " must be ENABLED or DISABLED, not " + value, 400);
         }
         return value;
+    }
+
+    /** Blank counts as absent here too. */
+    private static String presentOrNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     /** An imported certificate carries no options; the service reads that as the defaults, so this does too. */
