@@ -111,6 +111,19 @@ class SamConnectorsTest {
     }
 
     @Test
+    void aConnectorCanDependOnAnother() throws Exception {
+        // Catches: a dependency on a connector that is gone, for the one listed before as for the one listed after.
+        String connector = "{'Type':'AWS::Serverless::Connector','DependsOn':%s,'Properties':{"
+                + "'Source':{'Id':'Fn'},'Destination':{'Id':'Table'},'Permissions':['Read']}}";
+        JsonNode resources = expand("", ",'First':" + connector.formatted("'Last'")
+                + ",'Middle':" + connector.formatted("['First','Queue']") + ",'Last':" + connector.formatted("'Queue'"));
+
+        assertEquals(json("['LastPolicy']"), resources.at("/FirstPolicy/DependsOn"));
+        assertEquals(json("['Queue','FirstPolicy']"), resources.at("/MiddlePolicy/DependsOn"));
+        assertEquals("Queue", resources.at("/LastPolicy/DependsOn").asString());
+    }
+
+    @Test
     void aConnectorNeverReplacesAResource() {
         String message = assertThrows(AwsException.class, () -> expand("'Connectors':{'Conn':{'Properties':{"
                         + "'Destination':{'Id':'Table'},'Permissions':['Read']}}}",
