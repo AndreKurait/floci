@@ -129,7 +129,8 @@ class LifecycleHookDiscoveryIntegrationTest {
 
     @Test
     void discoversEveryPostHttpHookAndBannerContributor() {
-        assertEquals(List.of("EKS clusters"), names(httpStartedHooks, HttpStartedHook::httpStartedHookName));
+        assertEquals(List.of("CloudFormation stacks", "EKS clusters"),
+                names(httpStartedHooks, HttpStartedHook::httpStartedHookName));
         assertEquals(List.of("IAM enforcement"), names(bannerContributors, BannerContributor::bannerContributorName));
     }
 
