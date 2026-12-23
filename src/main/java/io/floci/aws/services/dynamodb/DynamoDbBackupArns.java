@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 
 import java.time.Instant;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -14,17 +13,23 @@ import java.util.regex.Pattern;
  */
 final class DynamoDbBackupArns {
 
-    private static final Pattern RESOURCE =
-            Pattern.compile("table/([a-zA-Z0-9_.\\-]{3,255})/(backup|export|import)/([^/]{3,})");
+    private static final Pattern RESOURCE = Pattern.compile(
+            DynamoDbResourceType.TABLE.prefix() + "([a-zA-Z0-9_.\\-]{3,255})("
+                    + DynamoDbResourceType.BACKUP.nestedPrefix() + "|" + DynamoDbResourceType.EXPORT.nestedPrefix()
+                    + "|" + DynamoDbResourceType.IMPORT.nestedPrefix() + ")([^/]{3,})");
     private static final Pattern BACKUP_ID = Pattern.compile("\\d{14}-[0-9a-fA-F]{8}");
 
     enum Kind {
-        BACKUP("Backup"), EXPORT("Export"), IMPORT("Import");
+        BACKUP("Backup", DynamoDbResourceType.BACKUP),
+        EXPORT("Export", DynamoDbResourceType.EXPORT),
+        IMPORT("Import", DynamoDbResourceType.IMPORT);
 
         private final String label;
+        private final DynamoDbResourceType resourceType;
 
-        Kind(String label) {
+        Kind(String label, DynamoDbResourceType resourceType) {
             this.label = label;
+            this.resourceType = resourceType;
         }
 
         String label() {
@@ -32,7 +37,7 @@ final class DynamoDbBackupArns {
         }
 
         String segment() {
-            return name().toLowerCase(Locale.ROOT);
+            return resourceType.segment();
         }
     }
 
@@ -77,7 +82,7 @@ final class DynamoDbBackupArns {
     static BackupArn parse(String input, Kind kind) {
         AwsArnUtils.Arn arn = split(input, kind);
         Matcher resource = RESOURCE.matcher(arn.resource());
-        if (!resource.matches() || !kind.segment().equals(resource.group(2))) {
+        if (!resource.matches() || !kind.resourceType.nestedPrefix().equals(resource.group(2))) {
             throw invalidArn(kind);
         }
         return new BackupArn(input, arn.partition(), arn.service(), arn.region(), arn.accountId(),
@@ -85,7 +90,7 @@ final class DynamoDbBackupArns {
     }
 
     static String mint(String tableArn, Instant creationDateTime) {
-        return tableArn + "/backup/" + timedId(creationDateTime);
+        return tableArn + DynamoDbResourceType.BACKUP.nestedPrefix() + timedId(creationDateTime);
     }
 
     /** AWS ids a backup, an export and an import by their time in milliseconds and 8 random hex digits. */
@@ -95,7 +100,8 @@ final class DynamoDbBackupArns {
 
     /** AWS ends the id of a system backup with zeros instead of random hex digits. */
     static String mintSystem(String tableArn, Instant creationDateTime) {
-        return tableArn + "/backup/" + String.format("%014d", creationDateTime.toEpochMilli()) + "-00000000";
+        return tableArn + DynamoDbResourceType.BACKUP.nestedPrefix()
+                + String.format("%014d", creationDateTime.toEpochMilli()) + "-00000000";
     }
 
     private static AwsException invalidArn(Kind kind) {

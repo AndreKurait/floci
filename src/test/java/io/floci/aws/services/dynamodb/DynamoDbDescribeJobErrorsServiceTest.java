@@ -83,7 +83,8 @@ class DynamoDbDescribeJobErrorsServiceTest {
         TableDefinition table = timed.createTable("Table", List.of(new KeySchemaElement("pk", "HASH")),
                 List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
 
-        ImportTableDescription started = timed.startImport(JacksonConfig.jsonMapper().createObjectNode(), table, REGION);
+        ImportTableDescription started = timed.startImport(JacksonConfig.jsonMapper().createObjectNode(), table, REGION,
+                DynamoDbS3Access.unchecked(null));
 
         assertTrue(started.getImportArn().contains("/import/01700000000123-"), started.getImportArn());
         assertEquals(1_700_000_000L, started.getStartTime());
