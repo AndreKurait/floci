@@ -34,6 +34,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -158,16 +159,16 @@ class CloudMapCfnProvisionerTest {
         Map<String, String> stored = new LinkedHashMap<>();
         stored.put("k1", "v1");
         stored.put("stale", "x");
-        when(cloudMap.listTagsForResource(NS_ARN)).thenReturn(stored);
+        when(cloudMap.listTagsForResource(NS_ARN, "us-east-1")).thenReturn(stored);
 
         provisioner.provision(r, props("""
                 {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d2",
                  "Tags": [{"Key": "k1", "Value": "v2"}]}"""), ctx("ns-1"));
 
         verify(cloudMap, times(1)).createPrivateDnsNamespace(any(), any(), any(), any(), any(), any(), any());
-        verify(cloudMap).updateNamespace("ns-1", "d2", null);
-        verify(cloudMap).untagResource(NS_ARN, List.of("stale"));
-        verify(cloudMap).tagResource(NS_ARN, Map.of("k1", "v2"));
+        verify(cloudMap).updateNamespace("ns-1", "d2", null, "us-east-1");
+        verify(cloudMap).untagResource(NS_ARN, List.of("stale"), "us-east-1");
+        verify(cloudMap).tagResource(NS_ARN, Map.of("k1", "v2"), "us-east-1");
         assertEquals("ns-1", r.getPhysicalId());
         assertEquals("ns-1", r.getAttributes().get("Id"));
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -190,8 +191,8 @@ class CloudMapCfnProvisionerTest {
         verify(cloudMap, times(1)).createService(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any());
         verify(cloudMap).updateService("srv-1", "d2", "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":120}]}",
-                "{\"Type\":\"HTTP\",\"FailureThreshold\":1}");
-        verify(cloudMap).tagResource(SRV_ARN, Map.of());
+                "{\"Type\":\"HTTP\",\"FailureThreshold\":1}", "us-east-1");
+        verify(cloudMap).tagResource(SRV_ARN, Map.of(), "us-east-1");
         assertEquals("srv-1", r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
@@ -209,7 +210,7 @@ class CloudMapCfnProvisionerTest {
 
         verify(cloudMap, times(2)).createService(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any());
-        verify(cloudMap, never()).updateService(anyString(), any(), any(), any());
+        verify(cloudMap, never()).updateService(anyString(), any(), any(), any(), anyString());
         assertEquals("srv-2", r.getPhysicalId());
         assertEquals("main2", r.getAttributes().get("Name"));
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -229,7 +230,7 @@ class CloudMapCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(cloudMap).deleteService("srv-2");
+        verify(cloudMap).deleteService("srv-2", "us-east-1");
         assertEquals("srv-1", r.getPhysicalId());
         assertEquals(createdRecord, r.getAttributes().get("__FlociCreateOnly"));
         assertFalse(r.getAttributes().containsKey("__FlociCreateOnlyPrior"));
@@ -239,7 +240,7 @@ class CloudMapCfnProvisionerTest {
 
         verify(cloudMap, times(2)).createService(eq("main2"), any(), any(), any(), any(), any(), any(), any(),
                 any(), any());
-        verify(cloudMap, never()).updateService(anyString(), any(), any(), any());
+        verify(cloudMap, never()).updateService(anyString(), any(), any(), any(), anyString());
         assertEquals("srv-2", r.getPhysicalId());
     }
 
@@ -253,7 +254,7 @@ class CloudMapCfnProvisionerTest {
         stored.setDnsConfig("{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}");
         stored.setHealthCheckConfig("{\"Type\":\"HTTP\",\"ResourcePath\":\"/\",\"FailureThreshold\":1}");
         stored.setTags(new HashMap<>(Map.of("k1", "v1")));
-        when(cloudMap.listTagsForResource(SRV_ARN)).thenReturn(Map.of("k1", "v2"));
+        when(cloudMap.listTagsForResource(SRV_ARN, "us-east-1")).thenReturn(Map.of("k1", "v2"));
 
         provisioner.provision(r, props("""
                 {"Name": "main", "NamespaceId": "ns-1", "Description": "d2",
@@ -264,8 +265,8 @@ class CloudMapCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(cloudMap).updateService("srv-1", "d1", "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}",
-                "{\"Type\":\"HTTP\",\"ResourcePath\":\"/\",\"FailureThreshold\":1}");
-        verify(cloudMap).tagResource(SRV_ARN, Map.of("k1", "v1"));
+                "{\"Type\":\"HTTP\",\"ResourcePath\":\"/\",\"FailureThreshold\":1}", "us-east-1");
+        verify(cloudMap).tagResource(SRV_ARN, Map.of("k1", "v1"), "us-east-1");
         assertFalse(r.getAttributes().containsKey(SNAPSHOT_ATTR));
         assertEquals("srv-1", r.getPhysicalId());
     }
@@ -369,7 +370,7 @@ class CloudMapCfnProvisionerTest {
         stored.setArn(NS_ARN);
         stored.setDescription("d1");
         stored.setTags(new HashMap<>(Map.of("k1", "v1")));
-        when(cloudMap.getNamespace("ns-1")).thenReturn(stored);
+        when(cloudMap.getNamespace("ns-1", "us-east-1")).thenReturn(stored);
         StackResource r = resource(PRIVATE_DNS_NAMESPACE, "Ns");
         provisioner.provision(r, props("""
                 {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d1",
@@ -381,9 +382,9 @@ class CloudMapCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(cloudMap).updateNamespace("ns-1", "d2", null);
-        verify(cloudMap).updateNamespace("ns-1", "d1", Namespace.DEFAULT_SOA_TTL);
-        verify(cloudMap).tagResource(NS_ARN, Map.of("k1", "v1"));
+        verify(cloudMap).updateNamespace("ns-1", "d2", null, "us-east-1");
+        verify(cloudMap).updateNamespace("ns-1", "d1", Namespace.DEFAULT_SOA_TTL, "us-east-1");
+        verify(cloudMap).tagResource(NS_ARN, Map.of("k1", "v1"), "us-east-1");
         assertFalse(r.getAttributes().containsKey(SNAPSHOT_ATTR));
         assertEquals("ns-1", r.getPhysicalId());
     }
@@ -395,7 +396,7 @@ class CloudMapCfnProvisionerTest {
         stored.setId("ns-1");
         stored.setArn(NS_ARN);
         stored.setSoaTtl(60);
-        when(cloudMap.getNamespace("ns-1")).thenReturn(stored);
+        when(cloudMap.getNamespace("ns-1", "us-east-1")).thenReturn(stored);
         StackResource r = resource(PRIVATE_DNS_NAMESPACE, "Ns");
 
         provisioner.provision(r, props("""
@@ -407,8 +408,8 @@ class CloudMapCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(cloudMap).createPrivateDnsNamespace("svc.internal", "vpc-1", null, null, Map.of(), "us-east-1", 60);
-        verify(cloudMap).updateNamespace("ns-1", null, 90);
-        verify(cloudMap).updateNamespace("ns-1", null, 60);
+        verify(cloudMap).updateNamespace("ns-1", null, 90, "us-east-1");
+        verify(cloudMap).updateNamespace("ns-1", null, 60, "us-east-1");
     }
 
     @Test
@@ -459,15 +460,15 @@ class CloudMapCfnProvisionerTest {
 
     @Test
     void deleteServiceToleratesServiceNotFound() {
-        doThrow(new AwsException("ServiceNotFound", "gone", 404)).when(cloudMap).deleteService("srv-1");
+        doThrow(new AwsException("ServiceNotFound", "gone", 404)).when(cloudMap).deleteService("srv-1", "us-east-1");
 
         assertDoesNotThrow(() -> provisioner.delete(SERVICE, "srv-1", "us-east-1"));
-        verify(cloudMap).deleteService("srv-1");
+        verify(cloudMap).deleteService("srv-1", "us-east-1");
     }
 
     @Test
     void deleteServiceWithInstancesPropagatesResourceInUse() {
-        doThrow(new AwsException("ResourceInUse", "has instances", 400)).when(cloudMap).deleteService("srv-1");
+        doThrow(new AwsException("ResourceInUse", "has instances", 400)).when(cloudMap).deleteService("srv-1", "us-east-1");
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(SERVICE, "srv-1", "us-east-1"));
@@ -487,7 +488,7 @@ class CloudMapCfnProvisionerTest {
         ns.setId("ns-1");
         ns.setArn(NS_ARN);
         ns.setHostedZoneId(hostedZoneId);
-        when(cloudMap.getNamespace("ns-1")).thenReturn(ns);
+        when(cloudMap.getNamespace("ns-1", "us-east-1")).thenReturn(ns);
         return op;
     }
 
@@ -501,7 +502,7 @@ class CloudMapCfnProvisionerTest {
                     service.setName(inv.getArgument(0));
                     return service;
                 });
-        when(cloudMap.getService(id)).thenReturn(service);
+        when(cloudMap.getService(id, "us-east-1")).thenReturn(service);
         return service;
     }
 
@@ -518,5 +519,15 @@ class CloudMapCfnProvisionerTest {
             return node == null ? null : node.deepCopy();
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
+    }
+
+    @Test
+    void rollbackWithoutARecordedRegionOrResourceArnPreservesTheSnapshot() {
+        StackResource resource = resource(SERVICE, "Svc");
+        resource.setPhysicalId("srv-1");
+        resource.getAttributes().put(SNAPSHOT_ATTR, "{\"Description\":\"original\",\"Tags\":{}}");
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
+        assertTrue(resource.getAttributes().containsKey(SNAPSHOT_ATTR));
+        verifyNoInteractions(cloudMap);
     }
 }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -85,11 +86,11 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         Integer soaTtl = dns ? soaTtl(resolveJson(props, "Properties", ctx)) : null;
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
-            Namespace current = cloudMapService.getNamespace(ctx.priorPhysicalId());
+            Namespace current = cloudMapService.getNamespace(ctx.priorPhysicalId(), ctx.region());
             snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null,
-                    null);
-            cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl);
-            reconcileTags(r.getAttributes().get("Arn"), tags);
+                    null, ctx.region());
+            cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl, ctx.region());
+            reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
             return;
         }
 
@@ -100,7 +101,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             default -> cloudMapService.createPrivateDnsNamespace(name, vpc, null, description, tags, ctx.region(),
                     soaTtl);
         };
-        Namespace ns = cloudMapService.getNamespace(op.getTargets().get("NAMESPACE"));
+        Namespace ns = cloudMapService.getNamespace(op.getTargets().get("NAMESPACE"), ctx.region());
         r.setPhysicalId(ns.getId());
         r.getAttributes().put("Id", ns.getId());
         r.getAttributes().put("Arn", ns.getArn());
@@ -132,15 +133,15 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         String createOnly = Arrays.asList(name, namespaceId, type, json(customConfig)).toString();
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
-            Service current = cloudMapService.getService(ctx.priorPhysicalId());
+            Service current = cloudMapService.getService(ctx.priorPhysicalId(), ctx.region());
             snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(),
-                    current.getTags(), null, attributes == null ? null : current.getAttributes());
+                    current.getTags(), null, attributes == null ? null : current.getAttributes(), ctx.region());
             cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
-                    json(healthCheckConfig));
+                    json(healthCheckConfig), ctx.region());
             if (attributes != null) {
                 replaceAttributes(current, attributes);
             }
-            reconcileTags(r.getAttributes().get("Arn"), tags);
+            reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
             return;
         }
 
@@ -179,8 +180,9 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
     /** Keeps what an in-place update overwrites, for {@link #rollbackUpdate} to put back. */
     private static void snapshot(StackResource r, String description, String dnsConfig,
                                  String healthCheckConfig, Map<String, String> tags, Integer soaTtl,
-                                 Map<String, String> attributes) {
+                                 Map<String, String> attributes, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("Region", region);
         snapshot.put("Description", description);
         snapshot.put("SoaTtl", soaTtl);
         snapshot.put("DnsConfig", dnsConfig);
@@ -241,17 +243,17 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         return prefix + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
-    private void reconcileTags(String arn, Map<String, String> desired) {
+    private void reconcileTags(String arn, Map<String, String> desired, String region) {
         cloudMapService.untagResource(arn,
-                ProvisionContext.staleTagKeys(cloudMapService.listTagsForResource(arn), desired));
-        cloudMapService.tagResource(arn, desired);
+                ProvisionContext.staleTagKeys(cloudMapService.listTagsForResource(arn, region), desired), region);
+        cloudMapService.tagResource(arn, desired, region);
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         if (SERVICE.equals(resourceType)) {
             CfnDeletes.safeDelete("Cloud Map service", physicalId,
-                    () -> cloudMapService.deleteService(physicalId), "ServiceNotFound");
+                    () -> cloudMapService.deleteService(physicalId, region), "ServiceNotFound");
             return;
         }
         CfnDeletes.safeDelete("Cloud Map namespace", physicalId,
@@ -316,24 +318,30 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the Cloud Map update snapshot for "
                     + resource.getLogicalId(), e);
         }
+        String region = snapshot.path("Region").stringValue(null);
+        if (region == null || region.isBlank()) {
+            region = AwsArnUtils.regionIfArn(resource.getAttributes().get("Arn"))
+                    .orElseThrow(() -> new IllegalStateException("Cloud Map update snapshot names no Region for "
+                            + resource.getLogicalId()));
+        }
         String description = snapshot.path("Description").stringValue(null);
         if (SERVICE.equals(resource.getResourceType())) {
             cloudMapService.updateService(resource.getPhysicalId(), description,
-                    snapshot.path("DnsConfig").stringValue(null), snapshot.path("HealthCheckConfig").stringValue(null));
+                    snapshot.path("DnsConfig").stringValue(null), snapshot.path("HealthCheckConfig").stringValue(null), region);
             if (snapshot.path("Attributes").isObject()) {
                 Map<String, String> attributes = new LinkedHashMap<>();
                 for (Map.Entry<String, JsonNode> entry : snapshot.path("Attributes").properties()) {
                     attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
                 }
-                replaceAttributes(cloudMapService.getService(resource.getPhysicalId()), attributes);
+                replaceAttributes(cloudMapService.getService(resource.getPhysicalId(), region), attributes);
             }
         } else {
             JsonNode soaTtl = snapshot.path("SoaTtl");
             cloudMapService.updateNamespace(resource.getPhysicalId(), description,
-                    soaTtl.isNumber() ? JsonNodes.intValue(soaTtl) : null);
+                    soaTtl.isNumber() ? JsonNodes.intValue(soaTtl) : null, region);
         }
         Map<String, String> tags = new HashMap<>();
         snapshot.path("Tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(resource.getAttributes().get("Arn"), tags);
+        reconcileTags(resource.getAttributes().get("Arn"), tags, region);
     }
 }

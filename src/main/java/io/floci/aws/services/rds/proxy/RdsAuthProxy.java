@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
@@ -68,7 +69,7 @@ public class RdsAuthProxy {
     private List<Thread> acceptThreads = List.of();
     /** Which accepted connections go on; every one unless a start says otherwise. */
     private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
-    Duration acceptRetirementTimeout = Duration.ofSeconds(5);
+    Duration acceptRetirementTimeout = ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT;
 
     public RdsAuthProxy(String instanceId, String backendHost, int backendPort,
                         String backendRuntimeId,
@@ -378,21 +379,8 @@ public class RdsAuthProxy {
         if (closeFailure != null) {
             throw new RuntimeException("Failed to stop RDS proxy for instance " + instanceId, closeFailure);
         }
-        // A socket closed during accept can retain its native descriptor until accept exits.
-        // Retire that loop before a reboot binds its replacement to the same port.
         for (Thread accepting : acceptThreads) {
-            if (accepting != Thread.currentThread() && accepting.isAlive()) {
-                try {
-                    if (!accepting.join(acceptRetirementTimeout)) {
-                        throw new IllegalStateException(
-                                "RDS proxy accept loop did not stop for instance " + instanceId);
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(
-                            "Interrupted while stopping RDS proxy for instance " + instanceId, e);
-                }
-            }
+            ProxyAcceptLoop.awaitExit(accepting, acceptRetirementTimeout, "RDS proxy", "instance " + instanceId);
         }
     }
 

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.List;
 import java.util.Optional;
@@ -152,7 +153,9 @@ class RedshiftProxyManagerTest {
         manager.stopProxy(KEY);
 
         assertFalse(registry(manager).containsKey(KEY));
-        assertPortAvailable(port);
+        try (ServerSocket replacement = new ServerSocket()) {
+            FreePorts.bindReusable(replacement, new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+        }
     }
 
     @Test
