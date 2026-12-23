@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.autoscaling.AutoScalingService.TrafficSourceIdentifier;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
@@ -12,6 +13,7 @@ import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -31,6 +33,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Provisions {@code AWS::AutoScaling::AutoScalingGroup} and
@@ -62,6 +65,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static final String TAGGED_RESOURCE_TYPE = "auto-scaling-group";
 
     private static final int DEFAULT_COOLDOWN = 300;
+    private static final int DEFAULT_HEARTBEAT_TIMEOUT = 3600;
+    private static final String DEFAULT_HOOK_RESULT = "ABANDON";
 
     private final AutoScalingService autoScalingService;
 
@@ -178,6 +183,12 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         reconcileGroupTags(snapshot.region(), snapshot.name(), Set.copyOf(group.getTags().keySet()),
                                 snapshot.tags(), snapshot.tagPropagateAtLaunch());
                     }
+                    if (snapshot.trafficSources() != null) { // null in a snapshot from before it held them
+                        restoreTrafficSources(snapshot);
+                    }
+                    if (snapshot.touchedLifecycleHooks() != null && snapshot.lifecycleHooks() != null) {
+                        restoreLifecycleHooks(snapshot);
+                    }
                     return true;
                 } catch (Exception e) {
                     LOG.errorv("Could not restore Auto Scaling group update snapshot for {0}: {1}",
@@ -225,7 +236,33 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             List<String> targetGroupArns,
             List<String> loadBalancerNames,
             Map<String, String> tags,
-            Map<String, Boolean> tagPropagateAtLaunch
+            Map<String, Boolean> tagPropagateAtLaunch,
+            Map<String, String> trafficSources,
+            List<HookSnapshot> lifecycleHooks,
+            List<String> touchedLifecycleHooks
+    ) {}
+
+    /** A lifecycle hook as it stood before an update, for the update to put it back if it fails. */
+    @RegisterForReflection
+    public record HookSnapshot(
+            String name,
+            String transition,
+            String notificationTargetArn,
+            String roleArn,
+            String notificationMetadata,
+            Integer heartbeatTimeout,
+            String defaultResult
+    ) {}
+
+    /** One entry of {@code LifecycleHookSpecificationList}, as the template declares it. */
+    private record LifecycleHookSpec(
+            String name,
+            String transition,
+            Integer heartbeatTimeout,
+            String defaultResult,
+            String notificationMetadata,
+            String notificationTargetArn,
+            String roleArn
     ) {}
 
     private static IllegalStateException unsupported(String resourceType) {
@@ -273,7 +310,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveStringList(props, "SecurityGroups"), ctx.resolveOptional(props, "UserData"),
                 ctx.resolveOptional(props, "IamInstanceProfile"),
                 associatePublicIp == null || associatePublicIp.isBlank() ? null
-                        : Boolean.parseBoolean(associatePublicIp), null, mappings, metadata);
+                        : Boolean.parseBoolean(associatePublicIp),
+                ctx.resolveOptionalBoolean(props, "InstanceMonitoring"), mappings, metadata);
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", lc.getLaunchConfigurationArn());
         r.getAttributes().put(LC_PROPERTIES, resolved.toString());
@@ -309,8 +347,15 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(prior.getUserData(), ctx.resolveOptional(props, "UserData"))
                 && Objects.equals(prior.getIamInstanceProfile(), ctx.resolveOptional(props, "IamInstanceProfile"))
                 && Objects.equals(prior.getAssociatePublicIpAddress(), associatePublicIp)
+                && monitored(prior.getInstanceMonitoringEnabled())
+                        == monitored(ctx.resolveOptionalBoolean(props, "InstanceMonitoring"))
                 && MAPPER.valueToTree(prior.getBlockDeviceMappings()).equals(MAPPER.valueToTree(mappings))
                 && MAPPER.valueToTree(prior.getMetadataOptions()).equals(MAPPER.valueToTree(metadata));
+    }
+
+    /** Detailed monitoring is on unless a launch configuration turns it off. */
+    private static boolean monitored(Boolean instanceMonitoring) {
+        return !Boolean.FALSE.equals(instanceMonitoring);
     }
 
     @Override
@@ -437,6 +482,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         List<String> terminationPolicies = ctx.resolveStringList(props, "TerminationPolicies");
         AsgOptionalFields optionalFields = resolveOptionalFields(props, ctx);
         List<String> metricsCollection = resolveMetricsCollection(props, ctx);
+        String instanceId = blankToNull(ctx.resolveOptional(props, "InstanceId"));
+        List<TrafficSourceIdentifier> trafficSources = resolveTrafficSources(props, engine);
+        List<LifecycleHookSpec> lifecycleHooks = resolveLifecycleHooks(props, engine);
 
         // provision() re-runs on every UpdateStack, so a same-named group already on file must be
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
@@ -452,6 +500,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         AutoScalingGroup existing = ctx.reusesPriorEntity(name) ? prior : null;
         AutoScalingGroup asg;
         if (existing != null) {
+            JsonNode priorProps = ctx.priorProperties();
+            List<TrafficSourceIdentifier> priorTrafficSources = resolveTrafficSources(priorProps, ctx.priorEngine());
+            List<LifecycleHookSpec> priorHooks = resolveLifecycleHooks(priorProps, ctx.priorEngine());
+            List<String> touchedHooks = touchedHookNames(priorHooks, lifecycleHooks);
             AsgSnapshot snapshot = new AsgSnapshot(
                     region,
                     name,
@@ -481,7 +533,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     List.copyOf(existing.getTargetGroupARNs()),
                     List.copyOf(existing.getLoadBalancerNames()),
                     new LinkedHashMap<>(existing.getTags()),
-                    new LinkedHashMap<>(existing.getTagPropagateAtLaunch())
+                    new LinkedHashMap<>(existing.getTagPropagateAtLaunch()),
+                    new LinkedHashMap<>(existing.getTrafficSourceTypeByIdentifier()),
+                    hookSnapshots(region, name, touchedHooks),
+                    touchedHooks
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
@@ -501,16 +556,17 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 reconcileMetricsCollection(region, name, metricsCollection != null ? metricsCollection : List.of());
             }
             // What the previous template declared and this one does not goes; what was added outside the stack stays.
-            JsonNode priorProps = ctx.priorProperties();
             reconcileAttachments(region, name, priorList(priorProps, "TargetGroupARNs", ctx),
                     ctx.resolveStringList(props, "TargetGroupARNs"), priorList(priorProps, "LoadBalancerNames", ctx),
                     ctx.resolveStringList(props, "LoadBalancerNames"));
             reconcileGroupTags(region, name, resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
                     tags, tagPropagation);
+            reconcileTrafficSources(region, name, priorTrafficSources, trafficSources);
+            reconcileLifecycleHooks(region, name, priorHooks, lifecycleHooks);
             asg = requireAutoScalingGroup(region, name);
         } else {
             asg = autoScalingService.createAutoScalingGroup(region, name,
-                    blankToNull(launchConfigName),
+                    blankToNull(launchConfigName), instanceId,
                     blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
                     mixedInstancesPolicy, minSize, maxSize, desiredCapacity != null ? desiredCapacity : minSize,
                     cooldown != null ? cooldown : DEFAULT_COOLDOWN,
@@ -523,6 +579,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
             }
+            attachCreatedGroupExtras(region, name, trafficSources, lifecycleHooks);
             r.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         }
         // Ref returns the Auto Scaling group name.
@@ -538,6 +595,179 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static List<String> priorList(JsonNode priorProps, String name, ProvisionContext ctx) {
         return priorProps == null || !priorProps.hasNonNull(name) ? List.of()
                 : ctx.priorEngine().resolveStringList(priorProps.get(name));
+    }
+
+    /**
+     * The {@code TrafficSources} the template declares. The schema requires both members of an entry, so one that
+     * names no {@code Identifier} or no {@code Type} is a template error.
+     */
+    private List<TrafficSourceIdentifier> resolveTrafficSources(JsonNode props, CloudFormationTemplateEngine engine) {
+        List<TrafficSourceIdentifier> sources = new ArrayList<>();
+        JsonNode node = props != null ? engine.resolveNode(props.get("TrafficSources")) : null;
+        if (node == null || !node.isArray()) {
+            return sources;
+        }
+        for (JsonNode entry : node) {
+            String identifier = blankToNull(engine.resolve(entry.path("Identifier")));
+            String type = blankToNull(engine.resolve(entry.path("Type")));
+            if (identifier == null || type == null) {
+                throw new AwsException("ValidationError", "TrafficSources requires Identifier and Type.", 400);
+            }
+            sources.add(new TrafficSourceIdentifier(identifier, type));
+        }
+        return sources;
+    }
+
+    /** Attaches the declared traffic sources, and detaches the ones that only the previous template declared. */
+    private void reconcileTrafficSources(String region, String name, List<TrafficSourceIdentifier> prior,
+                                         List<TrafficSourceIdentifier> desired) {
+        Set<String> wanted = desired.stream().map(TrafficSourceIdentifier::identifier).collect(Collectors.toSet());
+        List<TrafficSourceIdentifier> left = prior.stream().filter(source -> !wanted.contains(source.identifier()))
+                .toList();
+        if (!left.isEmpty()) {
+            autoScalingService.detachTrafficSources(region, name, left);
+        }
+        if (!desired.isEmpty()) {
+            autoScalingService.attachTrafficSources(region, name, desired);
+        }
+    }
+
+    /** Puts the traffic sources back as they were: the ones attached since go, and the earlier ones are attached again. */
+    private void restoreTrafficSources(AsgSnapshot snapshot) {
+        AutoScalingGroup group = requireAutoScalingGroup(snapshot.region(), snapshot.name());
+        List<TrafficSourceIdentifier> added = new ArrayList<>();
+        group.getTrafficSourceTypeByIdentifier().forEach((identifier, type) -> {
+            if (!snapshot.trafficSources().containsKey(identifier)) {
+                added.add(new TrafficSourceIdentifier(identifier, type));
+            }
+        });
+        if (!added.isEmpty()) {
+            autoScalingService.detachTrafficSources(snapshot.region(), snapshot.name(), added);
+        }
+        if (!snapshot.trafficSources().isEmpty()) {
+            List<TrafficSourceIdentifier> earlier = new ArrayList<>();
+            snapshot.trafficSources().forEach((identifier, type) ->
+                    earlier.add(new TrafficSourceIdentifier(identifier, type)));
+            autoScalingService.attachTrafficSources(snapshot.region(), snapshot.name(), earlier);
+        }
+    }
+
+    /**
+     * The {@code LifecycleHookSpecificationList} the template declares. The schema requires the name and the
+     * transition of every entry.
+     */
+    private List<LifecycleHookSpec> resolveLifecycleHooks(JsonNode props, CloudFormationTemplateEngine engine) {
+        List<LifecycleHookSpec> hooks = new ArrayList<>();
+        JsonNode node = props != null ? engine.resolveNode(props.get("LifecycleHookSpecificationList")) : null;
+        if (node == null || !node.isArray()) {
+            return hooks;
+        }
+        for (JsonNode entry : node) {
+            String hookName = blankToNull(engine.resolve(entry.path("LifecycleHookName")));
+            String transition = blankToNull(engine.resolve(entry.path("LifecycleTransition")));
+            if (hookName == null || transition == null) {
+                throw new AwsException("ValidationError",
+                        "LifecycleHookSpecificationList requires LifecycleHookName and LifecycleTransition.", 400);
+            }
+            hooks.add(new LifecycleHookSpec(hookName, transition,
+                    parseOptionalInt("HeartbeatTimeout", engine.resolve(entry.path("HeartbeatTimeout"))),
+                    blankToNull(engine.resolve(entry.path("DefaultResult"))),
+                    blankToNull(engine.resolve(entry.path("NotificationMetadata"))),
+                    blankToNull(engine.resolve(entry.path("NotificationTargetARN"))),
+                    blankToNull(engine.resolve(entry.path("RoleARN")))));
+        }
+        return hooks;
+    }
+
+    /**
+     * Puts the declared hooks on the group and deletes the ones that only the previous template declared. PutLifecycleHook
+     * leaves what it does not get, so a heartbeat timeout or default result that this template drops is sent with its
+     * default.
+     */
+    private void reconcileLifecycleHooks(String region, String name, List<LifecycleHookSpec> prior,
+                                         List<LifecycleHookSpec> desired) {
+        Set<String> wanted = desired.stream().map(LifecycleHookSpec::name).collect(Collectors.toSet());
+        for (LifecycleHookSpec left : prior) {
+            if (!wanted.contains(left.name())) {
+                autoScalingService.deleteLifecycleHook(region, name, left.name());
+            }
+        }
+        Map<String, LifecycleHookSpec> declaredBefore = new LinkedHashMap<>();
+        prior.forEach(spec -> declaredBefore.put(spec.name(), spec));
+        for (LifecycleHookSpec spec : desired) {
+            LifecycleHookSpec before = declaredBefore.get(spec.name());
+            Integer heartbeat = spec.heartbeatTimeout() == null && before != null && before.heartbeatTimeout() != null
+                    ? Integer.valueOf(DEFAULT_HEARTBEAT_TIMEOUT) : spec.heartbeatTimeout();
+            String defaultResult = spec.defaultResult() == null && before != null && before.defaultResult() != null
+                    ? DEFAULT_HOOK_RESULT : spec.defaultResult();
+            autoScalingService.putLifecycleHook(region, name, spec.name(), spec.transition(),
+                    spec.notificationTargetArn(), spec.roleArn(), spec.notificationMetadata(), heartbeat,
+                    defaultResult);
+        }
+    }
+
+    /**
+     * Sets up what a group created by CloudFormation carries beyond the create call: its traffic sources and its
+     * lifecycle hooks. A group that cannot take them is deleted again, since a create that fails leaves the stack no
+     * physical id to delete it by.
+     */
+    private void attachCreatedGroupExtras(String region, String name, List<TrafficSourceIdentifier> trafficSources,
+                                          List<LifecycleHookSpec> lifecycleHooks) {
+        try {
+            if (!trafficSources.isEmpty()) {
+                autoScalingService.attachTrafficSources(region, name, trafficSources);
+            }
+            reconcileLifecycleHooks(region, name, List.of(), lifecycleHooks);
+        } catch (RuntimeException failure) {
+            deleteAutoScalingGroup(region, name);
+            throw failure;
+        }
+    }
+
+    private static List<String> touchedHookNames(List<LifecycleHookSpec> prior, List<LifecycleHookSpec> desired) {
+        List<String> names = new ArrayList<>();
+        for (LifecycleHookSpec spec : prior) {
+            if (!names.contains(spec.name())) {
+                names.add(spec.name());
+            }
+        }
+        for (LifecycleHookSpec spec : desired) {
+            if (!names.contains(spec.name())) {
+                names.add(spec.name());
+            }
+        }
+        return names;
+    }
+
+    /** The stored form of the hooks this update can change. An empty name list would describe every hook, so it asks for none. */
+    private List<HookSnapshot> hookSnapshots(String region, String name, List<String> hookNames) {
+        if (hookNames.isEmpty()) {
+            return List.of();
+        }
+        List<HookSnapshot> snapshots = new ArrayList<>();
+        for (LifecycleHook hook : autoScalingService.describeLifecycleHooks(region, name, hookNames)) {
+            snapshots.add(new HookSnapshot(hook.getLifecycleHookName(), hook.getLifecycleTransition(),
+                    hook.getNotificationTargetArn(), hook.getRoleArn(), hook.getNotificationMetadata(),
+                    hook.getHeartbeatTimeout(), hook.getDefaultResult()));
+        }
+        return snapshots;
+    }
+
+    /** Puts back the hooks the update could change: the ones that existed as they were, the ones it added gone. */
+    private void restoreLifecycleHooks(AsgSnapshot snapshot) {
+        Map<String, HookSnapshot> before = new LinkedHashMap<>();
+        snapshot.lifecycleHooks().forEach(hook -> before.put(hook.name(), hook));
+        for (String hookName : snapshot.touchedLifecycleHooks()) {
+            HookSnapshot hook = before.get(hookName);
+            if (hook == null) {
+                autoScalingService.deleteLifecycleHook(snapshot.region(), snapshot.name(), hookName);
+            } else {
+                // An empty target removes the one an update set, as PutLifecycleHook describes.
+                autoScalingService.putLifecycleHook(snapshot.region(), snapshot.name(), hook.name(),
+                        hook.transition(), hook.notificationTargetArn() != null ? hook.notificationTargetArn() : "",
+                        hook.roleArn(), hook.notificationMetadata(), hook.heartbeatTimeout(), hook.defaultResult());
+            }
+        }
     }
 
     /** Attaches the desired target groups and load balancers, and detaches the ones that only the prior lists name. */

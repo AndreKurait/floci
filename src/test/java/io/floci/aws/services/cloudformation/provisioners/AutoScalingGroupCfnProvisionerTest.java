@@ -4,12 +4,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.autoscaling.AutoScalingService.TrafficSourceIdentifier;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
+import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -19,12 +21,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -109,7 +113,7 @@ class AutoScalingGroupCfnProvisionerTest {
         // AutoScalingGroupARN is the schema's only readOnlyProperty, so it is the name real
         // CloudFormation resolves. The monolith only ever wrote "Arn", which meant
         // Fn::GetAtt [Asg, AutoScalingGroupARN] fell through to the literal "Asg.AutoScalingGroupARN".
-        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
                 .thenReturn(group("my-asg"));
@@ -131,7 +135,7 @@ class AutoScalingGroupCfnProvisionerTest {
     void groupCreateCarriesTheOptionalFieldsTheTemplateSet() {
         // #3494 added these four to the service but left the CloudFormation path passing
         // AsgOptionalFields.none(), so a template setting them was silently dropped.
-        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
                 .thenReturn(group("my-asg"));
@@ -148,7 +152,7 @@ class AutoScalingGroupCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
-        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), captor.capture());
         AsgOptionalFields optional = captor.getValue();
@@ -162,7 +166,7 @@ class AutoScalingGroupCfnProvisionerTest {
     void groupOptionalFieldsStayNullWhenTheTemplateOmitsThem() {
         // Absent must stay null, not false or zero: applyToExistingGroup overwrites only the
         // members that are set, matching what UpdateAutoScalingGroup does on the Query path.
-        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
                 .thenReturn(group("my-asg"));
@@ -172,7 +176,7 @@ class AutoScalingGroupCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
-        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), captor.capture());
         AsgOptionalFields optional = captor.getValue();
@@ -184,7 +188,7 @@ class AutoScalingGroupCfnProvisionerTest {
 
     @Test
     void groupCreateCarriesTheOptionalStructuresAndMetricsCollection() {
-        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
                 .thenReturn(group("my-asg"));
@@ -213,7 +217,7 @@ class AutoScalingGroupCfnProvisionerTest {
 
         ArgumentCaptor<MixedInstancesPolicy> policyCaptor = ArgumentCaptor.forClass(MixedInstancesPolicy.class);
         ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
-        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 policyCaptor.capture(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(),
                 anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), captor.capture());
         AsgOptionalFields optional = captor.getValue();
@@ -230,7 +234,7 @@ class AutoScalingGroupCfnProvisionerTest {
 
     @Test
     void groupCreateLeavesTheOptionalStructuresNullAndMetricsAloneWhenTheTemplateOmitsThem() {
-        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
                 .thenReturn(group("my-asg"));
@@ -240,7 +244,7 @@ class AutoScalingGroupCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
-        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), captor.capture());
         AsgOptionalFields optional = captor.getValue();
@@ -260,7 +264,7 @@ class AutoScalingGroupCfnProvisionerTest {
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
         assertEquals("ValidationError", error.getErrorCode());
-        verify(autoScaling, never()).createAutoScalingGroup(any(), any(), any(), any(), any(), any(),
+        verify(autoScaling, never()).createAutoScalingGroup(any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any());
     }
@@ -275,7 +279,7 @@ class AutoScalingGroupCfnProvisionerTest {
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
         assertEquals("ValidationError", error.getErrorCode());
-        verify(autoScaling, never()).createAutoScalingGroup(any(), any(), any(), any(), any(), any(),
+        verify(autoScaling, never()).createAutoScalingGroup(any(), any(), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any());
     }
@@ -327,7 +331,7 @@ class AutoScalingGroupCfnProvisionerTest {
                 any(), eq(2), eq(6), isNull(), isNull(), anyList(), anyList(), any(), isNull(), anyList(),
                 captor.capture());
         assertEquals("units", captor.getValue().desiredCapacityType());
-        verify(autoScaling, never()).createAutoScalingGroup(anyString(), anyString(), any(), any(), any(),
+        verify(autoScaling, never()).createAutoScalingGroup(anyString(), anyString(), any(), any(), any(), any(),
                 any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(),
                 anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), any());
     }
@@ -707,7 +711,7 @@ class AutoScalingGroupCfnProvisionerTest {
     void groupCreatePassesBlankRoleAndWeightToTheServiceForValidation() {
         // The service rejects an empty ServiceLinkedRoleARN or WeightedCapacity. Turning either
         // into null here would read as "not set" and let the stack through.
-        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
                 any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
                 .thenReturn(group("my-asg"));
@@ -725,11 +729,267 @@ class AutoScalingGroupCfnProvisionerTest {
 
         ArgumentCaptor<MixedInstancesPolicy> policyCaptor = ArgumentCaptor.forClass(MixedInstancesPolicy.class);
         ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
-        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
                 policyCaptor.capture(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(),
                 anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), captor.capture());
         assertEquals("", captor.getValue().serviceLinkedRoleArn());
         assertEquals("", policyCaptor.getValue().getLaunchTemplate().getOverrides().getFirst().getWeightedCapacity());
+    }
+
+    private void stubGroupCreate() {
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
+                .thenReturn(group("my-asg"));
+    }
+
+    private static ObjectNode addHook(ObjectNode props, String name, String transition) {
+        ArrayNode hooks = props.has("LifecycleHookSpecificationList")
+                ? (ArrayNode) props.get("LifecycleHookSpecificationList")
+                : props.putArray("LifecycleHookSpecificationList");
+        return hooks.addObject().put("LifecycleHookName", name).put("LifecycleTransition", transition);
+    }
+
+    private static void addTrafficSource(ObjectNode props, String identifier) {
+        ArrayNode sources = props.has("TrafficSources")
+                ? (ArrayNode) props.get("TrafficSources") : props.putArray("TrafficSources");
+        sources.addObject().put("Identifier", identifier).put("Type", "elbv2");
+    }
+
+    @Test
+    void groupCreatePassesTheInstanceIdToTheService() {
+        stubGroupCreate();
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("InstanceId", "i-123");
+
+        provisioner.provision(resource(GROUP, "Asg", null), props, ctx());
+
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), isNull(), eq("i-123"), any(), any(),
+                any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any());
+        verify(autoScaling, never()).attachTrafficSources(anyString(), anyString(), anyList());
+        verify(autoScaling, never()).putLifecycleHook(anyString(), anyString(), anyString(), anyString(), any(),
+                any(), any(), any(), any());
+    }
+
+    @Test
+    void groupCreateAttachesTrafficSourcesAndPutsLifecycleHooks() {
+        stubGroupCreate();
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        addTrafficSource(props, "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/web/1");
+        addHook(props, "drain", "autoscaling:EC2_INSTANCE_TERMINATING")
+                .put("HeartbeatTimeout", 120)
+                .put("DefaultResult", "CONTINUE")
+                .put("NotificationMetadata", "meta")
+                .put("NotificationTargetARN", "arn:aws:sqs:us-east-1:000000000000:hooks")
+                .put("RoleARN", "arn:aws:iam::000000000000:role/hooks");
+        addHook(props, "warm", "autoscaling:EC2_INSTANCE_LAUNCHING");
+
+        provisioner.provision(resource(GROUP, "Asg", null), props, ctx());
+
+        verify(autoScaling).attachTrafficSources(REGION, "my-asg", List.of(new TrafficSourceIdentifier(
+                "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/web/1", "elbv2")));
+        verify(autoScaling).putLifecycleHook(REGION, "my-asg", "drain", "autoscaling:EC2_INSTANCE_TERMINATING",
+                "arn:aws:sqs:us-east-1:000000000000:hooks", "arn:aws:iam::000000000000:role/hooks", "meta", 120,
+                "CONTINUE");
+        verify(autoScaling).putLifecycleHook(REGION, "my-asg", "warm", "autoscaling:EC2_INSTANCE_LAUNCHING",
+                null, null, null, null, null);
+    }
+
+    @Test
+    void groupCreateRejectsATrafficSourceWithoutIdentifierOrTypeBeforeCreating() {
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        props.putArray("TrafficSources").addObject().put("Identifier", "tg-a");
+        StackResource r = resource(GROUP, "Asg", null);
+        ProvisionContext context = ctx();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verify(autoScaling, never()).createAutoScalingGroup(anyString(), anyString(), any(), any(), any(), any(),
+                any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(),
+                anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), any());
+    }
+
+    @Test
+    void groupCreateRejectsALifecycleHookWithoutNameOrTransitionBeforeCreating() {
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        props.putArray("LifecycleHookSpecificationList").addObject().put("LifecycleHookName", "drain");
+        StackResource r = resource(GROUP, "Asg", null);
+        ProvisionContext context = ctx();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verify(autoScaling, never()).createAutoScalingGroup(anyString(), anyString(), any(), any(), any(), any(),
+                any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(),
+                anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), any());
+    }
+
+    @Test
+    void groupCreateDeletesTheGroupWhenALifecycleHookIsRefused() {
+        // A failed create leaves the stack no physical id, so nothing else could delete the group.
+        stubGroupCreate();
+        doThrow(new AwsException("ValidationError", "Unable to publish the test notification", 400))
+                .when(autoScaling).putLifecycleHook(anyString(), anyString(), anyString(), anyString(), any(),
+                        any(), any(), any(), any());
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        addHook(props, "drain", "autoscaling:EC2_INSTANCE_TERMINATING");
+        StackResource r = resource(GROUP, "Asg", null);
+        ProvisionContext context = ctx();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verify(autoScaling).deleteAutoScalingGroup(REGION, "my-asg", true);
+    }
+
+    @Test
+    void groupUpdateDetachesDroppedTrafficSourcesAndResetsDroppedHookSettings() throws Exception {
+        AutoScalingGroup existing = group("my-asg");
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(existing));
+        String before = """
+                {"AutoScalingGroupName": "my-asg",
+                 "TrafficSources": [{"Identifier": "tg-a", "Type": "elbv2"}, {"Identifier": "tg-b", "Type": "elbv2"}],
+                 "LifecycleHookSpecificationList": [
+                   {"LifecycleHookName": "keep", "LifecycleTransition": "autoscaling:EC2_INSTANCE_LAUNCHING",
+                    "HeartbeatTimeout": 120, "DefaultResult": "CONTINUE"},
+                   {"LifecycleHookName": "gone", "LifecycleTransition": "autoscaling:EC2_INSTANCE_TERMINATING"}]}
+                """;
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        addTrafficSource(props, "tg-a");
+        addHook(props, "keep", "autoscaling:EC2_INSTANCE_LAUNCHING");
+
+        provisioner.provision(resource(GROUP, "Asg", "my-asg"), props,
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before));
+
+        verify(autoScaling).detachTrafficSources(REGION, "my-asg",
+                List.of(new TrafficSourceIdentifier("tg-b", "elbv2")));
+        verify(autoScaling).attachTrafficSources(REGION, "my-asg",
+                List.of(new TrafficSourceIdentifier("tg-a", "elbv2")));
+        verify(autoScaling).deleteLifecycleHook(REGION, "my-asg", "gone");
+        verify(autoScaling).putLifecycleHook(REGION, "my-asg", "keep", "autoscaling:EC2_INSTANCE_LAUNCHING",
+                null, null, null, 3600, "ABANDON");
+    }
+
+    @Test
+    void groupUpdateAddsAHookWithoutInventingSettingsOrRemovingAnything() throws Exception {
+        AutoScalingGroup existing = group("my-asg");
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(existing));
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        addHook(props, "drain", "autoscaling:EC2_INSTANCE_TERMINATING");
+
+        provisioner.provision(resource(GROUP, "Asg", "my-asg"), props,
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg",
+                        "{\"AutoScalingGroupName\": \"my-asg\"}"));
+
+        verify(autoScaling).putLifecycleHook(REGION, "my-asg", "drain", "autoscaling:EC2_INSTANCE_TERMINATING",
+                null, null, null, null, null);
+        verify(autoScaling, never()).deleteLifecycleHook(anyString(), anyString(), anyString());
+        verify(autoScaling, never()).detachTrafficSources(anyString(), anyString(), anyList());
+    }
+
+    @Test
+    void rollbackUpdateRestoresTrafficSourcesAndLifecycleHooks() throws Exception {
+        AutoScalingGroup existing = group("my-asg");
+        existing.setTrafficSourceTypeByIdentifier(new ConcurrentHashMap<>(Map.of("tg-a", "elbv2")));
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(existing));
+        LifecycleHook stored = new LifecycleHook();
+        stored.setLifecycleHookName("keep");
+        stored.setLifecycleTransition("autoscaling:EC2_INSTANCE_LAUNCHING");
+        stored.setHeartbeatTimeout(600);
+        stored.setDefaultResult("CONTINUE");
+        when(autoScaling.describeLifecycleHooks(REGION, "my-asg", List.of("keep", "added")))
+                .thenReturn(List.of(stored));
+        String before = """
+                {"AutoScalingGroupName": "my-asg",
+                 "TrafficSources": [{"Identifier": "tg-a", "Type": "elbv2"}],
+                 "LifecycleHookSpecificationList": [
+                   {"LifecycleHookName": "keep", "LifecycleTransition": "autoscaling:EC2_INSTANCE_LAUNCHING",
+                    "HeartbeatTimeout": 600, "DefaultResult": "CONTINUE"}]}
+                """;
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        addTrafficSource(props, "tg-a");
+        addTrafficSource(props, "tg-c");
+        addHook(props, "keep", "autoscaling:EC2_INSTANCE_LAUNCHING");
+        addHook(props, "added", "autoscaling:EC2_INSTANCE_TERMINATING");
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        provisioner.provision(r, props, ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before));
+        existing.setTrafficSourceTypeByIdentifier(new ConcurrentHashMap<>(Map.of("tg-a", "elbv2", "tg-c", "elbv2")));
+        clearInvocations(autoScaling);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(autoScaling).detachTrafficSources(REGION, "my-asg",
+                List.of(new TrafficSourceIdentifier("tg-c", "elbv2")));
+        verify(autoScaling).attachTrafficSources(REGION, "my-asg",
+                List.of(new TrafficSourceIdentifier("tg-a", "elbv2")));
+        verify(autoScaling).deleteLifecycleHook(REGION, "my-asg", "added");
+        verify(autoScaling).putLifecycleHook(REGION, "my-asg", "keep", "autoscaling:EC2_INSTANCE_LAUNCHING",
+                "", null, null, 600, "CONTINUE");
+        verify(autoScaling, never()).deleteLifecycleHook(REGION, "my-asg", "keep");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void launchConfigurationCreateCarriesInstanceMonitoring(boolean monitored) {
+        LaunchConfiguration lc = new LaunchConfiguration();
+        lc.setLaunchConfigurationName("my-lc");
+        lc.setLaunchConfigurationArn("arn:aws:autoscaling:us-east-1:000000000000:launchConfiguration:my-lc");
+        when(autoScaling.createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), eq(monitored), anyList(), any()))
+                .thenReturn(lc);
+        ObjectNode props = mapper.createObjectNode()
+                .put("LaunchConfigurationName", "my-lc")
+                .put("ImageId", "ami-1")
+                .put("InstanceType", "t3.micro")
+                .put("InstanceMonitoring", monitored);
+
+        provisioner.provision(resource(LAUNCH_CONFIGURATION, "Lc", null), props, ctx());
+
+        verify(autoScaling).createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), eq(monitored), anyList(), any());
+    }
+
+    @Test
+    void launchConfigurationCreateLeavesInstanceMonitoringToTheServiceDefaultWhenOmitted() {
+        LaunchConfiguration lc = new LaunchConfiguration();
+        lc.setLaunchConfigurationName("my-lc");
+        when(autoScaling.createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), isNull(), anyList(), any()))
+                .thenReturn(lc);
+        ObjectNode props = mapper.createObjectNode()
+                .put("LaunchConfigurationName", "my-lc")
+                .put("ImageId", "ami-1")
+                .put("InstanceType", "t3.micro");
+
+        provisioner.provision(resource(LAUNCH_CONFIGURATION, "Lc", null), props, ctx());
+
+        verify(autoScaling).createLaunchConfiguration(eq(REGION), eq("my-lc"), any(), eq("ami-1"),
+                eq("t3.micro"), any(), anyList(), any(), any(), any(), isNull(), anyList(), any());
+    }
+
+    @Test
+    void launchConfigurationInstanceMonitoringChangeIsNotTreatedAsUnchanged() {
+        // The configuration already on file has detailed monitoring on, as every one does by default.
+        LaunchConfiguration lc = new LaunchConfiguration();
+        lc.setLaunchConfigurationName("my-lc");
+        lc.setImageId("ami-2");
+        lc.setInstanceMonitoringEnabled(true);
+        when(autoScaling.describeLaunchConfigurations(REGION, List.of("my-lc"))).thenReturn(List.of(lc));
+        StackResource r = resource(LAUNCH_CONFIGURATION, "Lc", "my-lc");
+        ObjectNode props = mapper.createObjectNode()
+                .put("LaunchConfigurationName", "my-lc")
+                .put("ImageId", "ami-2")
+                .put("InstanceMonitoring", false);
+        ProvisionContext context = ctx("my-lc");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
+
+        assertTrue(failure.getMessage().contains("Rename my-lc"));
+        verify(autoScaling, never()).createLaunchConfiguration(anyString(), anyString(), any(), any(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyList(), any());
     }
 
     @Test
