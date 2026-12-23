@@ -18,20 +18,17 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
+import static io.floci.aws.testing.RdsRequests.createMysqlInstance;
 import static io.floci.aws.testing.RdsRequests.deleteInstance;
-import static io.floci.aws.testing.RdsRequests.rds;
-import static io.floci.aws.testing.RdsRequests.waitForAvailableInstance;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * A MySQL or MariaDB snapshot is replayed with the client's commands off, whichever shell-escape option the
- * instance's client has: MySQL 8.0.36's has neither {@code --skip-system-command} nor {@code --sandbox}, the
- * {@code mysql:8.0} image's has the first and MariaDB 10.11's the second. A dump
- * line that would run a command in the instance's container fails the restore and the command never runs,
- * while a dump that defines a routine between DELIMITER lines, and starts with MariaDB's sandbox line, still
- * restores. Skipped without Docker.
+ * A MySQL or MariaDB snapshot is replayed with the client's commands off, through the MySQL 8.0.36, MySQL 8.0 and
+ * MariaDB 10.11 clients alike. A dump line that would run a command in the instance's container fails the restore
+ * and the command never runs, while a dump that defines a routine between DELIMITER lines, and starts with
+ * MariaDB's sandbox line, still restores. Skipped without Docker.
  */
 @QuarkusTest
 @Tag("docker")
@@ -62,7 +59,7 @@ class RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest {
     void aDumpLineThatWouldRunACommandFailsTheRestoreAndARoutineStillRestores(String engine, String version) {
         String id = engine + "-client-commands-" + Long.toString(System.nanoTime(), 36);
         try {
-            createInstance(id, engine, version);
+            createMysqlInstance(id, engine, version, MASTER_USER, MASTER_PASSWORD);
             DbInstance instance = rdsService.getDbInstance(id);
             DatabaseEngine databaseEngine = instance.getEngine();
             String container = instance.getContainerId();
@@ -95,18 +92,5 @@ class RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest {
 
     private ContainerExec.Result exec(String container, List<String> env, String... cmd) {
         return ContainerExec.run(dockerClient, container, cmd, env, 60);
-    }
-
-    private static void createInstance(String instanceId, String engine, String version) {
-        rds("CreateDBInstance")
-                .formParam("DBInstanceIdentifier", instanceId)
-                .formParam("Engine", engine)
-                .formParam("EngineVersion", version)
-                .formParam("DBInstanceClass", "db.t3.micro")
-                .formParam("AllocatedStorage", "20")
-                .formParam("MasterUsername", MASTER_USER)
-                .formParam("MasterUserPassword", MASTER_PASSWORD)
-        .when().post("/").then().statusCode(200);
-        waitForAvailableInstance(instanceId);
     }
 }

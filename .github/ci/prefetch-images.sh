@@ -468,8 +468,7 @@ if starts RdsMysqlIamUserDockerNightlyIntegrationTest; then
     [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT" && pull "$(engine_image "$MYSQL_DEFAULT" 8.4)"
     [ -n "$MARIADB_DEFAULT" ] && pull "$MARIADB_DEFAULT"
 fi
-# RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest replays dumps into MySQL 8.0.36, whose client has neither
-# shell-escape option, into MySQL 8.0 and into MariaDB 10.11.
+# RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest replays dumps into MySQL 8.0.36, MySQL 8.0 and MariaDB 10.11.
 if starts RdsMysqlRestoreClientCommandsDockerNightlyIntegrationTest; then
     [ -n "$MYSQL_DEFAULT" ] && pull "$(engine_image "$MYSQL_DEFAULT" 8.0.36)" && pull "$(engine_image "$MYSQL_DEFAULT" 8.0)"
     [ -n "$MARIADB_DEFAULT" ] && pull "$(engine_image "$MARIADB_DEFAULT" 10.11)"

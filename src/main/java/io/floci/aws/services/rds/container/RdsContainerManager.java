@@ -2154,11 +2154,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         files.put("dump.sql", sqlDump);
         files.put("restore.sh", mysqlRestoreScript());
         String[] cmd = {"sh", "/tmp/restore.sh", tools.client(), mysqlUser(masterUsername)};
-        String output = runSnapshotScript(containerId, "mysql-restore", files, cmd, mysqlPasswordEnv(masterPassword),
-                120, 300, tools.client() + " restore");
-        LOG.infov("Replayed a {0} snapshot into container {1} with {2}", tools.client(), containerId,
-                output.lines().filter(line -> line.startsWith("shell-escape-option=")).findFirst()
-                        .orElse("shell-escape-option=unknown"));
+        runSnapshotScript(containerId, "mysql-restore", files, cmd, mysqlPasswordEnv(masterPassword), 120, 300,
+                tools.client() + " restore");
     }
 
     /**
@@ -2265,27 +2262,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 # Exit 2 means the server is not up: the caller retries, and needs the dump.
                 trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql' EXIT
                 "$C" -h127.0.0.1 --protocol=TCP -u"$U" -e "SELECT 1" >/dev/null 2>&1 || exit 2
-                # The replay runs with the client's shell escape off where the client has the option:
-                # MySQL's --skip-system-command (8.0.40, 8.4.3) or MariaDB's --sandbox. Each is tried on a
-                # real statement against the server just seen up, since a client can accept an option it
-                # does not know alongside --version: MariaDB's exits 0 there and refuses the option later.
-                # Only a refused option moves on to the next; any other failure, such as the server going
-                # away, is retried rather than taken to mean the client has neither.
-                SAFE=
-                for option in --skip-system-command --sandbox; do
-                  if err=$("$C" "$option" -h127.0.0.1 --protocol=TCP -u"$U" -e "SELECT 1" 2>&1 >/dev/null); then
-                    SAFE=$option
-                    break
-                  fi
-                  case "$err" in *"unknown option"*) ;; *) echo "$err" >&2; exit 2 ;; esac
-                done
-                echo "shell-escape-option=${SAFE:-none}"
                 # The replay runs in binary mode, which every MySQL (5.6.3) and MariaDB (10.0) client has:
                 # for input it reads from a file or a pipe, every client command but DELIMITER and \\C (and
                 # MariaDB's \\-, which turns its sandbox on) is off, so a line such as \\! is refused as an
-                # unknown command, or sent to the server as SQL,
-                # rather than run in the container. A client without the option fails the restore here.
-                "$C" --binary-mode ${SAFE:+"$SAFE"} -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
+                # unknown command, or sent to the server as SQL, rather than run in the container. A client
+                # without the option fails the restore here.
+                "$C" --binary-mode -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
                 """;
     }
 
