@@ -31,6 +31,7 @@ public class EventSourceMapping {
     private Map<String, String> shardSequenceNumbers = new HashMap<>();
     private ScalingConfig scalingConfig;
     private MetricsConfig metricsConfig;
+    private ProvisionedPollerConfig provisionedPollerConfig;
     private Boolean bisectBatchOnFunctionError;
     private Integer maximumRetryAttempts;
     private Integer maximumRecordAgeInSeconds;
@@ -115,6 +116,12 @@ public class EventSourceMapping {
     /** The metrics the mapping is asked to produce, or {@code null} when none are. */
     public MetricsConfig getMetricsConfig() { return metricsConfig; }
     public void setMetricsConfig(MetricsConfig metricsConfig) { this.metricsConfig = metricsConfig; }
+
+    /** Provisioned mode, or {@code null} when the mapping is not in it. */
+    public ProvisionedPollerConfig getProvisionedPollerConfig() { return provisionedPollerConfig; }
+    public void setProvisionedPollerConfig(ProvisionedPollerConfig provisionedPollerConfig) {
+        this.provisionedPollerConfig = provisionedPollerConfig;
+    }
 
     /** Convenience accessor: returns {@code null} when no cap is configured. */
     public Integer getMaximumConcurrency() {

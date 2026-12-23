@@ -84,7 +84,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             req.put("BisectBatchOnFunctionError", Boolean.parseBoolean(bisect));
         }
 
-        for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig")) {
+        for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig",
+                "ProvisionedPollerConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
                 if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {
@@ -96,17 +97,9 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                 req.put(name, MAPPER.convertValue(withoutNoValue(resolved), Map.class));
             }
         }
-        if (req.get("ScalingConfig") instanceof Map<?, ?> scaling
-                && scaling.get("MaximumConcurrency") instanceof String concurrency) {
-            Map<Object, Object> coerced = new HashMap<>(scaling);
-            try {
-                coerced.put("MaximumConcurrency", Integer.parseInt(concurrency));
-            } catch (NumberFormatException e) {
-                throw new AwsException("ValidationError",
-                        "Value of property ScalingConfig.MaximumConcurrency must be an integer.", 400);
-            }
-            req.put("ScalingConfig", coerced);
-        }
+        coerceInteger(req, "ScalingConfig", "MaximumConcurrency");
+        coerceInteger(req, "ProvisionedPollerConfig", "MinimumPollers");
+        coerceInteger(req, "ProvisionedPollerConfig", "MaximumPollers");
 
         String startingPosition = ctx.resolveOptional(props, "StartingPosition");
         if (startingPosition != null) {
@@ -165,6 +158,10 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         if (ctx.previouslyDeclared("TumblingWindowInSeconds")) {
             // Likewise; 0 is no tumbling window.
             req.putIfAbsent("TumblingWindowInSeconds", 0);
+        }
+        if (ctx.previouslyDeclared("ProvisionedPollerConfig")) {
+            // An empty one ends provisioned mode.
+            req.putIfAbsent("ProvisionedPollerConfig", Map.of());
         }
         if (ctx.previouslyDeclared("BatchSize")) {
             // A null batch size keeps the current one, so a dropped one is set back to the default of the
@@ -240,6 +237,21 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             throw new AwsException("ValidationError",
                     "Value of property " + name + " must be an integer.", 400);
         }
+    }
+
+    /** Turns the text a template may give an integer of a structure as into the number the API takes. */
+    private static void coerceInteger(Map<String, Object> req, String name, String member) {
+        if (!(req.get(name) instanceof Map<?, ?> structure) || !(structure.get(member) instanceof String value)) {
+            return;
+        }
+        Map<Object, Object> coerced = new HashMap<>(structure);
+        try {
+            coerced.put(member, Integer.parseInt(value));
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError",
+                    "Value of property " + name + "." + member + " must be an integer.", 400);
+        }
+        req.put(name, coerced);
     }
 
     /**

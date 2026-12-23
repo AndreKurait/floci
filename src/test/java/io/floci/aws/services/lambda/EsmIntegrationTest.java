@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -379,12 +380,7 @@ class EsmIntegrationTest {
     }
 
     private static ValidatableResponse updateTumblingWindow(String uuid, String seconds) {
-        return given()
-                .contentType("application/json")
-                .body("{ \"TumblingWindowInSeconds\": " + seconds + " }")
-                .when()
-                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
-                .then();
+        return updateMapping(uuid, "{ \"TumblingWindowInSeconds\": " + seconds + " }");
     }
 
     @ParameterizedTest
@@ -993,6 +989,56 @@ class EsmIntegrationTest {
             .body("message", containsString("between 2 and 1000"));
 
         given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+    }
+
+    @Test
+    void provisionedModeIsStoredAndTakesThePlaceOfMaximumConcurrency() {
+        String uuid = given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "FunctionName": "%s",
+                    "EventSourceArn": "%s",
+                    "ProvisionedPollerConfig": { "MinimumPollers": 5 },
+                    "Enabled": false
+                }
+                """.formatted(FUNCTION_NAME, QUEUE_ARN))
+        .when()
+            .post(LAMBDA_BASE + "/event-source-mappings")
+        .then()
+            .statusCode(202)
+            .body("ProvisionedPollerConfig", equalTo(Map.of("MinimumPollers", 5, "MaximumPollers", 200)))
+        .extract()
+            .path("UUID");
+
+        try {
+            updateMapping(uuid, "{ \"ScalingConfig\": { \"MaximumConcurrency\": 5 } }")
+                .statusCode(400)
+                .body("message", containsString("cannot be used at the same time"));
+            updateMapping(uuid, "{ \"BatchSize\": 5, \"ProvisionedPollerConfig\": null }")
+                .statusCode(202)
+                .body("ProvisionedPollerConfig.MinimumPollers", equalTo(5));
+            updateMapping(uuid, "{ \"ScalingConfig\": { \"MaximumConcurrency\": 5 }, \"ProvisionedPollerConfig\": {} }")
+                .statusCode(202)
+                .body("ScalingConfig.MaximumConcurrency", equalTo(5))
+                .body("$", not(hasKey("ProvisionedPollerConfig")));
+            given()
+                .get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(200)
+                .body("$", not(hasKey("ProvisionedPollerConfig")));
+        } finally {
+            given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+        }
+    }
+
+    private static ValidatableResponse updateMapping(String uuid, String body) {
+        return given()
+            .contentType("application/json")
+            .body(body)
+        .when()
+            .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+        .then();
     }
 
     @Test

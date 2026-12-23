@@ -296,6 +296,36 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         assertEquals(120, provisionAndCaptureCreateRequest(props).get("TumblingWindowInSeconds"));
     }
 
+    @Test
+    void provisionedPollersArePassedOnAsNumbers() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        props.putObject("ProvisionedPollerConfig").put("MinimumPollers", "5").put("MaximumPollers", 100);
+
+        assertEquals(Map.of("MinimumPollers", 5, "MaximumPollers", 100),
+                provisionAndCaptureCreateRequest(props).get("ProvisionedPollerConfig"));
+    }
+
+    /** An empty structure is how UpdateEventSourceMapping is asked to remove one. */
+    @ParameterizedTest
+    @CsvSource({"ProvisionedPollerConfig, true", "ProvisionedPollerConfig, false"})
+    void aStructureTheUpdateDropsIsEmptied(String property, boolean declaredBefore) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        assertEquals(declaredBefore ? Map.of() : null, captor.getValue().get(property));
+    }
+
     @ParameterizedTest
     @CsvSource({
         "ParallelizationFactor, 1, true",

@@ -17,6 +17,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.inject.Inject;
@@ -546,6 +547,15 @@ public class LambdaController {
         if (esm.getMetricsConfig() != null && !esm.getMetricsConfig().getMetrics().isEmpty()) {
             ArrayNode metrics = node.putObject("MetricsConfig").putArray("Metrics");
             esm.getMetricsConfig().getMetrics().forEach(metrics::add);
+        }
+        if (esm.getProvisionedPollerConfig() != null) {
+            ProvisionedPollerConfig provisioned = esm.getProvisionedPollerConfig();
+            ObjectNode pollers = node.putObject("ProvisionedPollerConfig");
+            pollers.put("MinimumPollers", provisioned.getMinimumPollers());
+            pollers.put("MaximumPollers", provisioned.getMaximumPollers());
+            if (provisioned.getPollerGroupName() != null) {
+                pollers.put("PollerGroupName", provisioned.getPollerGroupName());
+            }
         }
         // Only emit FilterCriteria when filters are configured: AWS omits the field
         // entirely (rather than returning null or an empty object) when no filter is set.

@@ -53,6 +53,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.aws.services.lambda.model.MetricsConfig;
+import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.services.lambda.model.ScalingConfig;
 import io.floci.aws.services.lambda.zip.CodeStore;
@@ -2439,6 +2440,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         ScalingConfig scalingConfig = parseScalingConfig(request, eventSourceArn);
         MetricsConfig metricsConfig = parseMetricsConfig(request);
+        ProvisionedPollerConfig provisionedPollers =
+                EventSourceMappingSettings.provisionedPollers(request, eventSourceArn);
+        EventSourceMappingSettings.requireOneWayToScale(scalingConfig, provisionedPollers);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
@@ -2476,6 +2480,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setState(enabled ? "Enabled" : "Disabled");
         esm.setScalingConfig(scalingConfig);
         esm.setMetricsConfig(metricsConfig);
+        esm.setProvisionedPollerConfig(provisionedPollers);
         esm.setFunctionResponseTypes(functionResponseTypes);
         esm.setBisectBatchOnFunctionError(bisectBatchOnFunctionError);
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
@@ -2946,7 +2951,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * range is checked on the value as sent, before it is narrowed, so a value beyond {@code long} cannot
      * wrap into range.
      */
-    private static Integer boundedInteger(Object raw, String member, int minimum, int maximum) {
+    static Integer boundedInteger(Object raw, String member, int minimum, int maximum) {
         return boundedInteger(raw, member, minimum, maximum, "between " + minimum + " and " + maximum);
     }
 
@@ -3115,12 +3120,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 m.setState(nowEnabled ? "Enabled" : "Disabled");
             });
         }
+        ScalingConfig scaling = esm.getScalingConfig();
         if (request.containsKey("ScalingConfig")) {
             // AWS: passing ScalingConfig resets it. An empty object or one
             // with MaximumConcurrency=null clears the cap.
             ScalingConfig scalingConfig = parseScalingConfig(request, esm.getEventSourceArn());
+            scaling = scalingConfig;
             changes.add(m -> m.setScalingConfig(scalingConfig));
         }
+        ProvisionedPollerConfig provisioned = esm.getProvisionedPollerConfig();
+        if (request.get("ProvisionedPollerConfig") != null) {
+            ProvisionedPollerConfig provisionedPollers =
+                    EventSourceMappingSettings.provisionedPollers(request, esm.getEventSourceArn());
+            provisioned = provisionedPollers;
+            changes.add(m -> m.setProvisionedPollerConfig(provisionedPollers));
+        }
+        EventSourceMappingSettings.requireOneWayToScale(scaling, provisioned);
         if (request.containsKey("MetricsConfig")) {
             MetricsConfig metricsConfig = parseMetricsConfig(request);
             changes.add(m -> m.setMetricsConfig(metricsConfig));
@@ -3805,7 +3820,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return ids;
     }
 
-    private static Map<String, Object> structureMember(Map<String, Object> request, String member) {
+    static Map<String, Object> structureMember(Map<String, Object> request, String member) {
         return structureValue(request.get(member), member);
     }
 
@@ -3895,6 +3910,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static void validateEventSourceMappingStructures(Map<String, Object> request) {
         structureMember(request, "ScalingConfig");
         structureMember(request, "MetricsConfig");
+        structureMember(request, "ProvisionedPollerConfig");
         Map<String, Object> destinationConfig = structureMember(request, "DestinationConfig");
         if (destinationConfig != null) {
             structureValue(destinationConfig.get("OnFailure"), "DestinationConfig.OnFailure");

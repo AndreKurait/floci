@@ -2161,6 +2161,28 @@ use `ParallelizationFactor` instead, which is a separate field.
     at a time regardless). Real parallel dispatch capped by
     `MaximumConcurrency` is tracked as a follow-up.
 
+### ProvisionedPollerConfig (SQS and Kafka only)
+
+`CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
+`ProvisionedPollerConfig` with the limits of
+[provisioned mode](https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventsourcemapping.html#invocation-eventsourcemapping-provisioned-mode),
+and the responses return it with the default of a number that was left out:
+
+| Source | `MinimumPollers` | `MaximumPollers` | `PollerGroupName` |
+|--------|------------------|------------------|-------------------|
+| SQS | 2 to 200, default 2 | 2 to 10,000, default 200 | not supported |
+| Kafka | 1 to 200, default 1 | 1 to 2,000, default 200 | up to 128 letters, digits, `-` and `_` |
+
+`MaximumPollers` may not be less than `MinimumPollers`. An update with an empty
+`ProvisionedPollerConfig` ends provisioned mode. As on AWS, an SQS mapping cannot
+have `ScalingConfig.MaximumConcurrency` at the same time, so an update that sets
+one has to empty the other. Any other value or source is rejected with
+`InvalidParameterValueException`.
+
+!!! note "Enforcement status"
+    Floci stores and returns the setting. Its SQS poller works the same with it,
+    and the limits of a poller group (100 mappings, 2,000 pollers) are not checked.
+
 ### MetricsConfig
 
 `CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
@@ -2355,8 +2377,8 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 !!! warning "SAM event sources"
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
     `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
-    `ScalingConfig`, `MetricsConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created
-    through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
+    `ScalingConfig`, `ProvisionedPollerConfig`, `MetricsConfig` and `DestinationConfig`, so a stack-created mapping
+    behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
 

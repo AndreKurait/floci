@@ -1,0 +1,108 @@
+package io.floci.aws.services.lambda;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
+import io.floci.aws.services.lambda.model.ScalingConfig;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class EventSourceMappingSettingsTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
+    private static final String MSK = "arn:aws:kafka:us-east-1:000000000000:cluster/c/abcd1234-5678";
+    private static final String STREAM = "arn:aws:kinesis:us-east-1:000000000000:stream/s";
+    /** A self-managed Kafka mapping has no event source ARN. */
+    private static final String SELF_MANAGED_KAFKA = null;
+
+    // ─────────── ProvisionedPollerConfig ───────────
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "none", value = {
+        "arn:aws:sqs:us-east-1:000000000000:orders | {'MinimumPollers':200,'MaximumPollers':10000} | 200 | 10000 | none",
+        "arn:aws:sqs:us-east-1:000000000000:orders | {'MaximumPollers':2} | 2 | 2 | none",
+        "arn:aws:sqs:us-east-1:000000000000:orders | {'MinimumPollers':5} | 5 | 200 | none",
+        "none | {'MaximumPollers':2000,'PollerGroupName':'group_1'} | 1 | 2000 | group_1",
+        "none | {'MinimumPollers':1,'MaximumPollers':1,'PollerGroupName':''} | 1 | 1 | none",
+    })
+    void provisionedPollersFillInWhatIsLeftOut(String source, String config, int minimum, int maximum, String group) {
+        ProvisionedPollerConfig pollers = provisionedPollers(source, config);
+
+        assertEquals(minimum, pollers.getMinimumPollers());
+        assertEquals(maximum, pollers.getMaximumPollers());
+        assertEquals(group, pollers.getPollerGroupName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "{}", "{'MinimumPollers':null}"})
+    void provisionedModeIsOffWithoutAMember(String config) {
+        assertNull(provisionedPollers(QUEUE, config));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{'MinimumPollers':1} | ProvisionedPollerConfig.MinimumPollers must be between 2 and 200 (got 1)",
+        "{'MinimumPollers':201} | ProvisionedPollerConfig.MinimumPollers must be between 2 and 200 (got 201)",
+        "{'MaximumPollers':10001} | ProvisionedPollerConfig.MaximumPollers must be between 2 and 10000 (got 10001)",
+        "{'MinimumPollers':5,'MaximumPollers':4} "
+                + "| ProvisionedPollerConfig.MaximumPollers must be greater than or equal to MinimumPollers",
+        "{'PollerGroupName':'g'} | ProvisionedPollerConfig.PollerGroupName is only supported for Amazon MSK and "
+                + "self-managed Apache Kafka event source mappings",
+    })
+    void provisionedPollersOfAQueueHaveItsLimits(String config, String message) {
+        assertRefused(message, () -> provisionedPollers(QUEUE, config));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{'MinimumPollers':0}", "{'MaximumPollers':2001}", "{'PollerGroupName':'a b'}"})
+    void provisionedPollersOfKafkaHaveItsLimits(String config) {
+        assertThrows(AwsException.class, () -> provisionedPollers(SELF_MANAGED_KAFKA, config));
+        assertThrows(AwsException.class, () -> provisionedPollers(MSK, config));
+    }
+
+    @Test
+    void aStreamHasNoProvisionedMode() {
+        assertRefused("ProvisionedPollerConfig is only supported for Amazon SQS, Amazon MSK, and self-managed Apache "
+                + "Kafka event source mappings", () -> provisionedPollers(STREAM, "{'MinimumPollers':2}"));
+    }
+
+    @Test
+    void maximumConcurrencyAndProvisionedModeExcludeEachOther() {
+        ProvisionedPollerConfig provisioned = new ProvisionedPollerConfig(2, 200, null);
+
+        assertRefused("ScalingConfig and ProvisionedPollerConfig cannot be used at the same time",
+                () -> EventSourceMappingSettings.requireOneWayToScale(new ScalingConfig(5), provisioned));
+        assertDoesNotThrow(() -> EventSourceMappingSettings.requireOneWayToScale(null, provisioned));
+        assertDoesNotThrow(() -> EventSourceMappingSettings.requireOneWayToScale(new ScalingConfig(5), null));
+    }
+
+    private static ProvisionedPollerConfig provisionedPollers(String source, String config) {
+        return EventSourceMappingSettings.provisionedPollers(request("ProvisionedPollerConfig", config), source);
+    }
+
+    // ─────────── Helpers ───────────
+
+    /** A request with one member, given as JSON with single quotes. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> request(String member, String json) {
+        return MAPPER.readValue("{\"" + member + "\":" + json.replace('\'', '"') + "}", Map.class);
+    }
+
+    private static void assertRefused(String message, Executable call) {
+        AwsException refusal = assertThrows(AwsException.class, call);
+        assertEquals("InvalidParameterValueException", refusal.getErrorCode());
+        assertEquals(message, refusal.getMessage());
+    }
+}
