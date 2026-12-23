@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -145,7 +146,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
 import static io.floci.aws.services.ecs.EcsServiceDiscoveryRegistrar.serviceConnectResourcesOf;
 
 @ApplicationScoped
-public class EcsService implements ContainerTeardown, ResourceProvider, Resettable, PassedRoleLookup,
+public class EcsService implements ContainerTeardown, ResourceProvider, Resettable, AccountPurgeable, PassedRoleLookup,
         RunningTaskLookup, StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(EcsService.class);
@@ -324,6 +325,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private final Map<String, LaunchFailure> launchFailures = new ConcurrentHashMap<>();
     /** The services, by ARN, that wait for a container instance to run a task on. */
     private final Map<String, Unplaced> unplaced = new ConcurrentHashMap<>();
+    /** The accounts closed for good. Their services' records outlive the end of their tasks, and start no others. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
@@ -661,6 +664,59 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         serviceDeployments.clear();
         serviceRevisions.clear();
         inProgressEmitted.clear();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Stops the account's tasks, has the reconciler start no others for its services, and forgets what is kept of them
+     * in memory. A task that is still starting ends when its launch does, so the purge is tried again after that.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        // Under the lock, as a pass already under way could start a task after its account's were stopped.
+        reconciliationPassLock.lock();
+        try {
+            purgedAccounts.add(accountId);
+        } finally {
+            reconciliationPassLock.unlock();
+        }
+        synchronized (awaitingInstances) {
+            awaitingInstances.values().removeIf(waiting -> accountId.equals(waiting.instance().getOwnerId()));
+        }
+        List<EcsTask> owned = tasks.values().stream().filter(task -> isIn(accountId, task.getTaskArn())).toList();
+        ContainerTeardowns.stopContainers(owned, task -> RequestScopes.runAs(accountId, () ->
+                stopTask(task.getClusterArn(), task.getTaskArn(), "The account was closed",
+                        STOP_CODE_SERVICE_SCHEDULER_INITIATED, taskRegion(task))),
+                "Could not stop every ECS task of a closed account");
+        List<String> left = Stream.concat(
+                owned.stream().filter(task -> !TaskStatus.STOPPED.name().equals(task.getLastStatus()))
+                        .map(EcsTask::getTaskArn),
+                taskHandles.entrySet().stream().filter(handle -> isIn(accountId, handle.getKey())
+                        && !handle.getValue().allContainersRemoved()).map(Map.Entry::getKey)).distinct().toList();
+        if (!left.isEmpty()) {
+            throw new IllegalStateException("ECS tasks of the closed account are still running: " + left);
+        }
+        tasks.keySet().removeIf(arn -> isIn(accountId, arn));
+        containerInstances.values().removeIf(instance -> isIn(accountId, instance.getContainerInstanceArn()));
+        taskSets.values().removeIf(taskSet -> isIn(accountId, taskSet.getTaskSetArn())
+                && forgetScheduled(taskSet.getId()));
+        serviceDeployments.keySet().removeIf(arn -> isIn(accountId, arn));
+        serviceRevisions.keySet().removeIf(arn -> isIn(accountId, arn));
+        launchFailures.keySet().removeIf(arn -> isIn(accountId, arn));
+        unplaced.keySet().removeIf(arn -> isIn(accountId, arn));
+        publishedInsights.keySet().removeIf(key -> key.startsWith(accountId + "::"));
+        if (capacityProviders != null) {
+            capacityProviders.forgetAccount(accountId);
+        }
+    }
+
+    private boolean forgetScheduled(String taskSetId) {
+        scheduledTaskSetIds.remove(taskSetId);
+        return true;
+    }
+
+    private static boolean isIn(String accountId, String arn) {
+        return accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
     }
 
     /**
@@ -6908,6 +6964,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 LOG.warnv(e, "Could not enumerate ECS service accounts: {0}", e.getMessage());
             }
         }
+        accountIds.removeAll(purgedAccounts);
         return accountIds;
     }
 

@@ -58,9 +58,7 @@ services.ec2.SecurityGroupFirewallManager	to do: the firewalls of its containers
 services.ec2.net.VpcRoutingManager	to do: VPC routers, NAT gateways and public addresses
 services.ecr.EcrLifecycleScheduler	no account state: a sweep over stored records
 services.ecr.EcrService	to do: image layers in the registry and lifecycle evaluations
-services.ecs.EcsService	to do: task containers, task sets and deployments
 services.ecs.container.EcsCredentialsProxy	no account state: one forwarding container per Docker network
-services.ecs.exec.EcsExecSessionRegistry	to do: open ECS Exec sessions
 services.efs.EfsService	storage only
 services.elasticache.ElastiCacheServerlessService	to do: the clusters behind serverless caches
 services.elasticache.ElastiCacheService	to do: cache containers, proxies and ports

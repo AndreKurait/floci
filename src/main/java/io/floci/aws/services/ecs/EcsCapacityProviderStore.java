@@ -117,6 +117,10 @@ final class EcsCapacityProviderStore {
         activeNames.clear();
     }
 
+    synchronized void forgetAccount(String account) {
+        activeNames.keySet().removeIf(scope -> scope.account().equals(account));
+    }
+
     private static String key(String region, String name) {
         return region + "::" + name;
     }
