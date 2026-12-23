@@ -105,6 +105,10 @@ final class EventBridgeErrors {
                 + " does not exist.");
     }
 
+    static AwsException replayDestinationNotAllowed(String reason) {
+        return validation("Parameter Destination.Arn is not valid. Reason: " + reason);
+    }
+
     private static AwsException managed(String message) {
         return new AwsException("ManagedRuleException", message, 400);
     }
