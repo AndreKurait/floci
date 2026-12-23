@@ -49,7 +49,7 @@ class SecurityGroupFirewallWriteConcurrencyTest extends SecurityGroupFirewallPee
     }
 
     @Test
-    void theDefaultConcurrencyIsFour() {
-        assertEquals(4, peakWritesForARuleChange(0));
+    void theDefaultConcurrencyWritesAllSixteenHelpersAtOnce() {
+        assertEquals(16, peakWritesForARuleChange(0));
     }
 }

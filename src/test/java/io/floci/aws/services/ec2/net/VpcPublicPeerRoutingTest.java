@@ -619,6 +619,7 @@ class VpcPublicPeerRoutingTest {
     @ParameterizedTest
     @ValueSource(ints = {2, 6})
     void changedHelpersApplyConcurrentlyWithinABoundedBatch(int count) throws Exception {
+        when(config.network().securityGroupEnforcement().policyWriteConcurrency()).thenReturn(4);
         for (int index = 0; index < count; index++) {
             admit("helper-" + index, index + 2, true);
         }
