@@ -3,12 +3,15 @@ package io.floci.aws.services.lambda;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.path.json.config.JsonPathConfig;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -337,6 +340,77 @@ class EsmIntegrationTest {
         } finally {
             given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
         }
+    }
+
+    @Test
+    void tumblingWindowPersistsAcrossCreateGetAndUpdate() {
+        String uuid = given()
+                .contentType("application/json")
+                .body("""
+                        {
+                          "FunctionName": "%s",
+                          "EventSourceArn": "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling",
+                          "StartingPosition": "TRIM_HORIZON",
+                          "TumblingWindowInSeconds": 900,
+                          "Enabled": false
+                        }
+                        """.formatted(FUNCTION_NAME))
+                .when()
+                .post(LAMBDA_BASE + "/event-source-mappings/")
+                .then()
+                .statusCode(202)
+                .body("TumblingWindowInSeconds", equalTo(900))
+                .extract()
+                .path("UUID");
+
+        try {
+            updateTumblingWindow(uuid, "null").statusCode(202).body("TumblingWindowInSeconds", equalTo(900));
+            updateTumblingWindow(uuid, "901").statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
+            updateTumblingWindow(uuid, "0").statusCode(202).body("TumblingWindowInSeconds", equalTo(0));
+            given()
+                    .when()
+                    .get(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+                    .then()
+                    .statusCode(200)
+                    .body("TumblingWindowInSeconds", equalTo(0));
+        } finally {
+            given().delete(LAMBDA_BASE + "/event-source-mappings/" + uuid).then().statusCode(202);
+        }
+    }
+
+    private static ValidatableResponse updateTumblingWindow(String uuid, String seconds) {
+        return given()
+                .contentType("application/json")
+                .body("{ \"TumblingWindowInSeconds\": " + seconds + " }")
+                .when()
+                .put(LAMBDA_BASE + "/event-source-mappings/" + uuid)
+                .then();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling, -1",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling, 901",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/esm-tumbling, 1.5",
+        "arn:aws:sqs:us-east-1:000000000000:esm-tumbling, 60",
+    })
+    void createEventSourceMappingRejectsATumblingWindowOutOfRangeOrOnAQueue(String sourceArn, String seconds) {
+        given()
+                .contentType("application/json")
+                .body("""
+                        {
+                          "FunctionName": "%s",
+                          "EventSourceArn": "%s",
+                          "TumblingWindowInSeconds": %s,
+                          "Enabled": false
+                        }
+                        """.formatted(FUNCTION_NAME, sourceArn, seconds))
+                .when()
+                .post(LAMBDA_BASE + "/event-source-mappings/")
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", containsString("TumblingWindowInSeconds"));
     }
 
     @Test

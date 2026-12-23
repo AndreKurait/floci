@@ -71,7 +71,8 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         }
 
         for (String name : List.of("BatchSize", "MaximumBatchingWindowInSeconds",
-                "MaximumRetryAttempts", "MaximumRecordAgeInSeconds", "ParallelizationFactor")) {
+                "MaximumRetryAttempts", "MaximumRecordAgeInSeconds", "ParallelizationFactor",
+                "TumblingWindowInSeconds")) {
             putInteger(req, props, ctx, name);
         }
 
@@ -160,6 +161,10 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         if (ctx.previouslyDeclared("ParallelizationFactor")) {
             // Lambda leaves the factor as it is for a null, so a dropped one is set back to its default.
             req.putIfAbsent("ParallelizationFactor", 1);
+        }
+        if (ctx.previouslyDeclared("TumblingWindowInSeconds")) {
+            // Likewise; 0 is no tumbling window.
+            req.putIfAbsent("TumblingWindowInSeconds", 0);
         }
         if (ctx.previouslyDeclared("BatchSize")) {
             // A null batch size keeps the current one, so a dropped one is set back to the default of the

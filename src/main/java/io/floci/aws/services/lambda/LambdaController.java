@@ -509,6 +509,9 @@ public class LambdaController {
         } else if (LambdaService.isStreamSource(esm.getEventSourceArn())) {
             node.put("ParallelizationFactor", 1);
         }
+        if (esm.getTumblingWindowInSeconds() != null) {
+            node.put("TumblingWindowInSeconds", esm.getTumblingWindowInSeconds());
+        }
 
         if (esm.getDestinationConfig() != null && esm.getDestinationConfig().getOnFailure() != null) {
             ObjectNode destinationConfig = node.putObject("DestinationConfig");

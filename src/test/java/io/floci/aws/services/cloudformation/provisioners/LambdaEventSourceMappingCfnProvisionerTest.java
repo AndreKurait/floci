@@ -286,22 +286,37 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         assertEquals(4, provisionAndCaptureCreateRequest(props).get("ParallelizationFactor"));
     }
 
+    @Test
+    void tumblingWindowIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:kinesis:us-east-1:000000000000:stream/orders");
+        props.put("TumblingWindowInSeconds", "120");
+
+        assertEquals(120, provisionAndCaptureCreateRequest(props).get("TumblingWindowInSeconds"));
+    }
+
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void aParallelizationFactorTheUpdateDropsGoesBackToOne(boolean declaredBefore) {
+    @CsvSource({
+        "ParallelizationFactor, 1, true",
+        "ParallelizationFactor, 1, false",
+        "TumblingWindowInSeconds, 0, true",
+        "TumblingWindowInSeconds, 0, false",
+    })
+    void aPropertyTheUpdateDropsGoesBackToItsDefault(String property, int defaultValue, boolean declaredBefore) {
         StackResource r = new StackResource();
         r.setResourceType("AWS::Lambda::EventSourceMapping");
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-function");
         ProvisionContext context = ctx(true, "existing-esm-uuid");
-        when(context.previouslyDeclared("ParallelizationFactor")).thenReturn(declaredBefore);
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
 
         provisioner.provision(r, props, context);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
         verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
-        assertEquals(declaredBefore ? 1 : null, captor.getValue().get("ParallelizationFactor"));
+        assertEquals(declaredBefore ? defaultValue : null, captor.getValue().get(property));
     }
 
     @ParameterizedTest

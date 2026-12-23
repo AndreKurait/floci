@@ -1911,6 +1911,164 @@ class DynamoDbStreamsEventSourcePollerTest {
         assertEquals("s1", checkpoint(esm));
     }
 
+    // ──────────────────── TumblingWindowInSeconds ────────────────────
+
+    /** The clock stands at 2027-01-15T08:00:00Z, the start of a window. */
+    private static final long WINDOW_START = 1_800_000_000L;
+
+    @Test
+    void aWindowPassesItsStateOnAndEndsWithAFinalInvocationWithoutRecords() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START + 59));
+        shard.add(createdAt(ddbRecord("s3", "INSERT", "{}"), WINDOW_START + 60));
+        List<JsonNode> events = answerWithState("{\"n\":1}");
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(2);
+        clock.addAndGet(60_000);
+
+        pollOnce(poller, esm);
+        assertEquals("s2", checkpoint(esm));
+        JsonNode first = events.get(0);
+        assertEquals(2, first.path("Records").size());
+        assertEquals("{\"start\":\"2027-01-15T08:00:00Z\",\"end\":\"2027-01-15T08:01:00Z\"}",
+                first.path("window").toString());
+        assertEquals("{}", first.path("state").toString());
+        assertEquals(SHARD_ID, first.path("shardId").asString());
+        assertEquals(STREAM_ARN, first.path("eventSourceARN").asString());
+        assertFalse(first.path("isFinalInvokeForWindow").asBoolean());
+
+        pollOnce(poller, esm);
+        assertEquals("[]", events.get(1).path("Records").toString());
+        assertEquals("{\"n\":1}", events.get(1).path("state").toString());
+        assertTrue(events.get(1).path("isFinalInvokeForWindow").asBoolean());
+        assertFalse(events.get(1).path("isWindowTerminatedEarly").asBoolean());
+
+        pollOnce(poller, esm);
+        assertEquals("s3", checkpoint(esm));
+        assertEquals("{}", events.get(2).path("state").toString());
+        assertEquals("2027-01-15T08:01:00Z", events.get(2).path("window").path("start").asString());
+    }
+
+    @Test
+    void theWindowOfAFinishedShardEndsBeforeItsChildIsRead() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        FakeStreamReader streams = new FakeStreamReader(CheckpointLifetime.PROCESS);
+        streams.shard(SHARD_ID, null).addAll(shard);
+        streams.close(SHARD_ID);
+        streams.shard("child", SHARD_ID).add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START + 1));
+        List<JsonNode> events = answerWithState("{\"n\":1}");
+        EventSourceMapping esm = windowedEsm(60);
+        DynamoDbStreamsEventSourcePoller childPoller = pollerOver(streams, esmStore);
+
+        for (int i = 0; i < 4; i++) {
+            pollOnce(childPoller, esm);
+        }
+
+        assertEquals(List.of(SHARD_ID, SHARD_ID, "child"),
+                events.stream().map(event -> event.path("shardId").asString()).toList());
+        assertTrue(events.get(1).path("isFinalInvokeForWindow").asBoolean());
+        assertEquals("{}", events.get(2).path("state").toString(), "the child starts with a fresh state");
+    }
+
+    @Test
+    void aResponseWithoutAStateFailsTheBatchWhichIsRetriedWithTheStateItHad() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START));
+        List<JsonNode> events = answerWithState("{\"n\":1}", null, "{\"n\":2}");
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setBatchSize(1);
+
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+        assertEquals("s1", checkpoint(esm));
+        advancePastRetry(poller);
+        pollOnce(poller, esm);
+
+        assertEquals("s2", checkpoint(esm));
+        assertEquals(events.get(1), events.get(2), "the retry is the same event");
+        assertEquals("{\"n\":1}", events.get(2).path("state").toString());
+        assertEquals("{\"n\":2}", esm.getShardWindows().get(SHARD_ID).getState());
+    }
+
+    @Test
+    void aPartialFailureKeepsTheStateReturnedWithItEvenWhenTheRestIsDiscarded() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START));
+        InvokeResult partial = new InvokeResult();
+        partial.setPayload("{\"state\":{\"n\":1},\"batchItemFailures\":[{\"itemIdentifier\":\"s2\"}]}".getBytes());
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenReturn(partial);
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setFunctionResponseTypes(List.of("ReportBatchItemFailures"));
+        esm.setMaximumRetryAttempts(0);
+
+        pollOnce(poller, esm);
+
+        assertEquals("s2", checkpoint(esm));
+        assertEquals("{\"n\":1}", esm.getShardWindows().get(SHARD_ID).getState());
+    }
+
+    @Test
+    void aFailedFinalInvocationHoldsTheShardUntilItsRetriesRunOut() throws Exception {
+        stubStream();
+        shard.add(createdAt(ddbRecord("s1", "INSERT", "{}"), WINDOW_START));
+        shard.add(createdAt(ddbRecord("s2", "INSERT", "{}"), WINDOW_START + 60));
+        List<List<String>> invocations = recordInvocations(seqs -> {
+            InvokeResult result = new InvokeResult();
+            result.setPayload("{\"state\":{}}".getBytes());
+            if (seqs.isEmpty()) {
+                result.setFunctionError("Unhandled");
+            }
+            return result;
+        });
+        EventSourceMapping esm = windowedEsm(60);
+        esm.setMaximumRetryAttempts(1);
+
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+        assertEquals(List.of(List.of("s1"), List.of()), invocations, "the final invocation waits for its backoff");
+        advancePastRetry(poller);
+        pollOnce(poller, esm);
+        pollOnce(poller, esm);
+
+        assertEquals(List.of(List.of("s1"), List.of(), List.of(), List.of("s2")), invocations);
+    }
+
+    @Test
+    void aRestartDropsTheWindowsOfAStreamThatStartsOver() throws Exception {
+        EventSourceMapping esm = windowedEsm(60);
+        esm.getShardWindows().put(SHARD_ID,
+                new EventSourceMapping.ShardWindow(WINDOW_START * 1000, WINDOW_START * 1000 + 60_000, "{\"n\":1}", false));
+        esmStore.saveForAccount(ACCOUNT_ID, esm);
+
+        poller.startPersistedPollers();
+
+        assertTrue(esmStore.getForAccount(ACCOUNT_ID, esm.getUuid()).orElseThrow().getShardWindows().isEmpty());
+    }
+
+    private EventSourceMapping windowedEsm(int seconds) {
+        EventSourceMapping esm = filterEsm();
+        esm.setTumblingWindowInSeconds(seconds);
+        return esm;
+    }
+
+    /** Answers the invocations with these states in turn, the last one from then on; null is a response without one. */
+    private List<JsonNode> answerWithState(String... states) {
+        List<JsonNode> events = new CopyOnWriteArrayList<>();
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenAnswer(inv -> {
+            String state = states[Math.min(events.size(), states.length - 1)];
+            events.add(OBJECT_MAPPER.readTree(inv.<byte[]>getArgument(1)));
+            InvokeResult result = new InvokeResult();
+            result.setPayload((state == null ? "{}" : "{\"state\":" + state + "}").getBytes());
+            return result;
+        });
+        return events;
+    }
+
     // ──────────────────── StartingPosition and mapping lifecycle (#4311) ────────────────────
 
     /** Appends an INSERT of item {@code pk} to the mapping's shard, numbered like native sequence numbers. */

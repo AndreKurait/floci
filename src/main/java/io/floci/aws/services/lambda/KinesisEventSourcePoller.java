@@ -15,6 +15,7 @@ import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
+import io.floci.aws.services.lambda.model.EventSourceMapping.ShardWindow;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -252,7 +254,7 @@ public class KinesisEventSourcePoller implements Resettable {
                 }
 
                 for (KinesisShard shard : stream.getShards()) {
-                    pollShard(esm, fn, streamName, shard.getShardId());
+                    pollShard(esm, fn, streamName, shard.getShardId(), shard.isClosed());
                 }
             } catch (Exception e) {
                 LOG.warnv("Kinesis ESM {0} error: {1}", esm.getUuid(), e.getMessage());
@@ -262,8 +264,11 @@ public class KinesisEventSourcePoller implements Resettable {
         });
     }
 
-    private void pollShard(EventSourceMapping esm, LambdaFunction fn, String streamName, String shardId) {
-        if (parallelDelivery.handles(esm, shardId)) {
+    private void pollShard(EventSourceMapping esm, LambdaFunction fn, String streamName, String shardId,
+                           boolean shardClosed) {
+        boolean windowed = TumblingWindows.configured(esm);
+        // One state passes from batch to batch, so the batches of a windowed shard follow each other.
+        if (!windowed && parallelDelivery.handles(esm, shardId)) {
             List<KinesisRecord> window = readShard(esm, streamName, shardId, parallelDelivery.window(esm, shardId));
             if (!window.isEmpty()) {
                 parallelDelivery.deliver(new ParallelShard(esm, fn, shardId), window);
@@ -272,14 +277,28 @@ public class KinesisEventSourcePoller implements Resettable {
         }
         String lastSeq = esm.getShardSequenceNumbers().get(shardId);
         String batchKey = StreamBatchFailures.batchStateKey(esm.getUuid(), shardId, lastSeq);
-        if (clock.getAsLong() < retryNotBefore.getOrDefault(batchKey, 0L)) {
+        long readAt = clock.getAsLong();
+        if (readAt < retryNotBefore.getOrDefault(batchKey, 0L)) {
             return;
         }
 
         List<KinesisRecord> records = readShard(esm, streamName, shardId,
                 Math.min(esm.getBatchSize(), StreamBatchFailures.bisectLimit(esm, bisectLimits, batchKey)));
+        Optional<ShardWindow> current = TumblingWindows.current(esm, shardId);
+        if (current.isPresent() && TumblingWindows.isOver(current.get(),
+                records.isEmpty() ? OptionalLong.empty() : OptionalLong.of(arrivalMillis(records.get(0))),
+                shardClosed, readAt, pollIntervalMs)) {
+            finishWindow(esm, fn, shardId, batchKey, current.get());
+            return;
+        }
         if (records.isEmpty()) {
             return;
+        }
+        ShardWindow window = null;
+        if (windowed) {
+            long first = arrivalMillis(records.get(0));
+            window = current.orElseGet(() -> TumblingWindows.startingWith(esm, first));
+            records = TumblingWindows.recordsOf(window, records, KinesisEventSourcePoller::arrivalMillis);
         }
 
         // The checkpoint must advance to the newest FETCHED record whenever the batch is
@@ -303,7 +322,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
         InvokeResult invokeResult;
         try {
-            invokeResult = invoke(esm, fn, shardId, matched);
+            invokeResult = invoke(esm, fn, shardId, matched, window, false);
         } catch (AwsException e) {
             if (!"TooManyRequestsException".equals(e.getErrorCode())) {
                 throw e;
@@ -311,7 +330,7 @@ public class KinesisEventSourcePoller implements Resettable {
             // A throttled batch is retried until it is older than MaximumRecordAgeInSeconds, as on AWS.
             if (stillActive(esm) && StreamBatchFailures.maximumRecordAgeExceeded(
                     esm, matched.get(0).getApproximateArrivalTimestamp(), clock.getAsLong())) {
-                discard(esm, shardId, batchKey, matched, new InvokeResult(429, null, null, null, null),
+                discard(esm, shardId, batchKey, matched, window, new InvokeResult(429, null, null, null, null),
                         retryCounts.getOrDefault(batchKey, 0), StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED,
                         newestFetchedSeq);
                 return;
@@ -321,7 +340,14 @@ public class KinesisEventSourcePoller implements Resettable {
             return;
         }
 
-        CheckpointOutcome outcome = invokeResult.getFunctionError() == null
+        ShardWindow aggregated = null;
+        boolean stateMissing = false;
+        if (window != null && invokeResult.getFunctionError() == null) {
+            Optional<String> state = TumblingWindows.returnedState(objectMapper, invokeResult);
+            stateMissing = state.isEmpty();
+            aggregated = stateMissing ? null : TumblingWindows.withState(window, state.get());
+        }
+        CheckpointOutcome outcome = invokeResult.getFunctionError() == null && !stateMissing
                 ? successfulInvocationCheckpoint(esm, invokeResult.getPayload(), lastSeq, records, matched)
                 : new CheckpointOutcome(lastSeq, 0);
         if (invokeResult.getFunctionError() == null && outcome.lowestFailedIndex() < records.size()) {
@@ -330,7 +356,7 @@ public class KinesisEventSourcePoller implements Resettable {
         }
         if (outcome.lowestFailedIndex() == records.size()) {
             clearBatchState(batchKey);
-            advanceCheckpoint(esm, shardId, outcome.checkpoint());
+            advanceCheckpoint(esm, shardId, outcome.checkpoint(), aggregated);
             return;
         }
         // Records before the lowest reported failure are done: the checkpoint moves up to them, as it
@@ -338,7 +364,8 @@ public class KinesisEventSourcePoller implements Resettable {
         String retryKey = StreamBatchFailures.batchStateKey(esm.getUuid(), shardId, outcome.checkpoint());
         if (!retryKey.equals(batchKey)) {
             clearBatchState(batchKey);
-            advanceCheckpoint(esm, shardId, outcome.checkpoint());
+            advanceCheckpoint(esm, shardId, outcome.checkpoint(), aggregated);
+            window = aggregated;
         }
         // A failure is counted, and may discard the batch, only for a mapping that is still polled.
         if (!stillActive(esm)) {
@@ -358,11 +385,53 @@ public class KinesisEventSourcePoller implements Resettable {
         int invokeCount = retryCounts.getOrDefault(retryKey, 0) + 1;
         Optional<String> discardCondition = discardCondition(esm, failed, invokeCount, now);
         if (discardCondition.isPresent()) {
-            discard(esm, shardId, retryKey, failed, invokeResult, invokeCount, discardCondition.get(),
+            discard(esm, shardId, retryKey, failed, window, invokeResult, invokeCount, discardCondition.get(),
                     newestFetchedSeq);
         } else {
-            scheduleRetry(esm, shardId, retryKey, failed.size(), invokeResult, invokeCount, now);
+            String reason = invokeResult.getFunctionError() != null ? invokeResult.getFunctionError()
+                    : stateMissing ? "no state in the response" : "batchItemFailures";
+            scheduleRetry(esm, shardId, retryKey, failed.size(), reason, invokeCount, now);
         }
+    }
+
+    /**
+     * Gives the function the state of a window that is over, without records. The shard waits until that succeeds or
+     * {@code MaximumRetryAttempts} runs out; the state is then dropped. No state is expected back.
+     */
+    private void finishWindow(EventSourceMapping esm, LambdaFunction fn, String shardId, String batchKey,
+                              ShardWindow window) {
+        InvokeResult invokeResult;
+        try {
+            invokeResult = invoke(esm, fn, shardId, List.of(), window, true);
+        } catch (AwsException e) {
+            if (!"TooManyRequestsException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.infov("Kinesis ESM {0}: function {1} throttled, window of shard {2} not finished",
+                    esm.getUuid(), fn.getFunctionName(), shardId);
+            return;
+        }
+        int invokeCount = retryCounts.getOrDefault(batchKey, 0) + 1;
+        if (invokeResult.getFunctionError() != null
+                && !StreamBatchFailures.retryAttemptsExhausted(esm, invokeCount)) {
+            scheduleRetry(esm, shardId, batchKey, 0, invokeResult.getFunctionError(), invokeCount, clock.getAsLong());
+            return;
+        }
+        if (invokeResult.getFunctionError() != null) {
+            LOG.warnv("Kinesis ESM {0}: the final invocation of a window failed {1} time(s), dropping the state of "
+                    + "shard {2}", esm.getUuid(), invokeCount, shardId);
+        }
+        synchronized (this) {
+            if (stillActive(esm)) {
+                clearBatchState(batchKey);
+                esm.getShardWindows().remove(shardId);
+                esmStore.saveForAccount(esm.getAccountId(), esm);
+            }
+        }
+    }
+
+    private static long arrivalMillis(KinesisRecord record) {
+        return record.getApproximateArrivalTimestamp().toEpochMilli();
     }
 
     /** Up to {@code limit} records after the shard's checkpoint, or from the mapping's starting position. */
@@ -399,8 +468,10 @@ public class KinesisEventSourcePoller implements Resettable {
                 records, filterNodes, filterMatcher.applyFilterCriteria(filterNodes, filterParams));
     }
 
-    private InvokeResult invoke(EventSourceMapping esm, LambdaFunction fn, String shardId, List<KinesisRecord> records) {
-        byte[] event = buildKinesisEvent(records, esm, shardId).getBytes();
+    /** {@code window} is the tumbling window the records are in, or null for a mapping without one. */
+    private InvokeResult invoke(EventSourceMapping esm, LambdaFunction fn, String shardId, List<KinesisRecord> records,
+                                ShardWindow window, boolean finalInvoke) {
+        byte[] event = buildKinesisEvent(records, esm, shardId, window, finalInvoke).getBytes();
         String qualifier = LambdaTargetResolver.mappingQualifier(esm);
         activity.invoked(esm.getUuid(), records.size());
         InvokeResult result;
@@ -426,10 +497,10 @@ public class KinesisEventSourcePoller implements Resettable {
      * and shutdown take: a mapping stopped meanwhile keeps no state and is not written back.
      */
     private void discard(EventSourceMapping esm, String shardId, String stateKey, List<KinesisRecord> discarded,
-                         InvokeResult invokeResult, int invokeCount, String condition, String newestFetchedSeq) {
+                         ShardWindow window, InvokeResult invokeResult, int invokeCount, String condition, String newestFetchedSeq) {
         LOG.warnv("Kinesis ESM {0}: {1} after {2} invocation(s), discarding {3} record(s) of shard {4}",
                 esm.getUuid(), condition, invokeCount, discarded.size(), shardId);
-        boolean delivered = batchFailures.sendToOnFailureDestination(esm, discardedBatch(esm, shardId, discarded),
+        boolean delivered = batchFailures.sendToOnFailureDestination(esm, discardedBatch(esm, shardId, discarded, window),
                 invokeResult, invokeCount, condition);
         if (delivered) {
             activity.onFailureDestinationDelivered(esm.getUuid(), discarded.size());
@@ -446,7 +517,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
     /** Records the attempt and its backoff, unless stopPolling, a reset or shutdown came first. */
     private synchronized void scheduleRetry(EventSourceMapping esm, String shardId, String retryKey, int records,
-                                            InvokeResult invokeResult, int invokeCount, long now) {
+                                            String reason, int invokeCount, long now) {
         if (!stillActive(esm)) {
             return;
         }
@@ -454,9 +525,7 @@ public class KinesisEventSourcePoller implements Resettable {
         retryCounts.put(retryKey, invokeCount);
         retryNotBefore.put(retryKey, now + backoffMs);
         LOG.warnv("Kinesis ESM {0}: invocation {1} failed [{2}], retrying {3} record(s) of shard {4} in {5,number,#} ms",
-                esm.getUuid(), invokeCount,
-                invokeResult.getFunctionError() != null ? invokeResult.getFunctionError() : "batchItemFailures",
-                records, shardId, backoffMs);
+                esm.getUuid(), invokeCount, reason, records, shardId, backoffMs);
     }
 
     /**
@@ -502,7 +571,7 @@ public class KinesisEventSourcePoller implements Resettable {
     }
 
     private StreamBatchFailures.DiscardedBatch discardedBatch(EventSourceMapping esm, String shardId,
-                                                              List<KinesisRecord> records) {
+                                                              List<KinesisRecord> records, ShardWindow window) {
         KinesisRecord first = records.get(0);
         KinesisRecord last = records.get(records.size() - 1);
         return new StreamBatchFailures.DiscardedBatch(BATCH_INFO_NAME, shardId,
@@ -510,7 +579,7 @@ public class KinesisEventSourcePoller implements Resettable {
                 AsyncInvokeDestinationRouter.formatRecordTimestamp(first.getApproximateArrivalTimestamp()),
                 AsyncInvokeDestinationRouter.formatRecordTimestamp(last.getApproximateArrivalTimestamp()),
                 records.size(), streamArnFromArn(esm.getEventSourceArn()),
-                () -> buildKinesisEvent(records, esm, shardId));
+                () -> buildKinesisEvent(records, esm, shardId, window, false));
     }
 
     /** False once the mapping is stopped, deleted or disabled, or the poller is reset or shut down. */
@@ -527,7 +596,8 @@ public class KinesisEventSourcePoller implements Resettable {
         bisectLimits.remove(key);
     }
 
-    private String buildKinesisEvent(List<KinesisRecord> records, EventSourceMapping esm, String shardId) {
+    private String buildKinesisEvent(List<KinesisRecord> records, EventSourceMapping esm, String shardId,
+                                     ShardWindow window, boolean finalInvoke) {
         try {
             ArrayNode recordsArray = objectMapper.createArrayNode();
             for (KinesisRecord rec : records) {
@@ -552,6 +622,9 @@ public class KinesisEventSourcePoller implements Resettable {
             }
             ObjectNode root = objectMapper.createObjectNode();
             root.set("Records", recordsArray);
+            if (window != null) {
+                TumblingWindows.describe(objectMapper, root, window, shardId, esm.getEventSourceArn(), finalInvoke);
+            }
             return objectMapper.writeValueAsString(root);
         } catch (Exception e) {
             return "{\"Records\":[]}";
@@ -653,7 +726,15 @@ public class KinesisEventSourcePoller implements Resettable {
     }
 
     private void advanceCheckpoint(EventSourceMapping esm, String shardId, String newestSeq) {
+        advanceCheckpoint(esm, shardId, newestSeq, null);
+    }
+
+    /** {@code window} is the shard's window with the state the records up to there gave, or null to leave it as it is. */
+    private void advanceCheckpoint(EventSourceMapping esm, String shardId, String newestSeq, ShardWindow window) {
         esm.getShardSequenceNumbers().put(shardId, newestSeq);
+        if (window != null) {
+            esm.getShardWindows().put(shardId, window);
+        }
         if (esmStore.getForAccount(esm.getAccountId(), esm.getUuid()).isEmpty()) {
             // Deleted while its batch was with the function: saving it would bring the mapping back.
             return;
@@ -722,7 +803,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
         @Override
         public InvokeResult invoke(List<KinesisRecord> batch) {
-            return KinesisEventSourcePoller.this.invoke(esm, fn, shardId, batch);
+            return KinesisEventSourcePoller.this.invoke(esm, fn, shardId, batch, null, false);
         }
 
         @Override
@@ -737,7 +818,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
         @Override
         public StreamBatchFailures.DiscardedBatch discardedBatch(List<KinesisRecord> batch) {
-            return KinesisEventSourcePoller.this.discardedBatch(esm, shardId, batch);
+            return KinesisEventSourcePoller.this.discardedBatch(esm, shardId, batch, null);
         }
 
         @Override

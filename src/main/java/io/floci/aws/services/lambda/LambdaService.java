@@ -2447,6 +2447,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         Integer maximumRetryAttempts = parseMaximumRetryAttempts(request);
         Integer maximumRecordAgeInSeconds = parseMaximumRecordAgeInSeconds(request);
         Integer parallelizationFactor = parseParallelizationFactor(request, eventSourceArn);
+        Integer tumblingWindowInSeconds = parseTumblingWindow(request, eventSourceArn);
 
         EventSourceMapping.DestinationConfig destinationConfig = parseDestinationConfig(request);
 
@@ -2480,6 +2481,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
         esm.setMaximumRecordAgeInSeconds(maximumRecordAgeInSeconds);
         esm.setParallelizationFactor(parallelizationFactor);
+        esm.setTumblingWindowInSeconds(tumblingWindowInSeconds);
         esm.setDestinationConfig(destinationConfig);
         esm.setFilterCriteria(filterCriteria);
         esm.setStartingPosition(startingPosition.position());
@@ -2986,6 +2988,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return value;
     }
 
+    /**
+     * Parses {@code TumblingWindowInSeconds}: an integer in [0, 900], accepted only on Kinesis and
+     * DynamoDB Streams sources. Returns {@code null} when the field is absent.
+     */
+    private Integer parseTumblingWindow(Map<String, Object> request, String eventSourceArn) {
+        Integer value = boundedInteger(request.get("TumblingWindowInSeconds"), "TumblingWindowInSeconds", 0, 900);
+        if (value != null && !isStreamSource(eventSourceArn)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "TumblingWindowInSeconds is only supported for Amazon Kinesis and Amazon DynamoDB Streams event "
+                            + "sources", 400);
+        }
+        return value;
+    }
+
     static boolean isStreamSource(String eventSourceArn) {
         return AwsArnUtils.isArnFor(eventSourceArn, "kinesis") || AwsArnUtils.isArnFor(eventSourceArn, "dynamodb");
     }
@@ -3127,6 +3143,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             // A JSON null is an absent member and leaves the stored factor unchanged.
             Integer parallelizationFactor = parseParallelizationFactor(request, esm.getEventSourceArn());
             changes.add(m -> m.setParallelizationFactor(parallelizationFactor));
+        }
+        if (request.get("TumblingWindowInSeconds") != null) {
+            // As above; 0 switches the windows off.
+            Integer tumblingWindow = parseTumblingWindow(request, esm.getEventSourceArn());
+            changes.add(m -> m.setTumblingWindowInSeconds(tumblingWindow));
         }
 
         if (request.containsKey("DestinationConfig")) {

@@ -23,6 +23,7 @@ EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping 
 EventSource	ba	lambda-esm.functionResponseTypes	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.parallelizationFactor	the default is written instead of none
 EventSource	ba	lambda-esm.reportBatchItemFailures	open: no AWS page says what dropping it does
+EventSource	ba	lambda-esm.tumblingWindowInSeconds	the default is written instead of none
 FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
 Firehose	ba	streams.Destinations	open: UpdateDestination keeps what a call leaves out, but no AWS page says what a stack update sends
 GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute

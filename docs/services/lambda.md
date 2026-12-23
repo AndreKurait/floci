@@ -2231,6 +2231,66 @@ Streams that is the partition key of the table, without the sort key.
   delivered a second time after a restart of Floci or after the mapping was
   disabled.
 - With `1`, the default, a shard has one batch at a time.
+- A mapping with a tumbling window delivers one batch of a shard at a time,
+  whatever its factor.
+
+### TumblingWindowInSeconds (Kinesis and DynamoDB Streams only)
+
+`CreateEventSourceMapping` and `UpdateEventSourceMapping` accept a
+`TumblingWindowInSeconds` integer between 0 and 900 on Kinesis and DynamoDB
+Streams event sources, and `0` switches the windows off. The responses return it
+once it was set. Other values, and the setting on any other event source, are
+rejected with `InvalidParameterValueException`.
+
+```bash
+aws lambda create-event-source-mapping \
+  --function-name my-function \
+  --event-source-arn $STREAM_ARN \
+  --starting-position TRIM_HORIZON \
+  --tumbling-window-in-seconds 120 \
+  --endpoint-url $AWS_ENDPOINT_URL
+```
+
+The function then keeps a state for each shard and window, as the developer
+guide describes for
+[Kinesis](https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-windows.html)
+and [DynamoDB Streams](https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-windows.html):
+
+- A record belongs to the window its arrival time (Kinesis) or creation time
+  (DynamoDB Streams) is in. Windows start at multiples of their length since the
+  Unix epoch, and a batch never has records of two windows.
+- The event has `window` (`start` and `end`), `state`, `shardId`,
+  `eventSourceARN`, `isFinalInvokeForWindow` and `isWindowTerminatedEarly`
+  beside its `Records`. `state` is `{}` in the first invocation of a window and
+  what the previous invocation returned after that.
+- The response needs a `state` object. Without one the invocation has failed, and
+  the batch is retried under the rules above with the state it had before. With
+  `ReportBatchItemFailures`, a partial batch response keeps the state it returns.
+  A discarded batch leaves the state as it was.
+- When the window is over, the function gets its state in a final invocation with
+  `isFinalInvokeForWindow` true and no records, and the state is dropped. Nothing
+  has to be returned from it. If it fails, the shard waits and the invocation is
+  retried with the usual backoff until it succeeds.
+- A state of more than 1 MB ends the window at once, with
+  `isWindowTerminatedEarly` true in the final invocation. Later records of the
+  same period start again with an empty state.
+
+A window is over when the next record of the shard belongs to a later one, when
+the shard has ended, or when its time has passed and the shard has no more
+records. For the last case AWS waits up to 2 minutes. Floci waits for one
+`FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS`, since a record can be read as soon as it
+is written.
+
+The state is stored with the shard's checkpoint, so a Kinesis window goes on after
+a restart of Floci with persistent storage. A DynamoDB Streams window starts over
+when its stream does.
+
+!!! note "Not described by AWS"
+    AWS does not say what happens in the following cases, so this is Floci's
+    choice. A final invocation that fails uses up `MaximumRetryAttempts` when that
+    is set: the state is then dropped without an `OnFailure` record, and the shard
+    goes on. A window of which no batch succeeded has no final invocation.
+    Changing the length of the windows drops the state of the current one.
 
 ### FilterCriteria
 
@@ -2294,8 +2354,8 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 
 !!! warning "SAM event sources"
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
-    `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `ScalingConfig`,
-    `MetricsConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created
+    `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
+    `ScalingConfig`, `MetricsConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created
     through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
