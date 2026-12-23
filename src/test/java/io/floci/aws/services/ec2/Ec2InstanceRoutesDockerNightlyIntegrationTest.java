@@ -230,6 +230,16 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
         ContainerExec.Result dropped = firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30);
         assertNotEquals(0, dropped.exitCode(), dropped.summary());
 
+        // The first route through a router whose address that blackhole covers is set, and the router is answered again.
+        List<VpcRoutes.Entry> routed = List.of(firstAddresses.get(0),
+                new VpcRoutes.Entry("10.97.0.0/16", gateway, null, true));
+        ContainerExec.Result tunnelled = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(routed, FLOCI), 60);
+        assertEquals(0, tunnelled.exitCode(), tunnelled.summary());
+        assertEquals(routed, VpcRoutes.setBy(routed, tunnelled.stdout()), tunnelled.summary());
+        String peer = firewall.runInNamespace(namespaceOwner, "ip -4 route get 10.97.0.1", 30).stdout();
+        assertTrue(peer.contains("dev " + VpcRoutes.tunnelDevice(gateway) + " "), peer);
+        assertEquals(0, firewall.runInNamespace(namespaceOwner, "ip -4 route get " + gateway, 30).exitCode());
+
         // A more specific route keeps its range, on a second run as well, when its own gateway is in the blackhole.
         String inner = defaultGateway.substring(0, defaultGateway.lastIndexOf('.'));
         List<VpcRoutes.Entry> nested = List.of(firstAddresses.get(0),

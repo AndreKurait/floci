@@ -504,7 +504,8 @@ class Ec2InstanceRoutesTest {
                   return 0
                 }
                 tunnel() {
-                  src=$(ip -4 route get "$1" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
+                  src=$(ip -4 route show match "$1" proto kernel | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p' | head -n 1)
+                  [ -n "$src" ] || src=$(ip -4 route get "$1" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
                   [ -n "$src" ] || return 1
                   case "$(ip -d link show "$2" 2>/dev/null)" in
                     *"remote $1 local $src "*) ;;

@@ -524,9 +524,13 @@ public final class VpcRoutes {
                 .append("  [ -z \"$whole\" ] || echo \"").append(SET_REPORT).append("$1\"\n")
                 .append("  return 0\n")
                 .append("}\n")
-                // The device to router $1 named $2, from the address the namespace reaches it at, set as $src.
+                // The device to router $1 named $2, from the address the namespace reaches it at, set as $src: its own on
+                // the network the router is on, as a blackhole of the last run may still cover the router's address.
                 .append("tunnel() {\n")
-                .append("  src=$(ip -4 route get \"$1\" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\n")
+                .append("  src=$(ip -4 route show match \"$1\" proto kernel | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'")
+                .append(" | head -n 1)\n")
+                .append("  [ -n \"$src\" ] || src=$(ip -4 route get \"$1\"")
+                .append(" | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\n")
                 .append("  [ -n \"$src\" ] || return 1\n")
                 .append("  case \"$(ip -d link show \"$2\" 2>/dev/null)\" in\n")
                 .append("    *\"remote $1 local $src \"*) ;;\n")
