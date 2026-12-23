@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -12,10 +13,13 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -98,6 +102,52 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         verify(routing, times(2)).reconcile();
         assertEquals("Gateway.NotAttached", assertThrows(AwsException.class,
                 () -> service.detachInternetGateway(REGION, gateway, vpc)).getErrorCode());
+        verify(routing, times(2)).reconcile();
+    }
+
+    /**
+     * Until a workload is in the VPC no namespace has a route to its targets: a change to them reconciles nothing, and
+     * no call waits for its NAT gateway. Whoever programs routes otherwise still hears of each change.
+     */
+    @Test
+    void inAVpcWithoutAWorkloadNoChangeReconcilesRoutingOrWaitsForItsNatGateway() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        AtomicInteger tables = new AtomicInteger();
+        service.addRouteTableListener((region, table) -> tables.incrementAndGet());
+        String vpc = service.createVpc(REGION, "10.196.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(REGION, vpc, "10.196.1.0/24", REGION + "a").getSubnetId();
+        String table = service.createRouteTable(REGION, vpc).getRouteTableId();
+        String internet = service.createInternetGateway(REGION).getInternetGatewayId();
+        when(routing.isIdle(vpc)).thenReturn(true);
+        when(routing.hasInternetGateway(REGION, vpc)).thenReturn(true);
+        clearInvocations(routing);
+        tables.set(0);
+
+        service.attachInternetGateway(REGION, internet, vpc);
+        NatGateway plain = service.createNatGateway(REGION, subnet, service.allocateAddress(REGION).getAllocationId(),
+                "public", null, List.of(), List.of(), null, List.of(), null);
+        NatGateway named = service.createNatGateway(REGION, subnet, service.allocateAddress(REGION).getAllocationId(),
+                "public", null, List.of(), List.of(), null, List.of(), "one-token");
+        service.createRoute(REGION, table, "0.0.0.0/0", null, null, null, plain.getNatGatewayId(), null, null);
+        service.deleteRoute(REGION, table, "0.0.0.0/0", null, null);
+        service.deleteVpcEndpoints(REGION, List.of(service.createVpcEndpoint(REGION, vpc,
+                "com.amazonaws." + REGION + ".s3", "Gateway", List.of(table), List.of(), List.of(), null, null,
+                List.of()).getVpcEndpointId()));
+
+        assertEquals("available", plain.getState());
+        assertEquals("available", named.getState());
+        verify(routing, times(2)).createNatAhead(eq(ACCOUNT), eq(REGION), any());
+        verify(routing, never()).createNat(any(), any(), any());
+        verify(routing, never()).reconcile();
+        assertTrue(tables.get() >= 2, "the route's creation and deletion");
+
+        when(routing.isIdle(vpc)).thenReturn(false);
+        service.createNatGateway(REGION, subnet, service.allocateAddress(REGION).getAllocationId(), "public", null,
+                List.of(), List.of(), null, List.of(), null);
+        verify(routing, times(1)).createNat(eq(ACCOUNT), eq(REGION), any());
+        verify(routing, times(1)).reconcile();
+        service.createRoute(REGION, table, "0.0.0.0/0", null, null, null, named.getNatGatewayId(), null, null);
         verify(routing, times(2)).reconcile();
     }
 

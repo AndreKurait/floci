@@ -3520,13 +3520,18 @@ class ContainerLauncherTest {
     @Test
     void launchFunction_refusesAContainerWhoseCodeVolumeWasRemovedWhileItWasCreated() throws Exception {
         LambdaFunction fn = codeVolumeFunction("pruned-fn", "$LATEST", "pruned-fn-sha");
-        withLoweredCodeVolumeThreshold(() -> {
-            launcher.launch(fn);
-            when(lifecycleManager.create(any())).thenAnswer(call -> {
+        AtomicBoolean pruned = new AtomicBoolean();
+        // Before the first launch: its copy helper is removed on another thread, which uses the same mock.
+        when(lifecycleManager.create(any())).thenAnswer(call -> {
+            if (pruned.get()) {
                 // Docker makes the missing volume for the container, empty and without Floci's labels.
                 volumes.labels.put(codeVolumeOf(fn), Map.of());
-                return "container-123";
-            });
+            }
+            return "container-123";
+        });
+        withLoweredCodeVolumeThreshold(() -> {
+            launcher.launch(fn);
+            pruned.set(true);
 
             assertThrows(IllegalStateException.class, () -> launcher.launch(fn));
         });

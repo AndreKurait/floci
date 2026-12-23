@@ -2109,7 +2109,10 @@ Explicit function or image endpoint settings remain application inputs.
 In this mode, public NAT creation without an attached internet gateway returns a
 failed gateway with failure code `Gateway.NotAttached`. Runtime programming errors fail route API calls.
 NAT gateways start side by side, up to eight at once, and other VPC routing
-changes do not wait for them.
+changes do not wait for them. While no protected workload is in the VPC, `CreateNatGateway`
+does not wait either: it answers at once, and the first workload that starts in the VPC waits for
+the gateway and reports an error in starting it. Changes to the VPC's routes are then also
+programmed for that workload, not before.
 Deleting a NAT removes forwarding before releasing its addresses; a remaining
 namespace consumer prevents retirement and keeps the reservation for a retry.
 If route reconciliation encounters a namespace Docker confirms is gone, Floci
