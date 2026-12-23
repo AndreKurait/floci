@@ -632,7 +632,9 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             if (imageEnv.isPresent()) {
                 javaTrustStore = trustStore.get();
                 jvmImageEnv = imageEnv.get();
-                env = ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv, trustDirectory);
+                env = config.tls().javaTrustOverridesCommandLine()
+                        ? ContainerCaBundle.appendOverridingJavaTrustEnv(env, jvmImageEnv, trustDirectory)
+                        : ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv, trustDirectory);
             }
         }
         if (spec.httpsFlociEndpoint() != null && (!spec.javaTrustStore() || javaTrustStore != null)
