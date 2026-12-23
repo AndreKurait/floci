@@ -52,6 +52,7 @@ class IamPassRoleEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "444455556666";
     private static final String IMAGE = "ami-0abcdef1234567890";
     private static final String ECS_TASKS = "ecs-tasks.amazonaws.com";
     private static final String ECS = "ecs.amazonaws.com";
@@ -1489,6 +1490,56 @@ class IamPassRoleEnforcementIntegrationTest {
         lifecycleHook(user, group, hookRole, queueArn).then().statusCode(200);
     }
 
+    /**
+     * The test notification is a call across accounts when the target is another account's queue, so the role's own
+     * policy is not enough: the queue's policy has to allow the role as well, and until it does the hook is refused
+     * and not stored.
+     */
+    @Test
+    void aHookWhoseTargetIsAnotherAccountsQueueWithoutItsPolicyIsRefusedAndNotStored() {
+        String name = "passrole-hook-foreign-" + suffix();
+        String queueUrl = EnforcementFixtures.createQueue(cleanup, baseUri.getPort(), auth(OTHER_ACCOUNT, "sqs"), name);
+        String queueArn = "arn:aws:sqs:us-east-1:" + OTHER_ACCOUNT + ":" + name;
+        String hookRole = autoScalingRole("asg-hook-foreign", queueArn);
+        String group = emptyGroup("passrole-hook-foreign");
+        User user = user("passrole-hook-foreign");
+        user.policy(allow("autoscaling:PutLifecycleHook", "*") + "," + passRole(hookRole, AUTOSCALING));
+
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(400)
+                .body(containsString("Unable to publish test notification"))
+                .body(containsString("is not authorized to perform sqs:SendMessage on " + queueArn));
+        assertNoHooks(group);
+
+        // The queue's own policy allowing the role, with the role's policy, is what lets the call across.
+        EnforcementFixtures.setQueuePolicy(baseUri.getPort(), auth(OTHER_ACCOUNT, "sqs"), queueUrl,
+                queuePolicy("Allow", hookRole, "[\"sqs:SendMessage\",\"sqs:GetQueueUrl\"]", queueArn));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(200);
+    }
+
+    /** A Deny in the target's own policy refuses the call as it does a direct request, whatever the role's policy allows. */
+    @Test
+    void aHookWhoseTargetsOwnPolicyDeniesTheRoleIsRefusedAndNotStored() {
+        String name = "passrole-hook-deny-" + suffix();
+        String queueUrl = EnforcementFixtures.createQueue(cleanup, baseUri.getPort(), auth(ADMIN, "sqs"), name);
+        String queueArn = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":" + name;
+        String hookRole = autoScalingRole("asg-hook-deny", queueArn);
+        String group = emptyGroup("passrole-hook-deny");
+        User user = user("passrole-hook-deny");
+        user.policy(allow("autoscaling:PutLifecycleHook", "*") + "," + passRole(hookRole, AUTOSCALING));
+
+        EnforcementFixtures.setQueuePolicy(baseUri.getPort(), auth(ADMIN, "sqs"), queueUrl,
+                queuePolicy("Deny", hookRole, "\"sqs:SendMessage\"", queueArn));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(400)
+                .body(containsString("Unable to publish test notification"))
+                .body(containsString("is not authorized to perform sqs:SendMessage on " + queueArn));
+        assertNoHooks(group);
+
+        // A policy denying another action leaves the role's own allowance in force, so the Deny was the cause.
+        EnforcementFixtures.setQueuePolicy(baseUri.getPort(), auth(ADMIN, "sqs"), queueUrl,
+                queuePolicy("Deny", hookRole, "\"sqs:PurgeQueue\"", queueArn));
+        lifecycleHook(user, group, hookRole, queueArn).then().statusCode(200);
+    }
+
     @Test
     void aScalableTargetNeedsPassRoleOnTheRoleItNamesForApplicationAutoScaling() {
         String role = role("scalable-target");
@@ -2390,6 +2441,35 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("sqs").formParam("Action", "DeleteQueue").formParam("QueueUrl", url)
                 .post("/"));
         return "arn:aws:sqs:us-east-1:" + ACCOUNT + ":" + name;
+    }
+
+    /** A queue policy with one statement of {@code effect} on {@code actions} (a JSON string or array) for the role. */
+    private static String queuePolicy(String effect, String roleArn, String actions, String queueArn) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect + "\",\"Principal\":"
+                + "{\"AWS\":\"" + roleArn + "\"},\"Action\":" + actions + ",\"Resource\":\"" + queueArn + "\"}]}";
+    }
+
+    /** An empty Auto Scaling group of the account, deleted with the test, and its name. */
+    private String emptyGroup(String prefix) {
+        String configuration = prefix + "-config-" + suffix();
+        admin("autoscaling").formParam("Action", "CreateLaunchConfiguration")
+                .formParam("LaunchConfigurationName", configuration).formParam("ImageId", IMAGE)
+                .formParam("InstanceType", "t3.micro").post("/").then().statusCode(200);
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteLaunchConfiguration")
+                .formParam("LaunchConfigurationName", configuration).post("/"));
+        String group = prefix + "-" + suffix();
+        admin("autoscaling").formParam("Action", "CreateAutoScalingGroup").formParam("AutoScalingGroupName", group)
+                .formParam("LaunchConfigurationName", configuration).formParam("MinSize", "0")
+                .formParam("MaxSize", "0").formParam("DesiredCapacity", "0")
+                .formParam("AvailabilityZones.member.1", "us-east-1a").post("/").then().statusCode(200);
+        cleanup.register(() -> admin("autoscaling").formParam("Action", "DeleteAutoScalingGroup")
+                .formParam("AutoScalingGroupName", group).formParam("ForceDelete", "true").post("/"));
+        return group;
+    }
+
+    private void assertNoHooks(String group) {
+        admin("autoscaling").formParam("Action", "DescribeLifecycleHooks").formParam("AutoScalingGroupName", group)
+                .post("/").then().statusCode(200).body(not(containsString("<LifecycleHookName>")));
     }
 
     /** A role Auto Scaling can assume to send to the queue {@code queueArn}, as a lifecycle hook's role has to be. */
