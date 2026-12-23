@@ -84,6 +84,9 @@ public class IamPolicyEvaluator {
      */
     private static final String ANY_ACTION = "flociprobedaction";
 
+    /** A normalized context has its keys in lowercase. */
+    private static final String RESOURCE_ARN = "aws:resourcearn";
+
     public enum Decision { ALLOW, DENY }
 
     public enum ResourcePolicyDecision {
@@ -357,7 +360,7 @@ public class IamPolicyEvaluator {
             String action,
             String resource,
             Map<String, List<String>> conditionCtx) {
-        Map<String, List<String>> ctx = normalizeConditionContext(verifiedContext(caller, conditionCtx));
+        Map<String, List<String>> ctx = resourceContext(verifiedContext(caller, conditionCtx), resource);
         String loweredAction = lowercase(action);
         ResourcePolicyDecision asked = caller.uncheckedInOwnAccount()
                 && accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT
@@ -561,7 +564,7 @@ public class IamPolicyEvaluator {
      */
     public boolean deniesExplicitly(CallerContext caller, String action, String resource,
                                     Map<String, List<String>> conditionCtx) {
-        Map<String, List<String>> ctx = normalizeConditionContext(verifiedContext(caller, conditionCtx));
+        Map<String, List<String>> ctx = resourceContext(verifiedContext(caller, conditionCtx), resource);
         String loweredAction = lowercase(action);
         if (!scpWalk(caller.scpLevels(), loweredAction, resource, ctx).allows()) {
             return true;
@@ -1476,7 +1479,7 @@ public class IamPolicyEvaluator {
      * and {@code aws:ResourceTag/tag-key} ("It isn't supported in key policies").
      */
     private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx, String resource) {
-        Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
+        Map<String, List<String>> ctx = resourceContext(conditionCtx, resource);
         Predicate<String> identityOnly = IamConditionContextResolver.identityPolicyKeys(resource);
         if (ctx.keySet().stream().noneMatch(identityOnly)) {
             return ctx;
@@ -1484,6 +1487,21 @@ public class IamPolicyEvaluator {
         Map<String, List<String>> kept = new LinkedHashMap<>(ctx);
         kept.keySet().removeIf(identityOnly);
         return kept;
+    }
+
+    /**
+     * The normalized context of a request for {@code resource}: with {@code aws:ResourceArn}, the ARN that is
+     * authorized, unless the context has the key already, as a simulation's does. The guide doesn't list the key, but
+     * identity and resource policies alike can use it.
+     */
+    private Map<String, List<String>> resourceContext(Map<String, List<String>> conditionCtx, String resource) {
+        Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
+        if (resource == null || !resource.startsWith("arn:") || ctx.containsKey(RESOURCE_ARN)) {
+            return ctx;
+        }
+        Map<String, List<String>> withResource = new LinkedHashMap<>(ctx);
+        withResource.put(RESOURCE_ARN, List.of(resource));
+        return withResource;
     }
 
     /**

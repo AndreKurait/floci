@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -777,6 +778,30 @@ class IamPolicyEvaluatorTest {
         assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(
                 List.of(policy), "sqs:SendMessage", "*",
                 Map.of("aws:SourceArn", List.of("arn:aws:sns:us-east-1:111122223333:topic"))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"reports/index.latest, ALLOW", "reports/2026/data, DENY"})
+    void aStatementReadsTheAuthorizedResourceArn(String key, Decision expected) {
+        // The exception of a Deny can name the objects that stay readable by aws:ResourceArn.
+        String identity = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"*","Resource":"*"},
+              {"Effect":"Deny","Action":"s3:GetObject","Resource":"arn:aws:s3:::archive*/*",
+               "Condition":{"ArnNotLike":{"aws:ResourceArn":["arn:aws:s3:::archive*/*/index.latest"]}}}
+            ]}""";
+        String resource = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::archive*/*",
+               "Condition":{"StringLike":{"aws:ResourceArn":"*/index.latest"}}}
+            ]}""";
+        String arn = "arn:aws:s3:::archive-1/" + key;
+        CallerContext caller = CallerContext.of(List.of(identity));
+
+        assertEquals(expected, evaluator.evaluate(caller, null, "s3:GetObject", arn, Map.of()));
+        assertEquals(expected == Decision.DENY, evaluator.deniesExplicitly(caller, "s3:GetObject", arn, Map.of()));
+        assertEquals(expected == Decision.ALLOW, evaluator.evaluateResourcePolicy(List.of(resource),
+                "arn:aws:iam::111122223333:user/reader", "s3:GetObject", arn, Map.of()) != ResourcePolicyDecision.NEUTRAL);
     }
 
     @Test
