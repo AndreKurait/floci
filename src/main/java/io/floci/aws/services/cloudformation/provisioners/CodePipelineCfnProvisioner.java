@@ -15,8 +15,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -97,6 +99,10 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static final String DISABLED_STAGES_ATTR = "__FlociCodePipelineDisabledStages";
+    private static final String DEFAULT_REASON = "Disabled by CloudFormation";
+
+    /** What a stage's inbound transition holds now: whether it is closed, and the reason it was closed with. */
+    private record LiveTransition(boolean closed, String reason) { }
 
     private void provisionPipeline(StackResource r, JsonNode props, ProvisionContext ctx) {
         ObjectNode declaration = (ObjectNode) ApiShapeConverter.convert(ctx.engine().resolveNode(props), API_SHAPE);
@@ -138,32 +144,40 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 desiredDisabledStages.add(JsonNodes.asText(transition.path("stageName")));
             }
         }
+        Set<String> declaredStages = declaredStages(declaration);
+        Set<String> closedStages = new LinkedHashSet<>();
         try {
             // DisableInboundStageTransitions is declarative, but only for the stages CloudFormation
             // itself disabled: a stage disabled externally (e.g. a manual gate) and never listed here
             // must be left alone. Re-enable only stages this resource previously disabled and has now
             // dropped from the list, tracked via DISABLED_STAGES_ATTR across deployments.
+            Set<String> managed = null;
+            Map<String, LiveTransition> live = Map.of();
             if (!create) {
+                live = liveTransitions(name, ctx);
                 String previouslyManaged = r.getAttributes().get(DISABLED_STAGES_ATTR);
                 Set<String> candidateStages = new LinkedHashSet<>();
                 if (previouslyManaged != null) {
+                    managed = new LinkedHashSet<>();
                     if (!previouslyManaged.isBlank()) {
-                        candidateStages.addAll(Arrays.asList(previouslyManaged.split(",")));
+                        managed.addAll(Arrays.asList(previouslyManaged.split(",")));
                     }
+                    candidateStages.addAll(managed);
                 } else {
                     // A resource stored before DISABLED_STAGES_ATTR existed has no record of what it
                     // previously disabled. Fall back to reconciling every declared stage rather than
                     // skipping reconciliation outright, which would leave a removed entry disabled
                     // forever after this one legacy update.
-                    if (declaration.path("stages").isArray()) {
-                        for (JsonNode stage : declaration.path("stages")) {
-                            candidateStages.add(JsonNodes.asText(stage.path("name")));
-                        }
-                    }
+                    candidateStages.addAll(declaredStages);
                 }
-                candidateStages.addAll(stagesTheTemplateBeforeDisabled(ctx, declaration));
+                if (ctx.restoresPrevious()) {
+                    // The record above is the one from before the failed update, so the stages that update
+                    // closed are not in it.
+                    candidateStages.addAll(stagesTheFailedUpdateClosed(ctx, declaredStages, live));
+                }
                 for (String stageName : candidateStages) {
-                    if (!desiredDisabledStages.contains(stageName)) {
+                    // A stage the pipeline no longer has cannot be opened, and has nothing to open.
+                    if (declaredStages.contains(stageName) && !desiredDisabledStages.contains(stageName)) {
                         codePipelineService.handle("EnableStageTransition", mapper.createObjectNode()
                                         .put("pipelineName", name)
                                         .put("stageName", stageName)
@@ -173,6 +187,9 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             for (String stageName : desiredDisabledStages) {
+                if (closedBySomeoneElse(stageName, managed, live)) {
+                    continue;
+                }
                 JsonNode transition = null;
                 for (JsonNode candidate : transitions) {
                     if (stageName.equals(JsonNodes.asText(candidate.path("stageName")))) {
@@ -184,8 +201,9 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                                 .put("pipelineName", name)
                                 .put("stageName", stageName)
                                 .put("transitionType", "Inbound")
-                                .put("reason", JsonNodes.asText(transition.path("reason"), "Disabled by CloudFormation")),
+                                .put("reason", JsonNodes.asText(transition.path("reason"), DEFAULT_REASON)),
                         ctx.region(), ctx.accountId());
+                closedStages.add(stageName);
             }
         } catch (RuntimeException e) {
             if (create) {
@@ -202,7 +220,7 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             }
             throw e;
         }
-        r.getAttributes().put(DISABLED_STAGES_ATTR, String.join(",", desiredDisabledStages));
+        r.getAttributes().put(DISABLED_STAGES_ATTR, String.join(",", closedStages));
 
         if (rename) {
             delete("AWS::CodePipeline::Pipeline", previousPhysicalId, ctx.region());
@@ -214,30 +232,85 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
                 String.valueOf(JsonNodes.asInt(response.path("pipeline").path("version"), 1)));
     }
 
-    /**
-     * The stages of {@code declaration} that the template this update starts from disabled. The
-     * resource's own record names the ones its last provision disabled, but a rollback's replay starts
-     * from the template that failed, whose stages the update before it left disabled, so they are
-     * enabled again unless the replayed template lists them. A stage the declaration no longer has
-     * cannot be enabled and is left out.
-     */
-    private static Set<String> stagesTheTemplateBeforeDisabled(ProvisionContext ctx, JsonNode declaration) {
+    private static Set<String> declaredStages(JsonNode declaration) {
         Set<String> declared = new LinkedHashSet<>();
         for (JsonNode stage : declaration.path("stages")) {
             declared.add(JsonNodes.asText(stage.path("name")));
         }
-        Set<String> disabled = new LinkedHashSet<>();
-        JsonNode transitions = ctx.priorProperties() == null
-                ? null : ctx.priorProperties().path("DisableInboundStageTransitions");
-        if (transitions != null && transitions.isArray()) {
-            for (JsonNode transition : transitions) {
-                String stageName = JsonNodes.asText(transition.path("StageName"), null);
-                if (stageName != null && declared.contains(stageName)) {
-                    disabled.add(stageName);
+        return declared;
+    }
+
+    /**
+     * Whether the stage is closed and this resource is not the one that closed it: a stage the resource
+     * records is its own, and one it does not record, found closed, was closed by an operator or another
+     * tool, so it is neither closed again with the template's reason nor recorded, which would let a later
+     * update or a rollback open it. A resource with no record at all (stored before the record existed)
+     * cannot tell, and closes the stage as before.
+     */
+    private static boolean closedBySomeoneElse(String stageName, Set<String> managed,
+                                               Map<String, LiveTransition> live) {
+        LiveTransition transition = live.get(stageName);
+        return managed != null && !managed.contains(stageName) && transition != null && transition.closed();
+    }
+
+    /** The transitions of the pipeline's stages as they are now; empty when they cannot be read. */
+    private Map<String, LiveTransition> liveTransitions(String pipelineName, ProvisionContext ctx) {
+        Map<String, LiveTransition> live = new HashMap<>();
+        try {
+            JsonNode state = codePipelineService.handle("GetPipelineState",
+                    mapper.createObjectNode().put("name", pipelineName), ctx.region(), ctx.accountId());
+            if (state != null) {
+                for (JsonNode stage : state.path("stageStates")) {
+                    JsonNode transition = stage.path("inboundTransitionState");
+                    if (transition.isObject()) {
+                        live.put(JsonNodes.asText(stage.path("stageName")), new LiveTransition(
+                                !JsonNodes.asBoolean(transition.path("enabled"), true),
+                                JsonNodes.asText(transition.path("disabledReason"), null)));
+                    }
                 }
             }
+        } catch (RuntimeException e) {
+            LOG.debugv("The transitions of pipeline {0} could not be read, so no stage is told apart: {1}",
+                    pipelineName, e.getMessage());
+            return new HashMap<>();
         }
-        return disabled;
+        return live;
+    }
+
+    /**
+     * The declared stages that the failed update closed itself, for the replay of a rollback. The template
+     * the update started from lists them, but the resource's own record is the one from before that update
+     * and does not name them. A stage the failed template lists is the update's own only when it is closed
+     * now with the reason that template gave it: one an operator had closed before keeps the operator's
+     * reason (the update leaves it alone), and one whose state cannot be read or does not match stays
+     * closed. The failed template is read with the engine of the deployment that applied it, so a list or
+     * a stage name written with {@code Fn::If} or {@code Ref} is seen. A rollback that continues has no
+     * failed template, and opens none.
+     */
+    private static Set<String> stagesTheFailedUpdateClosed(ProvisionContext ctx, Set<String> declared,
+                                                           Map<String, LiveTransition> live) {
+        Set<String> closed = new LinkedHashSet<>();
+        if (ctx.priorProperties() == null) {
+            return closed;
+        }
+        JsonNode transitions = ctx.priorEngine().resolveNode(ctx.priorProperties())
+                .path("DisableInboundStageTransitions");
+        if (!transitions.isArray()) {
+            return closed;
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (JsonNode transition : transitions) {
+            String stageName = JsonNodes.asText(transition.path("StageName"), null);
+            if (stageName == null || !declared.contains(stageName) || !seen.add(stageName)) {
+                continue;
+            }
+            LiveTransition now = live.get(stageName);
+            if (now != null && now.closed()
+                    && Objects.equals(now.reason(), JsonNodes.asText(transition.path("Reason"), DEFAULT_REASON))) {
+                closed.add(stageName);
+            }
+        }
+        return closed;
     }
 
     private void provisionCustomActionType(StackResource r, JsonNode props, ProvisionContext ctx) {

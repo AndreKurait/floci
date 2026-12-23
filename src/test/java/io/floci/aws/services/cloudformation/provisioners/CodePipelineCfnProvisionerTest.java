@@ -50,6 +50,38 @@ class CodePipelineCfnProvisionerTest {
                 event -> { }, priorProperties);
     }
 
+    /**
+     * The context of a rollback that puts the previous properties back, over {@code failedTemplate}, the
+     * properties the failed update applied. {@code failedEngine} resolves them; null reads them as they are.
+     */
+    private ProvisionContext restoringCtx(String priorPhysicalId, JsonNode failedTemplate,
+                                          CloudFormationTemplateEngine failedEngine) {
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "cfn-stack", priorPhysicalId,
+                event -> { }, failedTemplate, null, null, failedEngine, null, null, new CfnPassedRoles(null, true));
+    }
+
+    /** Makes the pipeline report the inbound transition of {@code stage} as closed with {@code reason}, or open. */
+    private void liveTransition(String stage, boolean closed, String reason) {
+        ObjectNode state = mapper.createObjectNode();
+        ObjectNode transition = state.putArray("stageStates").addObject().put("stageName", stage)
+                .putObject("inboundTransitionState");
+        transition.put("enabled", !closed);
+        if (reason != null) {
+            transition.put("disabledReason", reason);
+        }
+        when(service.handle(eq("GetPipelineState"), any(), any(), any())).thenReturn(state);
+    }
+
+    private ObjectNode gateClosedBy(ObjectNode props, String reason) {
+        ObjectNode transition = props.putArray("DisableInboundStageTransitions").addObject().put("StageName", "Gate");
+        if (reason != null) {
+            transition.put("Reason", reason);
+        }
+        return props;
+    }
+
     private StackResource resource(String type) {
         StackResource r = new StackResource();
         r.setLogicalId("MyResource");
@@ -229,18 +261,149 @@ class CodePipelineCfnProvisionerTest {
         when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
-        ObjectNode failedTemplate = pipelineProps("gated");
-        failedTemplate.putArray("DisableInboundStageTransitions").addObject()
-                .put("StageName", "Gate").put("Reason", "hold");
+        ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), "hold");
+        liveTransition("Gate", true, "hold");
         StackResource r = resource("AWS::CodePipeline::Pipeline");
         r.setPhysicalId("gated");
         r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
 
-        provisioner.provision(r, pipelineProps("gated"), ctx("gated", failedTemplate));
+        provisioner.provision(r, pipelineProps("gated"), restoringCtx("gated", failedTemplate, null));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("EnableStageTransition"), request.capture(), eq("us-east-1"), eq("000000000000"));
         assertEquals("Gate", request.getValue().path("stageName").asString());
+    }
+
+    // Catches: a replay that opened every stage the failed template listed also opened one an operator had
+    // closed by hand before the update, which a waiting execution then went through. The update leaves such a
+    // stage as the operator closed it, so its reason is not the one the failed template gave.
+    @Test
+    void replayLeavesClosedAStageAnOperatorClosedBeforeTheFailedUpdate() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 3)));
+        ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), "hold");
+        liveTransition("Gate", true, "closed by hand for a freeze");
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
+
+        provisioner.provision(r, pipelineProps("gated"), restoringCtx("gated", failedTemplate, null));
+
+        verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
+        verify(service, never()).handle(eq("DisableStageTransition"), any(), any(), any());
+        assertEquals("", r.getAttributes().get("__FlociCodePipelineDisabledStages"));
+    }
+
+    // Catches: a replay that could not read the transitions guessed, and opened a stage it could not tell
+    // the failed update's own from an operator's.
+    @Test
+    void replayLeavesClosedAStageWhoseTransitionItCannotRead() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 3)));
+        when(service.handle(eq("GetPipelineState"), any(), any(), any()))
+                .thenThrow(new IllegalStateException("unreadable"));
+        ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), "hold");
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
+
+        provisioner.provision(r, pipelineProps("gated"), restoringCtx("gated", failedTemplate, null));
+
+        verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
+    }
+
+    // Catches: a replay that read the failed template as it was written saw no list where the list, or a stage
+    // name in it, came from Fn::If or Ref, and left the stage the failed update closed closed.
+    @Test
+    void replayReadsTheFailedTemplatesTransitionsWithTheEngineOfItsDeployment() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 3)));
+        ObjectNode failedTemplate = pipelineProps("gated");
+        failedTemplate.putObject("DisableInboundStageTransitions").putArray("Fn::If")
+                .add("Hold").add("never read as it is");
+        CloudFormationTemplateEngine failedEngine = mock(CloudFormationTemplateEngine.class);
+        when(failedEngine.resolveNode(any())).thenAnswer(inv -> gateClosedBy(pipelineProps("gated"), "hold"));
+        liveTransition("Gate", true, "hold");
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
+
+        provisioner.provision(r, pipelineProps("gated"), restoringCtx("gated", failedTemplate, failedEngine));
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(service).handle(eq("EnableStageTransition"), request.capture(), eq("us-east-1"), eq("000000000000"));
+        assertEquals("Gate", request.getValue().path("stageName").asString());
+    }
+
+    // Catches: a rollback that continues, which has no failed template, opened a stage it knew nothing of.
+    @Test
+    void aContinuedRollbackOpensNoStageTheRecordDoesNotName() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 3)));
+        liveTransition("Gate", true, "hold");
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
+
+        provisioner.provision(r, pipelineProps("gated"), restoringCtx("gated", null, null));
+
+        verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
+    }
+
+    // Catches: an update that closed a stage an operator had already closed wrote its own reason over the
+    // operator's and recorded the stage as the stack's, so a later update or a rollback opened it.
+    @Test
+    void anUpdateLeavesAStageAnOperatorClosedAsItIsAndDoesNotRecordIt() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 2)));
+        liveTransition("Gate", true, "closed by hand for a freeze");
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
+
+        provisioner.provision(r, gateClosedBy(pipelineProps("gated"), "hold"), ctx());
+
+        verify(service, never()).handle(eq("DisableStageTransition"), any(), any(), any());
+        verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
+        assertEquals("", r.getAttributes().get("__FlociCodePipelineDisabledStages"));
+    }
+
+    @Test
+    void anUpdateClosesAnOpenStageAndRecordsIt() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 2)));
+        liveTransition("Gate", false, null);
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
+
+        provisioner.provision(r, gateClosedBy(pipelineProps("gated"), "hold"), ctx());
+
+        verify(service).handle(eq("DisableStageTransition"), any(), any(), any());
+        assertEquals("Gate", r.getAttributes().get("__FlociCodePipelineDisabledStages"));
+    }
+
+    // Catches: an update that dropped a stage the stack had held closed asked to open the stage that was no
+    // longer there, which the service refuses, and the update failed.
+    @Test
+    void anUpdateDoesNotOpenAStageThePipelineNoLongerHas() {
+        when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
+                .thenReturn(mapper.createObjectNode().set("pipeline",
+                        mapper.createObjectNode().put("version", 2)));
+        StackResource r = resource("AWS::CodePipeline::Pipeline");
+        r.setPhysicalId("gated");
+        r.getAttributes().put("__FlociCodePipelineDisabledStages", "Removed");
+
+        provisioner.provision(r, pipelineProps("gated"), ctx());
+
+        verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
+        assertEquals("", r.getAttributes().get("__FlociCodePipelineDisabledStages"));
     }
 
     // Catches: a replay that enabled every stage the failed update disabled also enabled one the previous
@@ -250,16 +413,14 @@ class CodePipelineCfnProvisionerTest {
         when(service.handle(eq("UpdatePipeline"), any(), any(), any()))
                 .thenReturn(mapper.createObjectNode().set("pipeline",
                         mapper.createObjectNode().put("version", 3)));
-        ObjectNode failedTemplate = pipelineProps("gated");
-        failedTemplate.putArray("DisableInboundStageTransitions").addObject().put("StageName", "Gate");
-        ObjectNode previousTemplate = pipelineProps("gated");
-        previousTemplate.putArray("DisableInboundStageTransitions").addObject()
-                .put("StageName", "Gate").put("Reason", "hold");
+        ObjectNode failedTemplate = gateClosedBy(pipelineProps("gated"), null);
+        ObjectNode previousTemplate = gateClosedBy(pipelineProps("gated"), "hold");
+        liveTransition("Gate", true, "Disabled by CloudFormation");
         StackResource r = resource("AWS::CodePipeline::Pipeline");
         r.setPhysicalId("gated");
         r.getAttributes().put("__FlociCodePipelineDisabledStages", "Gate");
 
-        provisioner.provision(r, previousTemplate, ctx("gated", failedTemplate));
+        provisioner.provision(r, previousTemplate, restoringCtx("gated", failedTemplate, null));
 
         verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
         verify(service).handle(eq("DisableStageTransition"), any(), any(), any());
@@ -274,11 +435,12 @@ class CodePipelineCfnProvisionerTest {
                         mapper.createObjectNode().put("version", 3)));
         ObjectNode failedTemplate = pipelineProps("gated");
         failedTemplate.putArray("DisableInboundStageTransitions").addObject().put("StageName", "AddedByTheUpdate");
+        liveTransition("AddedByTheUpdate", true, "Disabled by CloudFormation");
         StackResource r = resource("AWS::CodePipeline::Pipeline");
         r.setPhysicalId("gated");
         r.getAttributes().put("__FlociCodePipelineDisabledStages", "");
 
-        provisioner.provision(r, pipelineProps("gated"), ctx("gated", failedTemplate));
+        provisioner.provision(r, pipelineProps("gated"), restoringCtx("gated", failedTemplate, null));
 
         verify(service, never()).handle(eq("EnableStageTransition"), any(), any(), any());
     }

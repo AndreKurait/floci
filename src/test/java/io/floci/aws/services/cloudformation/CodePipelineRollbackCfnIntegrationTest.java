@@ -14,7 +14,8 @@ import static org.hamcrest.Matchers.equalTo;
 /**
  * What a failed update of an {@code AWS::CodePipeline::Pipeline} leaves behind, read back through the
  * CodePipeline API: a later resource fails the update after the pipeline took a new service role and a
- * stage transition the template disabled, and the rollback gives back the role and the open transition.
+ * stage transition the template disabled, and the rollback gives back the role and the open transition, and
+ * leaves a transition an operator had closed before the update as the operator closed it.
  */
 @QuarkusTest
 class CodePipelineRollbackCfnIntegrationTest {
@@ -71,6 +72,36 @@ class CodePipelineRollbackCfnIntegrationTest {
             .statusCode(200)
             .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.enabled",
                     equalTo(true));
+    }
+
+    // Catches: a rollback that opened every stage the failed template listed also opened a stage an operator
+    // had closed by hand before the update, which a waiting execution then went through although the stack
+    // never held it back.
+    @Test
+    void aLaterFailureLeavesClosedAStageAnOperatorClosedBeforeTheUpdate() {
+        String name = "cfn-rollback-operator-pipeline";
+        stack.create(template(name, OLD_ROLE, "", ""));
+        given()
+            .header("X-Amz-Target", "CodePipeline_20150709.DisableStageTransition")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"pipelineName\": \"" + name + "\", \"stageName\": \"Release\", "
+                    + "\"transitionType\": \"Inbound\", \"reason\": \"closed by hand\"}")
+        .when().post("/").then()
+            .statusCode(200);
+
+        stack.update(template(name, OLD_ROLE, DISABLE_RELEASE, CfnStackWaits.failingResourceAfter("Pipeline")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        given()
+            .header("X-Amz-Target", "CodePipeline_20150709.GetPipelineState")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"name\": \"" + name + "\"}")
+        .when().post("/").then()
+            .statusCode(200)
+            .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.enabled",
+                    equalTo(false))
+            .body("stageStates.find { it.stageName == 'Release' }.inboundTransitionState.disabledReason",
+                    equalTo("closed by hand"));
     }
 
     private static String template(String name, String role, String properties, String failing) {
