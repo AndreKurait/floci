@@ -199,4 +199,22 @@ class PipesPollerScheduleTest {
         time.advance(Duration.ofMinutes(1));
         verify(sqsService, never()).receiveMessage(anyString(), anyInt(), anyInt(), anyInt(), anyString());
     }
+
+    // Catches: a closed account's pipe that goes on reading its source, or another account's that stops with it.
+    @Test
+    void purgeAccountStopsTheAccountsPipesAlone() {
+        Pipe purged = sqsPipe("purged");
+        Pipe other = sqsPipe("other");
+        other.setArn("arn:aws:pipes:us-east-1:111111111111:pipe/other");
+        poller.startPolling(purged);
+        poller.startPolling(other);
+
+        poller.purgeAccount("000000000000");
+
+        assertFalse(poller.isPolling(purged));
+        verify(kafkaConsumerManager).closeAll("000000000000");
+        time.advance(POLL_INTERVAL);
+        verifyPolls(purged, 0);
+        verifyPolls(other, 1);
+    }
 }

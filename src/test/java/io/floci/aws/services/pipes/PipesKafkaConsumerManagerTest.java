@@ -17,6 +17,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,6 +81,30 @@ class PipesKafkaConsumerManagerTest {
         // The consumer already exists server-side once createConsumer succeeds; a failed
         // subscribe must delete it here, since the map never learns its handle to close it later.
         verify(restClient).close(handle);
+    }
+
+    // Catches: a closed account's consumer left in its group, or another account's closed with it.
+    @Test
+    void closeAllClosesTheConsumersOfTheAccountsPipesAlone() throws Exception {
+        URI restBaseUri = URI.create("http://localhost:8082/");
+        KafkaConsumerHandle purged = new KafkaConsumerHandle("instance-1", restBaseUri.resolve("instance-1"));
+        KafkaConsumerHandle other = new KafkaConsumerHandle("instance-2", restBaseUri.resolve("instance-2"));
+        when(karapaceManager.ensureStarted("broker-1:9092")).thenReturn(restBaseUri);
+        when(restClient.createConsumer(eq(restBaseUri), anyString(), anyString())).thenReturn(purged, other);
+        for (String account : List.of("000000000000", "111111111111")) {
+            Pipe pipe = new Pipe();
+            pipe.setArn("arn:aws:pipes:us-east-1:" + account + ":pipe/orders-pipe");
+            pipe.setName("orders-pipe");
+            pipe.setSource("smk://broker-1:9092");
+            pipe.setSourceParameters(MAPPER.readTree("""
+                    {"SelfManagedKafkaParameters": {"TopicName": "orders"}}"""));
+            manager.poll(pipe);
+        }
+
+        manager.closeAll("000000000000");
+
+        verify(restClient).close(purged);
+        verify(restClient, never()).close(other);
     }
 
     @Test
