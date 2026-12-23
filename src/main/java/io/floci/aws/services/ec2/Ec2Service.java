@@ -21773,6 +21773,55 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * A route to a block inside one of the VPC's own blocks, more specific than the local route, takes only the targets
+     * the VPC user guide names for it (subnet route tables, rules and considerations): a NAT gateway, a network
+     * interface, a Gateway Load Balancer endpoint and, in a VPC with an Outposts subnet, a local gateway. An instance
+     * stands for its network interface. Any other target, a transit gateway, an internet or egress-only gateway, a
+     * peering connection, the local target, is refused. A destination equal to a block of the VPC is not more specific,
+     * and a route the table holds already is not looked at, only the request that writes one is. The route is checked
+     * after its target is found, so a target that doesn't exist is answered as before.
+     */
+    private void requireTargetForRouteInsideVpc(String region, RouteTable table, String destinationCidrBlock,
+                                                String destinationIpv6CidrBlock, String gatewayId,
+                                                String natGatewayId, String instanceId, String networkInterfaceId,
+                                                Map<String, String> otherTargets) {
+        Vpc vpc = vpcs.get(key(region, table.getVpcId())).orElse(null);
+        String destination = isSet(destinationCidrBlock) ? destinationCidrBlock : destinationIpv6CidrBlock;
+        if (vpc == null || !isSet(destination)) {
+            return;
+        }
+        List<String> vpcBlocks = isSet(destinationCidrBlock) ? vpcCidrBlocks(vpc)
+                : vpc.getIpv6CidrBlockAssociationSet().stream()
+                        .filter(assoc -> "associated".equalsIgnoreCase(assoc.getIpv6CidrBlockState()))
+                        .map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
+                        .toList();
+        boolean inside = vpcBlocks.stream().anyMatch(block -> CidrCanonicalizer.containsBlock(block, destination)
+                && !CidrCanonicalizer.sameBlock(block, destination));
+        if (!inside) {
+            return;
+        }
+        boolean allowed = isSet(natGatewayId) || isSet(instanceId) || isSet(networkInterfaceId)
+                || isGatewayLoadBalancerEndpoint(region, otherTargets.getOrDefault("VpcEndpointId", gatewayId))
+                || (otherTargets.containsKey("LocalGatewayId") && vpcHasOutpostSubnet(region, table.getVpcId()));
+        if (!allowed) {
+            throw new AwsException("InvalidParameterValue", "The destination CIDR block " + destination
+                    + " is equal to or more specific than one of this VPC's CIDR blocks. This route can target only"
+                    + " an interface or an instance.", 400);
+        }
+    }
+
+    private boolean isGatewayLoadBalancerEndpoint(String region, String endpointId) {
+        return isSet(endpointId) && vpcEndpoints.get(key(region, endpointId))
+                .filter(endpoint -> GATEWAY_LOAD_BALANCER_ENDPOINT.equalsIgnoreCase(endpoint.getVpcEndpointType()))
+                .isPresent();
+    }
+
+    private boolean vpcHasOutpostSubnet(String region, String vpcId) {
+        return subnets.scan(k -> k.startsWith(region + "::")).stream()
+                .anyMatch(subnet -> vpcId.equals(subnet.getVpcId()) && isSet(subnet.getOutpostArn()));
+    }
+
+    /**
      * Sets the targets AWS reports as members of their own; a VPC endpoint is the route's gateway, as the describe
      * call reports a Gateway Load Balancer endpoint route.
      */
@@ -21826,6 +21875,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The origin of a route that a request made, not CreateRouteTable. */
     private static final String ORIGIN_CREATE_ROUTE = "CreateRoute";
+
+    /** The type a VPC endpoint has when it is a Gateway Load Balancer endpoint. */
+    private static final String GATEWAY_LOAD_BALANCER_ENDPOINT = "GatewayLoadBalancer";
 
     /** AWS's answer to a route naming several targets (measured in us-east-1). */
     private static final String ONE_TARGET = "The request must contain exactly one of gatewayId, localGatewayId,"
@@ -21959,6 +22011,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             requireAttachedTransitGateway(region, current, transitGatewayId);
             requireNamedRouteTargets(region, otherTargets);
+            requireTargetForRouteInsideVpc(region, current, canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
+                    gatewayId, natGatewayId, instanceId, networkInterfaceId, otherTargets);
             next.add(route);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
@@ -22069,6 +22123,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireTransitGatewayIdForm(transitGatewayId);
             requireAttachedTransitGateway(region, current, transitGatewayId);
             requireNamedRouteTargets(region, otherTargets);
+            requireTargetForRouteInsideVpc(region, current, canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
+                    gatewayId, natGatewayId, instanceId, networkInterfaceId, otherTargets);
 
             // The target the request does not name is cleared rather than carried over from the
             // route being replaced.

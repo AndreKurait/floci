@@ -99,6 +99,25 @@ public final class CidrCanonicalizer {
     }
 
     /**
+     * Tests whether the CIDR block {@code inner} lies entirely within the CIDR block {@code outer}: the
+     * same block counts. Malformed inputs and blocks of different address families are not contained.
+     * Neither input triggers DNS resolution.
+     */
+    public static boolean containsBlock(String outer, String inner) {
+        Optional<ParsedCidr> outerBlock = parse(outer);
+        Optional<ParsedCidr> innerBlock = parse(inner);
+        if (outerBlock.isEmpty() || innerBlock.isEmpty()
+                || innerBlock.get().prefixLength() < outerBlock.get().prefixLength()) {
+            return false;
+        }
+        byte[] outerBytes = outerBlock.get().address().getAddress();
+        byte[] innerBytes = innerBlock.get().address().getAddress();
+        return outerBytes.length == innerBytes.length
+                && Arrays.equals(maskHostBits(outerBytes, outerBlock.get().prefixLength()),
+                        maskHostBits(innerBytes, outerBlock.get().prefixLength()));
+    }
+
+    /**
      * Tests whether two literal addresses are the same address, however each is spelled, so
      * {@code 2001:db8::42} and {@code 2001:0db8:0:0:0:0:0:42} are one address. Malformed inputs
      * and addresses from different families are not the same, as written: the IPv4-mapped
