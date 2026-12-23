@@ -1374,6 +1374,7 @@ public class Ec2ContainerManager {
                 }
                 if (vpcAddress != null) {
                     configureGuestIpv6(helperId, instance, region, vpcNetwork.get(), vpcAddress);
+                    nameOwnAddress(helperId, instance, vpcAddress);
                 }
                 instance.setContainerBridgeIp(containerIp);
                 metadataServer.registerContainer(containerIp, instanceId, instance);
@@ -5609,6 +5610,31 @@ public class Ec2ContainerManager {
         if (result.exitCode() != 0) {
             throw new IllegalStateException("Cannot prepare EC2 metadata routing: " + result.summary());
         }
+    }
+
+    /**
+     * Has the guest's own host name and its private DNS name lead to its private address, as on EC2. The guest shares
+     * the hosts file of its network helper, and Docker names the helper's address on the bridge first there. A program
+     * that tells its peers the address of its own name gave them one they can reach only past the security groups.
+     */
+    private void nameOwnAddress(String helperId, Instance instance, String privateAddress) {
+        ContainerExec.Result result = execInContainerForResult(helperId,
+                ownNameCommand(privateAddress, instance.getPrivateDnsName(), "/etc/hosts"), 30);
+        if (result.exitCode() != 0) {
+            LOG.warnv("The host name of EC2 instance {0} keeps leading to its address on Docker''s bridge: {1}",
+                    instance.getInstanceId(), result.summary());
+        }
+    }
+
+    /** Writes into the file, as Docker mounts it and it cannot be replaced. */
+    static String[] ownNameCommand(String privateAddress, String privateDnsName, String hostsFile) {
+        String script = String.join("\n",
+                "set -eu",
+                "name=$(cat /proc/sys/kernel/hostname)",
+                "hosts=$(awk -v name=\"$name\" '{ for (i = 2; i <= NF; i++) if ($i == name) next; print }' \"$3\")",
+                "printf '%s\\n%s\\t%s%s\\n' \"$hosts\" \"$1\" \"${2:+$2 ${2%%.*} }\" \"$name\" > \"$3\"");
+        return new String[] {"sh", "-c", script, "own-name", privateAddress,
+                privateDnsName == null ? "" : privateDnsName, hostsFile};
     }
 
     /** The primary interface when guest IPv6 is enabled and it holds an IPv6 address, else null. */

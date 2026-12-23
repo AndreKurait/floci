@@ -48,6 +48,32 @@ class Ec2GuestIpv6CommandTest {
         assertTrue(!script.contains("10.1.2.10") && !script.contains("2600:"), script);
     }
 
+    /** On EC2 an instance's own name leads to its private address. Docker's hosts file has the bridge's first. */
+    @Test
+    void theGuestsOwnNameLeadsToItsPrivateAddressAlone(@TempDir Path directory) throws Exception {
+        Path own = Path.of("/proc/sys/kernel/hostname");
+        assumeTrue(Files.isReadable(own), "the script runs in a Linux container");
+        String host = Files.readString(own).trim();
+        Path hosts = Files.writeString(directory.resolve("hosts"), "127.0.0.1\tlocalhost\n172.17.0.5\t" + host
+                + "\n10.1.2.10\t" + host + "\n10.1.2.99\tanother\n");
+
+        run(Ec2ContainerManager.ownNameCommand("10.1.2.10", "ip-10-1-2-10.ec2.internal", hosts.toString()));
+
+        assertEquals(List.of("127.0.0.1\tlocalhost", "10.1.2.99\tanother",
+                "10.1.2.10\tip-10-1-2-10.ec2.internal ip-10-1-2-10 " + host), Files.readAllLines(hosts));
+
+        run(Ec2ContainerManager.ownNameCommand("10.1.2.10", null, hosts.toString()));
+
+        assertEquals("10.1.2.10\t" + host, Files.readAllLines(hosts).getLast());
+        assertEquals(3, Files.readAllLines(hosts).size());
+    }
+
+    private static void run(String[] command) throws Exception {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), output);
+    }
+
     @Test
     void guestCommandKeepsLocalhostOnTheIpv4Loopback() {
         // Docker's hosts file names ::1 localhost too; once the namespace has IPv6, getaddrinfo returns ::1 first,
