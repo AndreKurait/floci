@@ -1,6 +1,7 @@
 package io.floci.aws.services.secretsmanager.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -34,7 +35,11 @@ public class Secret {
     private String targetAttachmentOwner;
     /** The AWS service that owns this secret and rotates it itself, such as {@code rds}. */
     private String owningService;
-    /** The {@code Type} of a managed external secret, which names the partner that holds it; null for any other. */
+    /**
+     * The {@code Type} of a managed external secret, which names the partner that holds it; null for any other, which
+     * is then stored as it was before there was a type.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String type;
     /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
     private volatile String resourcePolicy;
