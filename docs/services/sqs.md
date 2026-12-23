@@ -264,6 +264,12 @@ destination queue"):
 - `ListMessageMoveTasks` as `sqs:ListMessageMoveTasks` and `sqs:GetQueueAttributes` on the queue its `SourceArn`
   names.
 
+A `SourceArn` or `DestinationArn` that names another Region or partition than the request's finds no queue, not the
+queue of that name in the request's Region. A redrive policy whose `deadLetterTargetArn` names a queue of another
+account or Region moves nothing: "The dead-letter queue must be in the same AWS account and Region as the source queue"
+([Amazon SQS dead-letter
+queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html)).
+
 `CancelMessageMoveTask` names its task by `TaskHandle` alone, so the dead-letter queue its actions are checked on is
 not read yet, and it stays checked as `sqs:CancelMessageMoveTask` as before. A `StartMessageMoveTask` with no
 `DestinationArn`, which moves the messages back to their original source queues, is not checked for

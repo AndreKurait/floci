@@ -2470,10 +2470,6 @@ class SqsServiceTest {
     /**
      * Widening the partition must not turn "queue does not exist" into something softer: an ARN
      * naming a queue nobody created is still ResourceNotFound, exactly as a commercial one is.
-     *
-     * <p>Note the resolver takes only the account and queue name out of the ARN and looks them up
-     * in the caller's region, so the ARN's own region is not enforced. That is pre-existing and
-     * already applied to a cross-region commercial ARN; this change does not alter it.
      */
     @Test
     void startMessageMoveTask_foreignPartitionQueueThatDoesNotExistIsNotFound() {
@@ -3003,6 +2999,37 @@ class SqsServiceTest {
                 sqsService.startMessageMoveTask(queueArn("just-a-queue"),
                         queueArn("dest"), 0, "us-east-1"));
         assertEquals("InvalidParameterValue", ex.getErrorCode());
+    }
+
+    /** An ARN of another Region or partition does not name the queue of that name in the request's Region. */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:sqs:us-west-2:000000000000:", "arn:aws-cn:sqs:us-east-1:000000000000:"})
+    void startMessageMoveTask_doesNotTakeAnArnOfAnotherRegionForTheQueueOfThatNameHere(String elsewhere) {
+        sqsService.createQueue("here-dlq", null, "us-east-1");
+        sqsService.createQueue("here-replay", null, "us-east-1");
+        for (String dlqArn : List.of(queueArn("here-dlq"), elsewhere + "here-dlq")) {
+            sqsService.createQueue("source-" + dlqArn.hashCode(), Map.of("RedrivePolicy", redrivePolicy(dlqArn)),
+                    "us-east-1");
+        }
+
+        AwsException source = assertThrows(AwsException.class, () -> sqsService.startMessageMoveTask(
+                elsewhere + "here-dlq", queueArn("here-replay"), 0, "us-east-1"));
+        assertEquals("InvalidParameterValue", source.getErrorCode());
+        AwsException destination = assertThrows(AwsException.class, () -> sqsService.startMessageMoveTask(
+                queueArn("here-dlq"), elsewhere + "here-replay", 0, "us-east-1"));
+        assertEquals("ResourceNotFoundException", destination.getErrorCode());
+    }
+
+    @Test
+    void receiveMessage_keepsAMessageWhoseDeadLetterQueueIsOfAnotherRegion() {
+        String dlqArn = "arn:aws:sqs:us-west-2:000000000000:kept-dlq";
+        String url = sqsService.createQueue("kept-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), "us-east-1")
+                .getQueueUrl();
+        sqsService.sendMessage(url, "kept", 0, "us-east-1");
+
+        for (int receive = 1; receive <= 3; receive++) {
+            assertEquals(List.of("kept"), bodies(sqsService.receiveMessage(url, 1, 0, 0, "us-east-1")));
+        }
     }
 
     @Test

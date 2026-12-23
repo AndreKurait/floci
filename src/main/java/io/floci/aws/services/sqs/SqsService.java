@@ -2020,7 +2020,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         RedrivePolicy rp = getOrParseRedrivePolicy(queue, storageKey);
         int maxReceiveCount = rp != null ? rp.maxReceiveCount() : -1;
         String deadLetterTargetArn = rp != null ? rp.deadLetterTargetArn() : null;
-        String dlqUrl = deadLetterTargetArn != null ? queueUrlFromArn(deadLetterTargetArn, region) : null;
+        String dlqUrl = deadLetterQueueUrl(queue, deadLetterTargetArn, region);
 
         guardedQueue.removeExpired(retentionCutoff(queue));
         GuardedMessageQueue.ClaimResult claimResult = guardedQueue.claimVisibleMessages(
@@ -2075,15 +2075,24 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** The URL of the queue {@code arn} names in {@code region}, or null when it names none there. */
     private String queueUrlFromArn(String arn, String region) {
         if (!AwsArnUtils.isArnFor(arn, "sqs")) {
             return null;
         }
-        try {
-            return AwsArnUtils.arnToQueueUrl(arn, baseUrl);
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
+        AwsArnUtils.Arn queue = AwsArnUtils.parse(arn);
+        return queue.region().equals(region) && regionResolver.inRegionPartition(queue)
+                ? AwsArnUtils.arnToQueueUrl(arn, baseUrl) : null;
+    }
+
+    /**
+     * The URL of the dead-letter queue a redrive policy of {@code source} names, or null when it names none it can
+     * have: "The dead-letter queue must be in the same AWS account and Region as the source queue"
+     * (https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html).
+     */
+    private String deadLetterQueueUrl(Queue source, String deadLetterTargetArn, String region) {
+        String url = queueUrlFromArn(deadLetterTargetArn, region);
+        return url != null && Objects.equals(queueAccount(url), queueAccount(source.getQueueUrl())) ? url : null;
     }
 
     public List<Message> peekMessages(String queueUrl, String region) {

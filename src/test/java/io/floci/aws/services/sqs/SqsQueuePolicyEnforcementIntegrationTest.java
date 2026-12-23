@@ -1,5 +1,6 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -21,6 +22,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.SqsException;
 
 import java.net.URI;
@@ -178,6 +180,26 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         queue.addPermission("from-other", OTHER, "SendMessage");
         send(accessKey, queue).statusCode(200);
         assertEquals("hello", queue.receive().getFirst().getBody());
+    }
+
+    /** SQS dead-letters a message without asking the target queue's policy, so that must not reach another account. */
+    @Test
+    void aRedrivePolicySendsNothingToAnotherAccountsQueue() {
+        SqsTestQueue queue = queue();
+        SqsTestQueue source = SqsTestQueue.create(sqsService, OTHER, REGION, "sqs-redrive-");
+        cleanup.register(source::delete);
+        try (SqsClient client = AwsTestClients.create(SqsClient.builder(), OTHER, Region.of(REGION), baseUri)) {
+            client.setQueueAttributes(request -> request.queueUrl(source.url()).attributes(
+                    Map.of(QueueAttributeName.REDRIVE_POLICY,
+                            "{\"deadLetterTargetArn\":\"" + queue.arn() + "\",\"maxReceiveCount\":\"1\"}")));
+            client.sendMessage(request -> request.queueUrl(source.url()).messageBody("unasked"));
+            for (int receive = 1; receive <= 2; receive++) {
+                client.receiveMessage(request -> request.queueUrl(source.url()).visibilityTimeout(0));
+            }
+        }
+
+        assertEquals(List.of(), queue.receive());
+        assertEquals("unasked", source.receive().getFirst().getBody());
     }
 
     @Test
