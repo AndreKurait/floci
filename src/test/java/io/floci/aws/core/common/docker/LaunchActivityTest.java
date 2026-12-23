@@ -63,10 +63,10 @@ class LaunchActivityTest {
     @Test
     void inTheBackgroundARequestLetsTheOthersGoFirst() throws Exception {
         CountDownLatch othersEnd = new CountDownLatch(1);
-        CompletableFuture<Void> other = begin(false, othersEnd);
+        begin(false, othersEnd);
         CompletableFuture<Void> background = CompletableFuture.runAsync(() -> activity.runInBackground(() ->
                 activity.track(() -> {
-                    assertTrue(other.isDone());
+                    assertEquals(0, othersEnd.getCount());
                     return null;
                 })), Thread::startVirtualThread);
 
@@ -116,16 +116,14 @@ class LaunchActivityTest {
     }
 
     /** Begins a request that goes on until {@code end}. */
-    private CompletableFuture<Void> begin(boolean background, CountDownLatch end) throws InterruptedException {
+    private void begin(boolean background, CountDownLatch end) throws InterruptedException {
         CountDownLatch begun = new CountDownLatch(1);
         Runnable request = () -> activity.track(() -> {
             begun.countDown();
             return assertDoesNotThrow(() -> end.await(30, TimeUnit.SECONDS));
         });
-        CompletableFuture<Void> ended = CompletableFuture.runAsync(
-                background ? () -> activity.runInBackground(request) : request, Thread::startVirtualThread);
+        Thread.startVirtualThread(background ? () -> activity.runInBackground(request) : request);
         assertTrue(begun.await(5, TimeUnit.SECONDS));
-        return ended;
     }
 
     private static DockerHttpClient.Request request(String method, String path) {
