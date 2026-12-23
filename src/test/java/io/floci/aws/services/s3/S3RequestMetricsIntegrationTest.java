@@ -9,10 +9,14 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -59,7 +63,7 @@ class S3RequestMetricsIntegrationTest {
         given().body("plain").put("/" + BUCKET + "/t/plain.txt").then().statusCode(200);
         given().get("/" + BUCKET + "/t/blue.txt").then().statusCode(200);
 
-        publisher.publish(Instant.now().plusSeconds(90));
+        publishUntilCounted(Map.of("EntireBucket", 7, "images", 2, "blue", 2));
 
         assertEquals(7, sum("EntireBucket", "AllRequests"));
         assertEquals(3, sum("EntireBucket", "GetRequests"));
@@ -82,6 +86,21 @@ class S3RequestMetricsIntegrationTest {
         assertEquals(1, sum("blue", "PutRequests"));
     }
 
+    /**
+     * Publishes until each filter has at least its number of requests. A request is counted once its response has
+     * ended, which its client can see first, so the first publish can come before the last request is counted. Each
+     * minute is published once, so every further publish is of the next one.
+     */
+    private void publishUntilCounted(Map<String, Integer> requestsByFilter) {
+        AtomicReference<Instant> tick = new AtomicReference<>(Instant.now().plusSeconds(90));
+        await().pollInSameThread().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(200))
+                .atMost(Duration.ofSeconds(10)).until(() -> {
+                    publisher.publish(tick.getAndUpdate(published -> published.plusSeconds(60)));
+                    return requestsByFilter.entrySet().stream()
+                            .allMatch(expected -> sum(expected.getKey(), "AllRequests") >= expected.getValue());
+                });
+    }
+
     private void putConfiguration(String id, String filter) {
         given().body("<MetricsConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>" + id + "</Id>"
                         + filter + "</MetricsConfiguration>")
@@ -89,7 +108,8 @@ class S3RequestMetricsIntegrationTest {
                 .then().statusCode(204);
     }
 
-    // Summed over every datapoint near now: a scheduled tick may have published the first requests a minute earlier.
+    // Summed over every datapoint near now: a scheduled tick may have published the first requests a minute earlier,
+    // and publishUntilCounted publishes the last ones up to an hour ahead.
     private double sum(String filterId, String metric) {
         return datapoints(filterId, metric).stream().mapToDouble(Datapoint::sum).sum();
     }
@@ -102,7 +122,7 @@ class S3RequestMetricsIntegrationTest {
         Instant now = Instant.now();
         return cloudWatch.getMetricStatistics("AWS/S3", metric,
                 List.of(new Dimension("BucketName", BUCKET), new Dimension("FilterId", filterId)),
-                now.minusSeconds(600), now.plusSeconds(600), 60, List.of("Sum"), null,
+                now.minusSeconds(600), now.plusSeconds(3600), 60, List.of("Sum"), null,
                 regionResolver.getDefaultRegion());
     }
 }
