@@ -1,15 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
 import io.restassured.parsing.Parser;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -203,6 +206,61 @@ class CloudFormationKinesisIntegrationTest {
         .then()
             .parser("application/x-amz-json-1.1", Parser.JSON)
             .statusCode(200);
+    }
+
+    @Test
+    void aStackRegistersAConsumerOfItsStreamAndDeletesBoth() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-kinesis-consumer-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "Stream": {"Type": "AWS::Kinesis::Stream", "Properties": {"Name": "%1$s", "ShardCount": 1}},
+                    "Consumer": {
+                      "Type": "AWS::Kinesis::StreamConsumer",
+                      "Properties": {"ConsumerName": "%2$s", "StreamARN": {"Fn::GetAtt": ["Stream", "Arn"]}}
+                    }
+                  },
+                  "Outputs": {
+                    "Arn": {"Value": {"Fn::GetAtt": ["Consumer", "ConsumerARN"]}},
+                    "Status": {"Value": {"Fn::GetAtt": ["Consumer", "ConsumerStatus"]}}
+                  }
+                }
+                """;
+
+        CfnRequests.deploy("CreateStack", stackName, template.formatted("stream-" + suffix, "first"), CFN_AUTH,
+                "CREATE_COMPLETE");
+        XmlPath created = CfnRequests.describe(stackName, CFN_AUTH);
+        String first = CfnRequests.output(created, "Arn");
+        assertThat(first, containsString(":stream/stream-" + suffix + "/consumer/first:"));
+        assertThat(CfnRequests.output(created, "Status"), equalTo("ACTIVE"));
+        assertThat(CfnRequests.physicalId(stackName, "Consumer", CFN_AUTH), equalTo(first));
+        consumer(first).statusCode(200).body("ConsumerDescription.ConsumerName", equalTo("first"));
+
+        CfnRequests.deploy("UpdateStack", stackName, template.formatted("stream-" + suffix, "second"), CFN_AUTH,
+                "UPDATE_COMPLETE");
+        String second = CfnRequests.output(CfnRequests.describe(stackName, CFN_AUTH), "Arn");
+        consumer(second).statusCode(200).body("ConsumerDescription.ConsumerName", equalTo("second"));
+        consumer(first).statusCode(400).body(containsString("ResourceNotFoundException"));
+
+        CfnRequests.cfn("DeleteStack", stackName).header("Authorization", CFN_AUTH).when().post("/").then()
+                .statusCode(200);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
+        consumer(second).statusCode(400).body(containsString("ResourceNotFoundException"));
+    }
+
+    private static ValidatableResponse consumer(String arn) {
+        return given()
+            .config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                    .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+            .header("Authorization", KINESIS_AUTH)
+            .header("X-Amz-Target", "Kinesis_20131202.DescribeStreamConsumer")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"ConsumerARN\":\"" + arn + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .parser("application/x-amz-json-1.1", Parser.JSON);
     }
 
     private static String onDemandTemplate(String streamName, String settings) {

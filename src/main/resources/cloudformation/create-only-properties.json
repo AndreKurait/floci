@@ -927,6 +927,11 @@
   "AWS::Kinesis::Stream": [
     "Name"
   ],
+  "AWS::Kinesis::StreamConsumer": [
+    "ConsumerName",
+    "StreamARN",
+    "Tags"
+  ],
   "AWS::KinesisFirehose::DeliveryStream": [
     "DeliveryStreamName",
     "DeliveryStreamType",

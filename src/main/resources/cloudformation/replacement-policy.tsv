@@ -190,6 +190,7 @@ AWS::KMS::Alias	unchecked:not read yet
 AWS::KMS::Key	unchecked:not read yet
 AWS::Kinesis::ResourcePolicy	engine
 AWS::Kinesis::Stream	own:Only an existing stream is displaced on rename.
+AWS::Kinesis::StreamConsumer	engine
 AWS::KinesisFirehose::DeliveryStream	engine
 AWS::Lambda::Alias	unchecked:not read yet
 AWS::Lambda::CodeSigningConfig	engine

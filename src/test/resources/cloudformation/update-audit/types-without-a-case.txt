@@ -102,6 +102,7 @@ AWS::IoT::DomainConfiguration
 AWS::IoT::Policy
 AWS::IoT::Thing
 AWS::IoT::TopicRule
+AWS::Kinesis::StreamConsumer
 AWS::Lambda::CodeSigningConfig
 AWS::Lambda::LayerVersion
 AWS::Lambda::LayerVersionPermission
