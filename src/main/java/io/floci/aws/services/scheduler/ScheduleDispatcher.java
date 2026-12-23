@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -63,7 +64,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * </ul>
  */
 @ApplicationScoped
-public class ScheduleDispatcher implements Resettable {
+public class ScheduleDispatcher implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(ScheduleDispatcher.class);
 
@@ -147,6 +148,13 @@ public class ScheduleDispatcher implements Resettable {
     @Override
     public void clear() {
         pendingRetries.clear();
+    }
+
+    /** Drops the retries of the account's schedules. A tick under way may add one, which finds its schedule gone. */
+    @Override
+    public void purgeAccount(String accountId) {
+        pendingRetries.keySet().removeIf(
+                occurrence -> accountId.equals(AwsArnUtils.accountOrDefault(occurrence.scheduleArn(), null)));
     }
 
     @Override
