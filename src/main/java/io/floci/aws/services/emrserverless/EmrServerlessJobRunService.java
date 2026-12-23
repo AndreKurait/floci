@@ -2291,7 +2291,10 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
         }
     }
 
-    /** The VPC of the subnets a run's application had when it started; none without any, as EMR Serverless has it. */
+    /**
+     * The VPC of the subnets a run's application had when it started; none without any, as EMR Serverless has it. Empty
+     * without a record of the run, as the container may be a session's: {@link EmrServerlessSessionService} tells then.
+     */
     @Override
     public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
         return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> AccountAwareStorageBackend.readInAccount(

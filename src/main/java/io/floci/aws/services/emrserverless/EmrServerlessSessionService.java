@@ -778,15 +778,18 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
         }
     }
 
-    /** The VPC of the subnets a session's application had as it started; none without any, as EMR Serverless has it. */
+    /**
+     * The VPC of the subnets a session's application had as it started; none without any, as EMR Serverless has it. A
+     * job run's container has the same labels, so it cannot be told only when neither has a record of it.
+     */
     @Override
     public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
-        return ContainerVpcSource.labelled(labels, EmrServerlessJobRunService.SERVICE).flatMap(named ->
+        return ContainerVpcSource.labelled(labels, EmrServerlessJobRunService.SERVICE).map(named ->
                 AccountAwareStorageBackend.readInAccount(store, named.accountId(), named.resourceId())
                 .map(stored -> {
                     NetworkConfiguration network = stored.getSession().getNetworkConfiguration();
                     return Told.of(subnetVpcs, named.accountId(), named.region(), null,
                             network == null ? null : network.getSubnetIds());
-                }));
+                }).or(() -> jobRuns.vpcOfContainer(containerId, labels)).orElse(Told.UNKNOWN));
     }
 }

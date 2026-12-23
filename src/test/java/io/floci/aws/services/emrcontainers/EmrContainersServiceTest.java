@@ -1310,9 +1310,9 @@ class EmrContainersServiceTest {
     @Test
     void aJobRunsAndAnEndpointsKernelsContainersAreInTheirEksClustersVpc() {
         Told analytics = new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "vpc-1"));
-        when(eks.vpcOfCluster(ACCOUNT_ID, REGION, EKS_CLUSTER)).thenReturn(Optional.of(analytics));
-        when(eks.vpcOfCluster(ACCOUNT_ID, REGION, ACCESS_ENTRY_CLUSTER)).thenReturn(Optional.of(
-                new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "vpc-2"))));
+        when(eks.vpcOfCluster(ACCOUNT_ID, REGION, EKS_CLUSTER)).thenReturn(analytics);
+        when(eks.vpcOfCluster(ACCOUNT_ID, REGION, ACCESS_ENTRY_CLUSTER)).thenReturn(
+                new Told(new VpcNetworkOwner(ACCOUNT_ID, REGION, "vpc-2")));
         EmrContainersService service = service(600);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
         String run = startJobRun(service, clusterId).get("id").stringValue();
@@ -1325,10 +1325,28 @@ class EmrContainersServiceTest {
             assertEquals(Optional.of(analytics), service.vpcOfContainer("c",
                     resourceIdentityLabels("emr-containers", work, ACCOUNT_ID, REGION)), work);
         }
-        assertEquals(Optional.empty(), service.vpcOfContainer("c",
+        assertEquals(Optional.of(Told.UNKNOWN), service.vpcOfContainer("c",
                 resourceIdentityLabels("emr-containers", endpoint + "4f1c", ACCOUNT_ID, REGION)));
-        assertEquals(Optional.empty(), service.vpcOfContainer("c",
+        assertEquals(Optional.of(Told.UNKNOWN), service.vpcOfContainer("c",
                 resourceIdentityLabels("emr-containers", run, "111111111111", REGION)));
+        assertEquals(Optional.empty(), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr", run, ACCOUNT_ID, REGION)));
+    }
+
+    // Catches: a job run that outlived its virtual cluster's record taken for one in no VPC.
+    @Test
+    void theVpcOfAJobRunWhoseVirtualClusterIsGoneCannotBeTold() {
+        when(eks.vpcOfCluster(anyString(), anyString(), anyString())).thenReturn(Told.NO_VPC);
+        List<AccountAwareStorageBackend<ObjectNode>> stores = stores();
+        EmrContainersService service = service(600, REGION, stores);
+        String run = startJobRun(service, virtualCluster(service, EKS_CLUSTER)).get("id").stringValue();
+        assertEquals(Optional.of(Told.NO_VPC), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr-containers", run, ACCOUNT_ID, REGION)));
+
+        stores.getFirst().clear();
+
+        assertEquals(Optional.of(Told.UNKNOWN), service.vpcOfContainer("c",
+                resourceIdentityLabels("emr-containers", run, ACCOUNT_ID, REGION)));
     }
 
     private String gatewayEndpoint(EmrContainersService service, String clusterId) {

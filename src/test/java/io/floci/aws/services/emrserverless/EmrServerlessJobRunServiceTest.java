@@ -1664,6 +1664,7 @@ class EmrServerlessJobRunServiceTest {
                 service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", placed, ACCOUNT_ID, REGION)));
         assertEquals(Optional.of(Told.NO_VPC),
                 service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", inNone, ACCOUNT_ID, REGION)));
+        // The container may be a session's, whose service tells what neither has a record of.
         assertEquals(Optional.empty(),
                 service.vpcOfContainer("c", resourceIdentityLabels("emr-serverless", "gone", ACCOUNT_ID, REGION)));
         assertEquals(Optional.empty(),

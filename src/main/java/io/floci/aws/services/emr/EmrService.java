@@ -5437,7 +5437,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     @Override
     public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
-        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> {
+        return ContainerVpcSource.labelled(labels, SERVICE).map(named -> {
             String session = AccountAwareStorageBackend.readInAccount(sessionStore, named.accountId(),
                     named.resourceId()).map(EmrSession::getClusterId).orElse(null);
             return AccountAwareStorageBackend.readAllInAccount(clusterStore, named.accountId(), key -> true).stream()
@@ -5448,7 +5448,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         String subnetId = ec2Attribute(cluster, "Ec2SubnetId");
                         return new Told(subnetVpcs.vpcOf(named.accountId(), named.region(), null,
                                 subnetId == null || subnetId.isBlank() ? List.of() : List.of(subnetId)));
-                    });
+                    }).orElse(Told.UNKNOWN);
         });
     }
 

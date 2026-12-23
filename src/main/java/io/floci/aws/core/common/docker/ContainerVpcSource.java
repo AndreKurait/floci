@@ -28,7 +28,7 @@ public interface ContainerVpcSource {
 
     /**
      * The VPC of the container {@code containerId} with the labels {@code labels}; empty when it is none of this
-     * service's, or no record of what it is for is left.
+     * service's, and {@link Told#UNKNOWN} when it is one and no record of what it is for is left.
      */
     Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels);
 

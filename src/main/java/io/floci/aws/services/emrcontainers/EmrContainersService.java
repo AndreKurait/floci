@@ -1225,7 +1225,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
      */
     @Override
     public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
-        return ContainerVpcSource.labelled(labels, SERVICE).flatMap(named -> Stream.of(jobRuns, endpoints)
+        return ContainerVpcSource.labelled(labels, SERVICE).map(named -> Stream.of(jobRuns, endpoints)
                 .flatMap(store -> AccountAwareStorageBackend.readAllInAccount(store, named.accountId(), key -> true)
                         .stream())
                 .filter(work -> named.resourceId().equals(work.path("id").stringValue(null))
@@ -1233,8 +1233,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns, Con
                 .map(work -> work.path("arn").stringValue("")).findFirst()
                 .flatMap(arn -> AccountAwareStorageBackend.readInAccount(virtualClusters, named.accountId(),
                         arn.replaceFirst(JOB_RUNS + ".*|" + ENDPOINTS + ".*", "")))
-                .flatMap(cluster -> eksService.vpcOfCluster(named.accountId(), named.region(),
-                        cluster.path("containerProvider").path("id").stringValue(""))));
+                .map(cluster -> eksService.vpcOfCluster(named.accountId(), named.region(),
+                        cluster.path("containerProvider").path("id").stringValue(""))).orElse(Told.UNKNOWN));
     }
 
     private Optional<ObjectNode> virtualCluster(String id) {
