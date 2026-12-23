@@ -816,5 +816,39 @@
     "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
     "a": {"RoleArn": "@{RoleAArn}", "TargetRoleArn": "@{RoleBArn}", "DisableSessionTags": true, "Tags": [{"Key": "stage", "Value": "old"}]},
     "b": {"RoleArn": "@{RoleBArn}", "TargetRoleArn": "@{RoleAArn}", "DisableSessionTags": false, "Tags": [{"Key": "added", "Value": "y"}]}
+  },
+  "EksCluster": {
+    "type": "AWS::EKS::Cluster",
+    "fixed": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "AccessConfig": {"AuthenticationMode": "API"}},
+    "a": {"ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroupIds": ["@{SgAId}"], "EndpointPublicAccess": true, "EndpointPrivateAccess": false, "PublicAccessCidrs": ["203.0.113.0/24"]}, "Logging": {"ClusterLogging": {"EnabledTypes": [{"Type": "api"}, {"Type": "audit"}]}}, "UpgradePolicy": {"SupportType": "STANDARD"}, "DeletionProtection": false, "ZonalShiftConfig": {"Enabled": false}, "RemoteNetworkConfig": {"RemoteNodeNetworks": [{"Cidrs": ["10.200.0.0/16"]}]}, "ControlPlaneScalingConfig": {"Tier": "tier-xl"}, "KubeApiServerConfig": {"EventTtl": "30m", "ServiceNodePortRange": {"MinPort": 30000, "MaxPort": 31000}}, "KubeSchedulerConfig": {"NodeResourcesFit": {"ScoringStrategy": {"Type": "LeastAllocated", "Resources": [{"Name": "cpu", "Weight": 2}, {"Name": "memory", "Weight": 1}]}}}, "KubeControllerManagerConfig": {"PodGcControllerConfig": {"TerminatedPodGcThreshold": 11000}, "HorizontalPodAutoscalerControllerConfig": {"HorizontalPodAutoscalerSyncPeriod": "10s"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroupIds": ["@{SgBId}"], "EndpointPublicAccess": true, "EndpointPrivateAccess": true, "PublicAccessCidrs": ["198.51.100.0/24"]}, "Logging": {"ClusterLogging": {"EnabledTypes": [{"Type": "scheduler"}]}}, "UpgradePolicy": {"SupportType": "EXTENDED"}, "DeletionProtection": true, "ZonalShiftConfig": {"Enabled": true}, "RemoteNetworkConfig": {"RemoteNodeNetworks": [{"Cidrs": ["10.201.0.0/16"]}]}, "ControlPlaneScalingConfig": {"Tier": "tier-2xl"}, "KubeApiServerConfig": {"EventTtl": "45m", "ServiceNodePortRange": {"MinPort": 30000, "MaxPort": 32000}}, "KubeSchedulerConfig": {"NodeResourcesFit": {"ScoringStrategy": {"Type": "MostAllocated", "Resources": [{"Name": "cpu", "Weight": 3}, {"Name": "memory", "Weight": 1}]}}}, "KubeControllerManagerConfig": {"PodGcControllerConfig": {"TerminatedPodGcThreshold": 12000}, "HorizontalPodAutoscalerControllerConfig": {"HorizontalPodAutoscalerSyncPeriod": "12s"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EksClusterAuto": {
+    "type": "AWS::EKS::Cluster",
+    "fixed": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "Version": "1.33", "AccessConfig": {"AuthenticationMode": "API"}, "BootstrapSelfManagedAddons": false, "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}},
+    "a": {"ComputeConfig": {"Enabled": false}, "StorageConfig": {"BlockStorage": {"Enabled": false}}, "KubernetesNetworkConfig": {"ElasticLoadBalancing": {"Enabled": false}}},
+    "b": {"ComputeConfig": {"Enabled": true, "NodeRoleArn": "@{RoleBArn}", "NodePools": ["system", "general-purpose"]}, "StorageConfig": {"BlockStorage": {"Enabled": true}}, "KubernetesNetworkConfig": {"ElasticLoadBalancing": {"Enabled": true}}}
+  },
+  "EksClusterOneWay": {
+    "type": "AWS::EKS::Cluster",
+    "fixed": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}},
+    "a": {"Version": "1.32", "AccessConfig": {"AuthenticationMode": "CONFIG_MAP"}},
+    "b": {"Version": "1.33", "AccessConfig": {"AuthenticationMode": "API_AND_CONFIG_MAP"}},
+    "oneWay": true
+  },
+  "EksNodegroup": {
+    "type": "AWS::EKS::Nodegroup",
+    "fixed": {"ClusterName": {"Ref": "C"}, "NodegroupName": "{S}", "NodeRole": "@{RoleAArn}", "Subnets": ["@{SubnetA}"], "InstanceTypes": ["m5.large"]},
+    "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "Version": "1.33", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
+    "a": {"ScalingConfig": {"MinSize": 0, "DesiredSize": 1, "MaxSize": 2}, "Labels": {"kept": "1", "changed": "old", "dropped": "x"}, "Taints": [{"Key": "a", "Value": "1", "Effect": "NO_SCHEDULE"}], "UpdateConfig": {"MaxUnavailable": 1}, "NodeRepairConfig": {"Enabled": false}, "WarmPoolConfig": {"Enabled": false}, "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"ScalingConfig": {"MinSize": 0, "DesiredSize": 2, "MaxSize": 3}, "Labels": {"kept": "1", "changed": "new", "added": "y"}, "Taints": [{"Key": "b", "Effect": "NO_EXECUTE"}], "UpdateConfig": {"MaxUnavailablePercentage": 50}, "NodeRepairConfig": {"Enabled": true}, "WarmPoolConfig": {"Enabled": true, "MinSize": 1, "PoolState": "STOPPED"}, "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "EksNodegroupVersion": {
+    "type": "AWS::EKS::Nodegroup",
+    "fixed": {"ClusterName": {"Ref": "C"}, "NodegroupName": "{S}", "NodeRole": "@{RoleAArn}", "Subnets": ["@{SubnetA}"], "InstanceTypes": ["m5.large"]},
+    "extra": {"C": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "Version": "1.33", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
+    "a": {"Version": "1.32"},
+    "b": {"Version": "1.33"},
+    "oneWay": true
   }
 }
