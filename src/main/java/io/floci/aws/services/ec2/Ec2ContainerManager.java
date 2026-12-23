@@ -16,6 +16,7 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.StreamType;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -52,6 +53,7 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.LabelAliases;
@@ -62,6 +64,7 @@ import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayOutputStream;
@@ -1173,7 +1176,7 @@ public class Ec2ContainerManager {
                 // A guest VM's own kernel, init and cloud-init provision it: nothing is run in its emulator's container,
                 // which is not the guest, so Floci's container bootstrap never answers for it.
                 if (!image.guestVm()) {
-                    installInstanceConnectTrustAnchor(containerId, instanceId);
+                    installTrustAnchors(containerId, instanceId);
                 }
 
                 // Publish security-group TCP ingress ports on the host via socat sidecars.
@@ -4876,7 +4879,7 @@ public class Ec2ContainerManager {
         if (image.guestVm()) {
             return;
         }
-        installInstanceConnectTrustAnchor(containerId, instanceId);
+        installTrustAnchors(containerId, instanceId);
         if (runsUserDataItself(image)) {
             return;
         }
@@ -5112,46 +5115,57 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * Adds Floci's local CA to the guest's system trust store, so the unmodified EC2 Instance
-     * Connect agent can verify the signer chain Floci serves through IMDS. On EC2 that chain ends
-     * at a public root the AMI already trusts. The agent finds the root by its common name, as
-     * {@code /etc/ssl/certs/<CN with underscores>.pem}, which is the name
+     * Adds to the guest's system trust store the CAs it needs for Floci. A process the guest's init or an agent on it
+     * starts has none of the variables that name the CA bundle ({@link ContainerCaBundle#env}), and reads this store as
+     * on a real instance.
+     *
+     * <p>One is Floci's local CA, so the unmodified EC2 Instance Connect agent can verify the signer chain Floci serves
+     * through IMDS. On EC2 that chain ends at a public root the AMI already trusts. The agent finds the root by its
+     * common name, as {@code /etc/ssl/certs/<CN with underscores>.pem}, which is the name
      * {@code update-ca-certificates} gives a {@code <stem>.crt} it installs. {@code update-ca-trust} gives no such
      * name, so on Amazon Linux, RHEL and Fedora the root is also put there ({@code /etc/ssl/certs} is
-     * {@code /etc/pki/tls/certs}). Best effort: images with neither trust store are left alone.
+     * {@code /etc/pki/tls/certs}). The others are those of {@code floci.tls.extra-ca-certs}, for the hosts they sign.
+     * Best effort: images with neither trust store are left alone.
      */
-    void installInstanceConnectTrustAnchor(String containerId, String instanceId) {
-        metadataServer.instanceConnect().ifPresent(keys -> {
-            try {
-                TrustStore store = TrustStore.DEBIAN;
-                ContainerExec.Result probe = execInContainerForResult(containerId, store.probe(), 5);
-                if (probe.exitCode() != 0) {
-                    store = TrustStore.RED_HAT;
-                    probe = execInContainerForResult(containerId, store.probe(), 5);
-                }
-                if (probe.exitCode() != 0) {
-                    LOG.debugv("EC2 instance {0} has no update-ca-certificates or update-ca-trust trust store; EC2 "
-                            + "Instance Connect keys cannot be verified there", instanceId);
-                    return;
-                }
-                RetryingTarCopier.copyBytes(dockerClient, containerId, store.directory(),
-                        keys.trustAnchorFileStem() + store.extension(),
-                        keys.trustAnchorPem().getBytes(StandardCharsets.UTF_8), 0644);
-                if (store.byNameDirectory() != null) {
-                    RetryingTarCopier.copyBytes(dockerClient, containerId, store.byNameDirectory(),
-                            keys.trustAnchorFileStem() + ".pem",
-                            keys.trustAnchorPem().getBytes(StandardCharsets.UTF_8), 0644);
-                }
-                ContainerExec.Result update = execInContainerForResult(containerId, store.update(), 60);
-                if (update.exitCode() != 0) {
-                    LOG.warnv("Could not refresh the trust store of EC2 instance {0}: {1}", instanceId,
-                            update.summary());
-                }
-            } catch (Exception e) {
-                LOG.warnv("Could not install the EC2 Instance Connect trust anchor in EC2 instance {0}: {1}",
-                        instanceId, e.getMessage());
+    void installTrustAnchors(String containerId, String instanceId) {
+        try {
+            Optional<InstanceConnectKeys> keys = metadataServer.instanceConnect();
+            Map<String, String> anchors = new LinkedHashMap<>();
+            keys.ifPresent(local -> anchors.put(local.trustAnchorFileStem(), local.trustAnchorPem()));
+            List<String> extras = ContainerCaBundle.extraAnchors(config);
+            for (int i = 0; i < extras.size(); i++) {
+                anchors.put("Floci_Extra_CA_" + (i + 1), extras.get(i));
             }
-        });
+            if (anchors.isEmpty()) {
+                return;
+            }
+            TrustStore store = TrustStore.DEBIAN;
+            ContainerExec.Result probe = execInContainerForResult(containerId, store.probe(), 5);
+            if (probe.exitCode() != 0) {
+                store = TrustStore.RED_HAT;
+                probe = execInContainerForResult(containerId, store.probe(), 5);
+            }
+            if (probe.exitCode() != 0) {
+                LOG.debugv("EC2 instance {0} has no update-ca-certificates or update-ca-trust trust store; what its init "
+                        + "or an agent starts trusts none of Floci''s CAs, and EC2 Instance Connect keys cannot be verified",
+                        instanceId);
+                return;
+            }
+            RetryingTarCopier.copyArchive(dockerClient, containerId, store.directory(), "CA certificates",
+                    store.archive(anchors));
+            if (store.byNameDirectory() != null && keys.isPresent()) {
+                RetryingTarCopier.copyBytes(dockerClient, containerId, store.byNameDirectory(),
+                        keys.get().trustAnchorFileStem() + ".pem",
+                        keys.get().trustAnchorPem().getBytes(StandardCharsets.UTF_8), 0644);
+            }
+            ContainerExec.Result update = execInContainerForResult(containerId, store.update(), 60);
+            if (update.exitCode() != 0) {
+                LOG.warnv("Could not refresh the trust store of EC2 instance {0}: {1}", instanceId, update.summary());
+            }
+        } catch (Exception e) {
+            LOG.warnv("Could not install Floci''s CA certificates in EC2 instance {0}: {1}", instanceId,
+                    e.getMessage());
+        }
     }
 
     /**
@@ -5194,6 +5208,18 @@ public class Ec2ContainerManager {
 
         String[] update() {
             return RED_HAT == this ? new String[]{command, "extract"} : new String[]{command};
+        }
+
+        /** A tar of the certificates, each in a file of the name it has here: Debian's command takes one from each file. */
+        byte[] archive(Map<String, String> pemByStem) throws IOException {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+                for (Map.Entry<String, String> certificate : pemByStem.entrySet()) {
+                    RetryingTarCopier.putEntry(tar, certificate.getKey() + extension,
+                            certificate.getValue().getBytes(StandardCharsets.UTF_8), 0644);
+                }
+            }
+            return out.toByteArray();
         }
     }
 
