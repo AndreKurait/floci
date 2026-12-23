@@ -225,15 +225,25 @@ public class ImageCacheService implements ImageProvider {
         String tagged = tagOfDigestReference(imageKey.imageUri());
         InspectImageResponse local = tagged == null ? null : cachedImage(new ImageKey(tagged, imageKey.platform()));
         if (local == null) {
-            return pull(imageKey, platform, null);
+            try {
+                return pull(imageKey, platform, null, failure -> !digestTaken(failure));
+            } catch (RuntimeException failure) {
+                if (tagged == null || !digestTaken(failure)) {
+                    throw failure;
+                }
+                return pullByTag(imageKey, tagged, platform);
+            }
         }
         String registry = extractRegistryHost(imageKey.imageUri());
         Unreachable last = unreachable.get(registry);
         String reason = last != null && System.nanoTime() - last.since() < UNREACHABLE_NANOS ? last.reason() : null;
         if (reason == null) {
             try {
-                return pull(imageKey, platform, null, failure -> !withoutConnection(failure));
+                return pull(imageKey, platform, null, failure -> !withoutConnection(failure) && !digestTaken(failure));
             } catch (RuntimeException failure) {
+                if (digestTaken(failure)) {
+                    return pullByTag(imageKey, tagged, platform);
+                }
                 if (!registryUnreachable(failure) || Thread.currentThread().isInterrupted()) {
                     throw failure;
                 }
@@ -246,6 +256,23 @@ public class ImageCacheService implements ImageProvider {
         LOG.warnv("Could not pull image {0} ({1}). Using the local image {2} ({3}), which may be another version.",
                 imageKey.imageUri(), reason, tagged, local.getId());
         return new LocalImage(local, null);
+    }
+
+    /**
+     * Docker's classic image store keeps one image for a digest, so it refuses the second platform of an image index that
+     * is pinned by its digest. The tag beside the digest gives that image, too, and the registry says which index it names.
+     */
+    private LocalImage pullByTag(ImageKey imageKey, String tagged, String platform) {
+        LocalImage pulled = pull(new ImageKey(tagged, imageKey.platform()), platform, null);
+        if (!imageKey.imageUri().endsWith("@" + pulled.pulledDigest())) {
+            LOG.warnv("Docker has image {0} for another platform and keeps only one image for a digest. Using {1} ({2}) for {3}, "
+                    + "which is another version.", imageKey.imageUri(), tagged, pulled.pulledDigest(), imageKey.platform());
+        }
+        return pulled;
+    }
+
+    private static boolean digestTaken(RuntimeException failure) {
+        return failure.getMessage() != null && failure.getMessage().contains("cannot overwrite digest");
     }
 
     private static boolean withoutConnection(RuntimeException failure) {
