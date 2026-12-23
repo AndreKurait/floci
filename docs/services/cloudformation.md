@@ -1613,8 +1613,9 @@ acts on the function the ARN names, and that function's policy has to allow each
   for a create with a `ProvisionedConcurrencyConfig`, and `lambda:DeleteFunction` for a delete and the rollback of a
   create. Its deletion and its provisioned concurrency are checked on the version, so the function's owner adds those
   grants with the version as `Qualifier`, once it is published; until then a delete ends in `DELETE_FAILED`, and a
-  rollback in `ROLLBACK_FAILED`, with the version kept. A `RuntimePolicy` fails with `ValidationError` before anything is
-  published, as `PutRuntimeManagementConfig` is none of the operations such a policy can grant.
+  rollback in `ROLLBACK_FAILED`, with the version kept. One that a failed update published is deleted at once, or, where
+  that is refused, by the next update that succeeds or with the stack. A `RuntimePolicy` fails with `ValidationError`
+  before anything is published, as `PutRuntimeManagementConfig` is none of the operations such a policy can grant.
 - An event invoke configuration needs `lambda:PutFunctionEventInvokeConfig` for a create,
   `lambda:GetFunctionEventInvokeConfig` and `lambda:UpdateFunctionEventInvokeConfig` for an update,
   `lambda:PutFunctionEventInvokeConfig` again for undoing one, and `lambda:DeleteFunctionEventInvokeConfig` for a delete.

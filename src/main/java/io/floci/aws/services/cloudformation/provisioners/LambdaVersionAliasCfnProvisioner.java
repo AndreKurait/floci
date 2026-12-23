@@ -109,21 +109,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return "AWS::Lambda::Alias".equals(resource.getResourceType())
-                ? ReplacementCleanup.cleanupPhysicalId(resource) : null;
-    }
-
-    @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return "AWS::Lambda::Alias".equals(resource.getResourceType()) && ReplacementCleanup.hasReplacement(resource);
-    }
-
-    @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        if (!"AWS::Lambda::Alias".equals(resource.getResourceType())) {
-            return UpdateCleanupResult.notApplicable();
-        }
         // The update committed, so what an in-place change snapshotted for a rollback is spent. clearUpdate runs
         // only after a replacement, and a snapshot left here would be put back by the rollback of a later update.
         resource.getAttributes().remove(SNAPSHOT_ATTR);
@@ -258,9 +244,21 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
     private void deletePublishedVersion(StackResource r, LambdaFunction version, RuntimeException cause,
                                         ProvisionContext ctx) {
-        if (functions.isAnotherAccounts(version.getFunctionArn())) {
-            // Left to the stack's rollback, which says so when that function's policy does not allow it.
-            r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        String versionArn = version.getFunctionArn();
+        if (functions.isAnotherAccounts(versionArn)) {
+            if (!ctx.isUpdate()) {
+                // Left to the stack's rollback, which says so when that function's policy does not allow it.
+                r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+                return;
+            }
+            try {
+                functions.run("DeleteFunction", ctx.region(), versionArn, Map.of(),
+                        () -> lambdaService.deleteFunction(ctx.region(), versionArn, version.getVersion()));
+            } catch (RuntimeException refused) {
+                // The owner can allow it only now that there is a version, so the next cleanup asks again.
+                ReplacementCleanup.recordOrphan(r, versionArn, r.getResourceType(), ctx.region());
+                cause.addSuppressed(refused);
+            }
             return;
         }
         try {
@@ -492,10 +490,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         resource.getAttributes().remove(LambdaAliasDeployment.DEPLOYMENT_ATTR);
-        if ("AWS::Lambda::Alias".equals(resource.getResourceType())) {
-            ReplacementCleanup.retainExhaustedOrphansForRetry(resource, "AWS::Lambda::Alias");
-            ReplacementCleanup.clear(resource);
-        }
+        ReplacementCleanup.retainExhaustedOrphansForRetry(resource, resource.getResourceType());
+        ReplacementCleanup.clear(resource);
     }
 
     @Override

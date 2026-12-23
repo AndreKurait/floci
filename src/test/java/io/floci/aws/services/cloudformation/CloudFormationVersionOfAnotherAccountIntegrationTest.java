@@ -104,6 +104,26 @@ class CloudFormationVersionOfAnotherAccountIntegrationTest extends AnotherAccoun
         assertVersions(own, "1");
     }
 
+    @Test
+    void aVersionThatAFailedUpdateCouldNotDeleteGoesWithTheNextUpdate() {
+        Map<String, String> caller = caller(EVERYTHING);
+        grant(null, PUBLISH, LIST);
+        deploy("CreateStack", caller, template(name, "first", ""), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller, template(function, "second", CAPACITY), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(failure(), containsString("is not authorized to perform: lambda:PutProvisionedConcurrencyConfig"));
+        assertVersions(theirs, "1", "2");
+        assertVersions(own, "1", "2");
+
+        grant("2", DELETE);
+        deploy("UpdateStack", caller, template(name, "third", ""), "UPDATE_COMPLETE");
+        assertVersions(theirs, "1");
+        assertVersions(own, "1", "2");
+
+        deleteStack(caller);
+        assertVersions(own, "1");
+    }
+
     /** The Lambda guide does not list {@code PutRuntimeManagementConfig} among what such a policy can grant. */
     @Test
     void aRuntimePolicyIsRefusedBeforeAnythingIsPublished() {
