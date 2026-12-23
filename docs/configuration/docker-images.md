@@ -188,8 +188,9 @@ qualify a cache publication or a native test run.
 
 The reusable workflow builds the network helper for both architectures before
 the Floci images and embeds its digest in their EC2 metadata, security-group,
-and ECS task-role proxy configuration. These images pull the matching helper
-from the same registry instead of building it when the first workload starts.
+ECS task-role proxy, and EC2 volume helper configuration. These images pull the
+matching helper from the same registry instead of building it when the first
+workload starts, so a host without internet needs that one image for all four.
 The helper contains the tools from Floci's bundled
 `src/main/resources/docker/network-helper.Dockerfile`; it has no application
 code or separate release lifecycle.
@@ -198,7 +199,8 @@ The helper digest is returned as `network-helper-digest-ref` and recorded as
 `images.networkHelper` in the provenance artifact. Retain this referenced image
 when applying registry retention rules. Runtime helper-image settings remain
 overridable. Standalone Java runs and Docker builds without
-`--build-arg NETWORK_HELPER_IMAGE=<image>` keep the local helper-build default.
+`--build-arg NETWORK_HELPER_IMAGE=<image>` and `--build-arg VOLUME_HELPER_IMAGE=<image>`
+keep the local helper-build defaults.
 
 The fork's `dev` workflow tests EC2 first-boot metadata, stop/start, and
 termination with the published helper on native AMD64 and ARM64 runners before
