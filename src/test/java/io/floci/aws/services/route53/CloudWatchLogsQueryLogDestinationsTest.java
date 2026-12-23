@@ -60,6 +60,31 @@ class CloudWatchLogsQueryLogDestinationsTest {
     }
 
     @Test
+    void aPolicyThatOpensTheGroupOnlyToRequestsSentOverTlsAcceptsRoute53sOwnWrite() {
+        groupExists("us-east-1");
+        ResourcePolicy overTls = policy("aws", "us-east-1", ZONE);
+        overTls.setPolicyDocument(overTls.getPolicyDocument().replace("\"StringEquals\":{",
+                "\"Bool\":{\"aws:SecureTransport\":\"true\"},\"StringEquals\":{"));
+        when(logs.describeResourcePolicies("us-east-1")).thenReturn(List.of(overTls));
+
+        assertDoesNotThrow(() -> destinations("us-east-1", "aws", true).requireDeliverable(GROUP_ARN, ZONE));
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseRoute53sOwnWrite() {
+        groupExists("us-east-1");
+        ResourcePolicy denyPlain = new ResourcePolicy();
+        denyPlain.setPolicyName("only-tls");
+        denyPlain.setPolicyDocument("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Principal\":\"*\",\"Action\":\"logs:*\",\"Resource\":\"*\","
+                + "\"Condition\":{\"BoolIfExists\":{\"aws:SecureTransport\":\"false\"}}}]}");
+        when(logs.describeResourcePolicies("us-east-1"))
+                .thenReturn(List.of(policy("aws", "us-east-1", ZONE), denyPlain));
+
+        assertDoesNotThrow(() -> destinations("us-east-1", "aws", true).requireDeliverable(GROUP_ARN, ZONE));
+    }
+
+    @Test
     void aGroupArnWithAllStreamsIsTheSameGroup() {
         groupExists("us-east-1");
         when(logs.describeResourcePolicies("us-east-1")).thenReturn(List.of(policy("aws", "us-east-1", ZONE)));

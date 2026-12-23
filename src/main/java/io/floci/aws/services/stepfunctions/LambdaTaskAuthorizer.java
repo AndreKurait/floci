@@ -338,6 +338,7 @@ public class LambdaTaskAuthorizer {
                 IamConditionContextResolver.withGlobalContext(given,
                         targetRoleArn, AwsArnUtils.parse(stateMachineArn).region(), callerId.accountId(), roleAccount),
                 IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.getTags())));
+        IamConditionContextResolver.putServiceCallTransport(context);
 
         // The issued caller's identity is shared by the trust, identity, boundary and SCP evaluations.
         trustCaller.putPrincipalKeys(context);

@@ -3232,6 +3232,28 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * Adds {@code true} under each key the IAM user guide says takes whether the request was sent using TLS
+     * ({@link IamGlobalConditionKeys#sentOverTlsKeys}), for a request an AWS service makes itself, of another service
+     * or of STS for a role, which no caller sent. The guide says the key "is always included in the request context",
+     * with no exception for a service's requests, and services call each other over TLS: "All data that passes
+     * between Step Functions and integrated services is encrypted using Transport Layer Security (TLS)". So an Allow
+     * on {@code Bool aws:SecureTransport true} allows such a request, and a Deny on {@code Bool aws:SecureTransport
+     * false} does not match it, as a Deny on {@code BoolIfExists} would if the key were left out. A value the context
+     * already holds is kept.
+     *
+     * <p>Only for a request Floci makes for a service, never for one a caller sent, which carries how it arrived
+     * ({@link #putConnectionKeys}).
+     *
+     * <p>https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html<br>
+     * https://docs.aws.amazon.com/step-functions/latest/dg/encryption-in-transit.html<br>
+     * https://docs.aws.amazon.com/firehose/latest/dev/encryption.html<br>
+     * https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/sec_protect_data_transit_encrypt.html
+     */
+    public static void putServiceCallTransport(Map<String, List<String>> conditions) {
+        IamGlobalConditionKeys.sentOverTlsKeys().forEach(key -> conditions.putIfAbsent(key, List.of("true")));
+    }
+
+    /**
      * Adds {@code region}, the Region the request was called in, under each key the IAM user guide says takes it
      * ({@link IamGlobalConditionKeys#regionCalledKeys}), in place of any the context holds. Nothing is added for a null
      * or blank {@code region}.

@@ -144,6 +144,7 @@ public class ServiceRoleAuthorizer {
                 .putPrincipalKeys(principalKeys);
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(principalKeys,
                 permission.resourceArn(), region, accountId, resourceAccount, permission.action());
+        IamConditionContextResolver.putServiceCallTransport(context);
         Map<String, List<String>> withResource;
         try {
             withResource = conditions.withResourceContext(context, permission.action(), permission.resourceArn());

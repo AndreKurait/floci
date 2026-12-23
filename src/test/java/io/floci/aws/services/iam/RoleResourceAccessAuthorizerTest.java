@@ -59,6 +59,14 @@ class RoleResourceAccessAuthorizerTest {
     private static final String INVOKE_ANYTHING = """
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"}]}""";
+    private static final String INVOKE_ONLY_OVER_TLS = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+               "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""";
+    private static final String DENY_PLAIN_TRANSPORT = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"*",
+               "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}""";
 
     private ResourcePolicyProvider functionPolicies;
     private IamService iamService;
@@ -94,6 +102,64 @@ class RoleResourceAccessAuthorizerTest {
     @Test
     void aRoleItsOwnPoliciesAllowInvokesAFunctionOfItsAccountWithoutAResourcePolicy() {
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aGrantOnSecureTransportAdmitsAServicesCallAsTheRole() {
+        when(iamService.resolvePrincipalContext(ROLE))
+                .thenReturn(CallerContext.of(List.of(INVOKE_ONLY_OVER_TLS)));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseAServicesCallAsTheRole() {
+        when(iamService.resolvePrincipalContext(ROLE))
+                .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, DENY_PLAIN_TRANSPORT)));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aCallTheServiceSentWithoutTlsIsRefusedWhateverTheServiceDefaultsTo() {
+        when(iamService.resolvePrincipalContext(ROLE))
+                .thenReturn(CallerContext.of(List.of(INVOKE_ONLY_OVER_TLS)));
+        Map<String, List<String>> plain = Map.of("aws:SecureTransport", List.of("false"));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", plain).isPresent(), equalTo(true));
+
+        when(iamService.resolvePrincipalContext(ROLE))
+                .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, DENY_PLAIN_TRANSPORT)));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", plain).isPresent(), equalTo(true));
+    }
+
+    @Test
+    void aGrantOnSecureTransportAdmitsAServicesCallAsASessionOfTheRole() {
+        IamService.CallerArns session = authorizer.serviceSession(role);
+
+        assertThat(authorizer.sessionRefusal(CallerContext.of(List.of(INVOKE_ONLY_OVER_TLS)), session, ACTION,
+                OWN_FUNCTION, "us-east-1", Map.of(), null), equalTo(Optional.empty()));
+        assertThat(authorizer.sessionRefusal(CallerContext.of(List.of(INVOKE_ANYTHING, DENY_PLAIN_TRANSPORT)),
+                session, ACTION, OWN_FUNCTION, "us-east-1", Map.of(), null), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aTokenUsedOverPlainHttpIsNotGivenTheTransportOfAServiceCall() {
+        String userArn = "arn:aws:iam::" + ACCOUNT + ":user/dev";
+        IamService.CallerArns user = new IamService.CallerArns(userArn, userArn, "User", "AIDADEV", "dev", false,
+                Map.of());
+        TokenCreator creator = new TokenCreator(user, ACCOUNT, null);
+        when(iamService.tokenCreatorNow(creator))
+                .thenReturn(Optional.of(new IamService.TokenCreatorNow(user,
+                        CallerContext.of(List.of(INVOKE_ONLY_OVER_TLS)))));
+
+        assertThat(authorizer.creatorRefusal(creator, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).isPresent(),
+                equalTo(true));
+        assertThat(authorizer.creatorRefusal(creator, ACTION, OWN_FUNCTION, "us-east-1",
+                Map.of("aws:SecureTransport", List.of("false"))).isPresent(), equalTo(true));
+        assertThat(authorizer.creatorRefusal(creator, ACTION, OWN_FUNCTION, "us-east-1",
+                Map.of("aws:SecureTransport", List.of("true"))), equalTo(Optional.empty()));
     }
 
     @ParameterizedTest

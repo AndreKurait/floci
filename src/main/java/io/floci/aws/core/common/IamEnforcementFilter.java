@@ -1683,6 +1683,28 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return new PassedRoleLookups(iamService, roleLookups()).in(requestPartition(), accountId, region);
     }
 
+    /**
+     * Adds how the request being filtered was sent, under each key that takes it ({@code aws:SecureTransport}): the
+     * request a service-call key signs is the caller's own, so it has the transport it arrived over, not the TLS of a
+     * service's own call ({@link IamConditionContextResolver#putServiceCallTransport}), which a context without the
+     * key would be given. A value the context already holds is kept, and a request whose transport is not known
+     * is not claimed to have been sent over TLS.
+     */
+    private void putRequestTransport(Map<String, List<String>> context) {
+        RoutingContext routingContext = currentVertxRequest.getCurrent();
+        boolean secure = routingContext != null && routingContext.request() != null
+                && RequestTransport.isSecure(routingContext.request());
+        IamGlobalConditionKeys.sentOverTlsKeys()
+                .forEach(key -> context.putIfAbsent(key, List.of(Boolean.toString(secure))));
+    }
+
+    /** {@link #putRequestTransport} in a context of its own. */
+    private Map<String, List<String>> requestTransport() {
+        Map<String, List<String>> context = new HashMap<>();
+        putRequestTransport(context);
+        return context;
+    }
+
     /** The operation {@link #filter} matched the request to, or null for a request it matched none to. */
     private static String resolvedOperation(ContainerRequestContext ctx) {
         return ctx.getProperty(RESOLVED_OPERATION_PROPERTY) instanceof String resolved ? resolved : null;
@@ -3946,9 +3968,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private boolean serviceAllowed(ServicePrincipalKeys.Key key, String action, String resource,
                                    Map<String, List<String>> requestKeys) {
+        Map<String, List<String>> withTransport = new HashMap<>(requestKeys);
+        putRequestTransport(withTransport);
         boolean allowed = granted(key, action) && resource != null
                 && new ServiceCallAuthorizer(config, evaluator, resourcePolicyProviders).authorize(key.service(),
-                action, resource, key.sourceArn(), key.sourceAccount(), requestKeys) == Decision.ALLOW;
+                action, resource, key.sourceArn(), key.sourceAccount(), withTransport) == Decision.ALLOW;
         if (!allowed) {
             LOG.infov("IAM enforcement DENY: {0} acting for {1}, action={2} resource={3}", key.service(),
                     key.sourceArn(), action, loggable(resource));
@@ -4160,7 +4184,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         String refused = resources.isEmpty() ? "" : resources.stream()
                 .filter(resource -> !isTopicArn(resource) || serviceCalls.authorize(key.service(), action, resource,
-                        key.sourceArn(), key.sourceAccount()) != IamPolicyEvaluator.Decision.ALLOW)
+                        key.sourceArn(), key.sourceAccount(), requestTransport()) != IamPolicyEvaluator.Decision.ALLOW)
                 .findFirst().orElse(null);
         if (refused != null) {
             LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}", principal,
