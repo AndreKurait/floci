@@ -2,11 +2,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.BatchParameters;
 import io.floci.aws.services.eventbridge.model.Connection;
@@ -19,6 +22,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.SqsParameters;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -65,7 +69,10 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private static final String EVENT_BUS_RESOURCE_PREFIX = EventBridgeResourceType.EVENT_BUS.prefix();
     /** Joins a custom bus to the rule name in a rule's physical id; neither name can contain it. */
     private static final char RULE_ID_SEPARATOR = '|';
-    private static final List<String> RULE_IDENTITY_ATTRIBUTES = List.of("EventBusName", "Arn", "RuleName");
+    /** A digest of the rule and targets last put for a caller allowed to use the bus's key. */
+    static final String ALLOWED_RULE_ATTR = "__FlociAllowedRule";
+    private static final List<String> RULE_IDENTITY_ATTRIBUTES = List.of(
+            "EventBusName", "Arn", "RuleName", ALLOWED_RULE_ATTR);
 
     /** The shape AWS::Events::Rule's resource schema declares for its targets. */
     private static final String TARGETS = CfnPropertyTypes.propertyShape("AWS::Events::Rule", "Targets");
@@ -97,10 +104,15 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             "InvocationConnectivityParameters", "KmsKeyIdentifier");
 
     private final EventBridgeService eventBridgeService;
+    private final EventBusKeyAuthorizer busKeys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public EventsCfnProvisioner(EventBridgeService eventBridgeService) {
+    public EventsCfnProvisioner(EventBridgeService eventBridgeService, EventBusKeyAuthorizer busKeys,
+                                CfnOperationCaller operationCaller) {
         this.eventBridgeService = eventBridgeService;
+        this.busKeys = Objects.requireNonNull(busKeys, "busKeys");
+        this.operationCaller = Objects.requireNonNull(operationCaller, "operationCaller");
     }
 
     @Override
@@ -227,6 +239,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         // Read before the rule exists, as CloudFormation refuses a target of the wrong type before it
         // touches the rule.
         List<Target> targets = declaredTargets(props, ctx);
+        ObjectNode desired = MAPPER.createObjectNode()
+                .put("name", ruleName).put("bus", busName).put("description", description).put("role", roleArn)
+                .put("schedule", scheduleExpression).put("pattern", eventPattern).put("state", state.name());
+        desired.set("targets", MAPPER.valueToTree(targets));
+        String allowedRule = requireBusKey(r, props, ctx, busName, desired);
 
         String physicalId = rulePhysicalId(ruleName, busName, ctx.accountId());
         String priorPhysicalId = ctx.priorPhysicalId();
@@ -242,6 +259,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(physicalId);
         r.getAttributes().put("Arn", rule.getArn());
         r.getAttributes().put("RuleName", ruleName);
+        if (allowedRule != null) {
+            r.getAttributes().put(ALLOWED_RULE_ATTR, allowedRule);
+        }
         // The bus as the template gave it, name or ARN. The physical id carries it too; this copy is
         // what a delete reads for a rule saved before the physical id did.
         if (busName != null && !busName.isBlank()) {
@@ -266,6 +286,30 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             restoreTargetsAfterFailedUpdate(r, updateFailure);
             throw updateFailure;
         }
+    }
+
+    /**
+     * Whoever runs the stack needs the permission on an encrypted bus's key that the caller of PutRule and PutTargets
+     * does. A rule put again as it was, where the update changed only its Metadata or a resource it depends on, needs
+     * none, as CloudFormation makes no call for it. The digest tells when a value the template names, such as another
+     * resource's ARN, has changed with the rule's own template unchanged.
+     *
+     * @return the digest of {@code desired} to remember, or null with IAM enforcement off
+     */
+    private String requireBusKey(StackResource r, JsonNode props, ProvisionContext ctx, String busName,
+                                 ObjectNode desired) {
+        Caller caller = operationCaller.caller(ctx.region());
+        if (caller == null) {
+            return null;
+        }
+        String digest = Digests.sha256Hex(desired.toString());
+        if (ctx.writes(r.getResourceType(), props) || !digest.equals(r.getAttributes().get(ALLOWED_RULE_ATTR))) {
+            busKeys.require(caller, "PutRule", busName, ctx.region());
+            if (!desired.path("targets").isEmpty()) {
+                busKeys.require(caller, "PutTargets", busName, ctx.region());
+            }
+        }
+        return digest;
     }
 
     /**

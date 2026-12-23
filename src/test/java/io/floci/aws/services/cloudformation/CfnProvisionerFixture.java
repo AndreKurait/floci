@@ -271,6 +271,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.wafv2.WafV2Service;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
@@ -711,7 +712,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new BackupVaultCfnProvisioner(backupService));
             }
             if (eventBridgeService != null) {
-                discovered.add(new EventsCfnProvisioner(eventBridgeService));
+                discovered.add(new EventsCfnProvisioner(eventBridgeService, AllowingAuthorizers.allowBusKeys(),
+                        mock(CfnOperationCaller.class)));
                 discovered.add(new EventsArchiveCfnProvisioner(eventBridgeService));
             }
             if (batchService != null) {

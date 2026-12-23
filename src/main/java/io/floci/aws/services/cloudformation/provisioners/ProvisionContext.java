@@ -116,9 +116,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         if (!checksPassedRoles()) {
             return;
         }
-        PropertyChanges changed = changes(resource.getResourceType(), props);
-        passedRoles.require(resource, !isUpdate() || !changed.added().isEmpty() || !changed.changed().isEmpty()
-                || !changed.dropped().isEmpty(), requests, region);
+        passedRoles.require(resource, writes(resource.getResourceType(), props), requests, region);
+    }
+
+    /** Whether the resource is created or one of its properties changed, so CloudFormation makes a call for it. */
+    boolean writes(String resourceType, JsonNode props) {
+        PropertyChanges changed = changes(resourceType, props);
+        return !isUpdate() || !changed.added().isEmpty() || !changed.changed().isEmpty()
+                || !changed.dropped().isEmpty();
     }
 
     /** Whether {@link #passRoles} decides anything. */
