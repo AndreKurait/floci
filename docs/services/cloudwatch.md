@@ -368,6 +368,16 @@ ARN wildcard; the exact AWS control source-resource identity is not modeled. Log
 are explicitly unsupported: AWS's subscription API lists them, while its destination API documents
 Kinesis targets.
 
+When the target stream has a customer managed KMS key, `PutDestination` and each delivery also ask whether the
+destination's role may use it for `kms:GenerateDataKey`, the action a producer needs, on the role's own policies and
+the key's policy, after the role's `kinesis:PutRecord` check. A refusal answers `PutDestination` with
+`InvalidParameterException` and delivers nothing for a subscription, as a missing `kinesis:PutRecord` does. A key KMS
+cannot use (disabled, or pending deletion) refuses with IAM enforcement off as well. The [Subscription
+filters](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html) role policy has no KMS
+statement, so this is inferred from the Kinesis developer guide, which says that a producer "must have the
+`kms:GenerateDataKey` permission" on the stream's key. A subscription filter that names a same-account Kinesis or
+Firehose target directly stores no role, so there is none to check.
+
 Cross-account subscriptions require a destination access-policy grant to the source account. Data
 delivery resolves the destination in its owning account and rechecks that policy, role trust and target
 permission for each batch. Account IDs, account root ARNs and wildcard principals are supported, with

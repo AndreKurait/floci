@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
@@ -22,22 +23,28 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Recipient-owned Kinesis targets used by logical Logs destinations. */
+/**
+ * Recipient-owned Kinesis targets used by logical Logs destinations. Logs writes to the stream as the destination's
+ * role: the role has to trust {@code logs.amazonaws.com}, be allowed {@code kinesis:PutRecord} on the stream and, when
+ * the stream is encrypted with a customer managed KMS key, be allowed {@code kms:GenerateDataKey} on it.
+ */
 @ApplicationScoped
 public class CloudWatchLogsDestinationTargetService {
     private final KinesisService kinesis;
     private final IamService iam;
     private final ServiceRoleAuthorizer roles;
+    private final KinesisKeyAuthorizer streamKeys;
     private final RegionResolver regions;
     private final ObjectMapper mapper;
 
     @Inject
     public CloudWatchLogsDestinationTargetService(KinesisService kinesis, IamService iam,
-                                                  ServiceRoleAuthorizer roles, RegionResolver regions,
-                                                  ObjectMapper mapper) {
+                                                  ServiceRoleAuthorizer roles, KinesisKeyAuthorizer streamKeys,
+                                                  RegionResolver regions, ObjectMapper mapper) {
         this.kinesis = kinesis;
         this.iam = iam;
         this.roles = roles;
+        this.streamKeys = streamKeys;
         this.regions = regions;
         this.mapper = mapper;
     }
@@ -102,6 +109,8 @@ public class CloudWatchLogsDestinationTargetService {
         }
         roles.refusal(role.toString(), logical.accountId(), ServicePrincipals.of("logs"), sourceArn, sourceAccount,
                 List.of(new Permission("kinesis:PutRecord", target.toString())))
+                .ifPresent(reason -> { throw invalid(reason); });
+        streamKeys.roleRefusal(role.toString(), "PutRecord", target.toString())
                 .ifPresent(reason -> { throw invalid(reason); });
         return target;
     }
