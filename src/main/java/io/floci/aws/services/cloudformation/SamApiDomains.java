@@ -18,9 +18,9 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
- * The {@code Domain} of the {@code AWS::Serverless::HttpApi} and {@code AWS::Serverless::Api} resources of a template:
- * each domain name, its mappings to the API and its Route 53 records. The rules are those of {@code apiv2_generator.py}
- * and {@code api_generator.py} in
+ * The {@code Domain} of the {@code AWS::Serverless::HttpApi}, {@code AWS::Serverless::WebSocketApi} and
+ * {@code AWS::Serverless::Api} resources of a template: each domain name, its mappings to the API and its Route 53
+ * records. The rules are those of {@code apiv2_generator.py} and {@code api_generator.py} in
  * <a href="https://github.com/aws/serverless-application-model/tree/develop/samtranslator">AWS SAM</a>.
  */
 final class SamApiDomains {
@@ -52,6 +52,22 @@ final class SamApiDomains {
      * @return the logical ID of the domain name, or empty for an API without a {@code Domain}
      */
     Optional<String> expandHttpApi(String apiId, String stageId, JsonNode source, JsonNode domain) {
+        return expandV2(apiId, stageId, source, domain, mapper.createObjectNode().put("httpapi:createdBy", "SAM"));
+    }
+
+    /** Adds what the {@code Domain} of a WebSocket API expands into: no mutual TLS, and the tags of the stage. */
+    Optional<String> expandWebSocketApi(String apiId, String stageId, JsonNode source, JsonNode domain) {
+        for (String setting : List.of("MutualTlsAuthentication", "OwnershipVerificationCertificateArn")) {
+            if (SamTransformProcessor.isTruthy(domain.path(setting))) {
+                throw invalid(apiId, "Mutual TLS domain name association is not supported for Websocket APIs.");
+            }
+        }
+        return expandV2(apiId, stageId, source, domain,
+                resources.path(stageId).path("Properties").path("Tags").deepCopy());
+    }
+
+    private Optional<String> expandV2(String apiId, String stageId, JsonNode source, JsonNode domain,
+                                      JsonNode tags) {
         if (domain.isMissingNode() || domain.isNull()) {
             return Optional.empty();
         }
@@ -59,7 +75,7 @@ final class SamApiDomains {
             throw invalid(apiId, "Custom Domains only works if both DomainName and CertificateArn are provided.");
         }
         String domainId = "ApiGatewayDomainNameV2" + hash(domain.path("DomainName"));
-        add(domainId, "AWS::ApiGatewayV2::DomainName", domainName(apiId, domain), source);
+        add(domainId, "AWS::ApiGatewayV2::DomainName", domainName(apiId, domain, tags), source);
         for (String basePath : basePaths(apiId, parameters.apply(domain.path("BasePath")))) {
             ObjectNode mapping = mapper.createObjectNode();
             mapping.set("DomainName", reference(domainId));
@@ -177,7 +193,7 @@ final class SamApiDomains {
         return paths;
     }
 
-    private ObjectNode domainName(String apiId, JsonNode domain) {
+    private ObjectNode domainName(String apiId, JsonNode domain, JsonNode tags) {
         ObjectNode properties = mapper.createObjectNode();
         properties.set("DomainName", domain.path("DomainName").deepCopy());
         ObjectNode configuration = properties.putArray("DomainNameConfigurations").addObject();
@@ -206,7 +222,7 @@ final class SamApiDomains {
             }
             properties.set("MutualTlsAuthentication", mutualTls.deepCopy());
         }
-        properties.putObject("Tags").put("httpapi:createdBy", "SAM");
+        properties.set("Tags", tags);
         return properties;
     }
 

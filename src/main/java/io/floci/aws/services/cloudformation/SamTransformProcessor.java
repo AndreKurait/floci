@@ -261,6 +261,15 @@ class SamTransformProcessor {
                             .ifPresent(domainId -> generatedReferences.put(logicalId + ".DomainName", domainId));
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
+                case "AWS::Serverless::WebSocketApi" -> {
+                    JsonNode apiProperties = mergeGlobals(globals, "WebSocketApi", properties);
+                    String stageId = new SamWebSocketApi(objectMapper, expandedResources, parameters, logicalId,
+                            resDef, apiProperties).expand();
+                    generatedReferences.put(logicalId + ".Stage", stageId);
+                    domains.expandWebSocketApi(logicalId, stageId, resDef, apiProperties.path("Domain"))
+                            .ifPresent(domainId -> generatedReferences.put(logicalId + ".DomainName", domainId));
+                    copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
+                }
                 case "AWS::Serverless::StateMachine" -> {
                     Set<String> others = new HashSet<>(expandedResources.propertyNames());
                     SamStateMachine machine = new SamStateMachine(objectMapper, expandedResources, parameters,

@@ -1222,6 +1222,16 @@ a managed policy `<Connector>Policy` on the source's or destination's role, a `<
 each ends in `Destination<Index>`. As in SAM, a pair of resource types or a permission that the reference doesn't
 have fails the template, and so does a role that isn't in the template unless `RoleName` names it.
 
+## SAM WebSocket APIs
+
+An [`AWS::Serverless::WebSocketApi`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-websocketapi.html)
+becomes an API, a stage (`default` unless `StageName` names it), and for each of its `Routes` a route, a Lambda
+integration and a permission to invoke the function for that route only. `Auth` guards the `$connect` route: with
+`CUSTOM` it adds an authorizer for `AuthArn`, which API Gateway invokes with `InvokeRole` or by a permission. As in
+SAM, `Auth` without a `$connect` route or without an `AuthType` fails the template. `Domain` takes no
+`MutualTlsAuthentication` or `OwnershipVerificationCertificateArn`. `<Api>.Stage` and `<Api>.DomainName` refer to
+the generated stage and domain name.
+
 ## SAM function events
 
 Each event of an `AWS::Serverless::Function` adds what SAM adds for its
