@@ -1,8 +1,9 @@
 name: CloudFormation Schema Drift
 # Checks the vendored CloudFormation property types, the schema surface CfnSchemaCoverageTest
 # reads, the create-only properties CfnCreateOnlyProperties reads, and the handler permissions
-# CfnHandlerPermissions reads, against the resource schemas AWS publishes, and the calls of Cloud
-# Control's resource handlers against AWS's emulator. The handler permissions
+# CfnHandlerPermissions reads, against the resource schemas AWS publishes, the calls of Cloud
+# Control's resource handlers against AWS's emulator, and what the actions the schemas list do
+# against AWS's Service Reference. The handler permissions
 # cover every published resource type: a change in one Floci does not provision is reported without failing.
 # They come from AWS's live schema archive rather than from a pinned dependency, so, as with the
 # IAM data in iam-data-drift.yml, this check can fail without anything in the repository having
@@ -34,12 +35,15 @@ on:
       - 'src/main/resources/aws/cfn-handler-permissions.json'
       - 'tools/aws/regen_cfn_handler_permissions.py'
       - 'tools/aws/test_regen_cfn_handler_permissions.py'
-      - 'src/main/resources/aws/cloudcontrol-handler-requests.json'
+      - 'src/main/resources/aws/cfn-handler-requests.json'
       - 'tools/aws/sources/cloudcontrol-handler-calls.json'
       - 'tools/aws/fetch_cloudcontrol_handler_calls.py'
       - 'tools/aws/test_fetch_cloudcontrol_handler_calls.py'
-      - 'tools/aws/regen_cloudcontrol_handler_requests.py'
-      - 'tools/aws/test_regen_cloudcontrol_handler_requests.py'
+      - 'tools/aws/sources/iam-action-levels.json'
+      - 'tools/aws/fetch_iam_action_levels.py'
+      - 'tools/aws/test_fetch_iam_action_levels.py'
+      - 'tools/aws/regen_cfn_handler_requests.py'
+      - 'tools/aws/test_regen_cfn_handler_requests.py'
       - 'tools/aws/vendored_sources.py'
       - 'tools/aws/fetch_eks_conditions.py'
       - '.github/workflows/cfn-schema-drift.yml'
@@ -85,6 +89,6 @@ jobs:
         if: always()
         run: make cfn-handler-permissions-verify
 
-      - name: Check the vendored Cloud Control handler calls still match AWS's emulator
+      - name: Check the vendored handler calls and action levels still match AWS's emulator and Service Reference
         if: always()
-        run: make cloudcontrol-handler-requests-verify
+        run: make cfn-handler-requests-verify

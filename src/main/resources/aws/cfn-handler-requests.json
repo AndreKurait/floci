@@ -1,13 +1,16 @@
 {
   "_source": {
-    "generator": "tools/aws/regen_cloudcontrol_handler_requests.py",
+    "generator": "tools/aws/regen_cfn_handler_requests.py",
     "sources": [
       "tools/aws/sources/cloudcontrol-handler-calls.json",
       "src/main/resources/aws/cfn-handler-permissions.json",
       "src/main/resources/aws/iam-request-resources.json",
-      "src/main/resources/aws/request-condition-keys.json"
+      "src/main/resources/aws/request-condition-keys.json",
+      "tools/aws/sources/iam-action-levels.json",
+      "src/test/resources/cloudformation/schema-surface.tsv",
+      "src/test/resources/cloudformation/supported-resource-types.tsv"
     ],
-    "note": "make cloudcontrol-handler-requests-check checks the file against its sources, and cloudcontrol-handler-requests-verify the calls against AWS."
+    "note": "make cfn-handler-requests-check checks the file against its sources, and cfn-handler-requests-verify the calls and action levels against AWS."
   },
   "types": {
     "AWS::AppConfig::Application": {
@@ -313,6 +316,138 @@
         }
       }
     },
+    "AWS::S3Tables::Namespace": {
+      "identifier": [
+        "TableBucketARN",
+        "Namespace"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "s3tables:CreateNamespace",
+            "call": "s3tables:CreateNamespace",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "s3tables:DeleteNamespace",
+            "call": "s3tables:DeleteNamespace",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::S3Tables::TableBucket": {
+      "identifier": [
+        "TableBucketARN"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "s3tables:CreateTableBucket",
+            "call": "s3tables:CreateTableBucket",
+            "members": {
+              "name": "TableBucketName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "s3tables:DeleteTableBucketMetricsConfiguration",
+            "call": "s3tables:DeleteTableBucketMetricsConfiguration",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:PutTableBucketMaintenanceConfiguration",
+            "call": "s3tables:PutTableBucketMaintenanceConfiguration",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:PutTableBucketMetricsConfiguration",
+            "call": "s3tables:PutTableBucketMetricsConfiguration",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:PutTableBucketEncryption",
+            "call": "s3tables:PutTableBucketEncryption",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:PutTableBucketStorageClass",
+            "call": "s3tables:PutTableBucketStorageClass",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:PutTableBucketLogging",
+            "call": "s3tables:PutTableBucketLogging",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:PutTableBucketReplication",
+            "call": "s3tables:PutTableBucketReplication",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:DeleteTableBucketReplication",
+            "call": "s3tables:DeleteTableBucketReplication",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:DeleteTableBucketEncryption",
+            "call": "s3tables:DeleteTableBucketEncryption",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "s3tables:DeleteTableBucket",
+            "call": "s3tables:DeleteTableBucket",
+            "members": {
+              "tableBucketARN": "TableBucketARN"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "s3tables:TagResource",
+            "call": "s3tables:TagResource",
+            "members": {
+              "resourceArn": "TableBucketARN"
+            }
+          },
+          {
+            "action": "s3tables:UntagResource",
+            "call": "s3tables:UntagResource",
+            "members": {
+              "resourceArn": "TableBucketARN"
+            }
+          }
+        ]
+      }
+    },
     "AWS::SNS::Topic": {
       "identifier": [
         "TopicArn"
@@ -483,6 +618,306 @@
           }
         }
       }
+    },
+    "AWS::WAFv2::IPSet": {
+      "identifier": [
+        "Name",
+        "Id",
+        "Scope"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "wafv2:CreateIPSet",
+            "call": "wafv2:CreateIPSet",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "wafv2:UpdateIPSet",
+            "call": "wafv2:UpdateIPSet",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "wafv2:DeleteIPSet",
+            "call": "wafv2:DeleteIPSet",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "wafv2:TagResource",
+            "call": "wafv2:TagResource"
+          },
+          {
+            "action": "wafv2:UntagResource",
+            "call": "wafv2:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::WAFv2::LoggingConfiguration": {
+      "identifier": [
+        "ResourceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "wafv2:PutLoggingConfiguration",
+            "call": "wafv2:PutLoggingConfiguration",
+            "members": {
+              "LoggingConfiguration.ResourceArn": "ResourceArn"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "wafv2:PutLoggingConfiguration",
+            "call": "wafv2:PutLoggingConfiguration",
+            "members": {
+              "LoggingConfiguration.ResourceArn": "ResourceArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "wafv2:DeleteLoggingConfiguration",
+            "call": "wafv2:DeleteLoggingConfiguration",
+            "members": {
+              "ResourceArn": "ResourceArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::WAFv2::RegexPatternSet": {
+      "identifier": [
+        "Name",
+        "Id",
+        "Scope"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "wafv2:CreateRegexPatternSet",
+            "call": "wafv2:CreateRegexPatternSet",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "wafv2:UpdateRegexPatternSet",
+            "call": "wafv2:UpdateRegexPatternSet",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "wafv2:DeleteRegexPatternSet",
+            "call": "wafv2:DeleteRegexPatternSet",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "wafv2:TagResource",
+            "call": "wafv2:TagResource"
+          },
+          {
+            "action": "wafv2:UntagResource",
+            "call": "wafv2:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::WAFv2::RuleGroup": {
+      "identifier": [
+        "Name",
+        "Id",
+        "Scope"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "wafv2:CreateRuleGroup",
+            "call": "wafv2:CreateRuleGroup"
+          }
+        ],
+        "update": [
+          {
+            "action": "wafv2:UpdateRuleGroup",
+            "call": "wafv2:UpdateRuleGroup"
+          }
+        ],
+        "delete": [
+          {
+            "action": "wafv2:DeleteRuleGroup",
+            "call": "wafv2:DeleteRuleGroup",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "wafv2:TagResource",
+            "call": "wafv2:TagResource"
+          },
+          {
+            "action": "wafv2:UntagResource",
+            "call": "wafv2:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::WAFv2::WebACL": {
+      "identifier": [
+        "Name",
+        "Id",
+        "Scope"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "wafv2:CreateWebACL",
+            "call": "wafv2:CreateWebACL"
+          }
+        ],
+        "update": [
+          {
+            "action": "wafv2:UpdateWebACL",
+            "call": "wafv2:UpdateWebACL"
+          }
+        ],
+        "delete": [
+          {
+            "action": "wafv2:DeleteWebACL",
+            "call": "wafv2:DeleteWebACL",
+            "members": {
+              "Scope": "Scope"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "wafv2:TagResource",
+            "call": "wafv2:TagResource"
+          },
+          {
+            "action": "wafv2:UntagResource",
+            "call": "wafv2:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::WAFv2::WebACLAssociation": {
+      "identifier": [
+        "ResourceArn",
+        "WebACLArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "wafv2:AssociateWebACL",
+            "call": "wafv2:AssociateWebACL",
+            "members": {
+              "WebACLArn": "WebACLArn"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "wafv2:AssociateWebACL",
+            "call": "wafv2:AssociateWebACL",
+            "members": {
+              "ResourceArn": "ResourceArn",
+              "WebACLArn": "WebACLArn"
+            }
+          },
+          {
+            "action": "wafv2:DisassociateWebACL",
+            "call": "wafv2:DisassociateWebACL",
+            "members": {
+              "ResourceArn": "ResourceArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "wafv2:DisassociateWebACL",
+            "call": "wafv2:DisassociateWebACL",
+            "members": {
+              "ResourceArn": "ResourceArn"
+            }
+          },
+          {
+            "action": "elasticloadbalancing:SetWebAcl"
+          },
+          {
+            "action": "apigateway:SetWebACL"
+          },
+          {
+            "action": "appsync:SetWebACL"
+          },
+          {
+            "action": "cognito-idp:AssociateWebACL"
+          },
+          {
+            "action": "cognito-idp:DisassociateWebACL"
+          },
+          {
+            "action": "apprunner:AssociateWebAcl"
+          },
+          {
+            "action": "apprunner:DisassociateWebAcl"
+          },
+          {
+            "action": "ec2:AssociateVerifiedAccessInstanceWebAcl"
+          },
+          {
+            "action": "ec2:DisassociateVerifiedAccessInstanceWebAcl"
+          },
+          {
+            "action": "amplify:DisassociateWebACL"
+          },
+          {
+            "action": "elasticloadbalancing:CreateWebACLAssociation"
+          },
+          {
+            "action": "elasticloadbalancing:DeleteWebACLAssociation"
+          },
+          {
+            "action": "appsync:AssociateWebACL"
+          },
+          {
+            "action": "appsync:DisassociateWebACL"
+          },
+          {
+            "action": "bedrock-agentcore:GatewayAssociateWebACL"
+          },
+          {
+            "action": "bedrock-agentcore:GatewayDisassociateWebACL"
+          },
+          {
+            "action": "amplifygen3:DisassociateWebACL"
+          }
+        ]
+      }
     }
   },
   "leftOut": {
@@ -496,5 +931,6 @@
     "AWS::Kinesis::Stream delete": "makes kinesis:DeleteStream, which names its resource by StreamARN or StreamName",
     "AWS::Kinesis::Stream update": "makes several calls: kinesis:AddTagsToStream, kinesis:RemoveTagsFromStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:DecreaseStreamRetentionPeriod",
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
-  }
+  },
+  "unasked": {}
 }

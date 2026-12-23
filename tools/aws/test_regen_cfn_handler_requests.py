@@ -1,0 +1,237 @@
+"""Tests for regen_cfn_handler_requests.
+
+Run with: pytest tools/aws -q  (or: make aws-data-test)
+"""
+from __future__ import annotations
+
+import pytest
+
+import regen_cfn_handler_requests as r
+
+
+def entry(operation="create", calls=("test:CreateThing",), identifier=("ThingArn",), properties=("ThingName", "Size")):
+    return {"calls": {operation: list(calls)}, "identifier": list(identifier), "properties": list(properties)}
+
+
+def table(*resources, types=("thing",)):
+    return {call: {"action": call, "types": list(types), "resources": list(resources)}
+            for call in ("test:CreateThing", "test:DeleteThing")}
+
+
+def fill(variable, member, **more):
+    return {"type": "thing", "fill": {variable: member}, **more}
+
+
+PERMISSIONS = ["Test:CreateThing", "test:DeleteThing"]
+
+
+def test_a_member_is_given_by_the_property_of_its_name():
+    assert r.request("create", entry(), PERMISSIONS, table(fill("Id", "thingName"))) == {
+        "call": "test:CreateThing", "members": {"thingName": "ThingName"}}
+
+
+def test_a_member_is_given_by_the_property_named_as_the_variable_it_fills():
+    assert r.request("create", entry(), PERMISSIONS, table(fill("ThingName", "Name")))["members"] == {
+        "Name": "ThingName"}
+
+
+def test_a_create_is_named_by_what_it_makes_and_not_by_another_resource_it_names():
+    resources = table({"types": ["thing"], "arn": "size"}, fill("ThingName", "Name", made=True))
+
+    assert r.request("create", entry(), PERMISSIONS, resources)["members"] == {"Name": "ThingName"}
+
+
+def test_a_delete_reads_the_identifier_alone():
+    delete = entry("delete", ["test:DeleteThing"])
+
+    assert r.request("delete", delete, PERMISSIONS, table({"types": ["thing"], "arn": "Arn"}))["members"] == {
+        "Arn": "ThingArn"}
+
+
+def test_a_delete_naming_its_resource_in_two_ways_is_not_guessed():
+    delete = entry("delete", ["test:DeleteThing"])
+    left_out = r.request("delete", delete, PERMISSIONS,
+                         table({"types": ["thing"], "arn": "Arn"}, fill("ThingName", "Name")))
+
+    assert left_out == "makes test:DeleteThing, which names its resource by Arn or Name"
+
+
+def test_a_call_on_no_resource_type_names_none():
+    assert r.request("create", entry(), PERMISSIONS, table(types=()))["members"] == {}
+
+
+@pytest.mark.parametrize("made, permissions, operations", [
+    (entry(calls=("test:CreateThing", "test:TagThing")), PERMISSIONS, table(fill("ThingName", "Name"))),
+    (entry(), ["test:DeleteThing"], table(fill("ThingName", "Name"))),
+    (entry(), PERMISSIONS, {}),
+    (entry(), PERMISSIONS, table()),
+    (entry(properties=("Size",)), PERMISSIONS, table(fill("ThingName", "Name"))),
+])
+def test_what_no_source_settles_is_left_out_with_its_reason(made, permissions, operations):
+    assert isinstance(r.request("create", made, permissions, operations), str)
+
+
+def test_a_condition_key_is_given_by_the_property_named_as_the_member_it_reads():
+    keys = {"test:Size": ["Size"], "test:Targets": ["Targets.*"], "test:Name": ["Name"], "test:Acl": ["^x-acl"],
+            "test:Inner": ["Settings.Size"], "test:Force": ["Force"]}
+
+    assert r.conditions(keys, {"Name": "Name"}, ["Name", "Size", "Targets", "Settings"]) == {
+        "Size": "Size", "Targets": "Targets"}
+
+
+def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
+    made = {**entry(properties=("ParentId", "ThingName")), "required": ["ParentId"]}
+    resources = table({"type": "thing", "fill": {"ParentId": "ParentId", "ThingName": "Name"}})
+
+    built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
+                    {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
+                    {"operations": resources}, {"members": {}}, {"writes": {}, "tagging": {}}, {})
+
+    assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
+
+
+THING = "AWS::Test::Thing"
+
+
+def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
+          tagging=None, keys=None):
+    """What each operation of the type needs, given the actions its schema lists for each handler."""
+    entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
+    actions = sorted({action for listed in handlers.values() for action in listed})
+    writes, tags = {}, {}
+    for action in actions:
+        namespace, name = action.split(":")
+        if not name.startswith(("Get", "List", "Describe")):
+            (tags if "tag" in name.lower() else writes).setdefault(namespace, []).append(name)
+    given = {action: {"action": action, "types": [], "resources": []} for action in actions}
+    given |= {call: {"action": call, "types": ["thing"], "resources": resources}
+              for call, resources in (operations or {}).items()}
+    built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}}, {"operations": given},
+                    {"members": keys or {}}, {"writes": writes, "tagging": tags},
+                    {resource_type: list(properties)}, services=(resource_type.split("::")[1],))
+    return built["types"].get(resource_type, {}).get("needs", {}), built["unasked"]
+
+
+def actions(needed):
+    return {operation: [need["action"] for need in found] for operation, found in needed.items()}
+
+
+def test_a_handler_needs_the_one_action_of_its_service_that_changes_something():
+    needed, unasked = needs({"create": ["test:CreateThing", "test:GetThing", "test:TagThing", "kms:CreateGrant"]})
+
+    assert actions(needed) == {"create": ["test:CreateThing"]}
+    assert unasked == {}
+
+
+def test_of_several_a_create_or_a_delete_needs_the_one_named_after_the_type():
+    needed, _ = needs({"create": ["test:CreateThing", "test:PutThingSettings"],
+                       "delete": ["test:DeleteThing", "test:DeleteThingSettings", "test:UpdateThing"]})
+
+    assert actions(needed) == {"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]}
+
+
+def test_making_the_same_out_of_another_one_is_as_good():
+    needed, _ = needs({"create": ["test:CreateThing", "test:ImportThing", "test:RestoreThingFromBackup",
+                                  "test:CreateThingFromSource", "test:CreateThingReadReplica"]})
+
+    assert actions(needed) == {"create": ["test:CreateThing", "test:ImportThing", "test:RestoreThingFromBackup",
+                                          "test:CreateThingFromSource", "test:CreateThingReadReplica"]}
+
+
+def test_doing_something_to_the_thing_or_to_a_part_of_it_is_not():
+    needed, _ = needs({"create": ["test:CreateThing", "test:StartThing", "test:CreateThingPolicy",
+                                  "test:RegisterPartWithThing"],
+                       "delete": ["test:DeleteThing", "test:DetachThing", "test:DeleteThingPolicy"]})
+
+    assert actions(needed) == {"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]}
+
+
+def test_an_update_needs_one_of_all_it_may_make():
+    needed, _ = needs({"update": ["test:UpdateThing", "test:PutThingSettings"]})
+
+    assert actions(needed) == {"update": ["test:UpdateThing", "test:PutThingSettings"]}
+
+
+def test_an_association_needs_the_action_that_joins_what_it_names():
+    needed, _ = needs({"create": ["test:AssociateWebAcl", "test:UpdateWebAcl"],
+                       "delete": ["test:DisassociateWebAcl", "test:UpdateWebAcl"]}, "AWS::Test::WebAclAssociation")
+
+    assert actions(needed) == {"create": ["test:AssociateWebAcl"], "delete": ["test:DisassociateWebAcl"]}
+
+
+def test_what_a_page_says_goes_before_what_the_names_do(monkeypatch):
+    joined = "AWS::Test::WebAclAssociation"
+    monkeypatch.setattr(r, "PAGES", {(joined, "create"): {"alone": "WebAclArn"},
+                                     (joined, "delete"): {"elsewhere": True}})
+    operations = {"test:AssociateWebAcl": [{"types": ["thing"], "arn": "WebAclArn"},
+                                           {"types": ["other"], "arn": "ResourceArn"}]}
+
+    needed, _ = needs({"create": ["test:AssociateWebAcl", "api:SetWebAcl"],
+                       "delete": ["test:DisassociateWebAcl", "test:AssociateWebAcl", "api:SetWebAcl", "api:GetApi"]},
+                      joined, operations, properties=("WebAclArn", "ResourceArn"))
+
+    assert needed["create"] == [{"action": "test:AssociateWebAcl", "call": "test:AssociateWebAcl",
+                                 "members": {"WebAclArn": "WebAclArn"}}]
+    assert actions(needed)["delete"] == ["test:DisassociateWebAcl", "api:SetWebAcl"]
+
+
+def test_actions_named_after_nothing_of_the_type_are_each_as_good():
+    needed, _ = needs({"create": ["test:PutThis", "test:PutThat"]})
+
+    assert actions(needed) == {"create": ["test:PutThis", "test:PutThat"]}
+
+
+def test_a_service_whose_actions_have_another_namespace_is_known_by_its_types():
+    needed, _ = needs({"create": ["backend:CreateThing", "logs:CreateLogGroup", "logs:PutRetentionPolicy"]})
+
+    assert actions(needed) == {"create": ["backend:CreateThing"]}
+
+
+def test_a_change_of_tags_needs_an_action_that_tags():
+    needed, _ = needs({"update": ["test:UpdateThing", "test:TagThing", "test:UntagThing"]},
+                      tagging={"property": "/properties/Tags",
+                               "permissions": ["test:TagThing", "test:UntagThing", "test:ListTagsForThing"]})
+
+    assert actions(needed)["tag"] == ["test:TagThing", "test:UntagThing"]
+
+
+def test_what_aws_does_not_say_is_named_and_needs_nothing():
+    assert needs({}) == ({}, {THING: "AWS publishes no permissions of its handlers"})
+    assert needs({"delete": ["test:GetThing"]}) == (
+        {}, {f"{THING} delete": "its handler lists no action that changes something"})
+
+
+def test_a_type_of_a_service_that_is_not_given_yet_is_in_neither():
+    built = r.build({"types": {}, "unread": []}, {"types": {THING: {"handlers": {}, "identifier": ["Id"]}}},
+                    {"operations": {}}, {"members": {}}, {"writes": {}, "tagging": {}}, {THING: []},
+                    services=("Other",))
+
+    assert (built["types"], built["unasked"]) == ({}, {})
+
+
+def test_a_need_has_the_request_members_its_properties_give():
+    operations = {"test:CreateThing": [{"type": "thing", "fill": {"ThingName": "Name", "ThingId": "Id"}}],
+                  "test:DeleteThing": [{"types": ["thing"], "arn": "Configuration.ThingArn"}]}
+    needed, _ = needs({"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]}, operations=operations,
+                      keys={"test:CreateThing": {"test:Size": ["Size"]}})
+
+    assert needed == {
+        "create": [{"action": "test:CreateThing", "call": "test:CreateThing", "members": {"Name": "ThingName"},
+                    "conditions": {"Size": "Size"}}],
+        "delete": [{"action": "test:DeleteThing", "call": "test:DeleteThing",
+                    "members": {"Configuration.ThingArn": "ThingArn"}}]}
+
+
+def test_check_fails_on_a_changed_table(tmp_path):
+    output = tmp_path / "requests.json"
+    assert r.main(["--output", str(output)]) == 0
+    assert r.main(["--check", "--output", str(output)]) == 0
+
+    output.write_text(output.read_text(encoding="utf-8").replace("sqs:CreateQueue", "sqs:SendMessage"),
+                      encoding="utf-8")
+
+    assert r.main(["--check", "--output", str(output)]) == 1
+
+
+def test_the_vendored_table_is_what_its_sources_give():
+    assert r.main(["--check"]) == 0

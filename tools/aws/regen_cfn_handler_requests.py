@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Regenerate src/main/resources/aws/cfn-handler-requests.json, the requests CloudFormation's resource handlers make to
+the services behind their resources, from vendored sources. Cloud Control API runs the same handlers.
+
+- src/main/resources/aws/cfn-handler-permissions.json, the permissions a type's schema lists for each handler, with the
+  type's primary identifier;
+- tools/aws/sources/iam-action-levels.json, which of those actions change something (fetch_iam_action_levels.py);
+- tools/aws/sources/cloudcontrol-handler-calls.json, the calls AWS's emulator says each handler makes, with the
+  resource type's properties and primary identifier (tools/aws/fetch_cloudcontrol_handler_calls.py);
+- src/main/resources/aws/iam-request-resources.json, the members a request for the call names its resource by;
+- src/main/resources/aws/request-condition-keys.json, the members a request for the call gives its condition keys by;
+- src/test/resources/cloudformation/schema-surface.tsv, the properties of each provisioned type;
+- src/test/resources/cloudformation/supported-resource-types.tsv, the types Floci provisions.
+
+The table answers two questions, each from what its sources can say:
+
+    "<resource type>": {
+      "client": "<the SDK client the handler relays a refusal of, where it relays one>",
+      "identifier": ["<property>", ...],
+      "operations": {"<create, read, update or delete>": {"call": "<service>:<Operation>",
+                                                          "members": {"<request member>": "<property>"},
+                                                          "conditions": {"<request member>": "<property>"},
+                                                          "generated": ["<property>", ...]}},
+      "needs": {"<create, update, delete or tag>": [{"action": "<service>:<Action>",
+                                                     "call": "<service>:<Operation>",
+                                                     "members": {"<request member>": "<property>"},
+                                                     "conditions": {"<request member>": "<property>"}}, ...]}
+    }
+
+`operations`: the one request every run of the handler makes, for the few types AWS's emulator says it of. An operation
+is given where the handler makes one call, which every request of it takes, the schema lists that call for the handler,
+and the resource type's properties give the members naming the resource. A handler making several calls makes some of
+them only for some requests, so it is left out, and `leftOut` says why for each operation left out.
+
+`needs`: the action without which the handler cannot do its work, for every provisioned type. A schema lists every
+permission a handler may need, more than a request takes, so only an action it cannot do without is given: the writing
+actions the schema lists for the handler are narrowed
+
+1. to those of the type's own service, as a key, a log group or a role of another service is a part of some requests
+   only: the namespace named as the service is, else those holding an action named after one of the service's types,
+   else the one most of its handlers write in; those of the others stay where an AWS page says one can be needed
+   instead (`PAGES`);
+2. to the only one, where one is left;
+3. for a create or a delete, to the one named after the type (`CreateWebACL`, `AssociateWebACL` for a
+   WebACLAssociation), a create with any other that makes the same out of another one
+   (`RestoreDBClusterFromSnapshot`, `CreateDBInstanceReadReplica`), but not with one doing something to a part of it
+   (`DeleteGroupPolicy`);
+4. or not at all: at least one of several is then needed, as an update's properties each take their own.
+
+`tag` are the actions the schema gives the type's tagging, any one of which a change of its tags needs. A handler with no
+published permissions, or listing no writing action, needs none that AWS says: `unasked` says why for each.
+
+A member is given by the property of its own name, or else by the property named as the ARN variable the member fills
+(`BucketName`, which S3's `Bucket` fills), letter case aside. A create reads every property. Any other operation has
+the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property and
+the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves out
+a member no property gives, and an update's reads the type's other properties too.
+
+`conditions` are the other members of a create that condition keys read (`AlarmActions`, by `cloudwatch:AlarmActions`),
+each a top-level member of the request's body given by the property of its own name. A key read from a header, from
+inside a structure or from a member no property is named as is not given, since no source says what the handler sends.
+
+`generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
+given a generated name.
+
+`members` is empty for a call the Service Reference gives no resource type, which is checked on `*`. A listing names no
+resource, and none of the sources says what its call is checked on, so it is not given.
+
+Run from anywhere in the repo:
+    python3 tools/aws/regen_cfn_handler_requests.py            # rewrite the table from the vendored sources
+    python3 tools/aws/regen_cfn_handler_requests.py --check    # offline: the table is what they give
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter
+from collections.abc import Collection
+from pathlib import Path
+
+from regen_cfn_schema_surface import INVENTORY, OUTPUT as SURFACE, inventory_types
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+AWS = REPO_ROOT / "src/main/resources/aws"
+OUTPUT = AWS / "cfn-handler-requests.json"
+CALLS = REPO_ROOT / "tools/aws/sources/cloudcontrol-handler-calls.json"
+PERMISSIONS = AWS / "cfn-handler-permissions.json"
+REQUESTS = AWS / "iam-request-resources.json"
+CONDITIONS = AWS / "request-condition-keys.json"
+LEVELS = REPO_ROOT / "tools/aws/sources/iam-action-levels.json"
+SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS)
+CREATE, UPDATE, DELETE = "create", "update", "delete"
+OPERATIONS = (CREATE, "read", UPDATE, DELETE)
+# The services whose types' needs are given so far; the others follow.
+SERVICES = ("S3Tables", "WAFv2")
+
+# What the name of an action starts with that does each operation to the thing the rest of the name is.
+VERBS = {
+    CREATE: ("Create", "Register", "Request", "Run", "Start", "Put", "Allocate", "Associate", "Attach", "Import",
+             "Publish", "Authorize", "Add", "Set", "Enable", "Issue", "Subscribe"),
+    UPDATE: ("Update", "Modify", "Put", "Set", "Replace"),
+    DELETE: ("Delete", "Deregister", "Terminate", "Release", "Disassociate", "Detach", "Remove", "Revoke", "Disable",
+             "Unsubscribe"),
+}
+# Those that make the thing, or end it, where a type's actions do more to it (`StartInstances` beside `RunInstances`).
+MAKERS = {
+    CREATE: ("Create", "Import", "Run", "Register", "Allocate", "Issue", "Request"),
+    DELETE: ("Delete", "Terminate", "Release", "Deregister", "Remove"),
+}
+# What the name of an action starts with, or has after the type, that makes the thing out of another one instead.
+FROM_ANOTHER = ("Restore", "Import", "Copy"), ("From", "ReadReplica")
+# What joins two things, which a type names by the noun and an action by the verb.
+JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
+           "Attachment": {CREATE: "Attach", DELETE: "Detach"}}
+# What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action
+# is asked for on, where the page's policies name none of the request's others. `elsewhere`: whether an action of
+# another service the schema lists can be needed instead of the type's own.
+WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
+PAGES = {
+    # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
+    ("AWS::WAFv2::WebACLAssociation", CREATE): {"page": WAF_ACCESS, "alone": "WebACLArn"},
+    # "Permissions for DisassociateWebACL", of a REST API, and of a load balancer or a GraphQL API by their older
+    # permissions: "Does not require permission to call AWS WAF DisassociateWebACL."
+    ("AWS::WAFv2::WebACLAssociation", DELETE): {"page": WAF_ACCESS, "elsewhere": True},
+}
+
+
+def named_by(resource: dict) -> dict[str, str]:
+    """The request members a resource is named by, each with the ARN variable it fills, or itself for one naming the
+    resource whole."""
+    members = {member: variable for variable, member in resource.get("fill", {}).items()}
+    for member in [*resource.get("find", []), *([resource["arn"]] if "arn" in resource else [])]:
+        members.setdefault(member, member)
+    return members
+
+
+def giving(members: dict[str, str], properties: list[str], single: bool) -> dict[str, str]:
+    """The property giving each member one gives."""
+    by_name = {name.lower(): name for name in properties}
+    found = {}
+    for member, variable in members.items():
+        name = by_name.get(member.removesuffix("[]").lower()) or by_name.get(variable.lower())
+        if name is None and single and len(members) == 1 and len(properties) == 1:
+            name = properties[0]
+        if name is not None:
+            found[member] = name
+    return found
+
+
+def given(members: dict[str, str], properties: list[str], single: bool) -> dict[str, str] | None:
+    """The property giving each member, or None when one is given by none."""
+    found = giving(members, properties, single)
+    return found if len(found) == len(members) else None
+
+
+def conditions(keys: dict[str, list[str]], named: Collection[str], properties: list[str]) -> dict[str, str]:
+    """The property giving each member the condition keys read, besides those naming the resource."""
+    by_name = {name.lower(): name for name in properties}
+    members = {path.removesuffix(".*") for paths in keys.values() for path in paths}
+    return {member: by_name[member.lower()] for member in sorted(members)
+            if member.lower() in by_name and member not in named}
+
+
+def request(operation: str, entry: dict, permissions: list[str], operations: dict) -> dict | str:
+    """The request the handler makes, or why it is left out."""
+    calls = entry["calls"][operation]
+    if len(calls) > 1:
+        return f"makes several calls: {', '.join(calls)}"
+    call = calls[0]
+    if call.lower() not in {permission.lower() for permission in permissions}:
+        return f"makes {call}, which the resource schema does not list"
+    if call not in operations:
+        return f"makes {call}, which names no operation the request table reads"
+    resources = operations[call]["resources"]
+    if not resources and not operations[call]["types"]:
+        return {"call": call, "members": {}}
+    if operation == CREATE:
+        # A create is checked on what it makes, not on another resource it names (a destination's target).
+        resources = [resource for resource in resources if resource.get("made")] or resources
+    named = [members for members in map(named_by, resources) if members]
+    if not named:
+        return f"makes {call}, which names its resource by no member the request table reads"
+    properties = entry["properties"] if operation == CREATE else entry["identifier"]
+    single = operation != CREATE and len(named) == 1
+    read = [found for found in (given(members, properties, single) for members in named) if found is not None]
+    if not read:
+        return f"makes {call}, which names its resource by {' or '.join(', '.join(members) for members in named)}"
+    return {"call": call, "members": {member: name for found in read for member, name in found.items()}}
+
+
+def service_of(resource_type: str) -> str:
+    return resource_type.split("::")[1]
+
+
+def nouns(resource_type: str) -> set[str]:
+    """What an action names the type: by its own name, or by its service's and its own (`CreateCacheCluster`)."""
+    service, name = resource_type.split("::")[1:3]
+    return {singular(name), singular(service + name)}
+
+
+def singular(name: str) -> str:
+    return name.lower().removesuffix("s")
+
+
+class Needs:
+    """The action each handler cannot do without, or the ones it needs at least one of."""
+
+    def __init__(self, permissions: dict, levels: dict, requests: dict, condition_keys: dict,
+                 properties: dict[str, list[str]]):
+        self.permissions = permissions["types"]
+        self.writes = {f"{namespace}:{name}".lower(): f"{namespace}:{name}"
+                       for namespace, names in levels["writes"].items() for name in names}
+        self.tags = {f"{namespace}:{name}".lower(): f"{namespace}:{name}"
+                     for namespace, names in levels["tagging"].items() for name in names}
+        self.requests = requests["operations"]
+        self.condition_keys = condition_keys["members"]
+        self.properties = properties
+        self.calls: dict[str, list[str]] = {}
+        for call, entry in self.requests.items():
+            self.calls.setdefault(entry["action"].lower(), []).append(call)
+        self.namespaces = self.own_namespaces()
+
+    def writing(self, resource_type: str, operation: str) -> list[str]:
+        """The actions the schema lists for the handler that change something, as the Service Reference spells them."""
+        listed = self.permissions.get(resource_type, {}).get("handlers", {}).get(operation, [])
+        return list(dict.fromkeys(self.writes[action.lower()] for action in listed if action.lower() in self.writes))
+
+    def own_namespaces(self) -> dict[str, set[str]]:
+        """The namespaces of each service's own actions, by the service as its types name it."""
+        used: dict[str, Counter] = {}
+        named: dict[str, set[str]] = {}
+        for resource_type in self.properties:
+            service = service_of(resource_type)
+            for operation in VERBS:
+                for action in self.writing(resource_type, operation):
+                    namespace, name = action.split(":")
+                    used.setdefault(service, Counter())[namespace] += 1
+                    if any(singular(name) == verb + noun for verb in ("create", "update", "delete", "modify", "put")
+                           for noun in nouns(resource_type)):
+                        named.setdefault(service, set()).add(namespace)
+        return {service: {namespace for namespace in counted if namespace.replace("-", "") == service.lower()}
+                or named.get(service) or {counted.most_common(1)[0][0]} for service, counted in used.items()}
+
+    def does(self, action: str, operation: str) -> set[str]:
+        """What the action does `operation` to: the rest of its name, or of those of the calls it authorizes."""
+        names = [call.split(":")[1] for call in self.calls.get(action.lower(), [action])]
+        return {singular(name.removeprefix(verb)) for name in names for verb in VERBS[operation]
+                if name.startswith(verb)}
+
+    def needed(self, resource_type: str, operation: str) -> list[str]:
+        """The one action the handler needs, or those it needs at least one of; none where AWS says none."""
+        writing = self.writing(resource_type, operation)
+        own = [action for action in writing
+               if action.split(":")[0] in self.namespaces[service_of(resource_type)]] or writing
+        if len(own) < 2 or operation not in MAKERS:
+            return own
+        named = [action for action in own if self.does(action, operation) & nouns(resource_type)]
+        type_name = resource_type.split("::")[2]
+        if not named:
+            named = [action for action in own if joins(action, type_name, operation)] or own
+            elsewhere = PAGES.get((resource_type, operation), {}).get("elsewhere")
+            return named + [action for action in writing if elsewhere and action not in own]
+        makers = [action for action in named if action.split(":")[1].startswith(MAKERS[operation])] or named
+        return makers + [action for action in own if action not in named and operation == CREATE
+                         and from_another(action.split(":")[1], type_name)]
+
+    def request(self, resource_type: str, operation: str, action: str) -> dict:
+        """The action with the request it is needed for, as far as the table reads one."""
+        calls = self.calls.get(action.lower(), [])
+        call = action if action in calls else next(
+            (call for call in calls if self.does(call, operation) & nouns(resource_type)), None) \
+            if operation in VERBS else calls[0] if len(calls) == 1 else None
+        if call is None:
+            return {"action": action}
+        identifier = [name for name in self.permissions[resource_type]["identifier"] if "/" not in name]
+        properties = self.properties[resource_type]
+        properties = properties if operation == CREATE else identifier if operation == DELETE \
+            else list(dict.fromkeys(identifier + properties))
+        naming = [by_step(members) for members in map(named_by, self.requests[call]["resources"]) if members]
+        single = operation != CREATE and len(naming) == 1
+        alone = PAGES.get((resource_type, operation), {}).get("alone")
+        members = {member: name for each in naming for member, name in
+                   {**giving(each, properties, False), **giving(each, identifier, single)}.items()
+                   if alone in (None, name)}
+        named = {step for member in members for step in (member, member.split(".")[0])}
+        read = conditions(self.condition_keys.get(call, {}), named, properties) if operation == CREATE else {}
+        return {"action": action, "call": call, **({"members": members} if members else {}),
+                **({"conditions": read} if read else {})}
+
+    def of(self, resource_type: str) -> tuple[dict[str, list[dict]], dict[str, str]]:
+        """The needs of the type by operation, and why each operation without any has none."""
+        entry = self.permissions.get(resource_type)
+        if entry is None or not entry["handlers"]:
+            return {}, {resource_type: "AWS publishes no permissions of its handlers"}
+        found, unasked = {}, {}
+        for operation in VERBS:
+            needed = self.needed(resource_type, operation) if operation in entry["handlers"] else None
+            if needed:
+                found[operation] = [self.request(resource_type, operation, action) for action in needed]
+            elif needed is not None:
+                unasked[f"{resource_type} {operation}"] = "its handler lists no action that changes something"
+        tagging = entry.get("tagging", {})
+        tags = [self.tags[action.lower()] for action in tagging.get("permissions", []) if action.lower() in self.tags]
+        if tags and "property" in tagging:
+            found["tag"] = [self.request(resource_type, "tag", action) for action in dict.fromkeys(tags)]
+        return found, unasked
+
+
+def from_another(name: str, type_name: str) -> bool:
+    """Whether the action of that name makes what the type is out of another resource."""
+    verbs, rests = FROM_ANOTHER
+    before, found, rest = name.lower().partition(type_name.lower())
+    return bool(found) and (name.startswith(verbs) or before == "create" and rest.startswith(
+        tuple(word.lower() for word in rests)))
+
+
+def by_step(members: dict[str, str]) -> dict[str, str]:
+    """The members, one inside a structure given by the property its last step names (`Configuration.ResourceArn`)."""
+    return {member: member.rsplit(".", 1)[1] if member == variable and "." in member else variable
+            for member, variable in members.items()}
+
+
+def joins(action: str, type_name: str, operation: str) -> bool:
+    """Whether the action does what a type named by what it joins is there for: AssociateWebACL a WebACLAssociation."""
+    for noun, verbs in JOINING.items():
+        verb, name = verbs[operation], action.split(":")[1]
+        if type_name.endswith(noun) and name.startswith(verb) and name != verb:
+            return type_name.removesuffix(noun).lower().endswith(name.removeprefix(verb).lower())
+    return False
+
+
+def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict,
+          properties: dict[str, list[str]], services: tuple[str, ...] = SERVICES) -> dict:
+    types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
+    for resource_type, entry in calls["types"].items():
+        handlers = permissions["types"][resource_type]["handlers"]
+        found = {}
+        for operation in OPERATIONS:
+            if operation not in entry["calls"]:
+                continue
+            made = request(operation, entry, handlers.get(operation, []), requests["operations"])
+            if isinstance(made, str):
+                left_out[f"{resource_type} {operation}"] = made
+                continue
+            read = conditions(condition_keys["members"].get(made["call"], {}), made["members"],
+                              entry["properties"]) if operation == CREATE else {}
+            optional = set(made["members"].values()) - set(entry["required"]) if operation == CREATE else set()
+            found[operation] = {**made, **({"conditions": read} if read else {}),
+                                **({"generated": sorted(optional)} if optional else {})}
+        if found:
+            types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
+                                    "identifier": entry["identifier"], "operations": found}
+    needs, unasked = Needs(permissions, levels, requests, condition_keys, properties), {}
+    for resource_type in properties:
+        if service_of(resource_type) not in services:
+            continue
+        found, none = needs.of(resource_type)
+        unasked |= none
+        if found:
+            types.setdefault(resource_type, {"identifier": permissions["types"][resource_type]["identifier"]})[
+                "needs"] = found
+    return {
+        "_source": {
+            "generator": "tools/aws/regen_cfn_handler_requests.py",
+            "sources": [str(path.relative_to(REPO_ROOT)) for path in (*SOURCES, SURFACE, INVENTORY)],
+            "note": "make cfn-handler-requests-check checks the file against its sources, and "
+                    "cfn-handler-requests-verify the calls and action levels against AWS.",
+        },
+        "types": dict(sorted(types.items())),
+        "leftOut": dict(sorted(left_out.items())),
+        "unasked": dict(sorted(unasked.items())),
+    }
+
+
+def provisioned_properties() -> dict[str, list[str]]:
+    """The properties a request may set of each type Floci provisions, none for one AWS publishes no schema of."""
+    surface = {}
+    for line in SURFACE.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            resource_type, _, settable = line.split("\t")[:3]
+            surface[resource_type] = [name for name in settable.split(",") if name]
+    return {resource_type: surface.get(resource_type, []) for resource_type in inventory_types(INVENTORY)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="offline: the table is what the vendored sources give")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties())
+    text = json.dumps(built, indent=2) + "\n"
+    if args.check:
+        if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:
+            print(f"error: {args.output.name} is not what its vendored sources give: run "
+                  f"'make cfn-handler-requests-sync' and commit the result", file=sys.stderr)
+            return 1
+        print(f"{args.output.name} is what its vendored sources give ({len(built['types'])} resource types)")
+        return 0
+    args.output.write_text(text, encoding="utf-8")
+    print(f"wrote {args.output.name} ({len(built['types'])} resource types, {len(built['leftOut'])} left out)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

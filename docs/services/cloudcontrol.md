@@ -91,8 +91,8 @@ Cloud Control.
   for the caller has `aws:ViaAWSService` true, and an `Allow` on `aws:CalledVia` does not
   hold, since no AWS page says what it names there.
   A handler is checked so only where AWS says which single call it makes: 18 resource types,
-  in `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the
-  reason for each handler left out. `make cloudcontrol-handler-requests-sync` regenerates it
+  in `src/main/resources/aws/cfn-handler-requests.json`, whose `leftOut` gives the
+  reason for each handler left out. `make cfn-handler-requests-sync` regenerates it
   from what AWS publishes. The other types' handlers, `ListResources` and the calls a
   handler makes only for some requests (tagging) are not checked, since the schema's
   permission list says what a handler may call and not what a request needs, except where a

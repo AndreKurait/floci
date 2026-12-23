@@ -1,10 +1,12 @@
-package io.floci.aws.services.cloudcontrol;
+package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
-import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.HandlerRequest;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -20,7 +22,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-class CloudControlHandlerRequestsTest {
+class CfnHandlerRequestsTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "111111111111";
@@ -28,25 +30,27 @@ class CloudControlHandlerRequestsTest {
     @Test
     void aHandlerHasTheCallItMakesAndThePropertiesNamingItsResource() {
         assertEquals(Optional.of(new HandlerRequest("s3:CreateBucket", Map.of("Bucket", "BucketName"), Map.of(),
-                List.of("BucketName"), List.of("BucketName"), null)), CloudControlHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
+                List.of("BucketName"), List.of("BucketName"), null)),
+                CfnHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
         assertEquals(Optional.of(new HandlerRequest("sqs:DeleteQueue", Map.of("QueueUrl", "QueueUrl"), Map.of(),
-                List.of(), List.of("QueueUrl"), "Sqs")), CloudControlHandlerRequests.of("AWS::SQS::Queue", Handler.DELETE));
+                List.of(), List.of("QueueUrl"), "Sqs")),
+                CfnHandlerRequests.of("AWS::SQS::Queue", Handler.DELETE));
     }
 
     @Test
     void aCreateHasTheMembersItsConditionKeysReadAndTheNameARequestMaySet() {
         assertEquals(Map.of("AlarmActions", "AlarmActions"),
-                CloudControlHandlerRequests.of("AWS::CloudWatch::Alarm", Handler.CREATE).orElseThrow().conditions());
-        assertEquals(Map.of("name", "StateMachineName"), CloudControlHandlerRequests
+                CfnHandlerRequests.of("AWS::CloudWatch::Alarm", Handler.CREATE).orElseThrow().conditions());
+        assertEquals(Map.of("name", "StateMachineName"), CfnHandlerRequests
                 .of("AWS::StepFunctions::StateMachine", Handler.CREATE).orElseThrow().members());
         assertEquals(List.of("LogStreamName"),
-                CloudControlHandlerRequests.of("AWS::Logs::LogStream", Handler.CREATE).orElseThrow().generated());
+                CfnHandlerRequests.of("AWS::Logs::LogStream", Handler.CREATE).orElseThrow().generated());
     }
 
     @Test
     void aHandlerThatMakesSeveralCallsOrIsNotPublishedHasNone() {
-        assertEquals(Optional.empty(), CloudControlHandlerRequests.of("AWS::Kinesis::Stream", Handler.CREATE));
-        assertEquals(Optional.empty(), CloudControlHandlerRequests.of("AWS::EC2::VPC", Handler.CREATE));
+        assertEquals(Optional.empty(), CfnHandlerRequests.of("AWS::Kinesis::Stream", Handler.CREATE));
+        assertEquals(Optional.empty(), CfnHandlerRequests.of("AWS::EC2::VPC", Handler.CREATE));
     }
 
     @ParameterizedTest
@@ -81,7 +85,7 @@ class CloudControlHandlerRequestsTest {
 
     /** The resources the handler's call is checked on, each member of the request being {@code v}. */
     private static List<String> checkedResources(String type, Handler handler) {
-        HandlerRequest request = CloudControlHandlerRequests.of(type, handler).orElseThrow();
+        HandlerRequest request = CfnHandlerRequests.of(type, handler).orElseThrow();
         ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
         for (String member : request.members().keySet()) {
             if (member.endsWith("[]")) {
@@ -99,10 +103,51 @@ class CloudControlHandlerRequestsTest {
         return checks.stream().map(RequestChecks.Check::resource).toList();
     }
 
+    @Test
+    void aWorkNeedsTheActionsAHandlerCannotDoWithout() {
+        assertEquals(List.of(new Need("s3tables:DeleteTableBucket", "s3tables:DeleteTableBucket",
+                Map.of("tableBucketARN", "TableBucketARN"), Map.of())),
+                CfnHandlerRequests.needs("AWS::S3Tables::TableBucket", Work.DELETE));
+        assertEquals(List.of("wafv2:TagResource", "wafv2:UntagResource"),
+                CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.TAG).stream().map(Need::action).toList());
+        assertEquals(List.of(), CfnHandlerRequests.needs("AWS::S3Tables::Namespace", Work.UPDATE));
+        assertEquals(List.of(), CfnHandlerRequests.needs("Custom::Thing", Work.CREATE));
+    }
+
+    @Test
+    void anIdentifierGivesItsPropertiesTogetherWithWhatTheResourceIsKnownBy() {
+        List<String> properties = CfnHandlerRequests.identifier("AWS::WAFv2::IPSet");
+
+        assertEquals(Map.of("Name", "office", "Id", "a1", "Scope", "REGIONAL"),
+                CfnHandlerRequests.identified(properties, "office|a1|REGIONAL", null));
+        assertEquals(Map.of("LogGroupName", "a|b", "LogStreamName", "c"), CfnHandlerRequests.identified(
+                List.of("LogGroupName", "LogStreamName"), "c", object().put("LogGroupName", "a|b")));
+        assertEquals(Map.of(), CfnHandlerRequests.identified(properties, "office", null));
+    }
+
+    @Test
+    void aBodyHasAMemberInsideAStructureAndOneOfAListAndLeavesOutWhatHasNoValue() {
+        ObjectNode values = object().put("ResourceArn", "arn:acl").put("Name", "thing");
+
+        assertEquals(JacksonConfig.jsonMapper().readTree(
+                "{\"LoggingConfiguration\": {\"ResourceArn\": \"arn:acl\"}, \"Names\": [\"thing\"]}"),
+                CfnHandlerRequests.body(Map.of("LoggingConfiguration.ResourceArn", "ResourceArn", "Names[]", "Name",
+                        "Scope", "Scope"), values::get));
+    }
+
+    private static ObjectNode object() {
+        return JacksonConfig.jsonMapper().createObjectNode();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
             "{\"types\": {\"AWS::Test::Thing\": {\"operations\": {}, \"identifier\": [\"Id\"]}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"create\": []}}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"read\": "
+                    + "[{\"action\": \"test:Get\"}]}}}}",
+            "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"needs\": {\"create\": "
+                    + "[{\"call\": \"test:Create\"}]}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"operations\": {\"create\": {\"call\": \"test:Create\", "
                     + "\"members\": {}}}}}}",
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"invoke\": "
@@ -114,7 +159,7 @@ class CloudControlHandlerRequestsTest {
             "{\"types\": {\"AWS::Test::Thing\": {\"identifier\": [\"Id\"], \"operations\": {\"create\": "
                     + "{\"call\": \"test:Create\", \"members\": {\"Name\": 1}}}}}}"})
     void aMalformedTableFailsToLoad(String table) {
-        assertThrows(IllegalStateException.class, () -> CloudControlHandlerRequests.vendored(
+        assertThrows(IllegalStateException.class, () -> CfnHandlerRequests.vendored(
                 new ByteArrayInputStream(table.getBytes(StandardCharsets.UTF_8))));
     }
 }

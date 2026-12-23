@@ -11,11 +11,14 @@ the IAM actions those calls take: the CloudFormation CLI user guide calls a hand
 The file holds, for every resource type AWS publishes a schema of, whether Floci provisions it or not:
 
     "<resource type>": {
+      "identifier": ["<property>", ...],
       "handlers": {"<create, read, update, delete or list>": ["<action>", ...], ...},
       "tagging": {"property": "<JSON pointer>", "permissions": ["<action>", ...]}
     }
 
-`handlers` has the handlers the schema declares and is empty when it declares none. `tagging` is there
+`identifier` are the properties of the schema's primary identifier in its order, which a handler is given
+the resource by, one inside a structure as its path (`Reference/Id`). `handlers` has the handlers the
+schema declares and is empty when it declares none. `tagging` is there
 when the schema names tagging permissions, and has `property` when the schema names the property
 holding the tags. Each list is what the schema gives, in its order and spelling: AWS writes some
 services in upper case (`Batch:TagResource`), which IAM reads without regard to case, and a few
@@ -57,7 +60,7 @@ from regen_cfn_schema_surface import ARCHIVE_URL, FETCH_TIMEOUT_SECONDS, INVENTO
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
 HANDLERS = ("create", "read", "update", "delete", "list")
-TAG_PROPERTY_PREFIX = "/properties/"
+PROPERTY_PREFIX = "/properties/"
 SHOWN_TYPES = 10
 # A service and an action, a wildcard included, in every spelling the schemas use: `s3:REST.PUT.OBJECT`,
 # `vpc-lattice:AssociateViaAWSService-EventsAndStates`.
@@ -84,13 +87,22 @@ def permissions(where: str, declared: object) -> list[str]:
     return actions
 
 
+def identifier(schema: dict) -> list[str]:
+    """The properties the schema's primary identifier names, each as its path below the resource's properties."""
+    pointers = schema.get("primaryIdentifier")
+    if not isinstance(pointers, list) or not pointers or not all(
+            isinstance(pointer, str) and pointer.startswith(PROPERTY_PREFIX) for pointer in pointers):
+        raise ValueError(f"{schema['typeName']}'s primary identifier does not name properties: {pointers}")
+    return [pointer.removeprefix(PROPERTY_PREFIX) for pointer in pointers]
+
+
 def _are_actions(listed: object) -> bool:
     return isinstance(listed, list) and all(
         isinstance(action, str) and ACTION.fullmatch(action) for action in listed)
 
 
 def entry(schema: dict) -> dict:
-    """The resource type's entry: its handlers' permissions and those of its tagging."""
+    """The resource type's entry: its identifier, its handlers' permissions and those of its tagging."""
     resource_type = schema["typeName"]
     declared, tagging = schema.get("handlers", {}), schema.get("tagging", {})
     if not isinstance(declared, dict) or not isinstance(tagging, dict):
@@ -98,7 +110,8 @@ def entry(schema: dict) -> dict:
     unknown = sorted(set(declared) - set(HANDLERS))
     if unknown:
         raise ValueError(f"{resource_type} declares the unknown handler {', '.join(unknown)}")
-    found: dict = {"handlers": {handler: permissions(f"{resource_type}'s {handler} handler", declared[handler])
+    found: dict = {"identifier": identifier(schema),
+                   "handlers": {handler: permissions(f"{resource_type}'s {handler} handler", declared[handler])
                                 for handler in HANDLERS if handler in declared}}
     if "permissions" in tagging:
         found["tagging"] = {
@@ -131,7 +144,7 @@ def render(document: dict) -> str:
     lines = ["{", f'  "_source": {json.dumps(document["_source"])},', '  "types": {']
     types = list(document["types"].items())
     for index, (resource_type, found) in enumerate(types):
-        lines.append(f"    {json.dumps(resource_type)}: {{")
+        lines += [f"    {json.dumps(resource_type)}: {{", f'      "identifier": {json.dumps(found["identifier"])},']
         handlers = [f"        {json.dumps(handler)}: {json.dumps(listed)}"
                     for handler, listed in found["handlers"].items()]
         comma = "," if "tagging" in found else ""
@@ -151,9 +164,12 @@ def validate(document: object, provisioned: list[str]) -> list[str]:
     problems = [f"{resource_type} is missing" for resource_type in provisioned if resource_type not in types]
     for resource_type, found in types.items():
         if not isinstance(found, dict) or not isinstance(found.get("handlers"), dict) \
-                or set(found) - {"handlers", "tagging"}:
+                or set(found) - {"identifier", "handlers", "tagging"}:
             problems.append(f"{resource_type} does not have the layout of an entry")
             continue
+        named = found.get("identifier")
+        if not isinstance(named, list) or not named or not all(isinstance(name, str) and name for name in named):
+            problems.append(f"{resource_type}'s identifier does not list properties")
         for handler, listed in found["handlers"].items():
             if handler not in HANDLERS:
                 problems.append(f"{resource_type} has the unknown handler {handler!r}")
@@ -167,8 +183,8 @@ def validate(document: object, provisioned: list[str]) -> list[str]:
 def _is_tagging(tagging: object) -> bool:
     if not isinstance(tagging, dict) or set(tagging) - {"property", "permissions"}:
         return False
-    named = tagging.get("property", TAG_PROPERTY_PREFIX)
-    return isinstance(named, str) and named.startswith(TAG_PROPERTY_PREFIX) and _are_actions(tagging.get("permissions"))
+    named = tagging.get("property", PROPERTY_PREFIX)
+    return isinstance(named, str) and named.startswith(PROPERTY_PREFIX) and _are_actions(tagging.get("permissions"))
 
 
 def changed(vendored: dict, fresh: dict) -> list[str]:

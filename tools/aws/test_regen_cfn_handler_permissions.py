@@ -10,16 +10,18 @@ import pytest
 
 import regen_cfn_handler_permissions as r
 
+IDENTIFIER = {"primaryIdentifier": ["/properties/Id"]}
 THING = {
     "typeName": "AWS::Test::Thing",
+    "primaryIdentifier": ["/properties/Name", "/properties/Owner/Id"],
     "handlers": {
         "delete": {"permissions": ["test:DeleteThing"]},
         "create": {"permissions": ["test:CreateThing", "Test:TagResource"], "timeoutInMinutes": 30},
     },
     "tagging": {"taggable": True, "tagProperty": "/properties/Tags", "permissions": ["Test:TagResource"]},
 }
-LEGACY = {"typeName": "AWS::Test::Legacy", "tagging": {"taggable": False}}
-OTHER = {"typeName": "AWS::Test::Other", "handlers": {"read": {"permissions": []}}}
+LEGACY = {**IDENTIFIER, "typeName": "AWS::Test::Legacy", "tagging": {"taggable": False}}
+OTHER = {**IDENTIFIER, "typeName": "AWS::Test::Other", "handlers": {"read": {"permissions": []}}}
 
 
 @pytest.fixture
@@ -42,26 +44,33 @@ def run(tmp_path):
     return main
 
 
-def test_an_entry_holds_each_handlers_permissions_and_those_of_tagging():
+def test_an_entry_holds_the_identifier_each_handlers_permissions_and_those_of_tagging():
     assert r.entry(THING) == {
+        "identifier": ["Name", "Owner/Id"],
         "handlers": {"create": ["test:CreateThing", "Test:TagResource"], "delete": ["test:DeleteThing"]},
         "tagging": {"property": "/properties/Tags", "permissions": ["Test:TagResource"]}}
 
 
 def test_a_schema_without_handlers_or_tagging_permissions_has_neither():
-    assert r.entry(LEGACY) == {"handlers": {}}
+    assert r.entry(LEGACY) == {"identifier": ["Id"], "handlers": {}}
+
+
+@pytest.mark.parametrize("named", [None, [], "/properties/Id", ["Id"], [1]])
+def test_a_schema_whose_identifier_names_no_property_is_refused(named):
+    with pytest.raises(ValueError, match="AWS::Test::Thing's primary identifier"):
+        r.entry({**THING, "primaryIdentifier": named})
 
 
 def test_tagging_permissions_without_a_tag_property_name_none():
-    schema = {"typeName": "AWS::Test::Thing", "tagging": {"permissions": ["test:TagResource"]}}
+    schema = {**IDENTIFIER, "typeName": "AWS::Test::Thing", "tagging": {"permissions": ["test:TagResource"]}}
 
     assert r.entry(schema)["tagging"] == {"permissions": ["test:TagResource"]}
 
 
 def test_an_empty_string_among_the_permissions_is_left_out():
-    schema = {"typeName": "AWS::Test::Thing", "handlers": {"delete": {"permissions": [""]}}}
+    schema = {**IDENTIFIER, "typeName": "AWS::Test::Thing", "handlers": {"delete": {"permissions": [""]}}}
 
-    assert r.entry(schema) == {"handlers": {"delete": []}}
+    assert r.entry(schema) == {"identifier": ["Id"], "handlers": {"delete": []}}
 
 
 @pytest.mark.parametrize("handlers", [
@@ -77,15 +86,15 @@ def test_an_empty_string_among_the_permissions_is_left_out():
 ])
 def test_a_schema_written_otherwise_is_refused(handlers):
     with pytest.raises(ValueError, match="AWS::Test::Thing"):
-        r.entry({"typeName": "AWS::Test::Thing", "handlers": handlers})
+        r.entry({**IDENTIFIER, "typeName": "AWS::Test::Thing", "handlers": handlers})
 
 
 @pytest.mark.parametrize("action", [
     "ec2:Describe*", "s3:*", "s3:REST.PUT.OBJECT", "vpc-lattice:AssociateViaAWSService-EventsAndStates"])
 def test_every_spelling_the_schemas_use_is_kept(action):
-    schema = {"typeName": "AWS::Test::Thing", "handlers": {"create": {"permissions": [action]}}}
+    schema = {**IDENTIFIER, "typeName": "AWS::Test::Thing", "handlers": {"create": {"permissions": [action]}}}
 
-    assert r.entry(schema) == {"handlers": {"create": [action]}}
+    assert r.entry(schema) == {"identifier": ["Id"], "handlers": {"create": [action]}}
 
 
 def test_two_schemas_of_one_type_are_refused():
@@ -113,6 +122,7 @@ def test_the_vendored_file_is_well_formed_and_as_rendered():
 def test_check_names_what_is_wrong(run, capsys):
     run.output.write_text(json.dumps({"types": {
         "AWS::Test::NoHandlers": {},
+        "AWS::Test::NoIdentifier": {"identifier": [], "handlers": {}},
         "AWS::Test::Unknown": {"handlers": {"invoke": ["test:Invoke"]}},
         "AWS::Test::Action": {"handlers": {"create": ["test:CreateThing:extra"]}},
         "AWS::Test::Tagging": {"handlers": {}, "tagging": {"property": "Tags", "permissions": []}},
@@ -124,6 +134,7 @@ def test_check_names_what_is_wrong(run, capsys):
     assert "AWS::Test::Thing is missing" in problems
     assert "AWS::CDK::Metadata" not in problems
     assert "AWS::Test::NoHandlers does not have the layout of an entry" in problems
+    assert "AWS::Test::NoIdentifier's identifier does not list properties" in problems
     assert "AWS::Test::Unknown has the unknown handler 'invoke'" in problems
     assert "AWS::Test::Action's create handler does not list actions" in problems
     assert "AWS::Test::Tagging's tagging does not have a property and a list of actions" in problems
@@ -168,7 +179,7 @@ def test_verify_exits_2_when_the_schemas_cannot_be_read(run):
     assert run([THING]) == 0
 
     assert run([], "--verify") == 2
-    assert run([{"typeName": "AWS::Test::Thing", "handlers": []}], "--verify") == 2
+    assert run([{**IDENTIFIER, "typeName": "AWS::Test::Thing", "handlers": []}], "--verify") == 2
 
 
 def test_a_sync_without_a_type_floci_provisions_writes_nothing(run):
