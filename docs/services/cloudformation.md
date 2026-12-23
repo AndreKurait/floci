@@ -783,7 +783,7 @@ cross-resource references.
 | EC2 | `VPC` (`Tags` update in place, keeping tags added outside the stack; deleted on stack teardown; a VPC with dependents outside the stack, including anything still holding a network interface in its subnets (an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone interface, an interface endpoint), fails the delete with `DependencyViolation`, as on AWS), `Subnet` (`EnableDns64`, `EnableLniAtDeviceIndex` and `PrivateDnsNameOptionsOnLaunch` are applied on create and on update in place, a dropped one staying as it is, and a failed update puts them back; `Ipv6Native` and `OutpostArn` are stored with the subnet and a change replaces it, an Outpost being recorded and not looked up; the IPAM pool and netmask length properties are accepted and ignored), `SecurityGroup` (inline `SecurityGroupIngress`/`SecurityGroupEgress` supported; `MaxRules` sets the group's rule limit at creation and an update sets it in place, a failed update putting the prior limit back; `Tags` update in place, keeping tags added outside the stack; a failed stack update puts the rules and tags of a group it changed in place back), `SecurityGroupIngress`, `SecurityGroupEgress`, `InternetGateway`, `EgressOnlyInternetGateway`, `RouteTable`, `SubnetRouteTableAssociation`, `Route` (`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, and is made through the EC2 API, since a stack can't create transit gateways yet; `VpcEndpointId` must name an endpoint that exists, is described as the route's gateway and turns the route to `blackhole` when the endpoint is deleted; `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn` and `OdbNetworkArn` are stored and described as given, not looked up, and no traffic is routed through them), `NatGateway` (zonal; `AvailabilityMode` regional fails; a change to the `Secondary*` address properties updates the gateway in place), `EIP`, `Instance` (`Tags` update in place, keeping tags added outside the stack), `LaunchTemplate`, `VPCGatewayAttachment`, `VPCEndpoint`, `NetworkAcl`, `NetworkAclEntry`, `SubnetNetworkAclAssociation`, `FlowLog` (`Tags` are applied and updated in place, keeping tags added outside the stack; any other change fails, since it needs a replacement), `DHCPOptions`, `EIPAssociation` (`AllocationId`, or the public address in `EIP`, with an instance or a network interface; every change replaces it, which moves the address at once, and a failed update puts the address back under a new association id), `KeyPair` (a created key's private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key), `PrefixList` (updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails), `VPCCidrBlock`, `VPCDHCPOptionsAssociation`, `VPCEndpointService`, `VPCEndpointServicePermissions`, `Volume` (an empty volume or one from a snapshot; `Size`, `VolumeType`, `Iops`, `Throughput` and `Tags` update in place, a failed update putting back all but a larger `Size`, as on AWS; a change to `AvailabilityZone`, `AvailabilityZoneId`, `Encrypted`, `KmsKeyId` or `SnapshotId` fails; `SourceVolumeId` fails, as Floci copies no volumes; a key that cannot be used fails the resource; `DeletionPolicy: Snapshot` deletes the volume without a snapshot), `VolumeAttachment` (`Ref` returns `VolumeId|InstanceId`; `Device` is required, as by `AttachVolume`; every change replaces it, and one that keeps the volume fails while the volume is attached) |
 | Elastic Load Balancing Classic | `LoadBalancer` |
 | Elastic Load Balancing v2 | `LoadBalancer`, `TargetGroup`, `Listener`, `ListenerRule`, `ListenerCertificate` (`Certificates` update in place, a `ListenerArn` change replaces it) |
-| Auto Scaling | `LaunchConfiguration`, `AutoScalingGroup`, `LifecycleHook`, `ScalingPolicy` |
+| Auto Scaling | `LaunchConfiguration`, `AutoScalingGroup`, `LifecycleHook`, `ScalingPolicy`, `ScheduledAction` |
 | Application Auto Scaling | `ScalableTarget` (`ScheduledActions` are accepted and not run; Floci has no scheduled scaling), `ScalingPolicy` |
 | Route 53 | `HostedZone`, `RecordSet`, `RecordSetGroup` (written in one change batch, so a record set that cannot be written leaves the zone unchanged; every record set must be in the group's hosted zone), `HealthCheck` |
 | Cloud Map | `HttpNamespace`, `PrivateDnsNamespace`, `PublicDnsNamespace`, `Service` |
@@ -1181,7 +1181,8 @@ set to exactly what the template lists. Removing the property disables them all.
 
 Other settings that an update drops go back to the default in the
 [group](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-autoscaling-autoscalinggroup.html),
-[lifecycle hook](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-autoscaling-lifecyclehook.html) and
+[lifecycle hook](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-autoscaling-lifecyclehook.html),
+[scheduled action](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-autoscaling-scheduledaction.html) and
 [scalable target](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-applicationautoscaling-scalabletarget-suspendedstate.html)
 references. One that the stack never declared keeps the value set outside it.
 
@@ -1194,10 +1195,18 @@ references. One that the stack never declared keeps the value set outside it.
 | `AWS::AutoScaling::LifecycleHook` | `HeartbeatTimeout` | 3600 seconds |
 | | `DefaultResult` | `ABANDON` |
 | | `NotificationMetadata`, `NotificationTargetARN`, `RoleARN` | kept |
+| `AWS::AutoScaling::ScheduledAction` | `TimeZone` | UTC |
+| | `StartTime`, `EndTime`, `Recurrence`, `MinSize`, `MaxSize`, `DesiredCapacity` | kept |
 | `AWS::ApplicationAutoScaling::ScalableTarget` | `SuspendedState` | nothing suspended |
 
 To clear a kept group setting, declare the value its reference names: `-1` for the warmup and for both
 percentages of the policy, and `EC2` for the health check type.
+
+An [`AWS::AutoScaling::ScheduledAction`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-autoscaling-scheduledaction.html)
+gets a generated name, which `Ref` and `Fn::GetAtt` `ScheduledActionName` give, and needs at least one of `MinSize`,
+`MaxSize` and `DesiredCapacity`. A new `AutoScalingGroupName` replaces it; the other properties update in place, and a
+failed update puts them back. As for `PutScheduledUpdateGroupAction`, the action is kept and returned but
+[never runs](autoscaling.md#scheduled-actions).
 
 ## Import Existing Security-Group Rules
 

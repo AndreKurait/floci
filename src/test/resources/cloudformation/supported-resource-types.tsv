@@ -44,6 +44,7 @@ AWS::AutoScaling::AutoScalingGroup	AutoScalingGroupCfnProvisioner
 AWS::AutoScaling::LaunchConfiguration	AutoScalingGroupCfnProvisioner
 AWS::AutoScaling::LifecycleHook	AutoScalingLifecycleHookCfnProvisioner
 AWS::AutoScaling::ScalingPolicy	AutoScalingScalingPolicyCfnProvisioner
+AWS::AutoScaling::ScheduledAction	AutoScalingScheduledActionCfnProvisioner
 AWS::Backup::BackupVault	BackupVaultCfnProvisioner
 AWS::Batch::ComputeEnvironment	BatchCfnProvisioner
 AWS::Batch::JobDefinition	BatchCfnProvisioner

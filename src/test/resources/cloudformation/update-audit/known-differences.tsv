@@ -33,6 +33,9 @@ GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the n
 Group	ba	autoscaling-groups.defaultInstanceWarmup	open: no AWS page says what dropping it does
 Group	ba	autoscaling-groups.healthCheckType	open: no AWS page says what dropping it does
 Group	ba	autoscaling-groups.instanceMaintenancePolicy	open: no AWS page says what dropping it does
+GroupScheduledAction	ba	autoscaling-scheduled-actions.desiredCapacity	open: no AWS page says what dropping it does
+GroupScheduledAction	ba	autoscaling-scheduled-actions.endTime	open: no AWS page says what dropping it does
+GroupScheduledAction	ba	autoscaling-scheduled-actions.maxSize	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.notificationMetadata	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.notificationTargetArn	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping it does

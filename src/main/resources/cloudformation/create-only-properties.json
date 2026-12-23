@@ -198,6 +198,9 @@
   "AWS::AutoScaling::ScalingPolicy": [
     "AutoScalingGroupName"
   ],
+  "AWS::AutoScaling::ScheduledAction": [
+    "AutoScalingGroupName"
+  ],
   "AWS::Backup::BackupVault": [
     "BackupVaultName",
     "EncryptionKeyArn"

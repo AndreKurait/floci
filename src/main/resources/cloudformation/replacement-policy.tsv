@@ -44,6 +44,7 @@ AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced, on a
 AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns before recording, even if it has the same name as a prior dispatcher stub.
 AWS::AutoScaling::LifecycleHook	unchecked:not read yet
 AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
+AWS::AutoScaling::ScheduledAction	engine
 AWS::Backup::BackupVault	unchecked:not read yet
 AWS::Batch::ComputeEnvironment	provisioner
 AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.

@@ -436,6 +436,8 @@ is stored but never acted on, so it sends no message and no event.
 | `DescribeScheduledActions` | Lists scheduled actions filtered by group or action name |
 | `DeleteScheduledAction` | Removes a scheduled action |
 
+Floci stores scheduled actions and does not run them: no group changes its size at their time.
+
 ### Warm Pools
 
 | Operation | Notes |

@@ -605,6 +605,10 @@ public class CloudControlService {
                 && desiredState.path("DomainName").isString()) {
             return physicalId + "|" + JsonNodes.asText(desiredState.path("DomainName"));
         }
+        if ("AWS::AutoScaling::ScheduledAction".equals(typeName) && desiredState != null
+                && desiredState.path("AutoScalingGroupName").isString()) {
+            return physicalId + "|" + JsonNodes.asText(desiredState.path("AutoScalingGroupName"));
+        }
         if (("AWS::VerifiedPermissions::Policy".equals(typeName)
                 || "AWS::VerifiedPermissions::IdentitySource".equals(typeName)) && desiredState != null
                 && desiredState.path("PolicyStoreId").isString()) {
@@ -616,6 +620,7 @@ public class CloudControlService {
     /** The read-only primary identifier property name for the common EC2/IAM types. */
     private static String primaryIdentifierField(String typeName) {
         return switch (typeName) {
+            case "AWS::AutoScaling::ScheduledAction" -> "ScheduledActionName";
             case "AWS::EC2::VPC" -> "VpcId";
             case "AWS::EC2::Subnet" -> "SubnetId";
             case "AWS::EC2::SecurityGroup" -> "GroupId";

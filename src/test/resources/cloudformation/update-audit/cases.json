@@ -862,6 +862,12 @@
     "a": {"AdjustmentType": "ChangeInCapacity", "ScalingAdjustment": 1},
     "b": {"AdjustmentType": "ExactCapacity", "ScalingAdjustment": 0, "Cooldown": "77"}
   },
+  "GroupScheduledAction": {
+    "type": "AWS::AutoScaling::ScheduledAction",
+    "fixed": {"AutoScalingGroupName": "@{Group}"},
+    "a": {"MinSize": "0", "Recurrence": "0 7 * * *"},
+    "b": {"MinSize": "1", "MaxSize": "3", "DesiredCapacity": "2", "Recurrence": "0 9 * * 1", "TimeZone": "Etc/GMT+9", "StartTime": "2031-06-01T00:00:00Z", "EndTime": "2032-06-01T00:00:00Z"}
+  },
   "GroupStepPolicy": {
     "type": "AWS::AutoScaling::ScalingPolicy",
     "fixed": {"AutoScalingGroupName": "@{Group}", "PolicyType": "StepScaling"},
