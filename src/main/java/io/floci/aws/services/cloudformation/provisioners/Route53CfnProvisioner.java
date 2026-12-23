@@ -60,6 +60,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     static final String RECORD_SET_GROUP = "AWS::Route53::RecordSetGroup";
     static final String HEALTH_CHECK = "AWS::Route53::HealthCheck";
 
+    private static final Set<String> ZONE_RECORD_TYPES = Set.of("NS", "SOA");
+    /** Where the CNAME that validates a certificate points: {@code _<token>.<label>.acm-validations.aws.}. */
+    private static final String ACM_VALIDATION_SUFFIX = ".acm-validations.aws.";
+
     /** The registry schema's create-only HealthCheckConfig members. */
     private static final List<String> HEALTH_CHECK_CREATE_ONLY = List.of("Type", "RequestInterval", "MeasureLatency");
     /** The registry schema's HealthCheckConfig.Type enum. */
@@ -1181,10 +1185,30 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     private void deleteDisplaced(String resourceType, String physicalId, String region) {
         if (HOSTED_ZONE.equals(resourceType)) {
             CfnDeletes.safeDelete("Route53 hosted zone", physicalId,
-                    () -> route53Service.deleteHostedZone(physicalId), "NoSuchHostedZone");
+                    () -> deleteZone(physicalId), "NoSuchHostedZone");
         } else {
             delete(resourceType, physicalId, region);
         }
+    }
+
+    /**
+     * Deletes the zone with the validation records of ACM certificates in it. A certificate of the stack writes its
+     * record there and leaves it, and no resource of the template is there to delete it, so a stack with both would
+     * otherwise never be gone. A zone that holds any other record is refused as it is.
+     */
+    private void deleteZone(String id) {
+        List<ResourceRecordSet> records = route53Service.listResourceRecordSets(id, null, null, Integer.MAX_VALUE)
+                .stream().filter(record -> !ZONE_RECORD_TYPES.contains(record.getType())).toList();
+        if (!records.isEmpty() && records.stream().allMatch(Route53CfnProvisioner::validatesCertificate)) {
+            route53Service.changeResourceRecordSets(id, records.stream()
+                    .map(record -> Map.<String, Object>of("action", "DELETE", "rrs", record)).toList(), null);
+        }
+        route53Service.deleteHostedZone(id);
+    }
+
+    private static boolean validatesCertificate(ResourceRecordSet record) {
+        return "CNAME".equals(record.getType()) && record.getRecords() != null && !record.getRecords().isEmpty()
+                && record.getRecords().stream().allMatch(value -> value.getValue().endsWith(ACM_VALIDATION_SUFFIX));
     }
 
     /** The types whose replacing update is cleaned up through {@link ReplacementCleanup}. */
@@ -1317,7 +1341,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
-            case "AWS::Route53::HostedZone" -> route53Service.deleteHostedZone(physicalId);
+            case "AWS::Route53::HostedZone" -> deleteZone(physicalId);
             case "AWS::Route53::HealthCheck" -> CfnDeletes.safeDelete("Route53 health check", physicalId,
                     () -> route53Service.deleteHealthCheck(physicalId), "NoSuchHealthCheck");
             // The record's zone and type live on the StackResource, not the physical id, so the

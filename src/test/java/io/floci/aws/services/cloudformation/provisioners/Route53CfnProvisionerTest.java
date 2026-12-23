@@ -1849,6 +1849,34 @@ class Route53CfnProvisionerTest {
         verify(service).deleteHostedZone("Z123456789");
     }
 
+    /** A certificate of the stack leaves its validation record in the zone, which only the zone's delete can take. */
+    @ParameterizedTest
+    @CsvSource({"_token.jkddzztszm.acm-validations.aws., true", "elsewhere.example.test., false"})
+    void aHostedZoneGoesWithTheValidationRecordsOfCertificatesAlone(String otherTarget, boolean removesRecords) {
+        Route53Service service = mock(Route53Service.class);
+        List<ResourceRecordSet> records = List.of(record("NS", "ns-1.example.test."),
+                record("CNAME", "_token.jkddzztszm.acm-validations.aws."), record("CNAME", otherTarget));
+        when(service.listResourceRecordSets("Z123456789", null, null, Integer.MAX_VALUE)).thenReturn(records);
+
+        new Route53CfnProvisioner(service).delete("AWS::Route53::HostedZone", "Z123456789", "us-east-1");
+
+        if (removesRecords) {
+            verify(service).changeResourceRecordSets("Z123456789", List.of(
+                    Map.of("action", "DELETE", "rrs", records.get(1)),
+                    Map.of("action", "DELETE", "rrs", records.get(2))), null);
+        } else {
+            verify(service, never()).changeResourceRecordSets(any(), any(), any());
+        }
+        verify(service).deleteHostedZone("Z123456789");
+    }
+
+    private static ResourceRecordSet record(String type, String value) {
+        ResourceRecordSet record = new ResourceRecordSet();
+        record.setType(type);
+        record.setRecords(List.of(new ResourceRecord(value)));
+        return record;
+    }
+
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static StackResource trackedZone() {

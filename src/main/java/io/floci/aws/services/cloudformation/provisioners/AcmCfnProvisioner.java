@@ -36,8 +36,8 @@ import java.util.Set;
  * AWS. A domain and its wildcard share one record, so it is written once. The zone must exist in the
  * caller's account, and {@code HostedZoneId} is only valid with DNS validation; either failure fails the
  * resource before any certificate is requested. The AWS documentation does not say that CloudFormation
- * removes the record when the certificate is deleted, so a delete leaves it. {@code ValidationDomain} is
- * not applied.
+ * removes the record when the certificate is deleted, so a delete leaves it; it goes with the hosted zone
+ * when a stack deletes that. {@code ValidationDomain} is not applied.
  *
  * <p>{@code CertificateExport} and {@code CertificateTransparencyLoggingPreference} become the
  * certificate's options. The first is createOnly in the registry schema, so a change replaces the
