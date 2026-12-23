@@ -14,12 +14,14 @@ import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
+import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbProxy;
 import io.floci.aws.services.rds.model.DbProxyAuth;
 import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.aws.services.rds.model.LogExportChanges;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -34,6 +36,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -141,6 +144,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final CreateOnlyInputs DB_INSTANCE_KMS_KEY_ID = new CreateOnlyInputs(
             "__FlociDbInstanceKmsKeyId", "__FlociDbInstanceKmsKeyIdPrior");
 
+    /**
+     * The {@code DeleteAutomatedBackups} a DB instance resource was last provisioned with, {@code true} when the
+     * template leaves it out, as DeleteDBInstance reads it. The delete has the resource and not its template.
+     */
+    private static final CreateOnlyInputs DB_INSTANCE_DELETE_BACKUPS = new CreateOnlyInputs(
+            "__FlociDbInstanceDeleteAutomatedBackups", "__FlociDbInstanceDeleteAutomatedBackupsPrior");
+
     private static final String DB_TAGS_PRIOR_ATTR = "__FlociDbTagsPrior";
     /**
      * What an update that changed the stored tags of a DB instance or cluster needs to undo it: a JSON object
@@ -235,6 +245,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    @Override
+    public void delete(StackResource resource, String region) {
+        String id = resource.getPhysicalId();
+        if ("AWS::RDS::DBInstance".equals(resource.getResourceType())
+                && "false".equals(DB_INSTANCE_DELETE_BACKUPS.read(resource.getAttributes()))) {
+            CfnDeletes.safeDelete("DB instance", id, () -> rdsService.deleteDbInstance(id, region, false),
+                    "DBInstanceNotFound");
+            return;
+        }
+        delete(resource.getResourceType(), id, region);
+    }
+
     // ── replacement lifecycle: only AWS::RDS::DBCluster and AWS::RDS::DBInstance record one, so the
     // other types answer "no cleanup owed" through ReplacementCleanup's own empty-record handling ──
 
@@ -303,6 +325,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         ASSOCIATED_ROLES.restorePrior(resource);
         DB_INSTANCE_STORAGE_ENCRYPTED.restorePrior(resource);
         DB_INSTANCE_KMS_KEY_ID.restorePrior(resource);
+        DB_INSTANCE_DELETE_BACKUPS.restorePrior(resource);
         DB_TAGS.restorePrior(resource);
     }
 
@@ -311,6 +334,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         ASSOCIATED_ROLES.clearPrior(resource);
         DB_INSTANCE_STORAGE_ENCRYPTED.clearPrior(resource);
         DB_INSTANCE_KMS_KEY_ID.clearPrior(resource);
+        DB_INSTANCE_DELETE_BACKUPS.clearPrior(resource);
         DB_TAGS.clearPrior(resource);
         resource.getAttributes().remove(DB_TAGS_UNDO_ATTR);
         resource.getAttributes().remove(RdsCfnParameters.UNDO_ATTR);
@@ -522,6 +546,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     JsonNodes.asText(prior.path("region")), null, DbInstanceSettings.unchanged(), null,
                     new DbInstanceScalingChanges(instanceClass, null, null, null), null);
         }
+        if (prior.path("settings").isObject()) {
+            rdsService.restoreDbInstanceSettings(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
+                    MAPPER.convertValue(prior.path("settings"), DbInstanceStoredSettings.class));
+        }
         dropInPlaceRecord(resource);
         return !otherChanges;
     }
@@ -699,9 +727,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * A DB instance on file under the same id is updated in place, unless {@code StorageEncrypted},
-     * a createOnlyProperty of the {@code AWS::RDS::DBInstance} schema, changed (see
-     * {@link #DB_INSTANCE_STORAGE_ENCRYPTED}): the replacement is created under a distinct physical
+     * A DB instance on file under the same id is updated in place, unless {@code StorageEncrypted} or
+     * {@code KmsKeyId}, createOnlyProperties of the {@code AWS::RDS::DBInstance} schema, or its
+     * {@code AvailabilityZone} changed (see {@link #DB_INSTANCE_STORAGE_ENCRYPTED} and
+     * {@link #availabilityZoneReplaces}): the replacement is created under a distinct physical
      * id and the displaced instance is deleted once the update commits, or kept when a later resource
      * fails the update, as {@code provisionDbCluster} does for a cluster. A custom-named instance is
      * refused that update, as CloudFormation refuses it.
@@ -761,17 +790,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean replacing = instance != null
                 && ((recordedEncryption != null && !recordedEncryption.equals(encryptionRecord))
                 || (recordedKmsKeyId != null && !recordedKmsKeyId.equals(kmsKeyIdRecord)));
+        Boolean multiAz = parseOptionalStrictBoolProp(props, "MultiAZ", engine);
+        String availabilityZone = blankToNull(resolveOptional(props, "AvailabilityZone", engine));
+        replacing |= instance != null && availabilityZoneReplaces(availabilityZone, multiAz, ctx);
         if (replacing) {
             if (customNamed) {
                 throw CfnExceptions.customNamedReplacement(id);
             }
             id = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
-            LOG.infov("Replacing DB instance {0} with {1}: StorageEncrypted {2} -> {3}",
-                    priorPhysicalId, id, recordedEncryption, encryptionRecord);
+            LOG.infov("Replacing DB instance {0} with {1}: StorageEncrypted {2} -> {3}, AvailabilityZone {4}",
+                    priorPhysicalId, id, recordedEncryption, encryptionRecord, availabilityZone);
             instance = null;
         }
         boolean created = instance == null;
         String caCertificate = resolveOptional(props, "CACertificateIdentifier", engine);
+        Integer promotionTier = parseOptionalIntProp(props, "PromotionTier", engine);
+        RdsService.validatePromotionTier(promotionTier);
+        String deleteBackupsRecord = String.valueOf(!Boolean.FALSE.equals(
+                parseOptionalStrictBoolProp(props, "DeleteAutomatedBackups", engine)));
         DbInstanceInPlaceState stateBefore = created ? null : DbInstanceInPlaceState.of(instance);
         String subnetGroupName = resolveOptional(props, "DBSubnetGroupName", engine);
         // Worked out and checked against the VPC the update leaves the instance in before anything
@@ -784,20 +820,27 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (instance != null) {
             requireManagedPasswordUnchanged(instance, manageMasterUserPassword, masterUserSecretKmsKeyId, ctx, engine);
+            DbInstanceSettings changes = changedInstanceSettings(props, ctx, instance)
+                    .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
+                    .withCaCertificateIdentifier(caCertificate);
+            requireMayPassMonitoringRole("rds:ModifyDBInstance", changes, region);
             instance = rdsService.modifyDbInstance(
                     id,
                     resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
                     parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
-                    subnetGroupName, null, null, region, null,
-                    DbInstanceSettings.unchanged()
-                            .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
-                            .withCaCertificateIdentifier(caCertificate),
+                    subnetGroupName, null, changedValue(props, "OptionGroupName", ctx), region,
+                    changedBoolean(props, "AutoMinorVersionUpgrade", ctx), changes,
                     publiclyAccessible != null ? publiclyAccessible
                             : ctx.previouslyDeclared("PubliclyAccessible") ? Boolean.FALSE : null,
                     changedScaling(props, ctx),
                     // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
                     deletionProtection);
         } else {
+            Boolean autoMinorVersionUpgrade = parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine);
+            DbInstanceSettings settings = instanceSettings(props, engine)
+                    .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
+                    .withCaCertificateIdentifier(caCertificate);
+            requireMayPassMonitoringRole("rds:CreateDBInstance", settings, region);
             instance = rdsService.createDbInstance(
                     id,
                     resolveOptional(props, "Engine", engine),
@@ -811,12 +854,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     resolveOptional(props, "DBParameterGroupName", engine),
                     subnetGroupName,
                     resolveOptional(props, "DBClusterIdentifier", engine),
-                    null, false, manageMasterUserPassword, masterUserSecretKmsKeyId, declaredTags,
-                    vpcSecurityGroups, null, region, true,
-                    new DbInstanceSettings(storageEncrypted, kmsKeyId, null, null, null, null)
-                            .withPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId)
-                            .withCaCertificateIdentifier(caCertificate),
-                    publiclyAccessible, null, deletionProtection, operationCaller.caller(region));
+                    availabilityZone, Boolean.TRUE.equals(multiAz), manageMasterUserPassword,
+                    masterUserSecretKmsKeyId, declaredTags,
+                    vpcSecurityGroups, blankToNull(resolveOptional(props, "OptionGroupName", engine)), region,
+                    !Boolean.FALSE.equals(autoMinorVersionUpgrade), settings,
+                    publiclyAccessible, parseOptionalIntProp(props, "Port", engine), deletionProtection,
+                    operationCaller.caller(region));
+        }
+        if (promotionTier != null && promotionTier != instance.getPromotionTier()) {
+            instance = rdsService.setInstancePromotionTier(region, id, promotionTier);
         }
         // The roles go on before a renamed instance's predecessor is deleted, so a refused list
         // deletes only the new instance and the stack still has the old one to roll back to. A
@@ -863,6 +909,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         DB_INSTANCE_STORAGE_ENCRYPTED.record(r, ctx, attributesBefore, encryptionRecord);
         DB_INSTANCE_KMS_KEY_ID.record(r, ctx, attributesBefore, kmsKeyIdRecord);
+        DB_INSTANCE_DELETE_BACKUPS.record(r, ctx, attributesBefore, deleteBackupsRecord);
         recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
         recordTagUndo(r, tagUndo);
         // A provision that left the resource with a new physical id for its StorageEncrypted replaced
@@ -923,6 +970,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (!Objects.equals(stateBefore.instanceClass(), instance.getDbInstanceClass())) {
             saved.put("instanceClass", stateBefore.instanceClass());
         }
+        if (!stateBefore.settings().equals(DbInstanceStoredSettings.of(instance))) {
+            saved.set("settings", MAPPER.valueToTree(stateBefore.settings()));
+        }
         saved.put("otherChanges", !stateBefore.sameSettingsAs(DbInstanceInPlaceState.of(instance)));
         r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
         if (groupsChange) {
@@ -933,14 +983,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * What an update that keeps a DB instance can change on it: the settings it hands
      * {@code modifyDbInstance}, the roles, and the VPC security groups, copied so the instance's later
-     * changes do not reach them. Only the groups and the class have a rollback here. Storage cannot become smaller
-     * again, so CloudFormation leaves it as it is on a rollback.
+     * changes do not reach them. The groups, the class and {@code settings} have a rollback here. Storage cannot
+     * become smaller again, so CloudFormation leaves it as it is on a rollback.
      */
     private record DbInstanceInPlaceState(String instanceClass, String engineVersion, String masterPassword,
                                           boolean iamAuthentication, String subnetGroup,
-                                          String vpcId, String caCertificate, Set<String> roles,
-                                          List<String> vpcSecurityGroups, boolean publiclyAccessible,
-                                          boolean deletionProtection, String performanceInsightsKmsKeyId) {
+                                          String vpcId, Set<String> roles, List<String> vpcSecurityGroups,
+                                          DbInstanceStoredSettings settings) {
 
         static DbInstanceInPlaceState of(DbInstance instance) {
             Set<String> roles = new HashSet<>();
@@ -950,22 +999,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return new DbInstanceInPlaceState(instance.getDbInstanceClass(), instance.getEngineVersion(),
                     instance.getMasterPassword(),
                     instance.isIamDatabaseAuthenticationEnabled(), instance.getDbSubnetGroupName(),
-                    instance.getVpcId(), instance.getCaCertificateIdentifier(), roles,
-                    List.copyOf(instance.getVpcSecurityGroupIds()), instance.isPubliclyAccessible(),
-                    instance.isDeletionProtection(), instance.getPerformanceInsightsKmsKeyId());
+                    instance.getVpcId(), roles, List.copyOf(instance.getVpcSecurityGroupIds()),
+                    DbInstanceStoredSettings.of(instance));
         }
 
-        /** Whether {@code other} has the same settings and roles, whatever its groups and its class. */
+        /** Whether {@code other} is the same in all that has no rollback here. */
         boolean sameSettingsAs(DbInstanceInPlaceState other) {
             return Objects.equals(engineVersion, other.engineVersion)
                     && Objects.equals(masterPassword, other.masterPassword)
                     && iamAuthentication == other.iamAuthentication
                     && Objects.equals(subnetGroup, other.subnetGroup)
-                    && Objects.equals(caCertificate, other.caCertificate)
-                    && roles.equals(other.roles)
-                    && publiclyAccessible == other.publiclyAccessible
-                    && deletionProtection == other.deletionProtection
-                    && Objects.equals(performanceInsightsKmsKeyId, other.performanceInsightsKmsKeyId);
+                    && roles.equals(other.roles);
         }
 
         @Override
@@ -2264,14 +2308,130 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 : parseIntProp(props, "AllocatedStorage", ctx.engine(), 20);
         return new DbInstanceScalingChanges(changedValue(props, "DBInstanceClass", ctx), storage,
                 changedValue(props, "EngineVersion", ctx),
-                parseOptionalStrictBoolProp(props, "AllowMajorVersionUpgrade", ctx.engine()));
+                parseOptionalStrictBoolProp(props, "AllowMajorVersionUpgrade", ctx.engine()),
+                changedBoolean(props, "MultiAZ", ctx), changedInteger(props, "Port", ctx));
     }
 
-    /** The value a template gives a property, or null when the previous template gave the same one. */
-    private String changedValue(JsonNode props, String name, ProvisionContext ctx) {
-        String value = resolveOptional(props, name, ctx.engine());
+    /** The storage, backup and monitoring settings of a DB instance as its template gives them, for a create. */
+    private DbInstanceSettings instanceSettings(JsonNode props, CloudFormationTemplateEngine engine) {
+        List<String> logExports = resolveStringList(props, "EnableCloudwatchLogsExports", engine);
+        return new DbInstanceSettings(
+                parseOptionalStrictBoolProp(props, "StorageEncrypted", engine),
+                resolveOptional(props, "KmsKeyId", engine),
+                parseOptionalIntProp(props, "BackupRetentionPeriod", engine),
+                blankToNull(resolveOptional(props, "PreferredBackupWindow", engine)),
+                blankToNull(resolveOptional(props, "PreferredMaintenanceWindow", engine)),
+                parseOptionalStrictBoolProp(props, "CopyTagsToSnapshot", engine),
+                parseOptionalIntProp(props, "MonitoringInterval", engine),
+                blankToNull(resolveOptional(props, "MonitoringRoleArn", engine)),
+                parseOptionalStrictBoolProp(props, "EnablePerformanceInsights", engine),
+                parseOptionalIntProp(props, "PerformanceInsightsRetentionPeriod", engine),
+                blankToNull(resolveOptional(props, "EngineLifecycleSupport", engine)),
+                logExports.isEmpty() ? null : logExports, null,
+                parseOptionalIntProp(props, "MaxAllocatedStorage", engine),
+                storageType(resolveOptional(props, "StorageType", engine)), null,
+                blankToNull(resolveOptional(props, "LicenseModel", engine)),
+                parseOptionalIntProp(props, "Iops", engine),
+                parseOptionalIntProp(props, "StorageThroughput", engine), null,
+                blankToNull(resolveOptional(props, "DatabaseInsightsMode", engine)));
+    }
+
+    /**
+     * The settings of {@link #instanceSettings} an update of {@code instance} changes, as AWS's handler sends them: the
+     * values the template changed, so one it drops stays as it is, but for the storage limit, which goes to the storage
+     * the instance has, the way to turn autoscaling off, and the log types, which are no longer exported. The settings
+     * that are judged together go together: what a new storage type carries, and the ones of Performance Insights.
+     */
+    private DbInstanceSettings changedInstanceSettings(JsonNode props, ProvisionContext ctx, DbInstance instance) {
+        CloudFormationTemplateEngine engine = ctx.engine();
+        String storageType = storageType(changedValue(props, "StorageType", ctx));
+        String insightsMode = changedValue(props, "DatabaseInsightsMode", ctx);
+        Boolean performanceInsights = changedBoolean(props, "EnablePerformanceInsights", ctx);
+        Integer performanceInsightsRetention = changedInteger(props, "PerformanceInsightsRetentionPeriod", ctx);
+        if (insightsMode != null || performanceInsights != null || performanceInsightsRetention != null) {
+            performanceInsights = parseOptionalStrictBoolProp(props, "EnablePerformanceInsights", engine);
+            performanceInsightsRetention = parseOptionalIntProp(props, "PerformanceInsightsRetentionPeriod", engine);
+        }
+        return new DbInstanceSettings(null, null,
+                changedInteger(props, "BackupRetentionPeriod", ctx),
+                changedValue(props, "PreferredBackupWindow", ctx),
+                changedValue(props, "PreferredMaintenanceWindow", ctx),
+                changedBoolean(props, "CopyTagsToSnapshot", ctx),
+                changedInteger(props, "MonitoringInterval", ctx),
+                changedValue(props, "MonitoringRoleArn", ctx),
+                performanceInsights, performanceInsightsRetention,
+                changedValue(props, "EngineLifecycleSupport", ctx),
+                null, changedLogExports(props, ctx), changedStorageLimit(props, ctx, instance), storageType, null,
+                changedValue(props, "LicenseModel", ctx),
+                storageType != null ? parseOptionalIntProp(props, "Iops", engine) : changedInteger(props, "Iops", ctx),
+                storageType != null ? parseOptionalIntProp(props, "StorageThroughput", engine)
+                        : changedInteger(props, "StorageThroughput", ctx),
+                null, insightsMode);
+    }
+
+    /** The log types the update turns on and off, or null when the template names the same ones as before. */
+    private LogExportChanges changedLogExports(JsonNode props, ProvisionContext ctx) {
+        if (ctx.priorProperties() == null) {
+            return null;
+        }
+        List<String> enable = resolveStringList(props, "EnableCloudwatchLogsExports", ctx.engine());
+        List<String> disable = resolveStringList(ctx.priorProperties(), "EnableCloudwatchLogsExports",
+                ctx.priorEngine());
+        List<String> kept = enable.stream().filter(disable::contains).toList();
+        enable.removeAll(kept);
+        disable.removeAll(kept);
+        return enable.isEmpty() && disable.isEmpty() ? null : new LogExportChanges(enable, disable);
+    }
+
+    private Integer changedStorageLimit(JsonNode props, ProvisionContext ctx, DbInstance instance) {
+        if (blankToNull(resolveOptional(props, "MaxAllocatedStorage", ctx.engine())) != null
+                || !ctx.previouslyDeclared("MaxAllocatedStorage")) {
+            return changedInteger(props, "MaxAllocatedStorage", ctx);
+        }
+        int current = instance.getAllocatedStorage();
+        // Storage grows by 10 percent at least, so that is the least it has after an update that changes it.
+        return changedValue(props, "AllocatedStorage", ctx) == null ? current
+                : Math.max(parseIntProp(props, "AllocatedStorage", ctx.engine(), 20), Math.ceilDiv(current * 11, 10));
+    }
+
+    /** As the schema's propertyTransform reads a storage type, in lower case. */
+    private static String storageType(String declared) {
+        return declared == null || declared.isBlank() ? null : declared.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Whether an update of a kept instance to {@code availabilityZone}, null for none, needs a new one, as AWS's
+     * handler answers it: the zone of an instance does not change, except that one that turns Multi-AZ drops it.
+     */
+    private boolean availabilityZoneReplaces(String availabilityZone, Boolean multiAz, ProvisionContext ctx) {
         JsonNode prior = ctx.priorProperties();
-        return prior == null || Objects.equals(value, resolveOptional(prior, name, ctx.priorEngine())) ? null : value;
+        return prior != null && !Objects.equals(availabilityZone,
+                blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.priorEngine())))
+                && !(availabilityZone == null && Boolean.TRUE.equals(multiAz));
+    }
+
+    /** RDS sends metrics as the monitoring role, so whoever names one has to be allowed to pass it. */
+    private void requireMayPassMonitoringRole(String operation, DbInstanceSettings settings, String region) {
+        if (settings.monitoringRoleArn() != null) {
+            operationCaller.requireMayPassRoles(operation,
+                    Map.of("MonitoringRoleArn", settings.monitoringRoleArn()), region);
+        }
+    }
+
+    private Boolean changedBoolean(JsonNode props, String name, ProvisionContext ctx) {
+        return changedValue(props, name, ctx) == null ? null : parseOptionalStrictBoolProp(props, name, ctx.engine());
+    }
+
+    private Integer changedInteger(JsonNode props, String name, ProvisionContext ctx) {
+        return changedValue(props, name, ctx) == null ? null : parseOptionalIntProp(props, name, ctx.engine());
+    }
+
+    /** The value a template gives a property, or null when it gives none or the previous template gave the same one. */
+    private String changedValue(JsonNode props, String name, ProvisionContext ctx) {
+        String value = blankToNull(resolveOptional(props, name, ctx.engine()));
+        JsonNode prior = ctx.priorProperties();
+        return prior == null || Objects.equals(value, blankToNull(resolveOptional(prior, name, ctx.priorEngine())))
+                ? null : value;
     }
 
     private int parseIntProp(JsonNode props, String name, CloudFormationTemplateEngine engine, int fallback) {

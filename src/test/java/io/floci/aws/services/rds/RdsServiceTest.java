@@ -45,6 +45,7 @@ import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
+import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbProxy;
 import io.floci.aws.services.rds.model.DbProxyAuth;
@@ -55,6 +56,7 @@ import io.floci.aws.services.rds.model.DbSnapshot;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.GlobalCluster;
 import io.floci.aws.services.rds.model.GlobalClusterMember;
+import io.floci.aws.services.rds.model.LogExportChanges;
 import io.floci.aws.services.rds.model.OptionGroup;
 import io.floci.aws.services.rds.model.OptionGroupOption;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
@@ -142,6 +144,8 @@ import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -4133,6 +4137,76 @@ class RdsServiceTest {
         assertEquals("16.4", modified.getEngineVersion());
         assertEquals("db.t3.large", modified.getDbInstanceClass());
         assertEquals(100, modified.getAllocatedStorage());
+    }
+
+    private DbInstance modifyScaling(String id, Boolean multiAz, Integer port) {
+        return rdsService.modifyDbInstance(id, null, null, null, null, null, null, null,
+                DbInstanceSettings.unchanged(), null,
+                new DbInstanceScalingChanges(null, null, null, null, multiAz, port));
+    }
+
+    @Test
+    void modifyDbInstanceTurnsMultiAzOnAndOff() {
+        createScalingInstance("standby", "postgres", "13", 20);
+
+        assertTrue(modifyScaling("standby", true, null).isMultiAz());
+        assertTrue(modifyScaling("standby", null, null).isMultiAz());
+        assertNotNull(rdsService.standbyAvailabilityZone(rdsService.getDbInstance("standby")));
+        assertFalse(modifyScaling("standby", false, null).isMultiAz());
+    }
+
+    @Test
+    void modifyDbInstanceRefusesMultiAzInASubnetGroupOfOneZone() {
+        createScalingInstance("one-zone", "postgres", "13", 20);
+        rdsService.getDbInstance("one-zone").setSubnetAvailabilityZones(Map.of("subnet-a", "us-east-1a"));
+
+        assertEquals("InvalidVPCNetworkStateFault", assertThrows(AwsException.class,
+                () -> modifyScaling("one-zone", true, null)).getErrorCode());
+        assertFalse(rdsService.getDbInstance("one-zone").isMultiAz());
+    }
+
+    @Test
+    void modifyDbInstanceMovesTheAdvertisedPortAndKeepsTheProxyPort() {
+        when(rdsConfig.advertiseRequestedPort()).thenReturn(true);
+        DbInstance created = createInstanceWithPort("moved-port", 5432);
+
+        DbInstance modified = modifyScaling("moved-port", null, 6000);
+
+        assertEquals(6000, modified.getEndpoint().port());
+        assertEquals(created.getProxyPort(), modified.getProxyPort());
+        assertEquals(6000, rdsService.getDbInstance("moved-port").getRequestedPort());
+        verify(proxyManager).updatePublishedPort("rds-resource:" + created.getDbInstanceArn(), 6000);
+
+        modifyScaling("moved-port", null, 6000);
+        verify(proxyManager).updatePublishedPort(any(), anyInt());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1149, InvalidParameterValue", "65536, InvalidParameterValue", "7098, InvalidParameterCombination"})
+    void modifyDbInstanceRefusesAPortItCannotMoveTo(int port, String code) {
+        createInstanceWithPort("kept-port", 5432);
+
+        assertEquals(code, assertThrows(AwsException.class, () -> modifyScaling("kept-port", null, port)).getErrorCode());
+        assertEquals(5432, rdsService.getDbInstance("kept-port").getRequestedPort());
+    }
+
+    @Test
+    void restoringTheSettingsOfAnInstancePutsBackEveryOneOfThemUnsetOnesIncluded() {
+        when(rdsConfig.advertiseRequestedPort()).thenReturn(true);
+        DbInstance created = createInstanceWithPort("restored-settings", 5432);
+        DbInstanceStoredSettings before = DbInstanceStoredSettings.of(created);
+        rdsService.modifyDbInstance("restored-settings", null, null, null, null, null, null, false,
+                new DbInstanceSettings(null, null, 9, "01:00-02:00", "sun:03:00-sun:04:00", true, 60,
+                        "arn:aws:iam::123456789012:role/metrics", true, 31, null, null,
+                        new LogExportChanges(List.of("postgresql"), List.of()), 100, "gp3", null, null, null, null),
+                false, new DbInstanceScalingChanges(null, null, null, null, true, 6000));
+        assertNotEquals(before, DbInstanceStoredSettings.of(rdsService.getDbInstance("restored-settings")));
+
+        rdsService.restoreDbInstanceSettings("us-east-1", "restored-settings", before);
+
+        DbInstance restored = rdsService.getDbInstance("restored-settings");
+        assertEquals(before, DbInstanceStoredSettings.of(restored));
+        assertEquals(5432, restored.getEndpoint().port());
     }
 
     private void createScalingInstance(String id, String engine, String engineVersion, int storage) {

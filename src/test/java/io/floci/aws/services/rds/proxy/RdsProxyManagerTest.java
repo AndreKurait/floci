@@ -294,10 +294,30 @@ class RdsProxyManagerTest {
     }
 
     @Test
+    void updatePublishedPortMovesTheEndpointTokensNameWithoutARestart() throws Exception {
+        RdsProxyManager manager = manager();
+        int proxyPort = FreePorts.anyInterfacePort();
+        try {
+            start(manager, "proxy", proxyPort);
+
+            manager.updatePublishedPort("proxy", 6000);
+
+            Field binding = RdsAuthProxy.class.getDeclaredField("binding");
+            binding.setAccessible(true);
+            assertEquals(new RdsProxyBinding("localhost", 6000, "us-east-1", "123456789012", "db-ABCDEFGHIJKL01234",
+                    true), binding.get(registry(manager, "proxies").get("proxy")));
+            assertPortUnavailable(proxyPort);
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
     void updateMasterPasswordForUnknownInstanceIsANoOp() {
         RdsProxyManager manager = manager();
 
         assertDoesNotThrow(() -> manager.updateMasterPassword("missing", "rotated"));
+        assertDoesNotThrow(() -> manager.updatePublishedPort("missing", 6000));
     }
 
     @Test

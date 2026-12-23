@@ -3,12 +3,16 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 
 /**
@@ -21,17 +25,20 @@ public class CfnOperationCaller {
 
     /** Who an operation is made for where nothing says: named by no ARN, so whoever checks it refuses it. */
     private static final Caller UNKNOWN = Caller.session(null, null);
+    private static final String PASS_ROLE = "iam:PassRole";
 
     private final GetStackOutputRoleAuthorizer roleAuthorizer;
     private final IamEnforcementFilter iamEnforcementFilter;
     private final RegionResolver regionResolver;
+    private final RoleResourceAccessAuthorizer roleAccess;
 
     @Inject
     public CfnOperationCaller(GetStackOutputRoleAuthorizer roleAuthorizer, IamEnforcementFilter iamEnforcementFilter,
-                              RegionResolver regionResolver) {
+                              RegionResolver regionResolver, RoleResourceAccessAuthorizer roleAccess) {
         this.roleAuthorizer = roleAuthorizer;
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.regionResolver = regionResolver;
+        this.roleAccess = roleAccess;
     }
 
     /**
@@ -51,6 +58,50 @@ public class CfnOperationCaller {
             return UNKNOWN;
         }
         return known.isPresent() ? known.get() : UNKNOWN;
+    }
+
+    /**
+     * Refuses a stack whose {@link #caller} may not pass a role that {@code operation} is given, as the same request
+     * made directly is refused: it needs {@code iam:PassRole} on each role the generated table says {@code operation}
+     * passes, with {@code iam:PassedToService} naming the service it goes to. A member the table reads no role of is
+     * refused, as nothing says who may pass it. Nothing is checked with IAM enforcement off.
+     *
+     * @param operation the operation the provisioner has its service perform, as {@code <namespace>:<Operation>}
+     * @param form      the members of a Query request for it that name roles, by the name the request gives them; one
+     *                  with a null value is a role the request does not name
+     * @throws AwsException {@code AccessDenied} when it may not, or when the operation names no caller
+     */
+    public void requireMayPassRoles(String operation, Map<String, String> form, String region) {
+        if (!iamEnforcementFilter.enforces()) {
+            return;
+        }
+        form.forEach((member, role) -> {
+            if (role != null && !role.isBlank()) {
+                requireMayPassRole(operation, member, role, region);
+            }
+        });
+    }
+
+    private void requireMayPassRole(String operation, String member, String role, String region) {
+        if (!(caller(region) instanceof Caller.Session session) || session.policies() == null
+                || session.session() == null) {
+            throw new AwsException("AccessDenied", "The request names no caller.", 403);
+        }
+        AtomicBoolean decided = new AtomicBoolean();
+        Optional<String> refusal = roleAccess.requestRefusalAs(operation, new SentRequest(null, Map.of(member, role)),
+                regionResolver.partitionForRegion(region), region, regionResolver.getAccountId(),
+                (check, conditions) -> {
+                    if (!PASS_ROLE.equals(check.action())) {
+                        return Optional.empty();
+                    }
+                    decided.set(true);
+                    return roleAccess.sessionRefusal(session.policies(), session.session(), check.action(),
+                            check.resource(), region, conditions, null);
+                });
+        if (refusal.isPresent() || !decided.get()) {
+            throw new AwsException("AccessDenied",
+                    refusal.orElse(member + " " + role + " names no role that can be passed."), 403);
+        }
     }
 
     /**

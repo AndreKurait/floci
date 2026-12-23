@@ -960,8 +960,7 @@ public class RdsQueryHandler {
         Boolean publiclyAccessible;
         Boolean deletionProtection;
         try {
-            // MultiAZ is accepted, but its modify behavior is not yet emulated; the managed-password members are validated below.
-            parseOptionalBoolean(params, "MultiAZ");
+            // The managed-password members are validated below.
             Boolean manage = parseOptionalBoolean(params, "ManageMasterUserPassword");
             String secretKey = params.getFirst("MasterUserSecretKmsKeyId");
             RdsService.validatePasswordNotManaged(manage, newPassword);
@@ -1007,7 +1006,9 @@ public class RdsQueryHandler {
                 params.getFirst("DBInstanceClass"),
                 optionalInt(params.getFirst("AllocatedStorage")),
                 params.getFirst("EngineVersion"),
-                parseOptionalBoolean(params, "AllowMajorVersionUpgrade"));
+                parseOptionalBoolean(params, "AllowMajorVersionUpgrade"),
+                parseOptionalBoolean(params, "MultiAZ"),
+                parseIntegerParam(params, "DBPortNumber"));
     }
 
     private static DbInstanceSettings instanceSettings(MultivaluedMap<String, String> params) {

@@ -6,6 +6,15 @@ Bucket	ba	s3-buckets.inventoryConfigurations	an empty map is no configuration
 Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
 Bucket	ba	s3-buckets.versioning	versioning that was on can be suspended, not removed
 Cluster	ba	cwlogs-groups	the log group of Container Insights stays when it is turned off
+Database	ba	rds-instances.autoMinorVersionUpgrade	AWS keeps it when an update drops it
+Database	ba	rds-instances.backupRetentionPeriod	AWS keeps it when an update drops it
+Database	ba	rds-instances.copyTagsToSnapshot	AWS keeps it when an update drops it
+Database	ba	rds-instances.maxAllocatedStorage	a dropped limit is set to the storage there is, which turns autoscaling off
+Database	ba	rds-instances.monitoringInterval	AWS keeps it when an update drops it
+Database	ba	rds-instances.monitoringRoleArn	AWS keeps it when an update drops it
+Database	ba	rds-instances.multiAz	AWS keeps it when an update drops it
+Database	ba	rds-instances.preferredBackupWindow	AWS keeps it when an update drops it
+Database	ba	rds-instances.promotionTier	AWS keeps it when an update drops it
 Cluster	ba	ecs-clusters.configuration	open: no AWS page says what dropping it does
 Cluster	ba	ecs-clusters.configuration.executeCommandConfiguration.logging	open: no AWS page says what dropping it does
 Deployment	both	apigateway-deployment	a deployment cannot be changed, so the update makes another one

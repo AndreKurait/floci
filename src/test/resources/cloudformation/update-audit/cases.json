@@ -532,10 +532,10 @@
   },
   "Database": {
     "type": "AWS::RDS::DBInstance",
-    "fixed": {"Engine": "postgres", "MasterUsername": "audit", "DBSubnetGroupName": {"Ref": "N"}, "AllocatedStorage": "20"},
+    "fixed": {"Engine": "postgres", "MasterUsername": "audit", "DBSubnetGroupName": {"Ref": "N"}, "AllocatedStorage": "20", "PreferredMaintenanceWindow": "sun:08:00-sun:09:00"},
     "extra": {"N": {"Type": "AWS::RDS::DBSubnetGroup", "Properties": {"DBSubnetGroupDescription": "n", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}},
     "a": {"DBInstanceClass": "db.t3.micro", "MasterUserPassword": "password1", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"DBInstanceClass": "db.t3.small", "MasterUserPassword": "password2", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeletionProtection": false, "EnableIAMDatabaseAuthentication": true, "PubliclyAccessible": true, "VPCSecurityGroups": ["@{SgAId}"], "BackupRetentionPeriod": 3, "MultiAZ": true}
+    "b": {"DBInstanceClass": "db.t3.small", "MasterUserPassword": "password2", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "DeletionProtection": false, "EnableIAMDatabaseAuthentication": true, "PubliclyAccessible": true, "VPCSecurityGroups": ["@{SgAId}"], "BackupRetentionPeriod": 3, "MultiAZ": true, "PreferredBackupWindow": "01:00-02:00", "CopyTagsToSnapshot": true, "MaxAllocatedStorage": 100, "PromotionTier": 3, "AutoMinorVersionUpgrade": false, "MonitoringInterval": 60, "MonitoringRoleArn": "@{RoleAArn}", "EnableCloudwatchLogsExports": ["postgresql"]}
   },
   "DatabaseStorage": {
     "type": "AWS::RDS::DBInstance",

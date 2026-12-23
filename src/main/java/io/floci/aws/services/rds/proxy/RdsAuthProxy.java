@@ -49,7 +49,7 @@ public class RdsAuthProxy {
     private final String dbName;
     private final DatabaseEngine engine;
     private final RdsSigV4Validator sigV4;
-    private final RdsProxyBinding binding;
+    private volatile RdsProxyBinding binding;
     private final MySqlProtocolHandler.IamUserChecker iamUserChecker;
     private final RdsProxyTlsCertificates tlsCertificates;
     private final MasterPasswordCheck passwordValidator;
@@ -354,6 +354,14 @@ public class RdsAuthProxy {
     /** Apply an IAM-auth setting change to new connections without restarting the listener. */
     public void updateIamEnabled(boolean enabled) {
         this.iamEnabled = enabled;
+    }
+
+    /** From the next connection on, tokens have to name {@code port}, the one the endpoint reports now. */
+    void updatePublishedPort(int port) {
+        RdsProxyBinding current = binding;
+        if (current != null) {
+            binding = current.withPublishedPort(port);
+        }
     }
 
     public void stop() {

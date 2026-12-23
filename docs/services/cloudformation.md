@@ -1124,6 +1124,32 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
   role may use the secret and its key. Without the role, or when the role does not trust the stack set's administrator,
   the managed password is refused with "The request names no caller."; a database that has none is created.
 
+## RDS DB instance backup, storage, monitoring and placement settings
+
+`AWS::RDS::DBInstance` sends these on create, through the checks of `CreateDBInstance`:
+
+- `BackupRetentionPeriod`, `PreferredBackupWindow`, `PreferredMaintenanceWindow`, `CopyTagsToSnapshot`
+- `StorageType`, `Iops`, `StorageThroughput`, `MaxAllocatedStorage`
+- `MonitoringInterval`, `MonitoringRoleArn`, `EnablePerformanceInsights`, `PerformanceInsightsRetentionPeriod`,
+  `DatabaseInsightsMode`, `EnableCloudwatchLogsExports`
+- `MultiAZ`, `AvailabilityZone`, `PromotionTier`, `Port`
+- `OptionGroupName`, `LicenseModel`, `EngineLifecycleSupport`, `AutoMinorVersionUpgrade`
+
+An update sends the ones the template changed, as AWS's handler does, and applies them at once. One the template drops
+keeps its value, with two exceptions: dropping `MaxAllocatedStorage` sets the limit to the storage the instance has,
+which turns storage autoscaling off, and dropping log types stops their export. A failed update puts the changed ones
+back.
+
+- A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it.
+- With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs `iam:PassRole` on the role, with
+  `iam:PassedToService` as `rds.amazonaws.com`, as the direct request does. The stack's execution role needs it, or
+  whoever runs the operation when the stack has none.
+- `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance. An instance that a
+  replacement displaces is deleted with its backups.
+- A changed `Port` moves the port the endpoint reports when `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` is on. It is
+  refused for a cluster member, for an instance served in its VPC, and for a port of the auth proxy range.
+- `StorageType: standard` fails the resource, as [`CreateDBInstance` refuses it](rds.md).
+
 ## RDS Associated Roles
 
 `AWS::RDS::DBCluster` and `AWS::RDS::DBInstance` apply `AssociatedRoles` through the same checks as
@@ -1145,8 +1171,8 @@ no read finds the database with fewer, and `ListTagsForResource` returns them.
   same tag commit as `AddTagsToResource` and `RemoveTagsFromResource`.
 - A failed update puts an in-place update's tags back, including when a later step of the same resource
   fails after they changed. A replacement creates the new database with the new tags and leaves the
-  displaced one's tags alone. An instance's rollback is complete when the tags and groups were all the
-  update changed (see below for the settings a rollback does not put back); a cluster's puts its other
+  displaced one's tags alone. An instance's rollback is complete unless the update changed one of the settings a
+  rollback does not put back (see below); a cluster's puts its other
   settings back as well.
 - The tags a stack itself carries (`CreateStack` `Tags`) are not applied to its databases.
 
@@ -1176,8 +1202,8 @@ create-only.
   member, or an instance whose VPC has no default group, keeps its groups. While the template never
   declares groups, groups set outside the stack are kept.
 - A failed update puts the groups back. The rollback is complete when the update changed nothing
-  else Floci applies; a change to the password, IAM authentication, subnet group, CA certificate or
-  roles is still reported as not rolled back.
+  else, or only the instance class and settings that are put back with them; a change to the
+  password, IAM authentication, engine version, subnet group or roles is still reported as not rolled back.
 - A failed update of a kept `AWS::RDS::DBCluster` puts back what the update changed in place, as AWS
   sends the previous template's declared values on rollback: the master password, IAM authentication,
   backup and maintenance windows and `DeletionProtection` when that template declared them,
@@ -1200,7 +1226,6 @@ create-only.
   template said, and is replaced only by an update that changes the property. Its first update
   reads the previous value from the previous template, resolved with the parameters that deployment
   had, so a change made only through a parameter replaces it too.
-- `KmsKeyId` is still accepted and ignored, so an encrypted instance reports no key.
 
 ## ELBv2 target group targets
 

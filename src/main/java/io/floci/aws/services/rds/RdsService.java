@@ -49,6 +49,7 @@ import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
+import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbProxy;
 import io.floci.aws.services.rds.model.DbProxyAuth;
@@ -3539,22 +3540,22 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .orElse(null);
     }
 
-    private void validateMultiAzSubnetPlacement(DbInstance instance, DbSubnetGroup group, String primaryZoneErrorCode) {
-        if (!instance.isMultiAz() || isClusterMember(instance)) {
+    /** Refuses a Multi-AZ {@code instance} in the subnet group {@code groupName}, whose subnets {@code subnetZones} are. */
+    private void validateMultiAzSubnetPlacement(DbInstance instance, String groupName,
+                                                Map<String, String> subnetZones) {
+        if (isClusterMember(instance)) {
             return;
         }
-        Collection<String> zones = group.getSubnetAvailabilityZones().values();
+        Collection<String> zones = subnetZones.values();
         if (zones.stream().filter(Objects::nonNull).distinct().count() < 2) {
-            throw new AwsException(primaryZoneErrorCode,
-                    "DB subnet group " + group.getDbSubnetGroupName()
-                            + " does not cover multiple Availability Zones.", 400);
+            throw new AwsException("InvalidVPCNetworkStateFault",
+                    "DB subnet group " + groupName + " does not cover multiple Availability Zones.", 400);
         }
         String primary = instance.getAvailabilityZone() != null
                 ? instance.getAvailabilityZone() : config.defaultAvailabilityZone();
         if (!zones.contains(primary)) {
-            throw new AwsException(primaryZoneErrorCode,
-                    "Availability Zone " + primary + " is not valid for DB subnet group "
-                            + group.getDbSubnetGroupName() + ".", 400);
+            throw new AwsException("InvalidVPCNetworkStateFault",
+                    "Availability Zone " + primary + " is not valid for DB subnet group " + groupName + ".", 400);
         }
     }
 
@@ -5021,6 +5022,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 validateInstanceInsights(settings, PerformanceInsightsSettings.forInstance(instance));
             }
         }
+        requirePortChangeable(instance, resolvedScaling.port());
         String previousEngineVersion = instance.getEngineVersion();
         boolean restartForUpgrade = requiresMinorEngineRestart(instance, resolvedScaling.engineVersion());
         DbInstanceSettings effective = withEffectiveWindows(settings, instance)
@@ -5044,10 +5046,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
         DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
                 ? null : getDbSubnetGroup(dbSubnetGroupName, effectiveRegion);
-        if (newSubnetGroup != null) {
-            validateMultiAzSubnetPlacement(instance, newSubnetGroup, "InvalidVPCNetworkStateFault");
+        // A cluster places its members, so the member of a request that names one is not applied, as on create.
+        if (isClusterMember(instance)) {
+            resolvedScaling = resolvedScaling.withoutMultiAz();
         }
-        if (newSubnetGroup != null && !instance.isMultiAz() && !isClusterMember(instance)
+        boolean turnsMultiAz = Boolean.TRUE.equals(resolvedScaling.multiAz()) && !instance.isMultiAz();
+        boolean multiAzAfter = resolvedScaling.multiAz() != null ? resolvedScaling.multiAz() : instance.isMultiAz();
+        // A record from before the zones were stored has none to check.
+        if (multiAzAfter && (newSubnetGroup != null
+                || turnsMultiAz && !instance.getSubnetAvailabilityZones().isEmpty())) {
+            validateMultiAzSubnetPlacement(instance,
+                    newSubnetGroup != null ? newSubnetGroup.getDbSubnetGroupName() : instance.getDbSubnetGroupName(),
+                    newSubnetGroup != null ? newSubnetGroup.getSubnetAvailabilityZones()
+                            : instance.getSubnetAvailabilityZones());
+        }
+        if (newSubnetGroup != null && !multiAzAfter && !isClusterMember(instance)
                 && !newSubnetGroup.getSubnetAvailabilityZones().containsValue(instance.getAvailabilityZone())) {
             throw new AwsException("InvalidVPCNetworkStateFault",
                     "DB subnet group " + dbSubnetGroupName + " must cover the primary Availability Zone.", 400);
@@ -5109,7 +5122,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (restartForUpgrade) {
             instance.setStatus(DbInstanceStatus.MODIFYING);
         }
+        boolean portChanges = resolvedScaling.port() != null
+                && !resolvedScaling.port().equals(instance.getRequestedPort());
         resolvedScaling.applyTo(instance);
+        if (portChanges) {
+            advertiseRequestedPort(instance);
+        }
         if (publiclyAccessible != null) {
             instance.setPubliclyAccessible(publiclyAccessible);
         }
@@ -5298,6 +5316,57 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         putInstanceForScope(currentAccountId(), effectiveRegion, instanceId, instance);
         LOG.infov("DB instance {0} security groups set to {1}", instanceId, groupIds);
         return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+    }
+
+    /**
+     * Puts the settings {@code prior} holds back on a DB instance, as a CloudFormation rollback does, a setting the
+     * instance did not have included.
+     */
+    public synchronized DbInstance restoreDbInstanceSettings(String region, String instanceId,
+                                                             DbInstanceStoredSettings prior) {
+        String effectiveRegion = effectiveRegion(region);
+        DbInstance instance = getDbInstance(instanceId, effectiveRegion);
+        boolean portChanges = !Objects.equals(instance.getRequestedPort(), prior.requestedPort());
+        prior.restoreTo(instance);
+        if (portChanges) {
+            advertiseRequestedPort(instance);
+        }
+        putInstanceForScope(currentAccountId(), effectiveRegion, instanceId, instance);
+        LOG.infov("DB instance {0} settings restored", instanceId);
+        return RESPONSE_COPIER.convertValue(instance, DbInstance.class);
+    }
+
+    /**
+     * Refuses a change of {@code instance}'s Port to {@code port} that Floci cannot make: one of a cluster member,
+     * whose port "is managed by the DB cluster", and one that would move what clients connect to, a relay in the
+     * instance's VPC or an auth proxy on the Port itself. Null is a request that names none.
+     */
+    private void requirePortChangeable(DbInstance instance, Integer port) {
+        if (port == null || port.equals(instance.getRequestedPort())) {
+            return;
+        }
+        if (isClusterMember(instance)) {
+            throw new AwsException("InvalidParameterCombination", "The port of DB instance "
+                    + instance.getDbInstanceIdentifier() + " is managed by its DB cluster.", 400);
+        }
+        if (port < 1150 || port > 65535) {
+            throw new AwsException("InvalidParameterValue", "Port must be between 1150 and 65535.", 400);
+        }
+        boolean proxyPort = port >= config.services().rds().proxyBasePort()
+                && port <= config.services().rds().proxyMaxPort() && port != instance.getProxyPort();
+        if (proxyPort || RdsEndpointAddresses.inVpc(instance)) {
+            throw new AwsException("InvalidParameterCombination", "Floci cannot move the endpoint of DB instance "
+                    + instance.getDbInstanceIdentifier() + " to port " + port + ".", 400);
+        }
+    }
+
+    private void advertiseRequestedPort(DbInstance instance) {
+        int proxyPort = instance.getProxyPort();
+        instance.setEndpoint(advertised(config.services().rds().mock() ? new DbEndpoint("localhost", proxyPort)
+                : proxyEndpoint(proxyPort), instance.getRequestedPort()));
+        // An IAM token names the port the endpoint reports, so the running proxy has to expect the new one.
+        proxyManager.updatePublishedPort(rdsResourceRelayKey(instance.getDbInstanceArn(),
+                instance.getDbInstanceIdentifier()), instance.getEndpoint().port());
     }
 
     /**

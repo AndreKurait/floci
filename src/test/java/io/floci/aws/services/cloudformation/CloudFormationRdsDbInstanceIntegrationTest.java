@@ -13,7 +13,9 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
+import software.amazon.awssdk.services.rds.model.DBInstanceAutomatedBackup;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
@@ -30,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code VPCSecurityGroups} and {@code StorageEncrypted} on {@code AWS::RDS::DBInstance}, read back
  * through the AWS SDK: the groups follow the template in place, through a failed update, a group of
  * another VPC that RDS refuses, and a template that drops them, and a change of {@code StorageEncrypted}
- * either way replaces the instance. A cluster member's groups are its cluster's, so an update that
+ * either way replaces the instance. The backup, storage and monitoring settings follow the template too, and a failed
+ * update puts them back. A cluster member's groups are its cluster's, so an update that
  * changes them fails, even when the template does so only through a parameter or a replaced group.
  */
 @QuarkusTest
@@ -99,6 +102,57 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         stack.update(sized("db.t3.small", 25, "16.4", false), "UPDATE_ROLLBACK_COMPLETE");
         assertTrue(failedResourceReason(stack.name()).contains("Invalid storage size"));
         assertSize(id, "db.t3.small", 40, "16.4");
+    }
+
+    @Test
+    void theBackupStorageAndMonitoringSettingsFollowTheTemplateAndARollbackPutsThemBack() {
+        String first = """
+                , "BackupRetentionPeriod": 5, "PreferredBackupWindow": "01:00-02:00", "CopyTagsToSnapshot": true,
+                "PreferredMaintenanceWindow": "sun:03:00-sun:04:00", "StorageType": "io1", "Iops": 1000,
+                "MaxAllocatedStorage": 200, "MultiAZ": true, "AutoMinorVersionUpgrade": false,
+                "MonitoringInterval": 60, "MonitoringRoleArn": "arn:aws:iam::000000000000:role/metrics",
+                "EnableCloudwatchLogsExports": ["postgresql", "upgrade"],
+                "EnablePerformanceInsights": true, "PerformanceInsightsRetentionPeriod": 31,
+                "DeleteAutomatedBackups": false""";
+        String id = output(stack.create(withSettings(first, false)), "DbId");
+        assertSettings(id, 5, true, 200, List.of("postgresql", "upgrade"), 60, 31);
+        DBInstance created = instance(id);
+        assertEquals(List.of("01:00-02:00", "sun:03:00-sun:04:00", "io1", 1000, true, false),
+                List.of(created.preferredBackupWindow(), created.preferredMaintenanceWindow(), created.storageType(),
+                        created.iops(), created.copyTagsToSnapshot(), created.autoMinorVersionUpgrade()));
+
+        // The dropped limit goes to the storage there is, which turns autoscaling off, and the log types are turned off.
+        String second = first.replace("\"BackupRetentionPeriod\": 5", "\"BackupRetentionPeriod\": 9")
+                .replace("\"MaxAllocatedStorage\": 200, \"MultiAZ\": true", "\"MultiAZ\": false")
+                .replace("\"EnableCloudwatchLogsExports\": [\"postgresql\", \"upgrade\"],", "");
+        assertEquals(id, output(stack.update(withSettings(second, false), "UPDATE_COMPLETE"), "DbId"));
+        assertSettings(id, 9, false, 100, List.of(), 60, 31);
+
+        String third = first.replace("\"BackupRetentionPeriod\": 5", "\"BackupRetentionPeriod\": 1")
+                .replace("\"MonitoringInterval\": 60", "\"MonitoringInterval\": 15")
+                .replace("\"PerformanceInsightsRetentionPeriod\": 31", "\"PerformanceInsightsRetentionPeriod\": 62");
+        stack.update(withSettings(third, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSettings(id, 9, false, 100, List.of(), 60, 31);
+
+        CfnStackWaits.deleteStack(stack.name());
+        List<DBInstanceAutomatedBackup> kept = rds().describeDBInstanceAutomatedBackups(request ->
+                request.dbiResourceId(created.dbiResourceId())).dbInstanceAutomatedBackups();
+        assertEquals(List.of("retained"), kept.stream().map(DBInstanceAutomatedBackup::status).toList());
+        rds().deleteDBInstanceAutomatedBackup(request -> request.dbiResourceId(created.dbiResourceId()));
+    }
+
+    private void assertSettings(String id, int retention, boolean multiAz, int storageLimit, List<String> logs,
+                                int monitoring, int insightsRetention) {
+        DBInstance instance = instance(id);
+        assertEquals(Arrays.asList(retention, multiAz, storageLimit, logs, monitoring, insightsRetention),
+                Arrays.asList(instance.backupRetentionPeriod(), instance.multiAZ(), instance.maxAllocatedStorage(),
+                        instance.enabledCloudwatchLogsExports(), instance.monitoringInterval(),
+                        instance.performanceInsightsRetentionPeriod()));
+    }
+
+    private static String withSettings(String settings, boolean laterFails) {
+        return template(null, false, laterFails).replace("\"AllocatedStorage\": 20", "\"AllocatedStorage\": 100")
+                .replace("\"MasterUserPassword\": \"password123\"", "\"MasterUserPassword\": \"password123\"" + settings);
     }
 
     private void assertSize(String id, String instanceClass, int storage, String version) {

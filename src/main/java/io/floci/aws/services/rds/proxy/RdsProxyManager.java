@@ -228,6 +228,14 @@ public class RdsProxyManager implements ShutdownHook {
         }
     }
 
+    public synchronized void updatePublishedPort(String instanceId, int port) {
+        RdsAuthProxy proxy = proxies.get(instanceId);
+        if (proxy != null) {
+            proxy.updatePublishedPort(port);
+            LOG.infov("Updated RDS proxy published port for instance {0}", instanceId);
+        }
+    }
+
     public synchronized void stopProxy(String instanceId) {
         Throwable failure = null;
         RdsAuthProxy pending = pendingFailedStarts.get(instanceId);

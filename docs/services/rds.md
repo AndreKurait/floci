@@ -251,7 +251,7 @@ returned as the key ARN; a key that does not exist or is not enabled is
 `KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
 `DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
 this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
-and `AWS::RDS::DBInstance` still ignores `KmsKeyId`. The key is stored with the instance as its ARN, so
+and `AWS::RDS::DBInstance` sends the `KmsKeyId` its template declares. The key is stored with the instance as its ARN, so
 when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
 `KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
 Floci uses `04:00-06:00` and `mon:00:00-mon:03:00` (or, when the window given on create overlaps the
@@ -821,7 +821,7 @@ restores, point-in-time copies and read replicas. It also survives persistent, h
 reloads. Legacy records without the member retain the existing `gp2` fallback.
 
 Storage type changes apply immediately to control-plane metadata; the backing container volume's
-performance is unchanged. `MultiAZ` changes remain unimplemented. `Iops` and `StorageThroughput` are stored from Create and
+performance is unchanged. `Iops` and `StorageThroughput` are stored from Create and
 Modify and described for the storage types that carry them (`Iops` on io1, io2 and gp3, throughput on gp3);
 every other type reports `StorageThroughput` as `0`; a gp3 instance that named neither reports the
 [gp3 baseline](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html#gp3-storage).
@@ -1859,6 +1859,14 @@ legacy records; named lookups use direct account-scoped keys, and generated
 proxy identities only search their owning account. Create-time request tags
 remain separate from existing-resource tags. Resource types without modeled
 storage retain the generated wildcard fallback when no stored identity exists.
+
+## Multi-AZ and port changes
+
+`ModifyDBInstance` turns `MultiAZ` on and off at once. Turning it on needs a DB subnet group that contains
+the primary zone and at least one other. On a cluster member the parameter is ignored, as the cluster places it.
+`DBPortNumber` changes the port the endpoint reports when `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` is on. It is
+refused with `InvalidParameterCombination` for a cluster member, for an instance served in its VPC and for a port of
+the auth proxy range, as Floci cannot move those endpoints.
 
 ## Multi-AZ subnet changes
 

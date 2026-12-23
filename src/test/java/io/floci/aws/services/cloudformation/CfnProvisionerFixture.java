@@ -336,6 +336,7 @@ final class CfnProvisionerFixture {
         private BatchService batchService;
         private Ec2Service ec2Service;
         private RdsService rdsService;
+        private CfnOperationCaller rdsOperationCaller;
         private EksService eksService;
         private CloudWatchLogsService logsService;
         private KinesisService kinesisService;
@@ -683,7 +684,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new BatchCfnProvisioner(batchService));
             }
             if (rdsService != null) {
-                discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, mock(CfnOperationCaller.class)));
+                discovered.add(new RdsCfnProvisioner(rdsService, dynamicReferences, rdsOperationCaller));
             }
             if (secretsManagerService != null) {
                 discovered.add(new SecretsManagerCfnProvisioner(secretsManagerService));
@@ -976,7 +977,12 @@ final class CfnProvisionerFixture {
         }
 
         public Builder rds(RdsService v) {
+            return rds(v, mock(CfnOperationCaller.class));
+        }
+
+        public Builder rds(RdsService v, CfnOperationCaller operationCaller) {
             this.rdsService = v;
+            this.rdsOperationCaller = operationCaller;
             return this;
         }
 
