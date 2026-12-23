@@ -235,7 +235,7 @@ AWS::Lambda::EventSourceMapping	none:the update cannot clear every property
 AWS::Lambda::Function	replay
 AWS::Lambda::LayerVersion	none:no property is updated in place
 AWS::Lambda::LayerVersionPermission	none:no property is updated in place
-AWS::Lambda::MicrovmImage	unchecked:replaying the previous properties is not checked yet
+AWS::Lambda::MicrovmImage	replay
 AWS::Lambda::NetworkConnector	own
 AWS::Lambda::Permission	own
 AWS::Lambda::ResourcePolicy	own
