@@ -893,7 +893,9 @@ public class KinesisJsonHandler {
         String iterator = JsonNodes.asText(request.path("ShardIterator"));
         Integer limit = request.has("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : null;
 
-        keyAuthorizer.require(caller, "GetRecords", service.streamArnOfIterator(iterator, region));
+        String iteratorStreamArn = service.streamArnOfIterator(iterator, region);
+        requireStreamOfIterator(request, iterator);
+        keyAuthorizer.require(caller, "GetRecords", iteratorStreamArn);
         // Reading changes nothing, so a dry run reads, refusing an invalid iterator as the call does, and answers
         // in place of the records.
         Map<String, Object> result = service.getRecords(iterator, limit, region);
@@ -1084,6 +1086,23 @@ public class KinesisJsonHandler {
             }
         }
         return token.scope();
+    }
+
+    /**
+     * A {@code StreamARN} sent with a shard iterator names the stream the iterator reads, as one sent with a
+     * {@code NextToken} names the stream the token belongs to: a request is judged on every stream it names, so one
+     * that names another than the one it reads is refused.
+     */
+    private void requireStreamOfIterator(JsonNode request, String iterator) {
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
+        if (streamArn == null || streamArn.isBlank()) {
+            return;
+        }
+        String arnStreamName = parseStreamNameFromArn(streamArn);
+        if (arnStreamName == null || !arnStreamName.equals(KinesisCursors.streamOfShardIterator(iterator).orElse(null))) {
+            throw new AwsException("InvalidArgumentException",
+                    "The ShardIterator does not belong to the stream named by StreamARN.", 400);
+        }
     }
 
     private static int resumeShardIndex(PaginationToken token, List<KinesisShard> shards) {

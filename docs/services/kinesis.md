@@ -364,8 +364,12 @@ on either side refuses the request. A stream or consumer that does not exist has
 so a request of another account on it is refused. Floci serves the streams of the caller's
 own account only: a `StreamARN` naming a stream of another account, which its policy may have
 let past IAM, answers `ResourceNotFoundException` and never acts on the stream of the same
-name in the caller's account. Channel resources and `AWS::Kinesis::ResourcePolicy`
-CloudFormation provisioning are not included.
+name in the caller's account. A `GetRecords` is checked on the stream its `ShardIterator`
+reads, and a `ListShards` that continues with a `NextToken` on the stream the token belongs to,
+besides any stream the request names, so the policy of that stream counts for a request that
+sends only the cursor. A `GetRecords` whose `StreamARN` names another stream than its
+iterator reads is answered `InvalidArgumentException`. Channel resources and
+`AWS::Kinesis::ResourcePolicy` CloudFormation provisioning are not included.
 
 The reserved `StreamId` field is not used as a selector. IAM refusals retain the existing
 protocol behavior: Java SDK CBOR requests receive HTTP 403, and JSON 1.1 requests receive

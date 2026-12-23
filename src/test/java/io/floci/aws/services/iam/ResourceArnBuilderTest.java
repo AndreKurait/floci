@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.ProtocolClaim;
@@ -1528,6 +1529,97 @@ class ResourceArnBuilderTest {
         setJsonBody("{\"ResourceARN\":\"" + consumer + "\",\"Tags\":{}}");
         assertEquals(List.of(consumer),
                 builder.buildResources("kinesis", "kinesis:TagResource", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    private static String shardIterator(String streamName) {
+        String raw = streamName + "|shardId-000000000000|TRIM_HORIZON||0|1700000000000";
+        return Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String shardsToken(String scope) {
+        return Base64Url.encode(scope + "|shardId-000000000000|1700000000000");
+    }
+
+    private List<String> kinesisResources(String operation, String body) {
+        setJsonBody(body);
+        return builder.buildResources("kinesis", operation, ctx, "us-east-1", ACCOUNT, "aws");
+    }
+
+    /** A request naming a stream by StreamName and by StreamARN is checked on each, which the service may act on either. */
+    @Test
+    void kinesisChecksARequestOnTheStreamItsNameAndOnTheOneItsArnNames() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events",
+                        "arn:aws:kinesis:us-east-1:000000000000:stream/billing"),
+                kinesisResources("kinesis:PutRecord", "{\"StreamARN\":\"arn:aws:kinesis:us-east-1:000000000000:stream/"
+                        + "order-events\",\"StreamName\":\"billing\"}"));
+    }
+
+    /** A GetRecords that sends only its iterator is checked on the stream the iterator reads. */
+    @Test
+    void kinesisChecksGetRecordsOnTheStreamItsIteratorReads() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events"),
+                kinesisResources("kinesis:GetRecords", "{\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** A StreamARN sent with the iterator adds nothing when it names the stream the iterator reads. */
+    @Test
+    void kinesisChecksGetRecordsOnceWhenTheStreamArnNamesTheStreamOfItsIterator() {
+        String arn = "arn:aws:kinesis:us-east-1:000000000000:stream/order-events";
+        assertEquals(List.of(arn), kinesisResources("kinesis:GetRecords",
+                "{\"StreamARN\":\"" + arn + "\",\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** A request naming another stream than its iterator reads is checked on both, so neither policy is skipped. */
+    @Test
+    void kinesisChecksGetRecordsOnTheStreamItsIteratorReadsAndOnTheOneItsStreamArnNames() {
+        String named = "arn:aws:kinesis:us-east-1:731000000181:stream/shared";
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events", named),
+                kinesisResources("kinesis:GetRecords",
+                        "{\"StreamARN\":\"" + named + "\",\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** A StreamName sent with the iterator is checked as well, since a service that reads it would otherwise go unjudged. */
+    @Test
+    void kinesisChecksGetRecordsOnTheStreamNameItNamesBesidesItsIterator() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events",
+                        "arn:aws:kinesis:us-east-1:000000000000:stream/billing"),
+                kinesisResources("kinesis:GetRecords",
+                        "{\"StreamName\":\"billing\",\"ShardIterator\":\"" + shardIterator("order-events") + "\"}"));
+    }
+
+    /** An iterator that names no stream is left to the table, and the service refuses it as invalid. */
+    @Test
+    void kinesisLeavesAnIteratorThatNamesNoStreamToTheTable() {
+        String notAnIterator = Base64.getEncoder().encodeToString("only|three|parts".getBytes(StandardCharsets.UTF_8));
+        assertEquals(List.of("*"),
+                kinesisResources("kinesis:GetRecords", "{\"ShardIterator\":\"" + notAnIterator + "\"}"));
+        assertEquals(List.of("*"),
+                kinesisResources("kinesis:GetRecords", "{\"ShardIterator\":\"not base64 at all!\"}"));
+    }
+
+    /** A ListShards that pages on with only its token is checked on the stream the token belongs to. */
+    @Test
+    void kinesisChecksListShardsOnTheStreamItsNextTokenBelongsTo() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events"),
+                kinesisResources("kinesis:ListShards", "{\"NextToken\":\"" + shardsToken("order-events") + "\"}"));
+    }
+
+    /** A StreamARN naming another stream than the token belongs to is checked as well, and the service refuses it. */
+    @Test
+    void kinesisChecksListShardsOnTheStreamItsNextTokenBelongsToAndOnTheOneItsStreamArnNames() {
+        String named = "arn:aws:kinesis:us-east-1:731000000181:stream/shared";
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events", named),
+                kinesisResources("kinesis:ListShards",
+                        "{\"StreamARN\":\"" + named + "\",\"NextToken\":\"" + shardsToken("order-events") + "\"}"));
+    }
+
+    /** A ListShards without a token, or with one of ListStreams, is read from the table as before. */
+    @Test
+    void kinesisLeavesAListShardsWithoutAShardsTokenToTheTable() {
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events"),
+                kinesisResources("kinesis:ListShards", "{\"StreamName\":\"order-events\"}"));
+        assertEquals(List.of("*"),
+                kinesisResources("kinesis:ListShards", "{\"NextToken\":\"" + shardsToken("ListStreams|us-east-1") + "\"}"));
     }
 
     // ── Secrets Manager ──────────────────────────────────────────────────────────

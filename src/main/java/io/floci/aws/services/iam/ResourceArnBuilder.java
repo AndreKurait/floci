@@ -44,6 +44,7 @@ import io.floci.aws.services.eks.EksController;
 import io.floci.aws.services.eks.EksResourceType;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.iot.IotResourceType;
+import io.floci.aws.services.kinesis.KinesisCursors;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
@@ -437,6 +438,14 @@ public class ResourceArnBuilder {
         }) {
             String id = ctx.getUriInfo().getPathParameters().getFirst("configurationId");
             return List.of(AmazonMqConfigurationService.configurationArn(new Scope(partition, accountId, region), id));
+        }
+        // A cursor names the stream a call reads, which the table, reading only the members a request names, does not see.
+        if ("kinesis".equals(credentialScope) && ("kinesis:GetRecords".equals(operation)
+                || "kinesis:ListShards".equals(operation))) {
+            List<String> read = kinesisCursorResources(operation, ctx, region, accountId);
+            if (read != null) {
+                return read;
+            }
         }
         if (servedUnder(credentialScope, operation) && RequestResources.reads(operation)) {
             return namedResources(credentialScope, operation, ctx, region, accountId, partition);
@@ -2460,6 +2469,40 @@ public class ResourceArnBuilder {
             }
         }
         return AwsArnUtils.Arn.of("kinesis", region, accountId, KinesisResourceType.STREAM.resource("*")).toString();
+    }
+
+    /**
+     * What a {@code GetRecords}, or a {@code ListShards} that pages on, is checked on when its cursor names a stream:
+     * the stream its {@code ShardIterator} or {@code NextToken} reads in the caller's account, which the service serves
+     * whatever else the request names, and each stream the request names besides, so a request naming another is
+     * checked on both and the service refuses it. Null for any other request, and for one whose cursor names none:
+     * the request-resources table reads those.
+     */
+    private List<String> kinesisCursorResources(String operation, ContainerRequestContext ctx, String region,
+                                                String accountId) {
+        JsonNode json = readJsonBody(ctx);
+        if (json == null || !json.isObject()) {
+            return null;
+        }
+        Optional<String> stream = "kinesis:GetRecords".equals(operation)
+                ? KinesisCursors.streamOfShardIterator(JsonNodes.asText(json.path("ShardIterator"), null))
+                : KinesisCursors.streamOfShardsToken(JsonNodes.asText(json.path("NextToken"), null));
+        if (stream.isEmpty()) {
+            return null;
+        }
+        Set<String> resources = new LinkedHashSet<>();
+        resources.add(AwsArnUtils.Arn.of("kinesis", region, accountId, KinesisResourceType.STREAM.prefix() + stream.get())
+                .toString());
+        for (String member : List.of("StreamARN", "StreamName")) {
+            String named = JsonNodes.asText(json.path(member), "").trim();
+            if (named.isEmpty()) {
+                continue;
+            }
+            resources.add(AwsArnUtils.isArnFor(named, "kinesis") ? named
+                    : AwsArnUtils.Arn.of("kinesis", region, accountId, KinesisResourceType.STREAM.prefix() + named)
+                            .toString());
+        }
+        return List.copyOf(resources);
     }
 
     // ── Secrets Manager ──────────────────────────────────────────────────────────
