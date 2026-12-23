@@ -152,11 +152,19 @@ public class KinesisService implements ResourceProvider {
         }
         this.store = store;
         this.consumerStore = consumerStore;
+        AccountAwareStorageBackend.registerLegacyOwner(store, stream -> accountOfArn(stream.getStreamArn()));
+        AccountAwareStorageBackend.registerLegacyOwner(consumerStore,
+                consumer -> accountOfArn(consumer.getConsumerArn()));
         this.regionResolver = regionResolver;
         this.clock = clock;
         this.resourcePolicies = new KinesisResourcePolicies(store, consumerStore, regionResolver, this::lockFor, clock);
         this.creatingDelayMillis = creatingDelayMillis;
         this.updatingDelayMillis = updatingDelayMillis;
+    }
+
+    /** The account an ARN names, or null for a value that is not an ARN. */
+    private static String accountOfArn(String arn) {
+        return arn != null && AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).accountId() : null;
     }
 
     private void requireActive(KinesisStream stream) {

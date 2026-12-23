@@ -273,7 +273,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         for (StorageBackend<String, ?> store : List.of(busStore, ruleStore, targetStore, archiveStore,
                 archivedEventStore, replayStore, connectionStore, apiDestinationStore)) {
             if (store instanceof AccountAwareStorageBackend<?> accounts) {
-                accounts.moveLegacyEntriesToTheDefaultAccount();
+                accounts.moveLegacyEntriesToTheirOwners();
             }
         }
     }
