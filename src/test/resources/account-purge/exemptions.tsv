@@ -8,7 +8,6 @@
 config.TlsCertificateManager	no account state: the hostnames of Floci's own server certificate
 core.common.docker.BackendNetworks	no account state: the networks of the backend containers, one per service
 core.common.docker.ContainerLifecycleManager	to do: which access point volumes are set up
-core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
 services.accessanalyzer.AccessAnalyzerService	storage only
 services.account.AccountRegionService	storage only
 services.account.AccountService	storage only

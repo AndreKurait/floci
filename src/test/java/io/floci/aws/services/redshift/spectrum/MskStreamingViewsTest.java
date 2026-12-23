@@ -205,11 +205,11 @@ class MskStreamingViewsTest {
         cluster.setBootstrapBrokers(null);
         cluster.setBootstrapBrokersSaslIam("b-1.orders:9098");
         when(msk.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
-        when(karapace.ensureStartedForMsk("floci-aws-msk-abc123:9092")).thenReturn(REST);
+        when(karapace.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092")).thenReturn(REST);
 
         createView();
 
-        verify(karapace).ensureStartedForMsk("floci-aws-msk-abc123:9092");
+        verify(karapace).ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092");
     }
 
     @Test
@@ -228,7 +228,7 @@ class MskStreamingViewsTest {
     @Test
     void aClusterWithABrokerIsReadThroughItsBridgeOnMsksNetwork() {
         when(msk.internalBootstrap(cluster)).thenReturn(Optional.of("floci-aws-msk-abc123:9092"));
-        when(karapace.ensureStartedForMsk("floci-aws-msk-abc123:9092"))
+        when(karapace.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092"))
                 .thenThrow(new IllegalStateException("the cluster's own bridge"));
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,

@@ -65,6 +65,7 @@ import static org.mockito.Mockito.when;
 class KarapaceManagerTest {
 
     private static final int REST_PORT = 8082;
+    private static final String CLUSTER_ARN = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abc123";
 
     @Mock private ContainerLifecycleManager lifecycleManager;
     @Mock private ContainerDetector containerDetector;
@@ -200,7 +201,7 @@ class KarapaceManagerTest {
         when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
                 Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
 
-        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+        manager.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092");
 
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).createAndStart(specCaptor.capture());
@@ -224,7 +225,7 @@ class KarapaceManagerTest {
         when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("container-1",
                 Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
 
-        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+        manager.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092");
 
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).createAndStart(specCaptor.capture());
@@ -265,7 +266,7 @@ class KarapaceManagerTest {
                 new ContainerInfo("msk-bridge", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))),
                 new ContainerInfo("own-bridge", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
 
-        manager.ensureStartedForMsk("floci-aws-msk-abc123:9092");
+        manager.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092");
         manager.ensureStarted("floci-aws-msk-abc123:9092");
 
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
@@ -497,6 +498,49 @@ class KarapaceManagerTest {
         verify(lifecycleManager, times(2)).createAndStart(any());
         verify(lifecycleManager, times(1)).stopAndRemoveStrict("container-1", null);
         verify(lifecycleManager, times(1)).stopAndRemoveStrict("container-2", null);
+    }
+
+    // Catches: a closed account's bridge left running, or started again by a reader purged after it, and one of another
+    // account or of brokers the user runs stopped with it.
+    @Test
+    void purgeAccountStopsTheBridgesOfTheAccountsClustersAloneAndStartsNoneForThemAgain() throws Exception {
+        String otherCluster = "arn:aws:kafka:us-east-1:111111111111:cluster/orders/def456";
+        int hostPort = startFakeRestServer();
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("purged", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))),
+                new ContainerInfo("other", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))),
+                new ContainerInfo("self-managed", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+        manager.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092");
+        manager.ensureStartedForMsk(otherCluster, "floci-aws-msk-def456:9092");
+        manager.ensureStarted("broker-1:9092");
+
+        manager.purgeAccount("000000000000");
+
+        verify(lifecycleManager).stopAndRemoveStrict("purged", null);
+        verify(lifecycleManager, never()).stopAndRemoveStrict("other", null);
+        verify(lifecycleManager, never()).stopAndRemoveStrict("self-managed", null);
+        assertThrows(IllegalStateException.class,
+                () -> manager.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092"));
+        manager.ensureStartedForMsk(otherCluster, "floci-aws-msk-def456:9092");
+        verify(lifecycleManager, times(3)).createAndStart(any());
+    }
+
+    // Catches: a purge that ends although a closed account's bridge is still running.
+    @Test
+    void aBridgeDockerDoesNotRemoveFailsThePurgeAndIsTriedAgain() throws Exception {
+        int hostPort = startFakeRestServer();
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("purged", Map.of(REST_PORT, new EndpointInfo("localhost", hostPort))));
+        manager.ensureStartedForMsk(CLUSTER_ARN, "floci-aws-msk-abc123:9092");
+        doThrow(new IllegalStateException("Docker stop failed")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("purged", null);
+
+        assertThrows(IllegalStateException.class, () -> manager.purgeAccount("000000000000"));
+        manager.purgeAccount("000000000000");
+
+        verify(lifecycleManager, times(2)).stopAndRemoveStrict("purged", null);
     }
 
     @Test

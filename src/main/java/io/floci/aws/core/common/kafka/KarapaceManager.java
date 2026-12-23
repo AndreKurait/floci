@@ -1,6 +1,8 @@
 package io.floci.aws.core.common.kafka;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.BackendNetworks;
@@ -25,6 +27,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
@@ -46,7 +49,7 @@ import java.util.stream.Collectors;
  * front an MSK cluster: the two kinds are told apart even for the same address.
  */
 @ApplicationScoped
-public class KarapaceManager implements ContainerTeardown {
+public class KarapaceManager implements ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(KarapaceManager.class);
     private static final int REST_PORT = 8082;
@@ -65,6 +68,8 @@ public class KarapaceManager implements ContainerTeardown {
     private final Sleeper sleeper;
     private final Map<Target, URI> restBaseUriByTarget = new ConcurrentHashMap<>();
     private final Map<Target, ManagedContainer> containersByTarget = new ConcurrentHashMap<>();
+    /** The accounts purged since Floci started or was last reset, whose clusters no proxy starts for any more. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private final Object lifecycleLock = new Object();
     private int activeStarts;
     private CompletableFuture<Void> startsDrained = CompletableFuture.completedFuture(null);
@@ -78,8 +83,9 @@ public class KarapaceManager implements ContainerTeardown {
      *
      * @param bootstrapServers the brokers' addresses, as the proxy's container reaches them
      * @param msk              whether they are an MSK cluster's, on MSK's backend network
+     * @param accountId        the MSK cluster's account; null for brokers the user runs, which are no account's
      */
-    private record Target(String bootstrapServers, boolean msk) {
+    private record Target(String bootstrapServers, boolean msk, String accountId) {
 
         /** Names the proxy's container; an MSK cluster's is never that of another broker at the same address. */
         String key() {
@@ -136,16 +142,17 @@ public class KarapaceManager implements ContainerTeardown {
 
     /** The proxy for brokers the user runs, started if it is not. */
     public URI ensureStarted(String bootstrapServers) {
-        return ensureStarted(new Target(bootstrapServers, false));
+        return ensureStarted(new Target(bootstrapServers, false, null));
     }
 
     /**
      * The proxy for an MSK cluster's broker, started if it is not, on MSK's backend network alone.
      *
+     * @param clusterArn        the cluster's ARN
      * @param internalBootstrap the broker's listener on that network, {@code <container name>:9092}
      */
-    public URI ensureStartedForMsk(String internalBootstrap) {
-        return ensureStarted(new Target(internalBootstrap, true));
+    public URI ensureStartedForMsk(String clusterArn, String internalBootstrap) {
+        return ensureStarted(new Target(internalBootstrap, true, AwsArnUtils.accountOrDefault(clusterArn, null)));
     }
 
     private URI ensureStarted(Target target) {
@@ -158,6 +165,7 @@ public class KarapaceManager implements ContainerTeardown {
             }
         }
         try {
+            requireNotPurged(target);
             return restBaseUriByTarget.computeIfAbsent(target, this::startContainer);
         } finally {
             CompletableFuture<Void> drained = null;
@@ -242,6 +250,8 @@ public class KarapaceManager implements ContainerTeardown {
             EndpointInfo endpoint = info.getEndpoint(REST_PORT);
             URI restBaseUri = URI.create("http://" + endpoint.host() + ":" + endpoint.port() + "/");
             waitUntilReady(restBaseUri);
+            // Its account may have been purged since the start was let in.
+            requireNotPurged(target);
             LOG.infov("Karapace REST Proxy {0} started for bootstrap {1}", info.containerId(),
                     target.bootstrapServers());
             return restBaseUri;
@@ -311,6 +321,32 @@ public class KarapaceManager implements ContainerTeardown {
         }
     }
 
+    private void requireNotPurged(Target target) {
+        if (target.accountId() != null && purgedAccounts.contains(target.accountId())) {
+            throw new IllegalStateException("The account of the MSK cluster at " + target.bootstrapServers()
+                    + " is closed");
+        }
+    }
+
+    /**
+     * Stops the proxies of the account's MSK clusters, and starts none for them from here on: a reader of one of them
+     * may be purged after this. A proxy for brokers the user runs is no account's and stays.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        List<Target> owned = containersByTarget.keySet().stream()
+                .filter(target -> accountId.equals(target.accountId())).toList();
+        // Under the target's entry, so that a start under way has ended.
+        AccountPurgeable.purgeEach(owned, target -> restBaseUriByTarget.compute(target, (key, restBaseUri) -> {
+            ManagedContainer managed = containersByTarget.get(key);
+            if (managed != null) {
+                stopContainer(key, managed);
+            }
+            return null;
+        }));
+    }
+
     @Override
     public void stopManagedContainers() {
         CompletableFuture<Void> drained;
@@ -333,6 +369,8 @@ public class KarapaceManager implements ContainerTeardown {
             // Admission stays closed while existing starts finish and cleanup performs Docker I/O.
             drained.join();
             restBaseUriByTarget.clear();
+            // A reset forgets which accounts were closed.
+            purgedAccounts.clear();
             containersByTarget.forEach((target, managed) -> {
                 try {
                     stopContainer(target, managed);
