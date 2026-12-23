@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
@@ -59,6 +60,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -538,6 +540,108 @@ class NeptuneContainerManagerTest {
         verify(lifecycle, never()).removeOwnedVolume("floci-aws-neptune-kept-by-neptune");
         verify(lifecycle).removeOwnedVolume("floci-aws-neptune-neptune-in-memory");
         verify(lifecycle).removeOwnedVolume("floci-aws-neptune-all-in-memory");
+    }
+
+    // Catches: a cluster taken for removed while its container or its volume is still there.
+    @Test
+    void removingAClusterThrowsWhileItsContainerOrVolumeStays() throws IOException {
+        try (ServerSocket backend = backend(GREMLIN_REPLY)) {
+            ContainerLifecycleManager lifecycle = startsOn(backend, 8182);
+            NeptuneContainerManager manager = startedManager(lifecycle);
+            Mockito.clearInvocations(lifecycle);
+            doThrow(new IllegalStateException("daemon busy")).doNothing()
+                    .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(30), eq(true));
+            doThrow(new IllegalStateException("volume in use")).doNothing()
+                    .when(lifecycle).removeOwnedVolumeStrict("floci-aws-neptune-vol-1");
+            NeptuneCluster cluster = cluster("container-id");
+
+            assertThrows(IllegalStateException.class, () -> manager.removeCluster(IDENTITY, cluster));
+            verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+            assertThrows(IllegalStateException.class, () -> manager.removeCluster(IDENTITY, cluster));
+            manager.removeCluster(IDENTITY, cluster);
+
+            verify(lifecycle, times(2)).removeOwnedVolumeStrict("floci-aws-neptune-vol-1");
+            verify(lifecycle, times(2)).stopAndRemoveIfFlociCreatedExistsStrict(
+                    eq("floci-aws-neptune-" + IDENTITY), eq(30), eq(true), any());
+        }
+    }
+
+    // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.
+    @Test
+    void aResetGivesUpOnlyWhatThisProcessDoesNotRun() throws IOException {
+        try (ServerSocket backend = backend(GREMLIN_REPLY)) {
+            ContainerLifecycleManager lifecycle = startsOn(backend, 8182);
+            NeptuneContainerManager manager = startedManager(lifecycle);
+            when(lifecycle.givesUpForReset(anyString(), eq(false))).thenReturn(true);
+
+            manager.removeClusterForReset("000000000000-us-east-1-earlier", cluster("of-an-earlier-run"));
+            verify(lifecycle, never()).stopAndRemoveStrict(anyString(), any(), anyInt(), anyBoolean());
+            verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+
+            manager.removeClusterForReset(IDENTITY, cluster("container-id"));
+            verify(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(30), eq(true));
+        }
+    }
+
+    @Test
+    void aResetRemovesTheContainersNoClusterIsStoredFor() throws IOException {
+        try (ServerSocket backend = backend(GREMLIN_REPLY)) {
+            ContainerLifecycleManager lifecycle = startsOn(backend, 8182);
+            NeptuneContainerManager manager = startedManager(lifecycle);
+            doThrow(new IllegalStateException("daemon busy")).doNothing()
+                    .when(lifecycle).stopAndRemoveStrict(eq("container-id"), any(), eq(30), eq(true));
+
+            assertThrows(IllegalStateException.class, manager::removeContainersForReset);
+            manager.removeContainersForReset();
+            manager.removeContainersForReset();
+
+            verify(lifecycle, times(2)).stopAndRemoveStrict(eq("container-id"), any(), eq(30), eq(true));
+        }
+    }
+
+    // Catches: a purge that never finishes for a cluster made without a container where there is no Docker.
+    @Test
+    void aClusterMadeWithoutDockerAsksNothingOfItWhenRemoved() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        NeptuneContainerManager manager = newManager(lifecycle, mock(ContainerBuilder.Builder.class),
+                storage("memory", "persistent", null, true));
+
+        manager.removeCluster(IDENTITY, cluster(null));
+        verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+
+        when(lifecycle.isDockerReachable()).thenReturn(true);
+        manager.removeCluster(IDENTITY, cluster(null));
+        verify(lifecycle).removeOwnedVolumeStrict("floci-aws-neptune-vol-1");
+    }
+
+    @Test
+    void removingAClusterKeepsTheVolumeNeptunesOwnStorageModeRetains() {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+
+        newManager(lifecycle, mock(ContainerBuilder.Builder.class), storage("memory", "persistent", null, false))
+                .removeCluster(IDENTITY, cluster("container-id"));
+
+        verify(lifecycle).stopAndRemoveStrict("container-id", null, 30, true);
+        verify(lifecycle, never()).removeOwnedVolumeStrict(anyString());
+    }
+
+    private static final String IDENTITY = "000000000000-us-east-1-cluster1";
+
+    /** A manager that removes volumes, running the container {@code container-id} of {@code cluster1}. */
+    private NeptuneContainerManager startedManager(ContainerLifecycleManager lifecycle) {
+        NeptuneContainerManager manager = newManager(lifecycle,
+                mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF), storage("persistent", null, true));
+        manager.start("cluster1", "tinkerpop/gremlin-server:3.7.3", NeptuneDbType.GREMLIN, "000000000000",
+                "us-east-1", null);
+        return manager;
+    }
+
+    private static NeptuneCluster cluster(String containerId) {
+        NeptuneCluster cluster = new NeptuneCluster();
+        cluster.setDbClusterIdentifier("cluster1");
+        cluster.setContainerId(containerId);
+        cluster.setVolumeId("vol-1");
+        return cluster;
     }
 
     @Test

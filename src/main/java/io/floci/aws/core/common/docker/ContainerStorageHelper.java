@@ -690,7 +690,19 @@ public final class ContainerStorageHelper {
             EmulatorConfig config,
             ContainerLifecycleManager lifecycleManager,
             String volumeName) {
-        if ("memory".equals(config.storage().mode()) || config.storage().pruneVolumesOnDelete()) {
+        removeOwnedNamedVolumeStrict(config, lifecycleManager, volumeName, config.storage().mode());
+    }
+
+    /**
+     * {@link #removeOwnedNamedVolumeStrict(EmulatorConfig, ContainerLifecycleManager, String)} for a service whose
+     * records are kept under a storage mode of its own.
+     */
+    public static void removeOwnedNamedVolumeStrict(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String volumeName,
+            String storageMode) {
+        if ("memory".equals(storageMode) || config.storage().pruneVolumesOnDelete()) {
             lifecycleManager.removeOwnedVolumeStrict(volumeName);
         } else {
             LOG.infov("Retained Docker volume {0}. Remove manually: docker volume rm {0}", volumeName);

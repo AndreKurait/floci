@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -413,6 +414,48 @@ public class NeptuneContainerManager implements ShutdownHook {
             LOG.warnv("Neptune rollback for cluster {0} left its container name alone: {1}", identity,
                     kept.getMessage());
         }
+    }
+
+    /**
+     * Removes a stored cluster's container, and its volume as a delete does, or throws when one of them may still be
+     * there. The container is looked for under the cluster's name too: a restore that failed clears it from the
+     * record, and may have left one of an earlier run of Floci. A cluster with none on record where no Docker daemon
+     * answers was made without one, as {@link #tryStart} says.
+     */
+    public void removeCluster(String identity, NeptuneCluster cluster) {
+        NeptuneContainerHandle active = activeContainers.get(identity);
+        if (active != null) {
+            removeContainerStrict(identity);
+        } else if (cluster.getContainerId() != null) {
+            lifecycleManager.stopAndRemoveStrict(cluster.getContainerId(), null, STOP_TIMEOUT_SECONDS, true);
+        } else if (!isDockerReachable()) {
+            return;
+        }
+        ContainerStorageHelper.stopAndRemoveStaleExactNameStrict(config, lifecycleManager, containerName(identity),
+                STOP_TIMEOUT_SECONDS, true);
+        if (cluster.getVolumeId() != null && ContainerStorageHelper.isNamedVolumeMode(config)) {
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager,
+                    volumeName(cluster.getVolumeId()), storageMode(config));
+        }
+    }
+
+    /** As {@link #removeCluster}, unless a reset gives up the container of an earlier run of Floci. */
+    public void removeClusterForReset(String identity, NeptuneCluster cluster) {
+        if (!lifecycleManager.givesUpForReset(containerName(identity), activeContainers.containsKey(identity))) {
+            removeCluster(identity, cluster);
+        }
+    }
+
+    /** Removes the containers this process still runs, for a reset, once those of the stored clusters are gone. */
+    public void removeContainersForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.keySet()), this::removeContainerStrict);
+    }
+
+    private void removeContainerStrict(String identity) {
+        NeptuneContainerHandle active = activeContainers.get(identity);
+        lifecycleManager.stopAndRemoveStrict(active.getContainerId(), active.getLogStream(), STOP_TIMEOUT_SECONDS,
+                true);
+        activeContainers.remove(identity);
     }
 
     private static String resourceIdentity(String accountId, String region, String clusterId) {

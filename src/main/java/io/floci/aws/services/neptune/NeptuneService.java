@@ -1,11 +1,14 @@
 package io.floci.aws.services.neptune;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -24,6 +27,7 @@ import io.floci.aws.services.neptune.proxy.NeptuneAccess;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -46,11 +50,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 @ApplicationScoped
-public class NeptuneService {
+public class NeptuneService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(NeptuneService.class);
     private static final String ENGINE_VERSION_DEFAULT = "1.3.2.1";
@@ -73,6 +79,8 @@ public class NeptuneService {
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
     /** The identities of the clusters whose containers the startup restore is bringing back. */
     private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
+    // What starts, reads or removes a cluster's container is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("Neptune");
 
     /** The VPCs of the clusters, for their listeners, and RDS, which holds their subnet groups; set by CDI. */
     @Inject
@@ -117,6 +125,11 @@ public class NeptuneService {
 
     public NeptuneCluster createDbCluster(String id, String engineVersion, boolean iamEnabled,
                                           NeptuneClusterSettings settings, Map<String, String> tags) {
+        return whileNoReset(() -> createDbClusterLocked(id, engineVersion, iamEnabled, settings, tags));
+    }
+
+    private NeptuneCluster createDbClusterLocked(String id, String engineVersion, boolean iamEnabled,
+                                                 NeptuneClusterSettings settings, Map<String, String> tags) {
         settings.validate();
         String identity = resourceIdentity(currentAccount(), currentRegion(), id);
         if (!provisioningClusterNames.add(identity)) {
@@ -353,6 +366,13 @@ public class NeptuneService {
     }
 
     public void deleteDbCluster(String id) {
+        whileNoReset(() -> {
+            deleteDbClusterLocked(id);
+            return null;
+        });
+    }
+
+    private void deleteDbClusterLocked(String id) {
         String identity = resourceIdentity(currentAccount(), currentRegion(), id);
         synchronized (clusterLock(identity)) {
             NeptuneCluster cluster = getStoredCluster(id).orElseThrow(() ->
@@ -427,18 +447,11 @@ public class NeptuneService {
         }
         Map<String, RestoringCluster> stored = new LinkedHashMap<>();
         for (AccountEntry<NeptuneCluster> entry : aware.scanAllAccountEntries(storedKey -> true)) {
-            NeptuneCluster cluster = entry.value();
-            String account = arnAccount(cluster.getDbClusterArn());
-            String region = arnRegion(cluster.getDbClusterArn());
-            if (account.isEmpty() || region.isEmpty()) {
-                account = entry.accountId();
-                region = regionResolver.getDefaultRegion();
-            }
-            String id = cluster.getDbClusterIdentifier();
-            stored.putIfAbsent(resourceIdentity(account, region, id),
-                    new RestoringCluster(account, region, id, null, false));
+            RestoringCluster candidate = candidate(entry);
+            stored.putIfAbsent(resourceIdentity(candidate.accountId(), candidate.region(), candidate.id()), candidate);
         }
-        List<RestoringCluster> pending = new ArrayList<>();
+        // Each is let in at once, so that a reset waits for the clusters not reached yet too.
+        Map<RestoringCluster, ResetGate.Pass> pending = new LinkedHashMap<>();
         List<RuntimeException> prepareFailures = new ArrayList<>();
         // Marking calls no Docker, so it runs before startup goes on; the Docker work is all in the background.
         for (RestoringCluster candidate : stored.values()) {
@@ -446,7 +459,7 @@ public class NeptuneService {
                 RestoringCluster restoring = RequestScopes.callAs(candidate.accountId(), candidate.region(),
                         () -> prepareRestore(candidate));
                 if (restoring != null) {
-                    pending.add(restoring);
+                    pending.put(restoring, gate.enter(restoring.accountId()));
                 }
             } catch (RuntimeException e) {
                 prepareFailures.add(restoreFailure(candidate, e));
@@ -454,21 +467,25 @@ public class NeptuneService {
         }
         return CompletableFuture.runAsync(() -> {
             List<RuntimeException> failures = new ArrayList<>(prepareFailures);
-            for (RestoringCluster restoring : pending) {
+            for (Map.Entry<RestoringCluster, ResetGate.Pass> entry : pending.entrySet()) {
+                RestoringCluster restoring = entry.getKey();
                 if (containerManager.isShuttingDown()) {
                     // Clusters not reached yet stay as they are, which the next start restores; a delete meanwhile
                     // removes one at once, as no container of it is starting.
-                    pending.forEach(left -> restoringClusters.remove(
+                    pending.keySet().forEach(left -> restoringClusters.remove(
                             resourceIdentity(left.accountId(), left.region(), left.id())));
                     break;
                 }
-                try {
-                    RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> {
-                        if (restoring.deleting()) {
-                            finishDelete(restoring);
-                        } else {
-                            restoreCluster(restoring);
-                        }
+                try (ResetGate.Pass pass = entry.getValue()) {
+                    pass.call(() -> {
+                        RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> {
+                            if (restoring.deleting()) {
+                                finishDelete(restoring);
+                            } else {
+                                restoreCluster(restoring);
+                            }
+                        });
+                        return null;
                     });
                 } catch (RuntimeException e) {
                     failures.add(restoreFailure(restoring, e));
@@ -480,6 +497,18 @@ public class NeptuneService {
                 throw failure;
             }
         });
+    }
+
+    /** A stored cluster by the account and Region its ARN names, or by where it is stored when it has none. */
+    private RestoringCluster candidate(AccountEntry<NeptuneCluster> entry) {
+        NeptuneCluster cluster = entry.value();
+        String account = arnAccount(cluster.getDbClusterArn());
+        String region = arnRegion(cluster.getDbClusterArn());
+        if (account.isEmpty() || region.isEmpty()) {
+            account = entry.accountId();
+            region = regionResolver.getDefaultRegion();
+        }
+        return new RestoringCluster(account, region, cluster.getDbClusterIdentifier(), null, false);
     }
 
     private static RuntimeException restoreFailure(RestoringCluster restoring, RuntimeException cause) {
@@ -702,8 +731,86 @@ public class NeptuneService {
     }
 
     /** Explicit manual snapshots preserve a real GraphSON archive unless mock mode was requested. */
-    public synchronized NeptuneClusterSnapshot createDbClusterSnapshot(String snapshotId, String clusterId,
-                                                                        Map<String, String> tags) {
+    // ── Reset and account closing ─────────────────────────────────────────────
+
+    /** Does what a request changes on a cluster's container, which no request does during a reset. */
+    private <T> T whileNoReset(Supplier<T> change) {
+        return gate.call(currentAccount(), change);
+    }
+
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's proxies and containers, and their volumes as a delete does, while the clusters still
+     * name them. A cluster whose container or volume stays is kept and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        ContainerTeardowns.stopForReset(storedClusters(accountId -> true), entry -> {
+            removeBackend(entry, containerManager::removeClusterForReset);
+            RestoringCluster stored = candidate(entry);
+            for (String member : entry.value().getDbClusterMembers()) {
+                AccountAwareStorageBackend.deleteInRecordAccount(instances, entry.accountId(),
+                        instanceKey(stored.region(), member));
+            }
+            AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+        });
+        if (!config.services().neptune().mock()) {
+            containerManager.removeContainersForReset();
+        }
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the proxies and containers of the account's clusters, and their volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(storedClusters(accountId::equals),
+                entry -> removeBackend(entry, containerManager::removeCluster));
+    }
+
+    /** Stops a stored cluster's proxy, has {@code removeContainer} remove its container, and frees its port. */
+    private void removeBackend(AccountEntry<NeptuneCluster> entry, BiConsumer<String, NeptuneCluster> removeContainer) {
+        RestoringCluster stored = candidate(entry);
+        String identity = resourceIdentity(stored.accountId(), stored.region(), stored.id());
+        proxyManager.stopProxy(identity);
+        if (!config.services().neptune().mock()) {
+            removeContainer.accept(identity, entry.value());
+        }
+        releaseProxyPort(entry.value().getProxyPort(), identity);
+    }
+
+    private List<AccountEntry<NeptuneCluster>> storedClusters(Predicate<String> ofAccount) {
+        return AccountAwareStorageBackend.entriesInEveryAccount(clusters, regionResolver.getDefaultAccountId(),
+                storedKey -> true).stream().filter(entry -> ofAccount.test(entry.accountId())).toList();
+    }
+
+    // ── Cluster snapshots ─────────────────────────────────────────────────────
+
+    public NeptuneClusterSnapshot createDbClusterSnapshot(String snapshotId, String clusterId,
+                                                          Map<String, String> tags) {
+        return whileNoReset(() -> takeDbClusterSnapshot(snapshotId, clusterId, tags));
+    }
+
+    private synchronized NeptuneClusterSnapshot takeDbClusterSnapshot(String snapshotId, String clusterId,
+                                                                      Map<String, String> tags) {
         String id = snapshotIdentifier(snapshotId);
         if (findSnapshot(id).isPresent()) {
             throw new AwsException("DBClusterSnapshotAlreadyExistsFault", "Snapshot " + id + " already exists.", 400);
@@ -779,10 +886,17 @@ public class NeptuneService {
         return snapshot;
     }
 
-    public synchronized NeptuneCluster restoreDbClusterFromSnapshot(String targetIdentifier, String snapshotIdentifier,
-                                                                     String engineVersion, Boolean iamEnabled,
-                                                                     NeptuneClusterSettings overrides,
-                                                                     Map<String, String> tags) {
+    public NeptuneCluster restoreDbClusterFromSnapshot(String targetIdentifier, String snapshotIdentifier,
+                                                       String engineVersion, Boolean iamEnabled,
+                                                       NeptuneClusterSettings overrides, Map<String, String> tags) {
+        return whileNoReset(() -> restoreFromSnapshot(targetIdentifier, snapshotIdentifier, engineVersion, iamEnabled,
+                overrides, tags));
+    }
+
+    private synchronized NeptuneCluster restoreFromSnapshot(String targetIdentifier, String snapshotIdentifier,
+                                                            String engineVersion, Boolean iamEnabled,
+                                                            NeptuneClusterSettings overrides,
+                                                            Map<String, String> tags) {
         String id = snapshotIdentifier(targetIdentifier);
         NeptuneClusterSnapshot snapshot = getDbClusterSnapshot(snapshotIdentifier);
         boolean mock = config.services().neptune().mock();

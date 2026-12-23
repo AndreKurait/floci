@@ -3,6 +3,7 @@ package io.floci.aws.services.neptune;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.neptune.container.NeptuneContainerHandle;
@@ -11,9 +12,11 @@ import io.floci.aws.services.neptune.model.NeptuneCluster;
 import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -36,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -51,7 +55,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** #5664: a Neptune cluster's container and proxy come back when Floci restarts, on its volume and its port. */
+/**
+ * #5664: a Neptune cluster's container and proxy come back when Floci restarts, on its volume and its port, and go
+ * when the state is reset or its account closed.
+ */
 class NeptuneRestartTest {
 
     private static final String ACCOUNT = "000000000000";
@@ -622,6 +629,133 @@ class NeptuneRestartTest {
 
         assertFalse(service.hasCluster("restored"));
         assertFalse(service.hasCluster("failed"));
+    }
+
+    // Catches: a reset that forgets the clusters and leaves their proxies, containers and ports behind.
+    @Test
+    void aResetRemovesEveryAccountsClustersBeforeTheWipe() {
+        int port = service.createDbCluster("c", null, false).getProxyPort();
+        service.createDbInstance("c-1", "c", null, null, false);
+        storeForAnotherAccount("other");
+
+        reset(() -> {
+            verify(proxies).stopProxy(identity("c"));
+            verify(containers).removeClusterForReset(eq(identity("c")), cluster("c"));
+            verify(proxies).stopProxy("111111111111-eu-west-1-other");
+            verify(containers).removeClusterForReset(eq("111111111111-eu-west-1-other"), cluster("other"));
+            verify(containers).removeContainersForReset();
+            assertTrue(instances().scanAllAccounts().isEmpty());
+            for (Executable change : List.<Executable>of(
+                    () -> service.createDbCluster("late", null, false),
+                    () -> service.deleteDbCluster("c"),
+                    () -> service.createDbClusterSnapshot("snap", "c", null))) {
+                assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
+            }
+        });
+
+        assertTrue(clusters().scanAllAccounts().isEmpty());
+        assertEquals(port, service.createDbCluster("next", null, false).getProxyPort());
+    }
+
+    // Catches: a cluster forgotten, or its port handed on, although its container or its volume is still there.
+    @Test
+    void aClusterThatCannotBeRemovedFailsTheResetAndStaysForTheNextOne() {
+        service.createDbCluster("gone", null, false);
+        int port = service.createDbCluster("stuck", null, false).getProxyPort();
+        service.createDbInstance("stuck-1", "stuck", null, null, false);
+        doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(containers).removeClusterForReset(eq(identity("stuck")), any());
+
+        assertThrows(IllegalStateException.class, () -> reset(() -> fail("the storage is kept")));
+
+        assertFalse(service.hasCluster("gone"));
+        assertTrue(service.hasInstance("stuck-1"));
+        assertNotEquals(port, service.createDbCluster("new", null, false).getProxyPort());
+        reset(() -> { });
+        verify(containers, times(1)).removeClusterForReset(eq(identity("gone")), any());
+        verify(containers, times(2)).removeClusterForReset(eq(identity("stuck")), any());
+        assertFalse(service.hasCluster("stuck"));
+    }
+
+    // Catches: a cluster the restore brings up after the reset has looked for what there is to remove.
+    @Test
+    void aResetIsRefusedWhileClustersAreStillRestored() throws Exception {
+        service.createDbCluster("first", null, false);
+        service.createDbCluster("second", null, false);
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        blockStarts(starting, release);
+        restarted().gate = new ResetGate("Neptune", Duration.ofMillis(50));
+        CompletableFuture<Void> restore = service.restorePersistedRuntime();
+        assertTrue(starting.await(10, TimeUnit.SECONDS));
+
+        assertEquals("ServiceUnavailable", assertThrows(AwsException.class,
+                () -> reset(() -> fail("the storage is kept"))).getErrorCode());
+        verify(containers, never()).removeClusterForReset(any(), any());
+        release.countDown();
+        restore.join();
+        reset(() -> { });
+
+        verify(containers, times(2)).removeClusterForReset(any(), any());
+        assertFalse(service.hasCluster("first"));
+    }
+
+    // Catches: ports of clusters without containers that stay taken until none is left.
+    @Test
+    void aResetFreesThePortsOfMockClustersAndLooksForNoContainers() {
+        when(config.services().neptune().mock()).thenReturn(true);
+        int port = service.createDbCluster("c", null, false).getProxyPort();
+
+        reset(() -> { });
+
+        verify(containers, never()).removeClusterForReset(any(), any());
+        verify(containers, never()).removeContainersForReset();
+        assertEquals(port, service.createDbCluster("next", null, false).getProxyPort());
+    }
+
+    // Catches: a purge that takes another account's clusters, or a create of the closed account that comes after it.
+    @Test
+    void aPurgeRemovesTheAccountsClustersAndRefusesNewOnesUntilAReset() {
+        service.createDbCluster("first", null, false);
+        service.createDbCluster("second", null, false);
+        storeForAnotherAccount("other");
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(containers).removeCluster(eq(identity("first")), any());
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        assertTrue(service.hasCluster("first"), "the next purge finds it by its record");
+        service.purgeAccount(ACCOUNT);
+
+        verify(containers, times(2)).removeCluster(eq(identity("first")), any());
+        verify(containers, times(2)).removeCluster(eq(identity("second")), any());
+        verify(containers, never()).removeCluster(any(), cluster("other"));
+        verify(proxies, never()).stopProxy("111111111111-eu-west-1-other");
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> service.createDbCluster("late", null, false)).getErrorCode());
+        reset(() -> { });
+        assertEquals("available", service.createDbCluster("late", null, false).getStatus());
+    }
+
+    private void storeForAnotherAccount(String id) {
+        NeptuneCluster other = new NeptuneCluster();
+        other.setDbClusterIdentifier(id);
+        other.setDbClusterArn("arn:aws:neptune:eu-west-1:111111111111:cluster:" + id);
+        clusters().putForAccount("111111111111", "eu-west-1/" + id, other);
+    }
+
+    private static NeptuneCluster cluster(String id) {
+        return argThat(cluster -> cluster != null && id.equals(cluster.getDbClusterIdentifier()));
+    }
+
+    /** Resets the state, with {@code atTheWipe} run before the storage goes. */
+    private void reset(Runnable atTheWipe) {
+        StorageFactory factory = mock(StorageFactory.class);
+        doAnswer(wipe -> {
+            atTheWipe.run();
+            clusters().clear();
+            return null;
+        }).when(factory).clearAll();
+        StateResets.reset(factory, service);
     }
 
     /** A service over the same stores, as Floci reads them back after a restart, holding no ports yet. */
