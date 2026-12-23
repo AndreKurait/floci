@@ -14,6 +14,8 @@ import software.amazon.awssdk.services.ecs.model.CapacityProviderStatus;
 import software.amazon.awssdk.services.ecs.model.CapacityProviderUpdateStatus;
 import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.blankOrNullString;
@@ -194,7 +196,7 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
-    void changingTheClusterNameOfAProviderIsRefusedAndRolledBack() {
+    void changingTheClusterNameOfANamedProviderIsRefusedAndRolledBack() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecsmi-repl-" + suffix;
         String clusterName = "mi-cluster-repl-" + suffix;
@@ -213,6 +215,62 @@ class CloudFormationEcsCapacityIntegrationTest {
 
         assertThat(describeCapacityProviders(providerName),
                 containsString("\"cluster\":\"" + clusterName + "\""));
+        String events = CfnRequests.cfn("DescribeStackEvents", stackName).header("Authorization", CFN_AUTH)
+                .when().post("/").then().statusCode(200).extract().asString();
+        assertThat(events, containsString("CloudFormation cannot update a stack when a custom-named resource "
+                + "requires replacing. Rename " + providerName + " and update the stack again."));
+    }
+
+    @Test
+    void changingTheClusterNameOfAnUnnamedProviderReplacesItAndDeletesTheOldOne() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-ecsmi-new-" + suffix;
+        String first = "mi-first-" + suffix;
+        String second = "mi-second-" + suffix;
+
+        CfnRequests.deploy("CreateStack", stackName, unnamedProviderTemplate(first, second, first, ""),
+                CFN_AUTH, "CREATE_COMPLETE");
+        String before = CfnRequests.physicalId(stackName, "Provider", CFN_AUTH);
+        assertThat(describeCapacityProviders(before), containsString("\"cluster\":\"" + first + "\""));
+
+        CfnRequests.deploy("UpdateStack", stackName, unnamedProviderTemplate(first, second, second, ""),
+                CFN_AUTH, "UPDATE_COMPLETE");
+
+        String after = CfnRequests.physicalId(stackName, "Provider", CFN_AUTH);
+        assertThat(after, not(equalTo(before)));
+        String replacement = describeCapacityProviders(after);
+        assertThat(replacement, containsString("\"cluster\":\"" + second + "\""));
+        assertThat(replacement, containsString("\"status\":\"ACTIVE\""));
+        String old = describeCapacityProviders(before);
+        assertThat(old, containsString("\"status\":\"INACTIVE\""));
+    }
+
+    @Test
+    void aFailedUpdateThatReplacedAProviderDeletesTheNewOneAndKeepsTheOldOne() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-ecsmi-back-" + suffix;
+        String first = "mi-first-back-" + suffix;
+        String second = "mi-second-back-" + suffix;
+
+        CfnRequests.deploy("CreateStack", stackName, unnamedProviderTemplate(first, second, first, ""),
+                CFN_AUTH, "CREATE_COMPLETE");
+        String before = CfnRequests.physicalId(stackName, "Provider", CFN_AUTH);
+
+        CfnRequests.deploy("UpdateStack", stackName, unnamedProviderTemplate(first, second, second,
+                CfnStackWaits.failingResourceAfter("Provider")), CFN_AUTH, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnRequests.physicalId(stackName, "Provider", CFN_AUTH), equalTo(before));
+        String kept = describeCapacityProviders(before);
+        assertThat(kept, containsString("\"cluster\":\"" + first + "\""));
+        assertThat(kept, containsString("\"status\":\"ACTIVE\""));
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            List<String> active = ecs.describeCapacityProviders(request -> { }).capacityProviders().stream()
+                    .filter(provider -> provider.name().startsWith(stackName + "-Provider-"))
+                    .filter(provider -> "ACTIVE".equals(provider.statusAsString()))
+                    .map(CapacityProvider::name)
+                    .toList();
+            assertThat(active, equalTo(List.of(before)));
+        }
     }
 
     @Test
@@ -311,6 +369,37 @@ class CloudFormationEcsCapacityIntegrationTest {
                   }
                 }
                 """.formatted(clusterName, providerName, clusterName, propagateTags);
+    }
+
+    /**
+     * Two clusters and a Managed Instances provider without a Name that belongs to {@code providerCluster}, a
+     * literal so a test can change it; {@code after} is appended to the resources.
+     */
+    private static String unnamedProviderTemplate(String first, String second, String providerCluster,
+                                                  String after) {
+        return """
+                {
+                  "Resources": {
+                    "First": {"Type": "AWS::ECS::Cluster", "Properties": {"ClusterName": "%s"}},
+                    "Second": {"Type": "AWS::ECS::Cluster", "Properties": {"ClusterName": "%s"}},
+                    "Provider": {
+                      "Type": "AWS::ECS::CapacityProvider",
+                      "DependsOn": ["First", "Second"],
+                      "Properties": {
+                        "ClusterName": "%s",
+                        "ManagedInstancesProvider": {
+                          "InfrastructureRoleArn": "arn:aws:iam::000000000000:role/infra",
+                          "PropagateTags": "NONE",
+                          "InstanceLaunchTemplate": {
+                            "Ec2InstanceProfileArn": "arn:aws:iam::000000000000:instance-profile/ecs",
+                            "NetworkConfiguration": {"Subnets": ["subnet-1"]}
+                          }
+                        }
+                      }
+                    }%s
+                  }
+                }
+                """.formatted(first, second, providerCluster, after);
     }
 
     private String createStack(String stackName, String template) {

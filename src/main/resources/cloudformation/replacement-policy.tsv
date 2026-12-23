@@ -120,7 +120,7 @@ AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource
 AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
 AWS::ECR::Repository	provisioner
-AWS::ECS::CapacityProvider	unchecked:not read yet
+AWS::ECS::CapacityProvider	engine
 AWS::ECS::Cluster	engine
 AWS::ECS::ClusterCapacityProviderAssociations	unchecked:not read yet
 AWS::ECS::Service	engine

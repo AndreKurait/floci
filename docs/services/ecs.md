@@ -1186,9 +1186,12 @@ the same way, so what the update shape leaves out (`capacityOptionType`, `fipsEn
 created. Floci stores the setting and does not launch instances for it. The `cluster` of an
 update is not read.
 
-`AWS::ECS::CapacityProvider` carries `ClusterName` and `ManagedInstancesProvider` the same way. A
-change to `ClusterName` is a replacement in AWS, which a stack update here refuses with a
-`ValidationError` and rolls back, as it does a change to `Name` or `AutoScalingGroupArn`.
+`AWS::ECS::CapacityProvider` carries `ClusterName` and `ManagedInstancesProvider` the same way.
+`Name`, `ClusterName` and `AutoScalingGroupArn` can only be set when a provider is created, so a stack
+update that changes one replaces the provider. Without a `Name` of its own, the update creates a new
+provider under a new generated name and deletes the old one when the update completes, or the new one
+when the update rolls back. With a `Name` that the update keeps, it fails as CloudFormation does for any
+custom-named resource that needs replacing, and the stack rolls back.
 
 `DescribeCapacityProviders` returns tags only for `include: ["TAGS"]`, and reports a name that
 resolves to nothing as a `MISSING` entry in `failures` rather than dropping it. The built-in
