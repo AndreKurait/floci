@@ -3151,7 +3151,10 @@ subnet prefix. The device gets its own route table, selected by its address
 it. The table and the rule's priority are the lowest number from 10001 to 32765 that no rule of the
 namespace holds, so the rule comes before the kernel's main rule (32766), whatever the device's interface
 index. An address keeps its table when the device is restored after an emulator restart. The main
-table gains that VPC's range only when no route the namespace holds overlaps it. The
+table gains that VPC's range only when no route the namespace holds overlaps it. With VPC packet
+routing, the route table of the interface's own subnet decides what leaves by the device: the ranges it
+keeps in that VPC pass, and every other destination is dropped, since no gateway of that VPC is
+reachable from the device. The
 interface's own security groups are enforced on the device alone: the namespace's base chains send its
 traffic into a chain pair of its own and drop it if that pair returns, while the primary interface's
 rules are unchanged. Peers in the interface's VPC see it as one more interface of that VPC, by its

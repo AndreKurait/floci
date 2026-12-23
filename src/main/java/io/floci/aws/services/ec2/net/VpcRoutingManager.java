@@ -50,6 +50,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -196,7 +197,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             return false;
         }
         synchronized (endpoints) {
-            return endpoints.values().stream().noneMatch(endpoint -> vpc.equals(endpoint.identity.vpcId()));
+            return endpoints.values().stream().noneMatch(endpoint -> endpoint.isIn(vpc));
         }
     }
 
@@ -326,8 +327,45 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         endpoint.publicAddress = previous.publicAddress;
         endpoint.gatewayDevice = previous.gatewayDevice;
         endpoint.transportNetwork = previous.transportNetwork;
+        endpoint.attached.putAll(previous.attached);
         endpoints.put(key, endpoint);
         reconcile();
+    }
+
+    /**
+     * Routes what leaves by the device of an interface of another VPC, attached to the running instance whose primary
+     * interface is {@code primary}: the route table of the attached interface's own subnet decides there.
+     */
+    public synchronized void attachInterface(SecurityGroupNftCompiler.Endpoint primary,
+                                             SecurityGroupNftCompiler.Endpoint attached, String device) {
+        if (!enabled()) {
+            return;
+        }
+        requireActive();
+        Endpoint endpoint = endpoints.get(key(primary));
+        if (endpoint == null) {
+            throw new IllegalStateException("Interface " + primary.eniId() + " has no routed namespace");
+        }
+        AttachedInterface previous = endpoint.attached.put(attached.eniId(),
+                new AttachedInterface(attached, nativeSubnet(attached), device));
+        try {
+            reconcile();
+        } catch (RuntimeException failure) {
+            if (previous == null) {
+                endpoint.attached.remove(attached.eniId());
+            } else {
+                endpoint.attached.put(attached.eniId(), previous);
+            }
+            throw failure;
+        }
+    }
+
+    /** Withdraws {@link #attachInterface}'s routes; a namespace that left took them with it. */
+    public synchronized void detachInterface(SecurityGroupNftCompiler.Endpoint primary, String attachedEni) {
+        Endpoint endpoint = endpoints.get(key(primary));
+        if (endpoint != null && endpoint.attached.remove(attachedEni) != null) {
+            reconcile();
+        }
     }
 
     /** Installs the namespace's deny-first route policy and finds the device that holds {@code address}. */
@@ -1390,7 +1428,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
                 identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
                 identity.controlListeners(), directApi, frontends, instanceIngress,
-                reads.localIpv6Routes(account, region, vpc));
+                reads.localIpv6Routes(account, region, vpc), attachedInterfaces(endpoint, reads));
         if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
             script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
@@ -1405,6 +1443,23 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                     endpoint.gatewayDevice, gateway);
         }
         return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
+    }
+
+    /** The attached interfaces' devices, which carry IPv4 alone, each with the local routes of its own subnet. */
+    private List<VpcRoutingCommands.AttachedInterface> attachedInterfaces(Endpoint endpoint, PassReads reads) {
+        return endpoint.attached.values().stream().sorted(Comparator.comparing(AttachedInterface::device)).map(each -> {
+            SecurityGroupNftCompiler.Endpoint identity = each.identity();
+            String account = identity.accountId();
+            String region = identity.region();
+            return RequestScopes.callAs(account, region, () -> {
+                Cidr4 vpcCidr = vpcCidr(account, region, identity.vpcId());
+                return new VpcRoutingCommands.AttachedInterface(each.device(),
+                        routes(region, identity.vpcId(), each.subnet(), reads.topology(account, region)).stream()
+                                .filter(route -> VpcRouteSelection.local(route.route())
+                                        && vpcCidr.contains(route.destination()))
+                                .map(VpcRouteSelection.Entry::destination).toList());
+            });
+        }).toList();
     }
 
     /**
@@ -2083,6 +2138,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                                        boolean separateTransport, String apiNetwork, String apiDevice,
                                        String nativeDevice, String addressNetwork, List<String> attachments) {}
 
+    /** An interface of another VPC whose device a routed namespace holds, attached while its instance ran. */
+    private record AttachedInterface(SecurityGroupNftCompiler.Endpoint identity, String subnet, String device) {}
+
     private static final class Endpoint {
         final SecurityGroupNftCompiler.Endpoint identity;
         final String subnet;
@@ -2095,6 +2153,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         String gatewayDevice;
         /** The Docker network of the transport address, which the helper keeps for as long as the network is there. */
         String transportNetwork;
+        /** By interface id. Read without the monitor by {@link #isIn}. */
+        final Map<String, AttachedInterface> attached = new ConcurrentHashMap<>();
 
         Endpoint(SecurityGroupNftCompiler.Endpoint identity, String subnet, String helper,
                  String privateDevice, List<String> resolvers) {
@@ -2103,6 +2163,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             this.helper = helper;
             this.privateDevice = privateDevice;
             this.resolvers = resolvers;
+        }
+
+        /** Whether the namespace has an interface in the VPC. */
+        boolean isIn(String vpc) {
+            return vpc.equals(identity.vpcId())
+                    || attached.values().stream().anyMatch(each -> vpc.equals(each.identity().vpcId()));
         }
     }
 
