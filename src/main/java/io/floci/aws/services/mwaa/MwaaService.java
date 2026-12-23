@@ -66,6 +66,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -222,6 +223,21 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         this.vpcEndpoints = vpcEndpoints;
         this.requirementsInstaller = requirementsInstaller;
         this.clock = clock;
+        registerLegacyOwners();
+    }
+
+    /**
+     * Environments saved before accounts sit under bare keys. One goes to the account it records, or its ARN names; one
+     * that names none stays the default account's. The runtime record kept under the environment's key, with its
+     * generated passwords, carries no account and follows its environment.
+     */
+    private void registerLegacyOwners() {
+        Function<Environment, String> owner = environment -> environment.getAccountId() != null
+                ? environment.getAccountId()
+                : AwsArnUtils.accountOrDefault(environment.getArn(), null);
+        AccountAwareStorageBackend.moveLegacyFollowers(storage, owner, runtimeStorage, (key, environment) -> key);
+        AccountAwareStorageBackend.registerLegacyOwner(runtimeStorage, runtime -> null);
+        AccountAwareStorageBackend.registerLegacyOwner(storage, owner);
     }
 
     @PostConstruct
