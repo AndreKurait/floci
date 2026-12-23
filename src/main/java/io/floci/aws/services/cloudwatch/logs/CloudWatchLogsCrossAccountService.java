@@ -83,6 +83,9 @@ public class CloudWatchLogsCrossAccountService {
         this.objectMapper = objectMapper;
         this.targets = Objects.requireNonNull(targets);
         this.clock = Objects.requireNonNull(clock);
+        AccountAwareStorageBackend.registerLegacyOwner(destinations,
+                destination -> AwsArnUtils.accountOrDefault(destination.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(accountPolicies, AccountPolicy::getAccountId);
     }
 
     public LogDestination putDestination(String destinationName, String targetArn, String roleArn, String region) {

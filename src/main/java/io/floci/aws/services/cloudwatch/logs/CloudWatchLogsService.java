@@ -248,6 +248,10 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         this.metricFilterStore = metricFilterStore;
         this.resourcePolicyStore = resourcePolicyStore;
         this.transformerStore = transformerStore;
+        // A policy attached to a log group belongs to the account of that group's ARN. Log groups, streams, events,
+        // filters and an account-wide policy carry no ARN, so one saved before accounts is the default account's.
+        AccountAwareStorageBackend.registerLegacyOwner(resourcePolicyStore,
+                policy -> AwsArnUtils.accountOrDefault(policy.getResourceArn(), null));
         this.maxEventsPerQuery = maxEventsPerQuery;
         this.maxStoredEvents = maxStoredEvents;
         this.regionResolver = regionResolver;
