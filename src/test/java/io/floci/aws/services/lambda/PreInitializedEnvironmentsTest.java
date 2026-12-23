@@ -17,9 +17,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -232,6 +234,34 @@ class PreInitializedEnvironmentsTest {
         clock.advance(IDLE_TIMEOUT);
         pool.evictIdleContainers();
         verify(launcher).stop(environment);
+    }
+
+    /** That call is its first one, so it is stopped like any other when none follows. */
+    @Test
+    void anEnvironmentThatIsReadyWhileACallWaitsForItsOwnServesThatCall() throws Exception {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle ahead = environment("ahead");
+        ContainerHandle own = environment("own");
+        when(launcher.launch(orders)).thenReturn(ahead, own);
+        CountDownLatch finish = new CountDownLatch(1);
+        doAnswer(call -> {
+            finish.await();
+            return null;
+        }).when(ahead.getRuntimeApiServer()).awaitInitialization(anyLong());
+        pool.deployed(orders, null);
+        verify(launcher, timeout(5000)).launch(orders);
+        assertSame(own, pool.acquire(orders));
+
+        finish.countDown();
+
+        assertSame(ahead, pool.freedBefore(own).get(5, TimeUnit.SECONDS));
+        pool.leaveOwn(orders, own);
+        pool.release(ahead);
+        assertFalse(pool.awaitsFirstCall("orders"));
+        clock.advance(IDLE_TIMEOUT);
+        pool.evictIdleContainers();
+        verify(launcher).stop(ahead);
     }
 
     @Test
