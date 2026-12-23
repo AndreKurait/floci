@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -59,6 +60,8 @@ class SnsCfnProvisionerTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:events";
+    private static final String CALLER_ACCOUNT = "111111111111";
+    private static final String REPLACEMENT_ARN = "arn:aws:sns:us-east-1:000000000000:events:replacement";
     private static final String SET_TOPIC_ATTRIBUTES = "sns:SetTopicAttributes";
     private static final String SUBSCRIBE = "sns:Subscribe";
     private static final String SET_SUBSCRIPTION_ATTRIBUTES = "sns:SetSubscriptionAttributes";
@@ -1163,7 +1166,7 @@ class SnsCfnProvisionerTest {
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
         when(sns.subscribe("t", "sqs", "replacement", REGION, Map.of("RawMessageDelivery", "true")))
-                .thenReturn(subscription("arn:replacement"));
+                .thenReturn(subscription(REPLACEMENT_ARN));
         StackResource resource = existingSubscription();
 
         provisioner.provision(resource, props("""
@@ -1172,7 +1175,7 @@ class SnsCfnProvisionerTest {
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """)));
 
-        assertEquals("arn:replacement", resource.getPhysicalId());
+        assertEquals(REPLACEMENT_ARN, resource.getPhysicalId());
         verify(sns).subscribe("t", "sqs", "replacement", REGION, Map.of("RawMessageDelivery", "true"));
         verify(sns, never()).setSubscriptionAttribute(anyString(), anyString(), anyString(), anyString());
 
@@ -1341,6 +1344,7 @@ class SnsCfnProvisionerTest {
     @Test
     void deletingASubscriptionAsksToUnsubscribeInItsRegionBeforeItUnsubscribes() {
         String arn = "arn:aws:sns:us-west-2:111111111111:events:1";
+        when(sns.subscriptionOwner(arn)).thenReturn(Optional.of(CALLER_ACCOUNT));
 
         provisioner.delete("AWS::SNS::Subscription", arn, REGION);
 
@@ -1354,6 +1358,7 @@ class SnsCfnProvisionerTest {
     @Test
     void aSubscriptionTheCallerMayNotRemoveIsKept() {
         String arn = "arn:aws:sns:us-east-1:111111111111:events:1";
+        when(sns.subscriptionOwner(arn)).thenReturn(Optional.of(CALLER_ACCOUNT));
         doThrow(denied()).when(access).require(eq(UNSUBSCRIBE), any(), eq(REGION));
 
         AwsException e = assertThrows(AwsException.class,
@@ -1405,11 +1410,37 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).unsubscribe("arn:prior", REGION);
     }
 
+    /** The owner of the topic deleted it and its subscriptions with it: nothing is left to ask about or to remove. */
+    @Test
+    void deletingASubscriptionThatIsGoneAsksForNothingAndCountsItDeleted() {
+        String arn = "arn:aws:sns:us-west-2:111111111111:events:1";
+        doThrow(denied()).when(access).require(eq(UNSUBSCRIBE), any(), anyString());
+        doThrow(new AwsException("NotFound", "Subscription does not exist.", 404))
+                .when(sns).unsubscribe(arn, "us-west-2");
+
+        provisioner.delete("AWS::SNS::Subscription", arn, REGION);
+
+        verifyNoInteractions(access);
+    }
+
+    @Test
+    void deletingASubscriptionThatIsGoneForAnotherReasonStillFails() {
+        String arn = "arn:aws:sns:us-west-2:111111111111:events:1";
+        doThrow(new AwsException("InternalError", "The store is down.", 500))
+                .when(sns).unsubscribe(arn, "us-west-2");
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::SNS::Subscription", arn, REGION));
+
+        assertEquals("InternalError", e.getErrorCode());
+    }
+
     @Test
     void undoingAReplacementAsksToUnsubscribeTheSubscriptionItMade() {
+        when(sns.subscriptionOwner(REPLACEMENT_ARN)).thenReturn(Optional.of(CALLER_ACCOUNT));
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
-        when(sns.subscribe("t", "sqs", "replacement", REGION, Map.of())).thenReturn(subscription("arn:replacement"));
+        when(sns.subscribe("t", "sqs", "replacement", REGION, Map.of())).thenReturn(subscription(REPLACEMENT_ARN));
         StackResource resource = existingSubscription();
         provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"replacement"}
@@ -1424,9 +1455,9 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).unsubscribe(anyString(), anyString());
         reset(access);
         assertTrue(provisioner.rollbackUpdate(resource));
-        verify(access).require(eq(UNSUBSCRIBE), argThat(body -> "arn:replacement"
+        verify(access).require(eq(UNSUBSCRIBE), argThat(body -> REPLACEMENT_ARN
                 .equals(body.path("SubscriptionArn").asString())), eq(REGION));
-        verify(sns).unsubscribe("arn:replacement", REGION);
+        verify(sns).unsubscribe(REPLACEMENT_ARN, REGION);
     }
 
     /** A replacement the caller was refused made nothing, so undoing it asks for nothing and removes nothing. */
@@ -1719,6 +1750,37 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).setTopicAttributes(TOPIC_ARN, "Policy", "", REGION);
     }
 
+    /** A topic its owner deleted holds no policy: the stack's delete asks for nothing and the policy counts as gone. */
+    @Test
+    void deletingATopicPolicyOfATopicThatIsGoneAsksForNothing() {
+        topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(false);
+        reset(access);
+        doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), any(), anyString());
+        doThrow(new AwsException("NotFound", "Topic does not exist.", 404))
+                .when(sns).setTopicAttributes(TOPIC_ARN, "Policy", "", REGION);
+
+        provisioner.delete(r, REGION);
+
+        verifyNoInteractions(access);
+    }
+
+    @Test
+    void aTopicPolicyOfATopicThatIsGoneIsRolledBackWithoutAsking() {
+        topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", topicPolicy(TOPIC_ARN, "AllowPublish", "Allow"));
+        provisioner.provision(r, props(topicPolicy(TOPIC_ARN, "DenyPublish", "Deny")),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", r.getPhysicalId()));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(false);
+        reset(access);
+        doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), any(), anyString());
+
+        provisioner.rollbackUpdate(r);
+
+        verifyNoInteractions(access);
+    }
+
     @Test
     void aTopicPolicyUpdateIsRolledBackOnlyWhereTheRestoreIsAllowed() {
         Map<String, String> held = topicPolicyStore();
@@ -1754,6 +1816,7 @@ class SnsCfnProvisionerTest {
     /** SetTopicAttributes stores a policy, an empty one the reset, and GetTopicAttributes gives back what is stored. */
     private Map<String, String> topicPolicyStore() {
         Map<String, String> held = new HashMap<>();
+        when(sns.topicExists(anyString(), eq(REGION))).thenReturn(true);
         doAnswer(i -> {
             held.put(i.getArgument(0), i.getArgument(2));
             return null;

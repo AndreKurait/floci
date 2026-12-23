@@ -131,6 +131,19 @@ class CloudFormationTopicPolicyOfAnotherAccountIntegrationTest extends CloudForm
         assertEquals(ownBefore, policy(own, ownTopic));
     }
 
+    /** The owner deleted the topic and its policy with it: the stack asks for nothing and the policy counts as gone. */
+    @Test
+    void deletingTheStackAfterTheTopicsOwnerDeletedTheTopicSucceeds() {
+        Map<String, String> caller = caller(EVERYTHING);
+        grant();
+        deploy("CreateStack", caller, template("first", true, ownTopic, theirTopic), "CREATE_COMPLETE");
+        theirs.deleteTopic(request -> request.topicArn(theirTopic));
+
+        deleteStack(caller);
+
+        assertEquals(ownBefore, policy(own, ownTopic));
+    }
+
     @Test
     void theStacksRoleNeedsTheRightToo() {
         grant();

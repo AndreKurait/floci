@@ -2262,7 +2262,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /** The account that made the subscription, as the topic's account holds it; empty when it holds none. */
-    Optional<String> subscriptionOwner(String subscriptionArn) {
+    public Optional<String> subscriptionOwner(String subscriptionArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(subscriptionArn);
         return AccountAwareStorageBackend.readInAccount(subscriptionStore, arn.accountId(),
                 subKey(arn.region(), subscriptionArn)).map(Subscription::getOwner);

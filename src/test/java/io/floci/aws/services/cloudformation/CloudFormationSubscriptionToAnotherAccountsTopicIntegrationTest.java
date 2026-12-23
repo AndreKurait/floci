@@ -222,6 +222,17 @@ class CloudFormationSubscriptionToAnotherAccountsTopicIntegrationTest extends Cl
         assertEquals(List.of(), subscriptions(theirs, theirTopic));
     }
 
+    /** The owner deleted the topic and the subscriptions with it: removing the stack's one asks for nothing. */
+    @Test
+    void deletingTheStackAfterTheTopicsOwnerDeletedTheTopicSucceeds() {
+        Map<String, String> caller = user(deployer, EVERYTHING);
+        grant(SUBSCRIBE);
+        deploy("CreateStack", caller, template(theirTopic, firstQueue, ""), "CREATE_COMPLETE");
+        theirs.deleteTopic(request -> request.topicArn(theirTopic));
+
+        deleteStack(caller);
+    }
+
     @Test
     void aFailedCreateIsUndoneOnlyWhereTheCallerMayRemoveTheSubscription() {
         Map<String, String> caller = user(deployer, WITHOUT_UNSUBSCRIBE);

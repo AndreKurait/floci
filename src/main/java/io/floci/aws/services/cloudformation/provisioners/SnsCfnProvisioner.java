@@ -791,6 +791,16 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * As {@link #requireTopicPolicy} for a topic that exists. One that is gone, deleted by its owner, has no policy of
+     * its own to ask and nothing to write: removing what the stack wrote there counts as done.
+     */
+    private void requireTopicPolicyWhileItExists(String topicArn, String document, String region) {
+        if (snsService.topicExists(topicArn, region)) {
+            requireTopicPolicy(topicArn, document, region);
+        }
+    }
+
+    /**
      * Gives a topic the default policy back, unless another resource of the stack ({@code peers}, the attributes of
      * the others) wrote the policy the topic holds.
      */
@@ -806,7 +816,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      * has nothing to write.
      */
     private void writeTopicPolicy(String topicArn, String policy, String region) {
-        requireTopicPolicy(topicArn, policy, region);
+        requireTopicPolicyWhileItExists(topicArn, policy, region);
         CfnDeletes.safeDelete("topic policy", topicArn,
                 () -> snsService.setTopicAttributes(topicArn, "Policy", policy, region), "NotFound");
     }
@@ -951,7 +961,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         String topics = resource.getAttributes().get(POLICY_TOPICS_ATTR);
         if (TOPIC_POLICY.equals(resource.getResourceType()) && topics != null) {
             List<String> topicArns = topics.lines().toList();
-            topicArns.forEach(topicArn -> requireTopicPolicy(topicArn, "", region));
+            topicArns.forEach(topicArn -> requireTopicPolicyWhileItExists(topicArn, "", region));
             List<Map<String, String>> peerAttributes = CfnWrittenPolicy.attributesOf(peers);
             topicArns.forEach(topicArn -> resetTopicPolicyUnlessClaimed(topicArn, peerAttributes, region));
             return;
@@ -982,7 +992,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     () -> snsService.deleteTopic(physicalId, region), "NotFound");
             case SUBSCRIPTION -> {
                 String subscriptionRegion = AwsArnUtils.regionOrDefault(physicalId, region);
-                requireUnsubscribe(physicalId, subscriptionRegion);
+                // A subscription that is gone, with the topic its owner deleted, has nothing to remove and no policy
+                // to ask: it counts as deleted, as it did before the right to remove one was asked.
+                if (AwsArnUtils.isArn(physicalId) && snsService.subscriptionOwner(physicalId).isPresent()) {
+                    requireUnsubscribe(physicalId, subscriptionRegion);
+                }
                 CfnDeletes.safeDelete("subscription", physicalId,
                         () -> snsService.unsubscribe(physicalId, subscriptionRegion), "NotFound");
             }
