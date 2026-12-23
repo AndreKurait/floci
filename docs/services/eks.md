@@ -511,9 +511,9 @@ In CloudFormation, `AWS::EKS::Cluster` creates its cluster with `ComputeConfig`,
 a property the template drops is read as disabled, and a stack rollback puts the configuration before back.
 
 With IAM enforcement on, `CreateCluster` checks `iam:PassRole` on the cluster role, passed to
-`eks.amazonaws.com`, and not yet on the node role. AWS's Service Reference lists both `ec2.amazonaws.com` and
-`eks.amazonaws.com` for the roles `CreateCluster` passes, and does not say which one the node role goes to.
-The cluster role must also be a role of the cluster's account, as EKS assumes it there and a role is passed only to
+`eks.amazonaws.com`, and on the node role, passed to `ec2.amazonaws.com`, the service its trust policy names. A
+stack that creates or changes an `AWS::EKS::Cluster` or `AWS::EKS::Nodegroup` needs the same for the roles in its
+template. The cluster role must also be a role of the cluster's account, as EKS assumes it there and a role is passed only to
 a service of its own account: `CreateCluster` refuses another account's role with `InvalidParameterException`, and
 EKS Auto Mode's block storage controller gets no credentials for one a cluster already names.
 
