@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
 import org.jboss.logging.Logger;
 
@@ -86,6 +87,7 @@ public abstract class AbstractRedisAuthProxy {
     private volatile boolean running;
     /** One listening socket per address, each with its own accept loop. */
     private List<ServerSocket> serverSockets = List.of();
+    private List<Thread> acceptThreads = List.of();
     /** Which accepted connections go on; every one unless a start says otherwise. */
     private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
 
@@ -233,9 +235,9 @@ public abstract class AbstractRedisAuthProxy {
         }
         serverSockets = List.copyOf(bound);
         running = true;
-        for (ServerSocket socket : serverSockets) {
-            Thread.ofVirtual().name(threadPrefix + "-proxy-accept-" + resourceId).start(() -> acceptLoop(socket));
-        }
+        acceptThreads = serverSockets.stream().map(socket -> Thread.ofVirtual()
+                .name(threadPrefix + "-proxy-accept-" + resourceId).unstarted(() -> acceptLoop(socket))).toList();
+        acceptThreads.forEach(Thread::start);
         log.infov("{0} proxy started for {1} on port {2} → {3}:{4}",
                 serviceName, resourceId, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -264,7 +266,7 @@ public abstract class AbstractRedisAuthProxy {
         try {
             stopForReset();
         } catch (IllegalStateException failure) {
-            log.warnv(failure, "Error closing proxy server socket for {0}", resourceId);
+            log.warnv(failure, "Error stopping {0} proxy for {1}", serviceName, resourceId);
         }
     }
 
@@ -291,6 +293,10 @@ public abstract class AbstractRedisAuthProxy {
                     closeQuietly(connection.backend);
                 }
             }
+        }
+        for (Thread accepting : acceptThreads) {
+            ProxyAcceptLoop.awaitExit(accepting, ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT,
+                    serviceName + " proxy", resourceId);
         }
     }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
 import org.jboss.logging.Logger;
 
@@ -44,6 +45,7 @@ public class NeptuneGremlinProxy {
     private volatile boolean running;
     /** One listening socket per address, each with its own accept loop. */
     private List<ServerSocket> serverSockets = List.of();
+    private List<Thread> acceptThreads = List.of();
     /** Which accepted connections go on; every one unless a start says otherwise. */
     private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
 
@@ -113,9 +115,9 @@ public class NeptuneGremlinProxy {
         }
         serverSockets = List.copyOf(bound);
         running = true;
-        for (ServerSocket socket : serverSockets) {
-            Thread.ofVirtual().name("neptune-proxy-accept-" + clusterId).start(() -> acceptLoop(socket));
-        }
+        acceptThreads = serverSockets.stream().map(socket -> Thread.ofVirtual()
+                .name("neptune-proxy-accept-" + clusterId).unstarted(() -> acceptLoop(socket))).toList();
+        acceptThreads.forEach(Thread::start);
         LOG.infov("Neptune Gremlin proxy started for cluster {0} on port {1} → {2}:{3}",
                 clusterId, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -144,6 +146,14 @@ public class NeptuneGremlinProxy {
             } catch (IOException e) {
                 LOG.warnv("Error closing proxy server socket for cluster {0}: {1}", clusterId, e.getMessage());
             }
+        }
+        try {
+            for (Thread accepting : acceptThreads) {
+                ProxyAcceptLoop.awaitExit(accepting, ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT,
+                        "Neptune Gremlin proxy", "cluster " + clusterId);
+            }
+        } catch (IllegalStateException e) {
+            LOG.warnv(e, "Error stopping Neptune Gremlin proxy for cluster {0}", clusterId);
         }
     }
 

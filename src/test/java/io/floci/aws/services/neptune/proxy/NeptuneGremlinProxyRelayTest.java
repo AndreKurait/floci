@@ -2,6 +2,7 @@ package io.floci.aws.services.neptune.proxy;
 
 import io.floci.aws.services.elasticache.proxy.TimelineRelayJoin;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ProxyListenerShutdown;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.Test;
@@ -165,6 +166,20 @@ class NeptuneGremlinProxyRelayTest {
                 proxy.stop();
             }
         }
+    }
+
+    @Test
+    void stopWaitsForTheAcceptLoopToExitAfterClosingTheListener() throws Exception {
+        ProxyListenerShutdown shutdown = new ProxyListenerShutdown();
+        NeptuneGremlinProxy proxy = new NeptuneGremlinProxy("cluster", "127.0.0.1", 1) {
+            @Override
+            ServerSocket listenSocket(int port, int backlog, InetAddress bindAddress) {
+                return shutdown.listener();
+            }
+        };
+
+        proxy.start(0);
+        shutdown.assertStopWaitsForAcceptLoop(proxy::stop);
     }
 
     @Test
