@@ -9,6 +9,7 @@ import io.floci.aws.services.transfer.TransferResourceType;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -41,7 +42,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final String SECURITY_POLICY_DEFAULT = "TransferSecurityPolicy-2020-06";
     private static final Set<String> SUPPORTED_PROPERTIES = Set.of("Domain", "Protocols", "EndpointType",
             "EndpointDetails", "IdentityProviderType", "IdentityProviderDetails", "LoggingRole",
-            "SecurityPolicyName", "Tags");
+            "SecurityPolicyName", "Tags", "Certificate", "IpAddressType", "PostAuthenticationLoginBanner",
+            "PreAuthenticationLoginBanner", "ProtocolDetails", "S3StorageOptions", "StructuredLogDestinations",
+            "WorkflowDetails");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String UPDATE_SNAPSHOT = "__FlociTransferServerUpdateSnapshot";
     private static final String TEMPLATE_TAG_KEYS = "__FlociTransferServerTemplateTagKeys";
@@ -89,6 +92,10 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         String securityPolicyName = ctx.resolveOrDefault(props, "SecurityPolicyName", SECURITY_POLICY_DEFAULT);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        JsonNode resolvedProps = props != null ? ctx.engine().resolveNode(props) : MAPPER.createObjectNode();
+        ServerSettings settings = ServerSettings.of(resolvedProps);
+        ctx.passRoles(resource, props,
+                Map.of(ctx.isUpdate() ? "transfer:UpdateServer" : "transfer:CreateServer", resolvedProps));
 
         Server server;
         if (ctx.isUpdate()) {
@@ -101,11 +108,13 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getProtocols(), existing.getEndpointType(), existing.getEndpointDetails(),
                     existing.getIdentityProviderDetails(), existing.getLoggingRole(),
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
-                    previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()));
+                    previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()),
+                    existing.getSettings());
             resource.getAttributes().put(UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
             try {
                 server = transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
-                        endpointDetails, identityProviderDetails, loggingRole, securityPolicyName);
+                        endpointDetails, identityProviderDetails, loggingRole, securityPolicyName,
+                        existing.getSettings().mergedWith(settings));
                 reconcileTags(server.getArn(), managedTagKeys(previousTemplateTagKeys), tags);
             } catch (RuntimeException failure) {
                 try {
@@ -121,7 +130,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             server = transferService.createServer(ctx.region(), domain, protocols, endpointType, endpointDetails,
-                    identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags);
+                    identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags, settings);
         }
         recordServer(resource, server);
         resource.getAttributes().put(TEMPLATE_TAG_KEYS, MAPPER.valueToTree(tags.keySet()).toString());
@@ -174,7 +183,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         }
         Server server = transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
                 previous.endpointType(), previous.endpointDetails(), previous.identityProviderDetails(),
-                previous.loggingRole(), previous.securityPolicyName());
+                previous.loggingRole(), previous.securityPolicyName(), previous.settings());
         if (previous.endpointSecurityGroupIds() != null && !previous.endpointSecurityGroupIds().isEmpty()) {
             transferService.restoreVpcEndpointSecurityGroups(previous.serverId(), previous.endpointSecurityGroupIds());
         }
@@ -223,7 +232,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                          Map<String, String> identityProviderDetails, String loggingRole,
                                          String securityPolicyName, Map<String, String> tags,
                                          List<String> newTagKeys, String previousTemplateTagKeys,
-                                         List<String> endpointSecurityGroupIds) {
+                                         List<String> endpointSecurityGroupIds, ServerSettings settings) {
     }
 
     private static List<String> managedTagKeys(String stored) {

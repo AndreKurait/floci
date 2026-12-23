@@ -21,6 +21,7 @@ public class Server {
     private Map<String, String> identityProviderDetails;
     private String loggingRole;
     private String securityPolicyName;
+    private ServerSettings settings = ServerSettings.NONE;
     private String hostKeyFingerprint;
     private Map<String, String> tags;
     private Instant creationTime;
@@ -62,6 +63,11 @@ public class Server {
 
     public String getSecurityPolicyName() { return securityPolicyName; }
     public void setSecurityPolicyName(String securityPolicyName) { this.securityPolicyName = securityPolicyName; }
+
+    public ServerSettings getSettings() { return settings; }
+    public void setSettings(ServerSettings settings) {
+        this.settings = settings != null ? settings : ServerSettings.NONE;
+    }
 
     public String getHostKeyFingerprint() { return hostKeyFingerprint; }
     public void setHostKeyFingerprint(String hostKeyFingerprint) { this.hostKeyFingerprint = hostKeyFingerprint; }

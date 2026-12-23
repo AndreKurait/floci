@@ -16,6 +16,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -69,6 +70,21 @@ public class TransferService {
                                String loggingRole,
                                String securityPolicyName,
                                Map<String, String> tags) {
+        return createServer(region, domain, protocols, endpointType, endpointDetails, identityProviderType,
+                identityProviderDetails, loggingRole, securityPolicyName, tags, ServerSettings.NONE);
+    }
+
+    public Server createServer(String region,
+                               String domain,
+                               List<String> protocols,
+                               String endpointType,
+                               Map<String, Object> endpointDetails,
+                               String identityProviderType,
+                               Map<String, String> identityProviderDetails,
+                               String loggingRole,
+                               String securityPolicyName,
+                               Map<String, String> tags,
+                               ServerSettings settings) {
         String serverId = generateServerId();
         region = currentRegion();
         String arn = regionResolver.buildArn("transfer", region, TransferResourceType.SERVER.prefix() + serverId);
@@ -85,6 +101,7 @@ public class TransferService {
         server.setIdentityProviderDetails(identityProviderDetails);
         server.setLoggingRole(loggingRole);
         server.setSecurityPolicyName(securityPolicyName != null ? securityPolicyName : "TransferSecurityPolicy-2020-06");
+        server.setSettings(settings);
         server.setHostKeyFingerprint("SHA256:AAAAflociemulatedkey" + serverId.substring(2, 10));
         server.setTags(tags != null ? tags : new HashMap<>());
         server.setCreationTime(Instant.now());
@@ -165,7 +182,23 @@ public class TransferService {
                                Map<String, String> identityProviderDetails,
                                String loggingRole,
                                String securityPolicyName) {
+        return updateServer(serverId, protocols, endpointType, endpointDetails, identityProviderDetails, loggingRole,
+                securityPolicyName, ServerSettings.NONE);
+    }
+
+    /** Settings the request leaves out stay as they are, and each it gives replaces the one held. */
+    public synchronized Server updateServer(String serverId,
+                               List<String> protocols,
+                               String endpointType,
+                               Map<String, Object> endpointDetails,
+                               Map<String, String> identityProviderDetails,
+                               String loggingRole,
+                               String securityPolicyName,
+                               ServerSettings settings) {
         Server server = getServer(serverId);
+        if (settings != null) {
+            server.setSettings(server.getSettings().mergedWith(settings));
+        }
         if (protocols != null && !protocols.isEmpty()) {
             server.setProtocols(protocols);
         }
@@ -197,7 +230,23 @@ public class TransferService {
                                              Map<String, String> identityProviderDetails,
                                              String loggingRole,
                                              String securityPolicyName) {
+        return replaceServerConfiguration(serverId, protocols, endpointType, endpointDetails,
+                identityProviderDetails, loggingRole, securityPolicyName, null);
+    }
+
+    /** As above, and with {@code settings}, as they are, in place of the ones held: none leaves them alone. */
+    public synchronized Server replaceServerConfiguration(String serverId,
+                                             List<String> protocols,
+                                             String endpointType,
+                                             Map<String, Object> endpointDetails,
+                                             Map<String, String> identityProviderDetails,
+                                             String loggingRole,
+                                             String securityPolicyName,
+                                             ServerSettings settings) {
         Server server = getServer(serverId);
+        if (settings != null) {
+            server.setSettings(settings);
+        }
         server.setProtocols(protocols);
         server.setEndpointType(endpointType);
         server.setEndpointDetails(endpointDetails);

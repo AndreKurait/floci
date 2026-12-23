@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -47,7 +49,7 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
         StackResource resource = resource();
 
         provisioner.provision(resource, mapper.readTree("{}"), context(null));
@@ -66,7 +68,7 @@ class TransferCfnProvisionerTest {
         when(transfer.getServer(server.getServerId())).thenReturn(server);
         when(transfer.replaceServerConfiguration(eq(server.getServerId()), eq(List.of("SFTP")),
                 eq("PUBLIC"), eq(null), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(ServerSettings.NONE))).thenReturn(server);
         when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of("stale", "value"));
         StackResource resource = resource();
         resource.getAttributes().put("__FlociTransferServerTemplateTagKeys", "[\"stale\"]");
@@ -84,7 +86,8 @@ class TransferCfnProvisionerTest {
         server.setIdentityProviderType("SERVICE_MANAGED");
         server.setState("OFFLINE");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
         StackResource resource = resource();
@@ -95,7 +98,8 @@ class TransferCfnProvisionerTest {
         assertEquals(server.getArn(), resource.getPhysicalId());
         assertEquals(server.getServerId(), resource.getAttributes().get("ServerId"));
         assertEquals("OFFLINE", resource.getAttributes().get("State"));
-        verify(transfer, never()).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -116,7 +120,8 @@ class TransferCfnProvisionerTest {
         server.setDomain("S3");
         server.setIdentityProviderType("SERVICE_MANAGED");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn()))
                 .thenReturn(Map.of("managed", "old", "external", "keep"));
@@ -135,7 +140,7 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("VPC"),
                 any(), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
         JsonNode props = mapper.readTree("""
                 {"EndpointType":"VPC","EndpointDetails":{"SubnetIds":["subnet-1"],"AddressAllocationIds":[],"DualStack":true}}
                 """);
@@ -144,7 +149,8 @@ class TransferCfnProvisionerTest {
 
         verify(transfer).createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("VPC"),
                 eq(Map.of("SubnetIds", List.of("subnet-1"), "AddressAllocationIds", List.of(), "DualStack", true)),
-                eq("SERVICE_MANAGED"), eq(null), eq(null), eq("TransferSecurityPolicy-2020-06"), eq(Map.of()));
+                eq("SERVICE_MANAGED"), eq(null), eq(null), eq("TransferSecurityPolicy-2020-06"), eq(Map.of()),
+                eq(ServerSettings.NONE));
     }
 
     @Test
@@ -158,7 +164,8 @@ class TransferCfnProvisionerTest {
                 mapper.readTree("{\"Domain\":\"EFS\"}"), context(server.getServerId())));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -173,7 +180,8 @@ class TransferCfnProvisionerTest {
 
         assertEquals("ValidationError", failure.getErrorCode());
         assertEquals("Updating IdentityProviderType is not supported by Floci.", failure.getMessage());
-        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any());
+        verify(transfer, never()).replaceServerConfiguration(any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -186,7 +194,8 @@ class TransferCfnProvisionerTest {
         server.setLoggingRole("original-role");
         server.setSecurityPolicyName("TransferSecurityPolicy-2020-06");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn()))
                 .thenReturn(Map.of("old", "value"), Map.of("new", "value"));
@@ -203,9 +212,9 @@ class TransferCfnProvisionerTest {
 
         assertEquals("InvalidRequestException", failure.getErrorCode());
         verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, "new-role", "TransferSecurityPolicy-2020-06");
+                null, "new-role", "TransferSecurityPolicy-2020-06", ServerSettings.NONE);
         verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, "original-role", "TransferSecurityPolicy-2020-06");
+                null, "original-role", "TransferSecurityPolicy-2020-06", ServerSettings.NONE);
         verify(transfer).tagResource(server.getArn(), Map.of("old", "value"));
         assertEquals("true", resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
         assertEquals(server.getArn(), resource.getPhysicalId());
@@ -222,7 +231,8 @@ class TransferCfnProvisionerTest {
         server.setLoggingRole("original-role");
         server.setSecurityPolicyName("TransferSecurityPolicy-2020-06");
         when(transfer.getServer(server.getServerId())).thenReturn(server);
-        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(), any()))
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenReturn(server);
         when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
         StackResource resource = resource();
@@ -232,7 +242,7 @@ class TransferCfnProvisionerTest {
         provisioner.rollbackUpdate(resource);
 
         verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
-                null, "original-role", "TransferSecurityPolicy-2020-06");
+                null, "original-role", "TransferSecurityPolicy-2020-06", ServerSettings.NONE);
         assertNull(resource.getAttributes().get("__FlociTransferServerUpdateSnapshot"));
         assertEquals(server.getArn(), resource.getPhysicalId());
         assertEquals(server.getServerId(), resource.getAttributes().get("ServerId"));
@@ -242,7 +252,7 @@ class TransferCfnProvisionerTest {
     @Test
     void unsupportedPropertyAndEmptyProtocolsFailExplicitly() throws Exception {
         AwsException unsupported = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
-                mapper.readTree("{\"WorkflowDetails\":{}}"), context(null)));
+                mapper.readTree("{\"CreateWithHostKey\":\"key\"}"), context(null)));
         assertEquals("ValidationError", unsupported.getErrorCode());
 
         AwsException empty = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
@@ -255,13 +265,99 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()))).thenReturn(server);
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
 
         provisioner.provision(resource(), mapper.readTree("{\"Protocols\":null}"), context(null));
 
         verify(transfer).createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()));
+                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE));
+    }
+
+    @Test
+    void createStoresCertificateBannersAndTheOtherSettings() throws Exception {
+        Server server = server();
+        when(transfer.createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(server);
+        JsonNode props = mapper.readTree("""
+                {"Certificate":"arn:aws:acm:us-east-1:000000000000:certificate/c-1","IpAddressType":"DUALSTACK",
+                 "PreAuthenticationLoginBanner":"before","PostAuthenticationLoginBanner":"after",
+                 "ProtocolDetails":{"PassiveIp":"10.0.0.7","TlsSessionResumptionMode":"ENFORCED",
+                                    "SetStatOption":"ENABLE_NO_OP","Unknown":"dropped"},
+                 "S3StorageOptions":{"DirectoryListingOptimization":"ENABLED"},
+                 "StructuredLogDestinations":["arn:aws:logs:us-east-1:000000000000:log-group:transfer"],
+                 "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"arn:aws:iam::0:role/r"}]}}
+                """);
+
+        provisioner.provision(resource(), props, context(null));
+
+        ArgumentCaptor<ServerSettings> stored = ArgumentCaptor.forClass(ServerSettings.class);
+        verify(transfer).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                stored.capture());
+        ServerSettings settings = stored.getValue();
+        assertEquals("arn:aws:acm:us-east-1:000000000000:certificate/c-1", settings.certificate());
+        assertEquals("DUALSTACK", settings.ipAddressType());
+        assertEquals("before", settings.preAuthenticationLoginBanner());
+        assertEquals("after", settings.postAuthenticationLoginBanner());
+        assertEquals(Map.of("PassiveIp", "10.0.0.7", "TlsSessionResumptionMode", "ENFORCED",
+                "SetStatOption", "ENABLE_NO_OP"), settings.protocolDetails());
+        assertEquals(Map.of("DirectoryListingOptimization", "ENABLED"), settings.s3StorageOptions());
+        assertEquals(List.of("arn:aws:logs:us-east-1:000000000000:log-group:transfer"),
+                settings.structuredLogDestinations());
+        assertEquals(Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1", "ExecutionRole",
+                "arn:aws:iam::0:role/r"))), settings.workflowDetails());
+    }
+
+    @Test
+    void invalidSettingFailsBeforeAnythingIsCreated() throws Exception {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                mapper.readTree("{\"IpAddressType\":\"IPV6\"}"), context(null)));
+
+        assertEquals("InvalidRequestException", failure.getErrorCode());
+        verify(transfer, never()).createServer(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void updateReplacesTheGivenSettingsAndLeavesTheOnesTheTemplateOmits() throws Exception {
+        Server server = server();
+        server.setDomain("S3");
+        server.setIdentityProviderType("SERVICE_MANAGED");
+        server.setSettings(new ServerSettings("cert-1", "IPV4", "old banner", "after banner", null, null, null, null));
+        when(transfer.getServer(server.getServerId())).thenReturn(server);
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(server);
+        when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
+
+        provisioner.provision(resource(), mapper.readTree("{\"PreAuthenticationLoginBanner\":\"new banner\"}"),
+                context(server.getArn()));
+
+        verify(transfer).replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null, null,
+                null, "TransferSecurityPolicy-2020-06",
+                new ServerSettings("cert-1", "IPV4", "new banner", "after banner", null, null, null, null));
+    }
+
+    @Test
+    void rollbackHookRestoresThePriorSettings() throws Exception {
+        Server server = server();
+        server.setDomain("S3");
+        server.setIdentityProviderType("SERVICE_MANAGED");
+        ServerSettings before = new ServerSettings("cert-1", null, "old banner", null, null, null, null, null);
+        server.setSettings(before);
+        when(transfer.getServer(server.getServerId())).thenReturn(server);
+        when(transfer.replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(), any(),
+                any(), any())).thenReturn(server);
+        when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of());
+        StackResource resource = resource();
+
+        provisioner.provision(resource, mapper.readTree("{\"Certificate\":\"cert-2\"}"), context(server.getArn()));
+        provisioner.rollbackUpdate(resource);
+
+        ArgumentCaptor<ServerSettings> applied = ArgumentCaptor.forClass(ServerSettings.class);
+        verify(transfer, times(2)).replaceServerConfiguration(eq(server.getServerId()), any(), any(), any(), any(),
+                any(), any(), applied.capture());
+        assertEquals("cert-2", applied.getAllValues().get(0).certificate());
+        assertEquals(before, applied.getAllValues().get(1));
     }
 
     @Test

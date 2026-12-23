@@ -47,6 +47,7 @@ class CloudFormationTransferServerIntegrationTest {
     private static final String LEGACY_STACK = "cfn-transfer-server-legacy-integration";
     private static final String VPC_STACK = "cfn-transfer-server-vpc-integration";
     private static final String VPC_ROLLBACK_STACK = "cfn-transfer-server-vpc-rollback-integration";
+    private static final String SETTINGS_STACK = "cfn-transfer-server-settings-integration";
 
     private static final String TEMPLATE = """
             {
@@ -81,6 +82,17 @@ class CloudFormationTransferServerIntegrationTest {
                 "ServerId":{"Value":{"Fn::GetAtt":["Server","ServerId"]}},
                 "ServerArn":{"Value":{"Fn::GetAtt":["Server","Arn"]}},
                 "ServerState":{"Value":{"Fn::GetAtt":["Server","State"]}}
+              }
+            }
+            """;
+
+    private static final String SETTINGS_TEMPLATE = """
+            {
+              "Resources": {
+                "Server": {"Type":"AWS::Transfer::Server", "Properties":{%s}}%s
+              },
+              "Outputs": {
+                "ServerId":{"Value":{"Fn::GetAtt":["Server","ServerId"]}}
               }
             }
             """;
@@ -155,7 +167,7 @@ class CloudFormationTransferServerIntegrationTest {
         String failingResource = """
                 , "BadServer": {
                     "Type":"AWS::Transfer::Server", "DependsOn":"Server",
-                    "Properties":{"WorkflowDetails":{}}
+                    "Properties":{"CreateWithHostKey":"key"}
                   }
                 """;
 
@@ -180,6 +192,57 @@ class CloudFormationTransferServerIntegrationTest {
 
         cloudFormation(ROLLBACK_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
+        describeServer(serverId).statusCode(404);
+    }
+
+    @Test
+    void settingsAreStoredChangedKeptWhenOmittedAndRestoredWhenALaterResourceFails() {
+        String certificate = "arn:aws:acm:us-east-1:000000000000:certificate/c-1";
+        cloudFormation(SETTINGS_STACK, "CreateStack", SETTINGS_TEMPLATE.formatted("""
+                "Certificate":"%s", "IpAddressType":"DUALSTACK", "PreAuthenticationLoginBanner":"first",
+                "ProtocolDetails":{"PassiveIp":"10.0.0.1"}, "StructuredLogDestinations":["log-group-1"],
+                "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"role-1"}]}
+                """.formatted(certificate), ""));
+        String serverId = outputs(SETTINGS_STACK, "CREATE_COMPLETE").get("ServerId");
+        describeServer(serverId)
+                .body("Server.Certificate", equalTo(certificate))
+                .body("Server.IpAddressType", equalTo("DUALSTACK"))
+                .body("Server.PreAuthenticationLoginBanner", equalTo("first"))
+                .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.1"))
+                .body("Server.StructuredLogDestinations[0]", equalTo("log-group-1"))
+                .body("Server.WorkflowDetails.OnUpload[0].WorkflowId", equalTo("w-1"));
+
+        cloudFormation(SETTINGS_STACK, "UpdateStack", SETTINGS_TEMPLATE.formatted(
+                "\"PreAuthenticationLoginBanner\":\"second\",\"ProtocolDetails\":{\"PassiveIp\":\"10.0.0.2\"}", """
+                , "BadServer": {
+                    "Type":"AWS::Transfer::Server", "DependsOn":"Server",
+                    "Properties":{"CreateWithHostKey":"key"}
+                  }
+                """));
+        outputs(SETTINGS_STACK, "UPDATE_ROLLBACK_COMPLETE");
+        describeServer(serverId)
+                .body("Server.Certificate", equalTo(certificate))
+                .body("Server.PreAuthenticationLoginBanner", equalTo("first"))
+                .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.1"));
+
+        cloudFormation(SETTINGS_STACK, "UpdateStack", SETTINGS_TEMPLATE.formatted(
+                "\"PreAuthenticationLoginBanner\":\"third\",\"ProtocolDetails\":{\"PassiveIp\":\"10.0.0.3\"}",
+                ""));
+        outputs(SETTINGS_STACK, "UPDATE_COMPLETE");
+        describeServer(serverId)
+                .body("Server.PreAuthenticationLoginBanner", equalTo("third"))
+                .body("Server.ProtocolDetails.PassiveIp", equalTo("10.0.0.3"))
+                .body("Server.Certificate", equalTo(certificate));
+
+        cloudFormation(SETTINGS_STACK, "UpdateStack", SETTINGS_TEMPLATE.formatted(
+                "\"IpAddressType\":\"DUALSTACK\"", ""));
+        outputs(SETTINGS_STACK, "UPDATE_COMPLETE");
+        describeServer(serverId)
+                .body("Server.PreAuthenticationLoginBanner", equalTo("third"))
+                .body("Server.Certificate", equalTo(certificate));
+
+        cloudFormation(SETTINGS_STACK, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(SETTINGS_STACK);
         describeServer(serverId).statusCode(404);
     }
 
@@ -273,7 +336,7 @@ class CloudFormationTransferServerIntegrationTest {
                 cloudFormation(VPC_ROLLBACK_STACK, "UpdateStack", vpcTemplate(network, network.first(), """
                         , "BadServer": {
                             "Type":"AWS::Transfer::Server", "DependsOn":"Server",
-                            "Properties":{"WorkflowDetails":{}}
+                            "Properties":{"CreateWithHostKey":"key"}
                           }
                         """));
                 outputs(VPC_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");

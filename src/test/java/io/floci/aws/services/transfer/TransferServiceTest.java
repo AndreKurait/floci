@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -397,6 +398,66 @@ class TransferServiceTest {
 
         assertTrue(cleared.getEndpointDetails().isEmpty());
         assertTrue(cleared.getIdentityProviderDetails().isEmpty());
+    }
+
+    @Test
+    void serverSettingsAreStoredMergedByAnUpdateAndReplacedByAConfigurationReplacement() {
+        ServerSettings created = new ServerSettings("cert-1", "IPV4", "before", null,
+                Map.of("TlsSessionResumptionMode", "ENABLED"), null, List.of("arn:aws:logs:us-east-1:1:log-group:g"),
+                null);
+        Server server = service.createServer("us-east-1", null, null, null, null, null, null, null, null, null,
+                created);
+        assertEquals(created, service.getServer(server.getServerId()).getSettings());
+
+        ServerSettings change = new ServerSettings(null, "DUALSTACK", null, "after", null,
+                Map.of("DirectoryListingOptimization", "ENABLED"), null, null);
+        Server merged = service.updateServer(server.getServerId(), null, null, null, null, null, null, change);
+
+        assertEquals(new ServerSettings("cert-1", "DUALSTACK", "before", "after",
+                Map.of("TlsSessionResumptionMode", "ENABLED"), Map.of("DirectoryListingOptimization", "ENABLED"),
+                List.of("arn:aws:logs:us-east-1:1:log-group:g"), null), merged.getSettings());
+
+        Server untouched = service.replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
+                null, null, "TransferSecurityPolicy-2020-06", null);
+        assertEquals(merged.getSettings(), untouched.getSettings());
+
+        Server replaced = service.replaceServerConfiguration(server.getServerId(), List.of("SFTP"), "PUBLIC", null,
+                null, null, "TransferSecurityPolicy-2020-06", created);
+        assertEquals(created, replaced.getSettings());
+        assertEquals(created, service.getServer(server.getServerId()).getSettings());
+    }
+
+    @Test
+    void serverSettingsKeepOnlyTheMembersTheApiDefinesAndRefuseValuesOutsideItsRange() {
+        ServerSettings kept = new ServerSettings(null, null, null, null,
+                Map.of("PassiveIp", "10.0.0.7", "Surplus", "dropped"), Map.of("Surplus", "dropped"), null,
+                Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1", "ExecutionRole", "r", "Surplus", "x"))));
+
+        assertEquals(Map.of("PassiveIp", "10.0.0.7"), kept.protocolDetails());
+        assertTrue(kept.s3StorageOptions().isEmpty());
+        assertEquals(Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1", "ExecutionRole", "r"))),
+                kept.workflowDetails());
+        assertAll(
+                () -> assertInvalidSetting(() -> new ServerSettings(null, "IPV6", null, null, null, null, null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings("c".repeat(1601), null, null, null, null, null,
+                        null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, "b".repeat(4097), null, null, null,
+                        null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null,
+                        Map.of("TlsSessionResumptionMode", "SOMETIMES"), null, null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null,
+                        Map.of("PassiveIp", "1".repeat(16)), null, null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null, null,
+                        Map.of("DirectoryListingOptimization", "MAYBE"), null, null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null, null, null,
+                        List.of("a", "b"), null)),
+                () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null, null, null, null,
+                        Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1"))))));
+    }
+
+    private static void assertInvalidSetting(Runnable construct) {
+        AwsException failure = assertThrows(AwsException.class, construct::run);
+        assertEquals("InvalidRequestException", failure.getErrorCode());
     }
 
     /**

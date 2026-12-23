@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.transfer.model.HomeDirectoryMapping;
 import io.floci.aws.services.transfer.model.Server;
+import io.floci.aws.services.transfer.model.ServerSettings;
 import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -76,9 +77,10 @@ public class TransferHandler {
         String loggingRole = textOrNull(req, "LoggingRole");
         String securityPolicyName = textOrNull(req, "SecurityPolicyName");
         Map<String, String> tags = parseTags(req.path("Tags"));
+        ServerSettings settings = ServerSettings.of(req);
 
         Server server = service.createServer(region, domain, protocols, endpointType, endpointDetails,
-                identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags);
+                identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags, settings);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", server.getServerId());
@@ -133,9 +135,10 @@ public class TransferHandler {
         Map<String, String> identityProviderDetails = jsonStringMap(req.path("IdentityProviderDetails"));
         String loggingRole = textOrNull(req, "LoggingRole");
         String securityPolicyName = textOrNull(req, "SecurityPolicyName");
+        ServerSettings settings = ServerSettings.of(req);
 
         Server server = service.updateServer(serverId, protocols, endpointType, endpointDetails,
-                identityProviderDetails, loggingRole, securityPolicyName);
+                identityProviderDetails, loggingRole, securityPolicyName, settings);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", server.getServerId());
@@ -314,6 +317,7 @@ public class TransferHandler {
         if (s.getIdentityProviderDetails() != null) {
             node.set("IdentityProviderDetails", objectMapper.valueToTree(s.getIdentityProviderDetails()));
         }
+        putSettings(node, s.getSettings());
         if (s.getTags() != null && !s.getTags().isEmpty()) {
             ArrayNode tags = node.putArray("Tags");
             s.getTags().forEach((k, v) -> {
@@ -324,6 +328,29 @@ public class TransferHandler {
             });
         }
         return node;
+    }
+
+    private void putSettings(ObjectNode node, ServerSettings settings) {
+        putText(node, "Certificate", settings.certificate());
+        putText(node, "IpAddressType", settings.ipAddressType());
+        putText(node, "PreAuthenticationLoginBanner", settings.preAuthenticationLoginBanner());
+        putText(node, "PostAuthenticationLoginBanner", settings.postAuthenticationLoginBanner());
+        putTree(node, "ProtocolDetails", settings.protocolDetails());
+        putTree(node, "S3StorageOptions", settings.s3StorageOptions());
+        putTree(node, "StructuredLogDestinations", settings.structuredLogDestinations());
+        putTree(node, "WorkflowDetails", settings.workflowDetails());
+    }
+
+    private static void putText(ObjectNode node, String member, String value) {
+        if (value != null) {
+            node.put(member, value);
+        }
+    }
+
+    private void putTree(ObjectNode node, String member, Object value) {
+        if (value != null) {
+            node.set(member, objectMapper.valueToTree(value));
+        }
     }
 
     private ObjectNode buildServerListEntry(Server s) {

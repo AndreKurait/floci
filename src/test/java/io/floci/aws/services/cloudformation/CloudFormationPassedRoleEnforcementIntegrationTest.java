@@ -69,7 +69,11 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 "ExtendedS3DestinationConfiguration":{"BucketARN":"arn:aws:s3:::delivered","RoleARN":"%3$s"}"""),
         SCHEDULE("AWS::Scheduler::Schedule", "scheduler", """
                 "ScheduleExpression":"rate(1 day)","FlexibleTimeWindow":{"Mode":"OFF"},"Target":{"RoleArn":"%3$s",
-                "Arn":"arn:aws:sqs:us-east-1:%2$s:target"}""");
+                "Arn":"arn:aws:sqs:us-east-1:%2$s:target"}"""),
+        TRANSFER_SERVER("AWS::Transfer::Server", "transfer", """
+                "LoggingRole":"%3$s\""""),
+        TRANSFER_SERVER_WORKFLOW("AWS::Transfer::Server", "transfer", """
+                "WorkflowDetails":{"OnUpload":[{"WorkflowId":"w-1","ExecutionRole":"%3$s"}]}""");
 
         private final String type;
         private final String service;
@@ -199,7 +203,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         String trust = TRUST_EC2.replace("\"ec2.amazonaws.com\"", "[\"ec2.amazonaws.com\",\"lambda.amazonaws.com\","
                 + "\"states.amazonaws.com\",\"ecs-tasks.amazonaws.com\",\"scheduler.amazonaws.com\","
                 + "\"pipes.amazonaws.com\",\"events.amazonaws.com\",\"codebuild.amazonaws.com\","
-                + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\"]");
+                + "\"codepipeline.amazonaws.com\",\"firehose.amazonaws.com\",\"transfer.amazonaws.com\"]");
         String named = name + "-" + suffix;
         String arn = EnforcementFixtures.createRole(cleanup, port(), account, "/", named, trust, NOTHING);
         iam("CreateInstanceProfile", "InstanceProfileName", named).statusCode(200);

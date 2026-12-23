@@ -304,15 +304,7 @@ AWS::SNS::Topic	ArchivePolicy	accepted and ignored
 AWS::SNS::Topic	DataProtectionPolicy	accepted and ignored
 AWS::SecretsManager::Secret	Type	accepted and ignored
 AWS::ServiceDiscovery::Service	ServiceAttributes	accepted and ignored
-AWS::Transfer::Server	Certificate	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	CreateWithHostKey	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	IpAddressType	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	PostAuthenticationLoginBanner	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	PreAuthenticationLoginBanner	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	ProtocolDetails	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	S3StorageOptions	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	StructuredLogDestinations	rejected with a ValidationError, not supported by Floci
-AWS::Transfer::Server	WorkflowDetails	rejected with a ValidationError, not supported by Floci
+AWS::Transfer::Server	CreateWithHostKey	rejected with a ValidationError: it is the private host key, which Floci does not keep, and the fingerprint it reports is not derived from a key
 AWS::Transfer::User	Policy	rejected with a ValidationError, not supported by Floci (docs/services/cloudformation.md, Transfer Family)
 AWS::Transfer::User	PosixProfile	rejected with a ValidationError, not supported by Floci (docs/services/cloudformation.md, Transfer Family)
 AWS::WAFv2::LoggingConfiguration	LoggingFilter	accepted and ignored
