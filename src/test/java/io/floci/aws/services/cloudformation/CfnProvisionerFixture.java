@@ -470,7 +470,8 @@ final class CfnProvisionerFixture {
             }
             if (stepFunctionsService != null) {
                 discovered.add(new StepFunctionsActivityCfnProvisioner(stepFunctionsService));
-                discovered.add(new StepFunctionsCfnProvisioner(stepFunctionsService, s3Service, objectMapper));
+                discovered.add(new StepFunctionsCfnProvisioner(stepFunctionsService,
+                        CfnResourceAccesses.uncheckedDocuments(s3Service), objectMapper));
                 discovered.add(new StepFunctionsAliasCfnProvisioner(stepFunctionsService));
                 discovered.add(new StepFunctionsVersionCfnProvisioner(stepFunctionsService));
             }
@@ -635,13 +636,15 @@ final class CfnProvisionerFixture {
                 discovered.add(new ApiGatewayDomainCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayV2DomainCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayGatewayResponseCfnProvisioner(apiGatewayService));
-                discovered.add(new ApiGatewayRestApiCfnProvisioner(apiGatewayService, s3Service, objectMapper));
+                discovered.add(new ApiGatewayRestApiCfnProvisioner(apiGatewayService,
+                        CfnResourceAccesses.uncheckedDocuments(s3Service), objectMapper));
             }
             if (applicationAutoScalingService != null) {
                 discovered.add(new ApplicationAutoScalingCfnProvisioner(applicationAutoScalingService, objectMapper));
             }
             if (apiGatewayV2Service != null) {
-                discovered.add(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, s3Service, objectMapper));
+                discovered.add(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service,
+                        CfnResourceAccesses.uncheckedDocuments(s3Service), objectMapper));
             }
             if (autoScalingService != null) {
                 discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService));

@@ -7,9 +7,9 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -58,7 +58,7 @@ class ApiGatewayV2AuthorizerRollbackTest {
         when(engine.resolve(any(JsonNode.class))).thenAnswer(invocation -> ((JsonNode) invocation.getArgument(0)).asString());
         context = new ProvisionContext(engine, REGION, "000000000000", "stack", authorizerId,
                 event -> { }, mapper.createObjectNode().put("AuthorizerCredentialsArn", ROLE));
-        provisioner = new ApiGatewayV2CfnProvisioner(service, mock(S3Service.class), mapper);
+        provisioner = new ApiGatewayV2CfnProvisioner(service, mock(CfnS3Documents.class), mapper);
     }
 
     @Test

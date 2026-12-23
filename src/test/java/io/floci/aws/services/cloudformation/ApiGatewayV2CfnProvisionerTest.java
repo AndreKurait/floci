@@ -13,7 +13,6 @@ import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisio
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
-import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -63,7 +62,7 @@ class ApiGatewayV2CfnProvisionerTest {
         provisioner = CfnProvisionerFixture.builder()
                 .apiGatewayV2(apiGatewayV2Service)
                 .objectMapper(mapper)
-                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(S3Service.class), mapper))
+                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(CfnS3Documents.class), mapper))
                 .build();
 
         Api api = new Api();

@@ -14,9 +14,9 @@ import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -92,14 +92,14 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String VPC_ENDPOINT_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
 
     private final ApiGatewayService apiGatewayService;
-    private final S3Service s3Service;
+    private final CfnS3Documents documents;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public ApiGatewayRestApiCfnProvisioner(ApiGatewayService apiGatewayService, S3Service s3Service,
+    public ApiGatewayRestApiCfnProvisioner(ApiGatewayService apiGatewayService, CfnS3Documents documents,
                                            ObjectMapper objectMapper) {
         this.apiGatewayService = apiGatewayService;
-        this.s3Service = s3Service;
+        this.documents = documents;
         this.objectMapper = objectMapper;
     }
 
@@ -484,7 +484,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // it becomes the RestApi's Body with no synthesized Resource or Method, so putRestApi plus
         // applyOpenApiSpec is the only place that turns it into resources and methods. Resolved
         // before anything changes, so a document that cannot be read leaves the API as it was.
-        JsonNode openApiDocument = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        JsonNode openApiDocument = OpenApiDocuments.resolve(props, engine, documents, ctx.region(), objectMapper);
         ctx.passRoles(r, props, openApiDocument == null ? List.of()
                 : List.of(new RoleRequest("apigateway:ImportRestApi", openApiDocument)));
         // The declared resource policy, a JSON object or its string form. CloudFormation makes it the
