@@ -45,6 +45,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -235,9 +236,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
                            RegionResolver regionResolver, Clock clock, EmulatorConfig config,
                            FirehoseParquetConverter parquetConverter,
-                           FirehoseLambdaTransformer lambdaTransformer) {
+                           FirehoseLambdaTransformer lambdaTransformer,
+                           FirehoseDeliveryAccess deliveryAccess) {
         this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, null, null, newFlushExecutor(), null, null);
+                lambdaTransformer, null, null, newFlushExecutor(), null, deliveryAccess);
     }
 
     public FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
@@ -245,9 +247,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                            FirehoseParquetConverter parquetConverter,
                            FirehoseLambdaTransformer lambdaTransformer,
                            FirehoseRedshiftDelivery redshiftDelivery,
-                           Executor redshiftDeliveryExecutor) {
+                           Executor redshiftDeliveryExecutor, FirehoseDeliveryAccess deliveryAccess) {
         this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor, newFlushExecutor(), null, null);
+                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor, newFlushExecutor(), null,
+                deliveryAccess);
     }
 
     @Inject
@@ -276,16 +279,6 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                     FirehoseParquetConverter parquetConverter,
                     FirehoseLambdaTransformer lambdaTransformer,
                     FirehoseRedshiftDelivery redshiftDelivery,
-                    Executor redshiftDeliveryExecutor, ScheduledExecutorService flushExecutor) {
-        this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
-                lambdaTransformer, redshiftDelivery, redshiftDeliveryExecutor, flushExecutor, null, null);
-    }
-
-    FirehoseService(StorageFactory storageFactory, S3Service s3Service, KinesisService kinesisService,
-                    RegionResolver regionResolver, Clock clock, EmulatorConfig config,
-                    FirehoseParquetConverter parquetConverter,
-                    FirehoseLambdaTransformer lambdaTransformer,
-                    FirehoseRedshiftDelivery redshiftDelivery,
                     Executor redshiftDeliveryExecutor, ScheduledExecutorService flushExecutor,
                     FirehoseDeliveryAccess deliveryAccess) {
         this(storageFactory, s3Service, kinesisService, regionResolver, clock, config, parquetConverter,
@@ -301,7 +294,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
                             FirehoseHttpDelivery httpDelivery, FirehoseDeliveryAccess deliveryAccess) {
         this.httpDelivery = httpDelivery;
         this.redshiftDelivery = redshiftDelivery;
-        this.deliveryAccess = deliveryAccess;
+        this.deliveryAccess = Objects.requireNonNull(deliveryAccess);
         this.redshiftDeliveryExecutor = redshiftDeliveryExecutor != null
                 ? redshiftDeliveryExecutor
                 : Executors.newSingleThreadExecutor(r -> {
@@ -1811,9 +1804,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         FirehoseCompression compression = FirehoseCompression.forDelivery(backup.getCompressionFormat());
         String backupKey = S3ObjectKeyResolver.resolveKey(backup, stream.getDeliveryStreamName(),
                 stream.getVersionId(), clock.instant(), compression);
-        if (deliveryAccess != null) {
-            deliveryAccess.requirePut(stream, backup.getRoleArn(), backup.bucketName(), backupKey);
-        }
+        deliveryAccess.requirePut(stream, backup.getRoleArn(), backup.bucketName(), backupKey);
         ensureBucket(backup.bucketName(), stream);
         s3Service.putObject(backup.bucketName(), backupKey, compression.compress(rawPayload),
                 "application/octet-stream", Map.of(),
@@ -1894,9 +1885,6 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     /** The check of a write to {@code bucket}, the stream's own S3 destination, or null where none applies. */
     private Consumer<String> destinationGuard(DeliveryStreamDescription stream, String bucket) {
         S3Destination s3 = stream.s3Destination();
-        if (deliveryAccess == null) {
-            return null;
-        }
         if (s3 == null || s3.bucketName() == null) {
             return !deliveryAccess.enforces() ? null : key -> {
                 throw new IllegalStateException("Firehose cannot deliver " + stream.getDeliveryStreamName()
@@ -1912,7 +1900,7 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     private void ensureBucket(String bucket, DeliveryStreamDescription stream) {
         S3Destination s3 = stream.s3Destination();
         boolean ownDestination = s3 != null && s3.bucketName() != null;
-        if (ownDestination && deliveryAccess != null && deliveryAccess.enforces()) {
+        if (ownDestination && deliveryAccess.enforces()) {
             // Firehose writes to a bucket that exists; it creates none for its role.
             return;
         }

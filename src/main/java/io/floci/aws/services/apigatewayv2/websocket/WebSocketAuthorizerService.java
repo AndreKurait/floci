@@ -26,6 +26,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Service responsible for invoking and evaluating Lambda REQUEST authorizers
@@ -50,36 +51,6 @@ public class WebSocketAuthorizerService {
     private final ServiceRoleCallAuthorizer serviceRoleCallAuthorizer;
     private final RegionResolver regionResolver;
 
-    public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
-                                      LambdaService lambdaService,
-                                      WebSocketProxyEventBuilder proxyEventBuilder,
-                                      ObjectMapper objectMapper,
-                                      AuthorizerPolicyEvaluator authorizerPolicyEvaluator) {
-        this(apiGatewayV2Service, lambdaService, proxyEventBuilder, objectMapper, authorizerPolicyEvaluator,
-                null, null, null, null);
-    }
-
-    public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
-                                      LambdaService lambdaService,
-                                      WebSocketProxyEventBuilder proxyEventBuilder,
-                                      ObjectMapper objectMapper,
-                                      AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
-                                      ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
-        this(apiGatewayV2Service, lambdaService, proxyEventBuilder, objectMapper, authorizerPolicyEvaluator,
-                null, null, null, integrationAuthorizer);
-    }
-
-    public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
-                                      LambdaService lambdaService,
-                                      WebSocketProxyEventBuilder proxyEventBuilder,
-                                      ObjectMapper objectMapper,
-                                      AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
-                                      ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
-                                      ServiceRoleCallAuthorizer serviceRoleCallAuthorizer) {
-        this(apiGatewayV2Service, lambdaService, proxyEventBuilder, objectMapper, authorizerPolicyEvaluator,
-                serviceCallAuthorizer, regionResolver, serviceRoleCallAuthorizer, null);
-    }
-
     @Inject
     public WebSocketAuthorizerService(ApiGatewayV2Service apiGatewayV2Service,
                                       LambdaService lambdaService,
@@ -97,7 +68,7 @@ public class WebSocketAuthorizerService {
         this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.regionResolver = regionResolver;
         this.serviceRoleCallAuthorizer = serviceRoleCallAuthorizer;
-        this.integrationAuthorizer = integrationAuthorizer;
+        this.integrationAuthorizer = Objects.requireNonNull(integrationAuthorizer);
     }
 
     /**
@@ -209,14 +180,14 @@ public class WebSocketAuthorizerService {
 
                 Decision decision;
                 if (credentials == null || credentials.isBlank()
-                        || integrationAuthorizer != null && callerPassthroughWithoutIdentity(credentials)) {
+                        || callerPassthroughWithoutIdentity(credentials)) {
                     String sourceArn = AwsArnUtils.Arn.of("execute-api", region, accountId,
                             apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
                     decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                             sourceArn, accountId);
                 } else {
                     // mayInvokeAuthorizer already checked this role and target with a registered session.
-                    decision = integrationAuthorizer != null && integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
+                    decision = integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
                             ? Decision.ALLOW
                             : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
                                     "lambda:InvokeFunction", functionArn, accountId, regionResolver.getPartition());
@@ -325,14 +296,11 @@ public class WebSocketAuthorizerService {
      * ({@code arn:aws:execute-api:<region>:<account>:<api-id>/authorizers/<id>}), which is what the API Gateway
      * guide has callers grant a Lambda authorizer, not the {@code $connect} route ARN the event reports as its
      * {@code methodArn}. The injected service keeps this source in the API's Region, while the function target
-     * retains its own Region. The older helper-only constructor keeps its call-Region source convention.
+     * retains its own Region.
      * A refusal fails the authorizer and prevents the function invocation and upgrade.
      */
     private boolean mayInvokeAuthorizer(String functionName, String apiRegion, String apiId, String authorizerId,
                                         String methodArn, String credentialsArn) {
-        if (integrationAuthorizer == null) {
-            return true;
-        }
         AwsArnUtils.Arn route = AwsArnUtils.parse(methodArn);
         String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
         String sourceArn = AwsArnUtils.Arn.of("execute-api", regionResolver == null ? region : apiRegion, route.accountId(),

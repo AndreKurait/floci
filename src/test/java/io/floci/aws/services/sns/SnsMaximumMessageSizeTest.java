@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -37,7 +39,8 @@ class SnsMaximumMessageSizeTest {
                 new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT),
                 null,
-                null);
+                null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 
     private String topic(String name) {

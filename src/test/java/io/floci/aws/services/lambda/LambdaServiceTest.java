@@ -1267,6 +1267,7 @@ class LambdaServiceTest {
         EmulatorConfig.LambdaServiceConfig.HotReload hr = mock(EmulatorConfig.LambdaServiceConfig.HotReload.class);
 
         when(cfg.services()).thenReturn(svc);
+        when(svc.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(svc.lambda()).thenReturn(lambdaCfg);
         when(lambdaCfg.hotReload()).thenReturn(hr);
         when(lambdaCfg.defaultTimeoutSeconds()).thenReturn(3);
@@ -3102,6 +3103,7 @@ class LambdaServiceTest {
         EmulatorConfig.LambdaServiceConfig.ReactiveS3Sync sync =
                 mock(EmulatorConfig.LambdaServiceConfig.ReactiveS3Sync.class);
         when(cfg.services()).thenReturn(svc);
+        when(svc.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(svc.lambda()).thenReturn(lambdaCfg);
         when(lambdaCfg.reactiveS3Sync()).thenReturn(sync);
         when(lambdaCfg.defaultTimeoutSeconds()).thenReturn(3);

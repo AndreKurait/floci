@@ -88,6 +88,7 @@ public final class Ec2ServiceFixtures {
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(true);
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);

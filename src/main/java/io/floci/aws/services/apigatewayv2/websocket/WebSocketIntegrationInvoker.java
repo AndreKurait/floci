@@ -67,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -119,120 +120,6 @@ public class WebSocketIntegrationInvoker {
                                      boolean callerIdentityRequired, String uri, String credentials) {
     }
 
-    public WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                       AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       EmulatorConfig config) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, null, null, null, null,
-                InetAddress::getAllByName, ContainerCaBundle.sslContext(config).orElse(null));
-    }
-
-    public WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                       AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, null, null, null, null,
-                InetAddress::getAllByName, null);
-    }
-
-    WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                       AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       AddressResolver addressResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, null, null, null, null, addressResolver,
-                null);
-    }
-
-    private WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                       AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       AddressResolver addressResolver,
-                                       SSLContext sslContext) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, null, null, null, null, addressResolver,
-                sslContext);
-    }
-
-    public WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                       AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       ServiceCallAuthorizer serviceCallAuthorizer,
-                                       RegionResolver regionResolver,
-                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
-                                       CallerCallAuthorizer callerCallAuthorizer) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, InetAddress::getAllByName, null);
-    }
-
-    WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                       AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       ServiceCallAuthorizer serviceCallAuthorizer,
-                                       RegionResolver regionResolver,
-                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
-                                       CallerCallAuthorizer callerCallAuthorizer,
-                                       AddressResolver addressResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, null);
-    }
-
-    public WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                       AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper,
-                                       VtlTemplateEngine vtlEngine,
-                                       EmulatorConfig config,
-                                       ServiceCallAuthorizer serviceCallAuthorizer,
-                                       RegionResolver regionResolver,
-                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
-                                       CallerCallAuthorizer callerCallAuthorizer) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null));
-    }
-
-    private WebSocketIntegrationInvoker(LambdaService lambdaService,
-                                        AwsServiceRouter serviceRouter,
-                                        ObjectMapper objectMapper,
-                                        VtlTemplateEngine vtlEngine,
-                                        ServiceCallAuthorizer serviceCallAuthorizer,
-                                        RegionResolver regionResolver,
-                                        ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
-                                        CallerCallAuthorizer callerCallAuthorizer,
-                                        AddressResolver addressResolver,
-                                        SSLContext sslContext) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, sslContext, null, null);
-    }
-
-
-    public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                       EmulatorConfig config, ApiGatewayIntegrationAuthorizer integrationAuthorizer,
-                                       RegionResolver regionResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, regionResolver);
-    }
-
-    private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
-                                        ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                        AddressResolver addressResolver, SSLContext sslContext,
-                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer, RegionResolver regionResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, addressResolver, sslContext,
-                integrationAuthorizer, regionResolver, null);
-    }
-
-    private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
-                                        ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                        AddressResolver addressResolver, SSLContext sslContext,
-                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer, RegionResolver regionResolver,
-                                        StoredResourceArns sqsResources) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, null, regionResolver, null, null,
-                addressResolver, sslContext, integrationAuthorizer, sqsResources);
-    }
 
     @Inject
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -245,6 +132,17 @@ public class WebSocketIntegrationInvoker {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
                 serviceRoleCallAuthorizer, callerCallAuthorizer, InetAddress::getAllByName,
                 ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, sqsResources);
+    }
+
+    /** Package-private so a test can resolve an integration's host itself. */
+    WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
+                                ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
+                                ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                                ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
+                                CallerCallAuthorizer callerCallAuthorizer, AddressResolver addressResolver,
+                                ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
+        this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
+                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, null, integrationAuthorizer, null);
     }
 
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -264,7 +162,7 @@ public class WebSocketIntegrationInvoker {
         this.regionResolver = regionResolver;
         this.serviceRoleCallAuthorizer = serviceRoleCallAuthorizer;
         this.callerCallAuthorizer = callerCallAuthorizer;
-        this.integrationAuthorizer = integrationAuthorizer;
+        this.integrationAuthorizer = Objects.requireNonNull(integrationAuthorizer);
         this.sqsResources = sqsResources;
         this.valueResolver = new ContextValueResolver(objectMapper);
     }
@@ -363,8 +261,7 @@ public class WebSocketIntegrationInvoker {
             if (functionName != null && !functionName.isEmpty()) {
                 String functionArn = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
                         region, regionResolver.getAccountId());
-                String sourceRegion = integrationAuthorizer == null ? region
-                        : LambdaArnUtils.invokeRegion(functionName, region);
+                String sourceRegion = LambdaArnUtils.invokeRegion(functionName, region);
                 String sourceArn = routeSourceArn(eventJson, sourceRegion, routeKey, invocation);
                 String credentials = invocation.credentials();
                 if (legacyDecision(credentials, "lambda:InvokeFunction", functionArn, sourceArn, invocation)
@@ -546,7 +443,7 @@ public class WebSocketIntegrationInvoker {
         }
         if (passesCallerThrough(credentials)) {
             CallerIdentity caller = invocation.caller();
-            if (!invocation.callerIdentityRequired() && integrationAuthorizer != null) {
+            if (!invocation.callerIdentityRequired()) {
                 return serviceCallAuthorizer.authorize("apigateway", action, resource, sourceArn, account);
             }
             return callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
@@ -555,7 +452,7 @@ public class WebSocketIntegrationInvoker {
         }
         // Every role backend call also passes mayCallIntegration, which evaluates the registered session.
         return "*".equals(credentials)
-                || integrationAuthorizer != null && integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
+                || integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
                 ? Decision.ALLOW
                 : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
                         action, resource, account, regionResolver.getPartition());
@@ -563,9 +460,6 @@ public class WebSocketIntegrationInvoker {
 
     private boolean mayCallIntegration(String credentials, String action, String resource, String region,
                                        String sourceArn, String account, InvocationContext invocation) {
-        if (integrationAuthorizer == null) {
-            return true;
-        }
         if (passesCallerThrough(credentials) && invocation.callerIdentityRequired()) {
             return integrationAuthorizer.mayCall(credentials, action, resource, region, sourceArn, account);
         }
@@ -575,9 +469,6 @@ public class WebSocketIntegrationInvoker {
     private void requireLambdaAccess(Integration integration, String apiRegion, String routeKey, String eventJson,
                                      Map<String, String> stageVariables, String functionName,
                                      InvocationContext invocation) {
-        if (integrationAuthorizer == null) {
-            return;
-        }
         String account = regionResolver.getAccountId();
         String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
         String sourceArn = routeSourceArn(eventJson, region, routeKey, invocation);
@@ -720,7 +611,7 @@ public class WebSocketIntegrationInvoker {
                                          String eventJson, Map<String, String> stageVariables,
                                          InvocationContext invocation) {
         String action = params.getFirst("Action");
-        if (action == null || action.isBlank() || integrationAuthorizer == null && !hasLegacyAuthorization()) {
+        if (action == null || action.isBlank()) {
             return true;
         }
         String account = regionResolver.getAccountId();
@@ -840,12 +731,6 @@ public class WebSocketIntegrationInvoker {
     private void requireServiceAccess(Integration integration, String service, String action, String region,
                                       String apiRegion, String routeKey, String eventJson, InvocationContext invocation,
                                       BackendRequestCheck primary, AdditionalBackendCheck additional) {
-        if (integrationAuthorizer == null) {
-            if (hasLegacyAuthorization()) {
-                throw new AwsException("AccessDeniedException", "Backend request authorization is not configured", 403);
-            }
-            return;
-        }
         String credentials = invocation.credentials();
         String sourceArn = routeSourceArn(eventJson, apiRegion, routeKey, invocation);
         String account = regionResolver.getAccountId();

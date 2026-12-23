@@ -9,6 +9,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,6 +18,7 @@ import tools.jackson.core.type.TypeReference;
 import java.nio.file.Path;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -79,7 +81,8 @@ class SnsConfirmationPersistenceTest {
             sns = new SnsService(
                     storage.create("sns", "sns-topics.json", new TypeReference<Map<String, Topic>>() { }),
                     storage.create("sns", "sns-subscriptions.json", new TypeReference<Map<String, Subscription>>() { }),
-                    new RegionResolver(REGION, account), mock(SqsService.class), mock(LambdaService.class));
+                    new RegionResolver(REGION, account), mock(SqsService.class), mock(LambdaService.class),
+                    allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         }
 
         @Override

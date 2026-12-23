@@ -1,7 +1,9 @@
 package io.floci.aws.services.rds.export;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -86,7 +88,8 @@ class PostgresSnapshotExporterTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().rds().exportStagingBucket()).thenReturn(STAGING);
         exporter = new PostgresSnapshotExporter(containerManager, duckClient, s3Service, JacksonConfig.jsonMapper(),
-                Clock.fixed(FINISHED, ZoneOffset.UTC), config);
+                Clock.fixed(FINISHED, ZoneOffset.UTC), config,
+                mock(ServiceRoleCallAuthorizer.class), mock(IamEnforcementFilter.class));
 
         when(containerManager.startForExport(any(), any(), any(), any(), any(), any()))
                 .thenReturn(new RdsContainerHandle("restore-container", "appdb-export", "localhost", 5432));

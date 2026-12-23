@@ -6,6 +6,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -48,7 +50,8 @@ class SnsPublishRefusalsTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         sqsService = SqsServiceFactory.createInMemory(BASE_URL, regionResolver);
         snsService = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                regionResolver, sqsService, null);
+                regionResolver, sqsService, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         topicArn = createTopic("standard", Map.of());
         fifoArn = createTopic("plain.fifo", Map.of("FifoTopic", "true"));
         contentBasedArn = createTopic("cbd.fifo", Map.of("FifoTopic", "true", "ContentBasedDeduplication", "true"));

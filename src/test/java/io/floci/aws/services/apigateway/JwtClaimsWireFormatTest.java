@@ -9,8 +9,10 @@ import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.util.List;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
@@ -34,7 +36,10 @@ class JwtClaimsWireFormatTest {
                 null, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null,
                 null, null
-        , null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
+        , null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     private static String unsignedToken(String claimsJson) {

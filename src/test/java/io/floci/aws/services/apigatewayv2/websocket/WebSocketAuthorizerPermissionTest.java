@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -75,7 +77,8 @@ class WebSocketAuthorizerPermissionTest {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
                 new AuthorizerPolicyEvaluator(evaluator), new ServiceCallAuthorizer(config, evaluator, providers),
-                regions, roles);
+                regions, roles,
+                allowing(ApiGatewayIntegrationAuthorizer.class));
         when(roles.authorizeWithoutSourceContext("apigateway", ROLE, "lambda:InvokeFunction",
                 TARGET, OWNER, "aws")).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         when(lambda.invokeTarget(eq(REGION), eq(TARGET), any(byte[].class), eq(InvocationType.RequestResponse)))

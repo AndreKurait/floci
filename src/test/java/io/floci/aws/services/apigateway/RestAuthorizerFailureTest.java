@@ -11,6 +11,7 @@ import io.floci.aws.services.apigateway.model.Integration;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -28,11 +29,13 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -97,7 +100,9 @@ class RestAuthorizerFailureTest {
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, null, null, null, null, null,
                 new ApiGatewayExecuteRouteContext(), null, new RequestContext(), null, cache,
-                new AuthorizerPolicyEvaluator(evaluator), direct, role, mock(CallerCallAuthorizer.class), null);
+                new AuthorizerPolicyEvaluator(evaluator), direct, role, mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     @ParameterizedTest

@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -64,7 +65,8 @@ class RedshiftTagCommitTest {
         doReturn(clusters).when(factory).create(eq("redshift"), eq("redshift-clusters.json"), any());
         RedshiftService service = new RedshiftService(factory, mock(RedshiftContainerManager.class), config,
                 new RegionResolver("us-east-1", ACCOUNT), mock(RedshiftProxyManager.class),
-                mock(DockerHostResolver.class), new RedshiftCredentialBroker());
+                mock(DockerHostResolver.class), new RedshiftCredentialBroker(),
+                allowServiceCalls());
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("warehouse");
         cluster.setNodeType("dc2.large");

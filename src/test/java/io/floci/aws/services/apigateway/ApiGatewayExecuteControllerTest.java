@@ -31,6 +31,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -43,6 +44,7 @@ import java.util.TimeZone;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,7 +70,10 @@ class ApiGatewayExecuteControllerTest {
         return new ApiGatewayExecuteController(
                 null, null, null, null,
                 regionResolver, objectMapper, null,
-                null, null, null, null, routeContext, null, null, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
+                null, null, null, null, routeContext, null, null, null, null, null, mock(ServiceCallAuthorizer.class),
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     @ParameterizedTest
@@ -547,7 +552,11 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
 
         Response response = controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
 
@@ -579,7 +588,11 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, requestContext, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, requestContext, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
 
         controller.dispatch("GET", "abc123", "prod", "hello", headers, null, null);
 
@@ -614,7 +627,11 @@ class ApiGatewayExecuteControllerTest {
         ApiGatewayExecuteController controller = new ApiGatewayExecuteController(
                 apiGatewayService, null, apiGatewayV2Service, null,
                 regionResolver, JacksonConfig.jsonMapper(), null,
-                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null, mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), null);
+                null, null, null, null, new ApiGatewayExecuteRouteContext(), null, null, null, null, null,
+                mock(ServiceCallAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
 
         controller.dispatch("GET", "restapi1", "prod", "hello", headers, null, null);
 

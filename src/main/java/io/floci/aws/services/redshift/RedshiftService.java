@@ -266,7 +266,7 @@ public class RedshiftService implements ManagedSecretRotator {
         this.ec2Service = ec2Service;
         this.zeroEtlEndpoints = zeroEtlEndpoints;
         this.s3Service = s3Service;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
         this.autoCopyConsumer = autoCopyConsumer;
         if (this.auditLogPublisher != null) {
             this.auditLogPublisher.setDeliveryStatusListener(this::recordAuditDeliveryOutcome);
@@ -288,41 +288,16 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
-                    EmulatorConfig config, RegionResolver regionResolver,
-                    RedshiftProxyManager proxyManager, DockerHostResolver dockerHostResolver,
-                    RedshiftCredentialBroker credentialBroker,
-                    SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
-                    DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher,
-                    RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
-                    Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints) {
-        this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, ec2Service, zeroEtlEndpoints, null, null, null, null);
-    }
-
-    // Hand-built test constructions need not supply EC2; a null ec2Service skips subnet resolution.
-    RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
-                    EmulatorConfig config, RegionResolver regionResolver, RedshiftProxyManager proxyManager,
-                    DockerHostResolver dockerHostResolver, RedshiftCredentialBroker credentialBroker,
-                    SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
-                    DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher,
-                    RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents) {
-        this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, null, null, null, null, null);
-    }
-
-    // Hand-built test constructions that create integrations in the AWS form need the endpoints.
-    RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
                     EmulatorConfig config, RegionResolver regionResolver, RedshiftProxyManager proxyManager,
                     DockerHostResolver dockerHostResolver, RedshiftCredentialBroker credentialBroker,
                     SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
                     DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher,
                     RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
-                    RedshiftZeroEtlEndpoints zeroEtlEndpoints) {
+                    RedshiftZeroEtlEndpoints zeroEtlEndpoints, RedshiftS3AutoCopyConsumer autoCopyConsumer,
+                    ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, zeroEtlEndpoints);
+                integrationEvents, null, zeroEtlEndpoints, null, serviceCallAuthorizer, autoCopyConsumer, null);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -330,11 +305,11 @@ public class RedshiftService implements ManagedSecretRotator {
                     DockerHostResolver dockerHostResolver, RedshiftCredentialBroker credentialBroker,
                     SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
                     DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher,
-                    RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
-                    RedshiftZeroEtlEndpoints zeroEtlEndpoints, RedshiftS3AutoCopyConsumer autoCopyConsumer) {
+                    RedshiftEventService events,
+                    ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, zeroEtlEndpoints, null, null, autoCopyConsumer, null);
+                null, null, null, serviceCallAuthorizer);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -342,36 +317,29 @@ public class RedshiftService implements ManagedSecretRotator {
                     DockerHostResolver dockerHostResolver, RedshiftCredentialBroker credentialBroker,
                     SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
                     DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher,
-                    RedshiftEventService events) {
+                    ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                null);
+                credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, null,
+                serviceCallAuthorizer);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
                     EmulatorConfig config, RegionResolver regionResolver, RedshiftProxyManager proxyManager,
                     DockerHostResolver dockerHostResolver, RedshiftCredentialBroker credentialBroker,
                     SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
-                    DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher) {
+                    DynamoDbStreamReader streamReader,
+                    ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, null);
-    }
-
-    RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
-                    EmulatorConfig config, RegionResolver regionResolver, RedshiftProxyManager proxyManager,
-                    DockerHostResolver dockerHostResolver, RedshiftCredentialBroker credentialBroker,
-                    SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
-                    DynamoDbStreamReader streamReader) {
-        this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, objectMapper, streamReader, null);
+                credentialBroker, secretsManagerService, objectMapper, streamReader, null, serviceCallAuthorizer);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
                     EmulatorConfig config, RegionResolver regionResolver,
                     RedshiftProxyManager proxyManager, DockerHostResolver dockerHostResolver,
-                    RedshiftCredentialBroker credentialBroker) {
+                    RedshiftCredentialBroker credentialBroker,
+                    ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
-                credentialBroker, null, JacksonConfig.jsonMapper(), null);
+                credentialBroker, null, JacksonConfig.jsonMapper(), null, serviceCallAuthorizer);
     }
 
     /**
@@ -1802,22 +1770,22 @@ public class RedshiftService implements ManagedSecretRotator {
             throw new AwsException("BucketNotFoundFault",
                     "Could not find the specified S3 bucket", 400);
         }
-        if (serviceCallAuthorizer != null) {
-            String partition = s3Service.bucketPartition(bucketName);
-            String sampleKey = RedshiftAuditLogPublisher.s3DeliveryKey(s3KeyPrefix, accountId, region,
-                    cluster.getClusterIdentifier(), "connectionlog", Instant.now());
-            String bucketArn = S3ResourceArns.bucket(partition, bucketName);
-            String objectArn = S3ResourceArns.object(partition, bucketName, sampleKey);
-            String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId,
-                    RedshiftResourceType.CLUSTER.prefix() + cluster.getClusterIdentifier()).toString();
-            Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
+        String partition = s3Service.bucketPartition(bucketName);
+        String sampleKey = RedshiftAuditLogPublisher.s3DeliveryKey(s3KeyPrefix, accountId, region,
+                cluster.getClusterIdentifier(), "connectionlog", Instant.now());
+        String bucketArn = S3ResourceArns.bucket(partition, bucketName);
+        String objectArn = S3ResourceArns.object(partition, bucketName, sampleKey);
+        String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId,
+                RedshiftResourceType.CLUSTER.prefix() + cluster.getClusterIdentifier()).toString();
+        Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
-            Decision getAcl = serviceCallAuthorizer.authorize("redshift", "s3:GetBucketAcl", bucketArn, clusterArn, accountId, requestKeys);
-            Decision putObj = serviceCallAuthorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId, requestKeys);
-            if (getAcl != Decision.ALLOW || putObj != Decision.ALLOW) {
-                throw new AwsException("InsufficientS3BucketPolicyFault",
-                        "The cluster does not have read bucket or put object permissions on the S3 bucket specified when enabling logging.", 400);
-            }
+        Decision getAcl = serviceCallAuthorizer.authorize("redshift", "s3:GetBucketAcl", bucketArn, clusterArn,
+        accountId, requestKeys);
+        Decision putObj = serviceCallAuthorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId,
+        requestKeys);
+        if (getAcl != Decision.ALLOW || putObj != Decision.ALLOW) {
+            throw new AwsException("InsufficientS3BucketPolicyFault",
+                    "The cluster does not have read bucket or put object permissions on the S3 bucket specified when enabling logging.", 400);
         }
     }
 

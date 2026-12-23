@@ -11,6 +11,7 @@ import io.floci.aws.services.eventbridge.model.Replay;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.config.CoreJacksonConfig;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
@@ -50,7 +52,8 @@ class EventBridgeSchedulerIntegrationTest {
         StorageBackend<String, Rule> ruleStore = new InMemoryStorage<>();
         StorageBackend<String, List<Target>> targetStore = new InMemoryStorage<>();
 
-        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, JacksonConfig.jsonMapper(), createConfig());
+        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, allowing(RedshiftTargetAuthorizer.class),
+                JacksonConfig.jsonMapper(), createConfig());
         TargetDispatcher dispatcher = new TargetDispatcher(invoker, EventBridgeTargetAccess.withoutIam(createConfig()),
                 null, "http://localhost:4566", Clock.systemUTC(), null);
         scheduler = new RuleScheduler(vertx, createConfig(), JacksonConfig.jsonMapper(), dispatcher);

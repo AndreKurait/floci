@@ -96,7 +96,8 @@ class FirehoseDataFormatConversionTest {
         s3Service = Mockito.mock(S3Service.class);
         service = new FirehoseService(storageFactory, s3Service,
                 Mockito.mock(KinesisService.class), regionResolver, new MutableClock(), config,
-                parquetConverter, lambdaTransformer);
+                parquetConverter, lambdaTransformer,
+                mock(FirehoseDeliveryAccess.class));
     }
 
     private static SchemaConfiguration schema() {
@@ -562,7 +563,7 @@ class FirehoseDataFormatConversionTest {
      */
     @Test
     void conversionOfATransformingStreamConvertsWhatTheTransformReturned() {
-        Mockito.when(lambdaTransformer.transform(any(), anyString(), any(), any()))
+        Mockito.when(lambdaTransformer.transform(any(), anyString(), any(), any(), any()))
                 .thenReturn(new FirehoseLambdaTransformer.Outcome(
                         List.of("{\"ticker\": \"BBB\"}".getBytes(StandardCharsets.UTF_8)),
                         0, 0, null));
@@ -583,7 +584,7 @@ class FirehoseDataFormatConversionTest {
 
     @Test
     void aTransformThatKeptNothingNeverReachesTheConverter() {
-        Mockito.when(lambdaTransformer.transform(any(), anyString(), any(), any()))
+        Mockito.when(lambdaTransformer.transform(any(), anyString(), any(), any(), any()))
                 .thenReturn(new FirehoseLambdaTransformer.Outcome(List.of(), 1, 0, null));
         service.createDeliveryStream("stream", destination(s3 -> s3.setProcessingConfiguration(lambdaProcessing())));
         service.putRecord("stream", record("{\"ticker\": \"AAA\"}"));

@@ -49,8 +49,8 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -219,12 +219,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final FirehoseService firehoseService;
 
-    /**
-     * Decides whether SNS may use the key an encrypted queue it delivers to is encrypted with. Absent in the
-     * constructors tests build, where the key is not checked, as with no {@link #serviceCallAuthorizer}.
-     */
-    @Inject
-    Instance<SqsKeyAuthorizer> sqsKeyAuthorizers;
+    /** Decides whether SNS may use the key an encrypted queue it delivers to is encrypted with. */
+    private final Provider<SqsKeyAuthorizer> sqsKeyAuthorizer;
 
     private final String baseUrl;
     private final ObjectMapper objectMapper;
@@ -239,20 +235,13 @@ public class SnsService implements Resettable, ResourceProvider {
     private final AtomicLong deliveryEpoch = new AtomicLong();
     private static final HexFormat HEX = HexFormat.of();
     
-    public SnsService(StorageFactory storageFactory, EmulatorConfig config,
-                      RegionResolver regionResolver, SqsService sqsService,
-                      LambdaService lambdaService, FirehoseService firehoseService,
-                      ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
-        this(storageFactory, config, regionResolver, sqsService, lambdaService, firehoseService,
-                objectMapper, messageSigner, null);
-    }
-
     @Inject
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
                       LambdaService lambdaService, FirehoseService firehoseService,
                       ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                      ServiceCallAuthorizer serviceCallAuthorizer) {
+                      ServiceCallAuthorizer serviceCallAuthorizer,
+                      Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(
                 storageFactory.create("sns", "sns-topics.json",
                         new TypeReference<Map<String, Topic>>() {
@@ -282,41 +271,29 @@ public class SnsService implements Resettable, ResourceProvider {
                 config.effectiveBaseUrl(),
                 objectMapper,
                 messageSigner,
-                serviceCallAuthorizer, Clock.systemUTC(),
+                serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC(),
                 ContainerCaBundle.sslContext(config).orElse(null),
                 RetryScheduler.daemon()
         );
     }
 
-    /**
-     * Package-private constructor for testing (no HTTP client — HTTP delivery is skipped).
-     */
-    SnsService(StorageBackend<String, Topic> topicStore,
-               StorageBackend<String, Subscription> subscriptionStore,
-               RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService) {
-        this(topicStore, subscriptionStore, regionResolver, sqsService, lambdaService, null);
-    }
-
+    /** Package-private constructor for testing (no HTTP client: HTTP delivery is skipped). */
     SnsService(StorageBackend<String, Topic> topicStore,
                StorageBackend<String, Subscription> subscriptionStore,
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService,
-               FirehoseService firehoseService) {
-        this(topicStore, subscriptionStore,
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                regionResolver, sqsService, lambdaService, firehoseService);
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, regionResolver, sqsService, lambdaService, null,
+                serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
                StorageBackend<String, Subscription> subscriptionStore,
-               StorageBackend<String, PlatformApplication> platformAppStore,
-               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
-                regionResolver, sqsService, lambdaService, null);
+               LambdaService lambdaService, FirehoseService firehoseService,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                regionResolver, sqsService, lambdaService, firehoseService, serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -325,9 +302,9 @@ public class SnsService implements Resettable, ResourceProvider {
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService,
-               FirehoseService firehoseService) {
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
-                regionResolver, sqsService, lambdaService, firehoseService, null);
+                regionResolver, sqsService, lambdaService, null, serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -336,9 +313,9 @@ public class SnsService implements Resettable, ResourceProvider {
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService, FirehoseService firehoseService,
-               ServiceCallAuthorizer serviceCallAuthorizer) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, regionResolver,
-                sqsService, lambdaService, firehoseService, serviceCallAuthorizer, Clock.systemUTC());
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, regionResolver, sqsService,
+                lambdaService, firehoseService, serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC());
     }
 
     /** As above, with the clock that dates messages and measures the FIFO deduplication window. */
@@ -348,7 +325,8 @@ public class SnsService implements Resettable, ResourceProvider {
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService, FirehoseService firehoseService,
-               ServiceCallAuthorizer serviceCallAuthorizer, Clock clock) {
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
+               Clock clock) {
         this.clock = clock;
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
@@ -360,7 +338,8 @@ public class SnsService implements Resettable, ResourceProvider {
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
+        this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
         this.firehoseService = firehoseService;
         this.baseUrl = "http://localhost:4566";
         this.objectMapper = JacksonConfig.jsonMapper();
@@ -375,22 +354,11 @@ public class SnsService implements Resettable, ResourceProvider {
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                StorageBackend<String, SentSms> smsStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, String baseUrl, ObjectMapper objectMapper) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
-                smsStore, regionResolver, sqsService, lambdaService, null, baseUrl, objectMapper);
-    }
-
-    SnsService(StorageBackend<String, Topic> topicStore,
-               StorageBackend<String, Subscription> subscriptionStore,
-               StorageBackend<String, PlatformApplication> platformAppStore,
-               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
-               StorageBackend<String, SentSms> smsStore,
-               RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
-                smsStore, new InMemoryStorage<>(), regionResolver, sqsService,
-                lambdaService, firehoseService, baseUrl, objectMapper);
+               LambdaService lambdaService, String baseUrl, ObjectMapper objectMapper,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
+                new InMemoryStorage<>(), regionResolver, sqsService, lambdaService, null, baseUrl, objectMapper,
+                serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -401,10 +369,11 @@ public class SnsService implements Resettable, ResourceProvider {
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper) {
+               String baseUrl, ObjectMapper objectMapper,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, regionResolver, sqsService, lambdaService, firehoseService,
-                baseUrl, objectMapper, SnsMessageSigner.inMemory(baseUrl));
+                baseUrl, objectMapper, SnsMessageSigner.inMemory(baseUrl), serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -415,10 +384,12 @@ public class SnsService implements Resettable, ResourceProvider {
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService,
-                lambdaService, firehoseService, baseUrl, objectMapper, messageSigner);
+                lambdaService, firehoseService, baseUrl, objectMapper, messageSigner,
+                serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -430,10 +401,12 @@ public class SnsService implements Resettable, ResourceProvider {
                StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon());
+                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, sqsKeyAuthorizer,
+                Clock.systemUTC(), null, RetryScheduler.daemon());
     }
 
     /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
@@ -446,61 +419,12 @@ public class SnsService implements Resettable, ResourceProvider {
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService, FirehoseService firehoseService,
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-               RetryScheduler retryScheduler) {
+               RetryScheduler retryScheduler,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler);
-    }
-
-    SnsService(StorageBackend<String, Topic> topicStore,
-               StorageBackend<String, Subscription> subscriptionStore,
-               StorageBackend<String, PlatformApplication> platformAppStore,
-               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
-               StorageBackend<String, SentSms> smsStore,
-               StorageBackend<String, Map<String, String>> smsAttributesStore,
-               StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
-               RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-               ServiceCallAuthorizer serviceCallAuthorizer) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
-                smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer,
-                Clock.systemUTC());
-    }
-
-    SnsService(StorageBackend<String, Topic> topicStore,
-               StorageBackend<String, Subscription> subscriptionStore,
-               StorageBackend<String, PlatformApplication> platformAppStore,
-               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
-               StorageBackend<String, SentSms> smsStore,
-               StorageBackend<String, Map<String, String>> smsAttributesStore,
-               StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
-               RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-               ServiceCallAuthorizer serviceCallAuthorizer, Clock clock) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
-                smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, clock, null,
-                RetryScheduler.daemon());
-    }
-
-    private SnsService(StorageBackend<String, Topic> topicStore,
-                       StorageBackend<String, Subscription> subscriptionStore,
-                       StorageBackend<String, PlatformApplication> platformAppStore,
-                       StorageBackend<String, PlatformEndpoint> platformEndpointStore,
-                       StorageBackend<String, SentSms> smsStore,
-                       StorageBackend<String, Map<String, String>> smsAttributesStore,
-                       StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
-                       RegionResolver regionResolver, SqsService sqsService,
-                       LambdaService lambdaService, FirehoseService firehoseService,
-                       String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                       SSLContext sslContext, RetryScheduler retryScheduler) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
-                smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, Clock.systemUTC(),
-                sslContext, retryScheduler);
+                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, sqsKeyAuthorizer,
+                Clock.systemUTC(), null, retryScheduler);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
@@ -513,8 +437,8 @@ public class SnsService implements Resettable, ResourceProvider {
                RegionResolver regionResolver, SqsService sqsService,
                LambdaService lambdaService, FirehoseService firehoseService,
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-               ServiceCallAuthorizer serviceCallAuthorizer, Clock clock, SSLContext sslContext,
-               RetryScheduler retryScheduler) {
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
+               Clock clock, SSLContext sslContext, RetryScheduler retryScheduler) {
         this.clock = clock;
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
@@ -526,7 +450,8 @@ public class SnsService implements Resettable, ResourceProvider {
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
+        this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
         this.firehoseService = firehoseService;
         this.baseUrl = baseUrl;
         this.objectMapper = objectMapper;
@@ -3563,9 +3488,6 @@ public class SnsService implements Resettable, ResourceProvider {
      * us-east-1, 2026-12-20). Decided only under IAM enforcement.
      */
     private boolean endpointAdmitsTopic(String namespace, String endpointArn, String topicArn) {
-        if (serviceCallAuthorizer == null) {
-            return true;
-        }
         List<String> actions = IamAuthorizedActions.grantedTo("sns", namespace);
         String topicAccount = AwsArnUtils.parse(topicArn).accountId();
         return !actions.isEmpty() && actions.stream().allMatch(action -> serviceCallAuthorizer.authorize("sns",
@@ -3579,11 +3501,8 @@ public class SnsService implements Resettable, ResourceProvider {
      * that is not a queue, and a queue with no key, have none to check.
      */
     private boolean mayUseQueueKey(String namespace, String endpointArn, String topicArn, String topicAccount) {
-        if (!"sqs".equals(namespace) || sqsKeyAuthorizers == null) {
-            return true;
-        }
-        return sqsKeyAuthorizers.isResolvable()
-                && sqsKeyAuthorizers.get().serviceRefusal("sns", endpointArn, topicArn, topicAccount).isEmpty();
+        return !"sqs".equals(namespace)
+                || sqsKeyAuthorizer.get().serviceRefusal("sns", endpointArn, topicArn, topicAccount).isEmpty();
     }
 
     /**

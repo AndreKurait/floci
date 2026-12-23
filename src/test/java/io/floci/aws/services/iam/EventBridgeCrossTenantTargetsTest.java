@@ -17,6 +17,8 @@ import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -38,6 +40,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -126,10 +130,12 @@ class EventBridgeCrossTenantTargetsTest {
         snsService = mock(SnsService.class);
         invoker = new EventBridgeInvoker(lambdaService, sqsService, snsService,
                 null, null, kinesisService, eventBridgeService, null, null, stepFunctionsService,
-                mock(RedshiftDataService.class), null, mock(ServiceRegistry.class), resolver, mapper, config, null,
+                mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class), mock(ServiceRegistry.class),
+                resolver, mapper, config, null,
                 null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess, roleSessions,
                         new ServiceCallAuthorizer(config, evaluator, providers),
-                        new PassedRoleLookups(iamService, List.of())));
+                        new PassedRoleLookups(iamService, List.of()),
+                        allowQueueKeys(), allowing(SnsKeyAuthorizer.class)));
     }
 
     // Catches: an event bus of another account delivered to with no role, against the user guide's rule.

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.function.Executable;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,7 +42,8 @@ class SnsForeignTopicArnTest {
     void setUp() {
         topics = AccountAwareStorageBackend.inMemory(CALLER);
         subscriptions = AccountAwareStorageBackend.inMemory(CALLER);
-        sns = new SnsService(topics, subscriptions, new RegionResolver(REGION, CALLER), null, null);
+        sns = new SnsService(topics, subscriptions, new RegionResolver(REGION, CALLER), null, null, allowServiceCalls(),
+                AllowingAuthorizers::allowQueueKeys);
         sns.createTopic(NAME, Map.of("DisplayName", "the caller's"), null, REGION);
     }
 

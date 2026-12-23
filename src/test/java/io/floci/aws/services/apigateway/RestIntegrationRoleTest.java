@@ -83,7 +83,9 @@ class RestIntegrationRoleTest extends ServiceRoleLambdaContract {
                 .thenReturn(true);
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, null, serviceRouter, null, null, null,
-                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), null, null, null, direct, roles, callers, null, null, Clock.systemUTC(), integrationAuthorizer);
+                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), null, null, null, direct, roles,
+                callers, null, null, Clock.systemUTC(), integrationAuthorizer,
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     @ParameterizedTest

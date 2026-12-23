@@ -1,0 +1,44 @@
+package io.floci.aws.testing;
+
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
+import org.mockito.Answers;
+import org.mockito.Mockito;
+
+/**
+ * Authorizers that allow every request, for a test of something other than access. A class that decides access takes
+ * its authorizer as a required argument, so such a test passes one of these, never null.
+ */
+public final class AllowingAuthorizers {
+
+    private AllowingAuthorizers() {
+    }
+
+    /**
+     * A {@code type} whose decisions are {@link Decision#ALLOW}, whose {@code may…} methods answer true and which
+     * otherwise answers as a plain mock does: no refusal, and nothing thrown.
+     */
+    public static <T> T allowing(Class<T> type) {
+        return Mockito.mock(type, call -> {
+            Class<?> answer = call.getMethod().getReturnType();
+            if (answer == Decision.class) {
+                return Decision.ALLOW;
+            }
+            if (answer == boolean.class && call.getMethod().getName().startsWith("may")) {
+                return true;
+            }
+            return Answers.RETURNS_DEFAULTS.answer(call);
+        });
+    }
+
+    /** Lets a service deliver to every resource. */
+    public static ServiceCallAuthorizer allowServiceCalls() {
+        return allowing(ServiceCallAuthorizer.class);
+    }
+
+    /** Lets every caller, role and service use a queue's key. */
+    public static SqsKeyAuthorizer allowQueueKeys() {
+        return allowing(SqsKeyAuthorizer.class);
+    }
+}

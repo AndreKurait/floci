@@ -129,6 +129,7 @@ class Ec2TerminationCompletionTest {
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             when(config.defaultAccountId()).thenReturn(Ec2ServiceFixtures.ACCOUNT);
             when(config.services()).thenReturn(services);
+            when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
             when(services.ec2()).thenReturn(ec2);
             when(ec2.mock()).thenReturn(true);
             service = new Ec2Service(config, containers, mock(Ec2PortForwardManager.class),

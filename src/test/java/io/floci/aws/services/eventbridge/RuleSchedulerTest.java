@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -314,7 +316,8 @@ class RuleSchedulerTest {
         ArgumentCaptor<Handler<Long>> fire = timerHandlerCaptor();
         when(vertx.setTimer(anyLong(), fire.capture())).thenReturn(1L, 2L);
         AtomicReference<String> delivered = new AtomicReference<>();
-        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, JacksonConfig.jsonMapper(), testConfig()) {
+        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, allowing(RedshiftTargetAuthorizer.class),
+                JacksonConfig.jsonMapper(), testConfig()) {
             @Override
             public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
                 delivered.set(eventJson);
@@ -378,7 +381,7 @@ class RuleSchedulerTest {
         private final AtomicReference<String> eventJson = new AtomicReference<>();
 
         StoppingInvoker(Runnable onDelivery) {
-            super(null, null, null, JacksonConfig.jsonMapper(), testConfig());
+            super(null, null, null, allowing(RedshiftTargetAuthorizer.class), JacksonConfig.jsonMapper(), testConfig());
             this.onDelivery = onDelivery;
         }
 

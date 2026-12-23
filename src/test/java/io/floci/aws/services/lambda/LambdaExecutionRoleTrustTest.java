@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -63,17 +64,23 @@ class LambdaExecutionRoleTrustTest {
     Path code;
 
     private IamService iamService;
+    private EmulatorConfig config;
     private EmulatorConfig.IamServiceConfig iamConfig;
     private LambdaExecutionRoleTrust trust;
 
     @BeforeEach
     void setUp() {
         iamService = mock(IamService.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         iamConfig = mock(EmulatorConfig.IamServiceConfig.class);
         when(config.services()).thenReturn(services);
         when(services.iam()).thenReturn(iamConfig);
+        EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
+        when(services.lambda()).thenReturn(lambda);
+        when(lambda.defaultTimeoutSeconds()).thenReturn(3);
+        when(lambda.defaultMemoryMb()).thenReturn(LambdaFunction.MIN_MEMORY_MB);
+        when(lambda.executor()).thenReturn("docker");
         when(iamConfig.enforcementEnabled()).thenReturn(true);
         trust = new LambdaExecutionRoleTrust(config, iamService, new AssumeRolePolicyEvaluator(
                 JacksonConfig.jsonMapper(), new IamPolicyEvaluator(JacksonConfig.jsonMapper())));
@@ -104,11 +111,8 @@ class LambdaExecutionRoleTrustTest {
         assertThrows(AwsException.class, () -> trust.requireAssumable(otherPartition, ORDERS));
         assertDoesNotThrow(() -> trust.requireAssumable(held, ORDERS));
 
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        when(config.services()).thenReturn(services);
-        when(services.iam()).thenReturn(iamConfig);
-        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, null, config);
+        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService,
+                mock(LambdaExecutionRoleTrust.class), config);
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName("orders");
         function.setFunctionArn(ORDERS);
@@ -176,7 +180,8 @@ class LambdaExecutionRoleTrustTest {
         String foreign = role(OTHER_ACCOUNT, "lambda", TRUSTS_LAMBDA);
         String own = role("lambda", TRUSTS_LAMBDA);
         LambdaService service = service();
-        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, trust);
+        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, trust,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName("orders");
         function.setFunctionArn(ORDERS);
@@ -215,7 +220,8 @@ class LambdaExecutionRoleTrustTest {
      */
     @Test
     void aRoleDeletedAfterCreateIsRefusedWhenAnEnvironmentStarts() {
-        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, trust);
+        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, trust,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName("orders");
         function.setFunctionArn(ORDERS);
@@ -251,7 +257,8 @@ class LambdaExecutionRoleTrustTest {
 
     @Test
     void noSessionIsMintedForARoleWhoseTrustNoLongerAdmitsLambda() {
-        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, trust);
+        LambdaExecutionRoleCredentials credentials = new LambdaExecutionRoleCredentials(iamService, trust,
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName("orders");
         function.setFunctionArn(ORDERS);
@@ -269,7 +276,7 @@ class LambdaExecutionRoleTrustTest {
     private LambdaService service() {
         LambdaFunctionStore functions = new LambdaFunctionStore(new InMemoryStorage<>());
         return new LambdaService(functions, null, new LambdaConcurrencyLimiter(), new WarmPool(), new CodeStore(code),
-                new ZipExtractor(), null, new RegionResolver(REGION, ACCOUNT), null, null,
+                new ZipExtractor(), config, new RegionResolver(REGION, ACCOUNT), null, null,
                 new LambdaTargetResolver(functions, null), null, null, null, null, null, null, null, null, null, null,
                 JacksonConfig.jsonMapper(), null, null, null, trust);
     }

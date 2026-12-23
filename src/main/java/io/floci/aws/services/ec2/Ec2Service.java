@@ -444,7 +444,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // then resolve the name once, in the call.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2SecurityGroupSelections> securityGroupSelections;
-    // Whether a volume or snapshot may use its KMS key; null on the hand-built constructors, which check none.
+    // Whether a volume or snapshot may use its KMS key; the hand-built constructors have none (volumeKeysUnchecked).
     @Inject
     EbsKeyAuthorizer ebsKeys;
 
@@ -7126,13 +7126,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return reservation;
     }
 
+    /** Whether no volume's key is checked: only with IAM enforcement off, on a service built without the check. */
+    private boolean volumeKeysUnchecked() {
+        return ebsKeys == null && !config.services().iam().enforcementEnabled();
+    }
+
     /**
      * Whether the volumes {@code made} for the instance {@code instanceId} may be made and attached with their keys: by
      * the caller, or for a Spot Instance by the role EC2 launches it as ("you must grant the AWSServiceRoleForEC2Spot
      * role permission to use the customer managed key so that Amazon EC2 can launch Spot Instances on your behalf").
      */
     private boolean mayLaunchWith(boolean spot, Map<LaunchVolume, Volume> made, String instanceId) {
-        if (ebsKeys == null) {
+        if (volumeKeysUnchecked()) {
             return true;
         }
         EbsKeyUser user = spot ? EbsKeyUser.serviceLinkedRole(ServicePrincipals.of("spot")) : EbsKeyUser.current();
@@ -16590,7 +16595,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean encryptSnapshotCopy(Snapshot source, Snapshot copy, String kmsKeyId) {
         copy.setKmsKeyId(keyArn(kmsKeyId, copy.getRegion()));
         EbsKeyUser user = EbsKeyUser.current();
-        if (ebsKeys == null || ebsKeys.mayRead(user, source) && ebsKeys.mayMakeCopy(user, copy)) {
+        if (volumeKeysUnchecked() || ebsKeys.mayRead(user, source) && ebsKeys.mayMakeCopy(user, copy)) {
             return true;
         }
         copy.setState(FAILED_STATE);
@@ -24601,7 +24606,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     encryptedByDefault, () -> pinned == null ? ebsDefaultKmsKeyId(region) : pinned.kmsKeyId());
             // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
             withKeyArn(vol, region);
-            boolean usable = ebsKeys == null || ebsKeys.mayMake(EbsKeyUser.current(), vol, checked.snapshot());
+            boolean usable = volumeKeysUnchecked()
+                    || ebsKeys.mayMake(EbsKeyUser.current(), vol, checked.snapshot());
             if (!usable) {
                 vol.setState(FAILED_STATE);
             }
@@ -25461,7 +25467,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             // "When you attach the encrypted volume to an instance, Amazon EC2 sends a CreateGrant request to AWS KMS so
             // that it can decrypt the data key."
-            if (ebsKeys != null && !ebsKeys.mayAttach(EbsKeyUser.current(), volume, inst.getInstanceId())) {
+            if (!volumeKeysUnchecked() && !ebsKeys.mayAttach(EbsKeyUser.current(), volume, inst.getInstanceId())) {
                 throw new AwsException("CustomerKeyHasBeenRevoked", "The KMS key cannot be accessed.", 400);
             }
             if (volume.getManagedFilesystem() != null && volumeBlockDeviceManager == null) {

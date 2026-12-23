@@ -50,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -132,15 +133,9 @@ public class FirehoseParquetConverter {
 
     FirehoseParquetConverter(GlueService glueService, FlociDuckClient duckClient,
                              S3Service s3Service, ObjectMapper mapper,
-                             RegionResolver regionResolver, String stagingBucket) {
-        this(glueService, duckClient, s3Service, mapper, regionResolver, stagingBucket, null);
-    }
-
-    FirehoseParquetConverter(GlueService glueService, FlociDuckClient duckClient,
-                             S3Service s3Service, ObjectMapper mapper,
                              RegionResolver regionResolver, String stagingBucket,
                              FirehoseDeliveryAccess deliveryAccess) {
-        this.deliveryAccess = deliveryAccess;
+        this.deliveryAccess = Objects.requireNonNull(deliveryAccess);
         this.glueService = glueService;
         this.duckClient = duckClient;
         this.s3Service = s3Service;
@@ -446,8 +441,8 @@ public class FirehoseParquetConverter {
             // flush establishes the stream's own account before reaching here, so this
             // is the owner in that path as much as in a request. Under IAM enforcement the
             // sidecar signs with a session that reaches these two staging objects alone.
-            IamService.ForwardAccessCredentials session = deliveryAccess == null ? null
-                    : deliveryAccess.stagingSession(stream, stagingBucket, stagingKey, parquetKey);
+            IamService.ForwardAccessCredentials session =
+                    deliveryAccess.stagingSession(stream, stagingBucket, stagingKey, parquetKey);
             try {
                 if (session == null) {
                     duckClient.execute("SELECT 1 AS ok", setupSql, null, regionResolver.getAccountId());
@@ -462,9 +457,7 @@ public class FirehoseParquetConverter {
                 safeDelete(parquetKey);
                 throw e;
             } finally {
-                if (deliveryAccess != null) {
-                    deliveryAccess.endStagingSession(stream, session);
-                }
+                deliveryAccess.endStagingSession(stream, session);
             }
             return parquetKey;
         } finally {
@@ -548,9 +541,7 @@ public class FirehoseParquetConverter {
 
     /** Refuses a write the destination's role may not make ({@link FirehoseDeliveryAccess#requirePut}). */
     private void requirePut(DeliveryStreamDescription stream, S3Destination s3, String bucket, String key) {
-        if (deliveryAccess != null) {
-            deliveryAccess.requirePut(stream, s3.getRoleArn(), bucket, key);
-        }
+        deliveryAccess.requirePut(stream, s3.getRoleArn(), bucket, key);
     }
 
     private void ensureStagingBucket() {

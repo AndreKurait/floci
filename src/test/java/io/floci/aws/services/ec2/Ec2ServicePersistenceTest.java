@@ -1412,6 +1412,7 @@ class Ec2ServicePersistenceTest {
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.defaultAccountId()).thenReturn("000000000000");
         when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(mockMode);
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -530,7 +531,8 @@ class S3ServiceTest {
         KmsService kms = new KmsService(factory, regions);
         String kmsKeyId = kms.createKey("object key", "us-east-1").getArn();
         S3KmsEncryption encryption = new S3KmsEncryption(kms, mock(IamEnforcementFilter.class),
-                new RequestContext(), regions, mock(IamService.class));
+                new RequestContext(), regions, mock(IamService.class), null,
+                mock(RoleResourceAccessAuthorizer.class));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().mode()).thenReturn("persistent");

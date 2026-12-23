@@ -72,7 +72,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -236,7 +235,7 @@ public class EventBridgeInvoker {
         this.ecsJsonHandler = ecsJsonHandler;
         this.stepFunctionsService = stepFunctionsService;
         this.redshiftDataService = redshiftDataService;
-        this.redshiftTargetAuthorizer = redshiftTargetAuthorizer;
+        this.redshiftTargetAuthorizer = Objects.requireNonNull(redshiftTargetAuthorizer);
         this.redshiftSubmitter = new RedshiftDataTargetSubmitter(redshiftDataService, objectMapper);
         this.appSyncTargetInvoker = appSyncTargetInvoker;
         this.eventBridgeV2Service = eventBridgeV2Service;
@@ -251,12 +250,13 @@ public class EventBridgeInvoker {
     EventBridgeInvoker(LambdaService lambdaService,
                        SqsService sqsService,
                        SnsService snsService,
+                       RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                        ObjectMapper objectMapper,
                        EmulatorConfig config) {
         this(lambdaService, sqsService, snsService,
                 null /* batch */, null /* firehose */, null /* eventBridge */, null /* ecs */,
                 null /* ecsJsonHandler */, null /* stepFunctions */, null /* redshiftData */,
-                null /* redshiftTargetAuthorizer */, null /* registry */,
+                redshiftTargetAuthorizer, null /* registry */,
                 null /* regionResolver */,
                 objectMapper, config);
     }
@@ -265,13 +265,14 @@ public class EventBridgeInvoker {
                        SqsService sqsService,
                        SnsService snsService,
                        RedshiftDataService redshiftDataService,
+                       RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                        ServiceRegistry serviceRegistry,
                        ObjectMapper objectMapper,
                        EmulatorConfig config) {
         this(lambdaService, sqsService, snsService,
                 null /* batch */, null /* firehose */, null /* eventBridge */, null /* ecs */,
                 null /* ecsJsonHandler */, null /* stepFunctions */, redshiftDataService,
-                null /* redshiftTargetAuthorizer */, serviceRegistry,
+                redshiftTargetAuthorizer, serviceRegistry,
                 null /* regionResolver */,
                 objectMapper, config);
     }
@@ -567,9 +568,8 @@ public class EventBridgeInvoker {
         // EventBridge assumes the target's role, so the role has to trust events.amazonaws.com.
         redshiftSubmitter.submit(targetArn, statement, target.getRoleArn(), ruleAccount, targetRegion,
                 value -> resolveRedshiftParameter(value, eventJson),
-                permissions -> redshiftTargetAuthorizer == null ? Optional.empty()
-                        : redshiftTargetAuthorizer.refusal(EVENTS_PRINCIPAL, target.getRoleArn(), ruleAccount,
-                                ruleArn, permissions));
+                permissions -> redshiftTargetAuthorizer.refusal(EVENTS_PRINCIPAL, target.getRoleArn(), ruleAccount,
+                        ruleArn, permissions));
     }
 
     private String resolveRedshiftParameter(String value, String eventJson) {

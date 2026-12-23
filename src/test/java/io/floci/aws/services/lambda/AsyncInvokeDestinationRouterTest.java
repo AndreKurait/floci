@@ -37,6 +37,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -88,7 +90,8 @@ class AsyncInvokeDestinationRouterTest {
         when(lambdaService.findEventInvokeConfig(any())).thenReturn(Optional.empty());
 
         router = new AsyncInvokeDestinationRouter(instanceOf(lambdaService), instanceOf(eventBridgeService),
-                instanceOf(sqsService), instanceOf(snsService), MAPPER, config);
+                instanceOf(sqsService), instanceOf(snsService),
+                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)), MAPPER, config);
 
         fn = new LambdaFunction();
         fn.setFunctionName("bank-pawnshop");
@@ -381,7 +384,8 @@ class AsyncInvokeDestinationRouterTest {
                 "DestinationConfig", Map.of("OnSuccess", Map.of("Destination", BUS_ARN))));
         AsyncInvokeDestinationRouter realRouter = new AsyncInvokeDestinationRouter(
                 instanceOf(realService), instanceOf(eventBridgeService), instanceOf(sqsService),
-                instanceOf(snsService), MAPPER, config);
+                instanceOf(snsService),
+                instanceOf(allowQueueKeys()), instanceOf(allowing(SnsKeyAuthorizer.class)), MAPPER, config);
 
         realRouter.route(version, request(), success("{}"), 0, "prod");
         realRouter.route(version, request(), success("{}"), 0, "other");

@@ -19,8 +19,10 @@ import io.floci.aws.services.iot.model.Thing;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -459,7 +461,8 @@ class IotJobDeletionServiceTest {
                 new IotPublishEventRecorder(), mock(IotMqttBrokerService.class), mock(SqsService.class),
                 mock(SnsService.class), mock(S3Service.class), mock(KinesisService.class),
                 mock(DynamoDbFacade.class), mock(LambdaService.class), mock(FirehoseService.class),
-                mock(CloudWatchLogsService.class), null, new IamPolicyEvaluator(MAPPER), null);
+                mock(CloudWatchLogsService.class), null, new IamPolicyEvaluator(MAPPER), null,
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
         return new Fixture(service, things, jobs, executions);
     }
 

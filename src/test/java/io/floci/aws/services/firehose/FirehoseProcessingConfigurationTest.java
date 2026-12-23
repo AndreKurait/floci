@@ -73,7 +73,8 @@ class FirehoseProcessingConfigurationTest {
         service = new FirehoseService(storageFactory, mock(S3Service.class),
                 Mockito.mock(KinesisService.class), regionResolver, new MutableClock(), config,
                 Mockito.mock(FirehoseParquetConverter.class),
-                Mockito.mock(FirehoseLambdaTransformer.class));
+                Mockito.mock(FirehoseLambdaTransformer.class),
+                mock(FirehoseDeliveryAccess.class));
     }
 
     private static ProcessorParameter parameter(String name, String value) {

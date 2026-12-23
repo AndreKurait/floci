@@ -5,6 +5,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,7 +47,8 @@ class SnsFifoDeduplicationWindowTest {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         sqsService = SqsServiceFactory.createInMemory(BASE_URL, regionResolver);
         snsService = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), regionResolver, sqsService, null, null, null, time.clock());
+                new InMemoryStorage<>(), regionResolver, sqsService, null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys, time.clock());
         sqsService.createQueue("window-queue", Map.of(), REGION);
         topicArn = snsService.createTopic("window.fifo", Map.of("FifoTopic", "true"), null, REGION).getTopicArn();
         snsService.subscribe(topicArn, "sqs", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":window-queue", REGION, Map.of());

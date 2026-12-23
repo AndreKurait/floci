@@ -30,11 +30,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -206,7 +208,8 @@ class WebSocketIntegrationCallerTest {
         invoker.shutdown();
         invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class), direct, new RegionResolver("us-east-1", OWNER),
-                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class));
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class),
+                InetAddress::getAllByName, allowing(ApiGatewayIntegrationAuthorizer.class));
         integration.setCredentialsArn("*");
         assertEquals(200, invoke());
         verifyNoInteractions(iam);

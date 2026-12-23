@@ -31,7 +31,6 @@ import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -168,16 +167,7 @@ class IotServiceTest {
                 firehose,
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
-                new IamPolicyEvaluator(mapper), null);
-        service.queueKeys = instanceOf(queueKeys);
-        service.topicKeys = instanceOf(topicKeys);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <T> Instance<T> instanceOf(T bean) {
-        Instance<T> instance = mock(Instance.class);
-        when(instance.get()).thenReturn(bean);
-        return instance;
+                new IamPolicyEvaluator(mapper), null, () -> queueKeys, () -> topicKeys);
     }
 
     /**

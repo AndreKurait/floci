@@ -14,6 +14,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,7 +80,8 @@ class EventBridgeV2LambdaDeliveryTest {
         sqsService = mock(SqsService.class);
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
-        delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
+        delivery = new EventBridgeV2Delivery(sqsService, new SqsJsonHandler(sqsService, allowQueueKeys(),
+                JacksonConfig.jsonMapper()), mock(SnsService.class), lambdaService, config, clock,
                 new JsonataEvaluator(MAPPER), role, (duration, scope) -> false, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();

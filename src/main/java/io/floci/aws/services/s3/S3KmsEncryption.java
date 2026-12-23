@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /** S3's delegated KMS calls retain the original caller and use the native key policy and key material. */
@@ -44,21 +45,9 @@ public class S3KmsEncryption {
     private final RoleResourceAccessAuthorizer roleAccess;
     private final SecureRandom random = new SecureRandom();
 
-    public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
-                           RequestContext request, RegionResolver regions, IamService iam) {
-        this(kms, authorization, request, regions, iam, null);
-    }
-
-    /** As above, with the grants S3 Select reads objects with ({@code selectReadGrants}, null for none). */
-    public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
-                           RequestContext request, RegionResolver regions, IamService iam,
-                           S3SelectReadGrants selectReadGrants) {
-        this(kms, authorization, request, regions, iam, selectReadGrants, null);
-    }
-
     /**
-     * As above, with the authorizer that decides the KMS requests of a write a role makes ({@code roleAccess}); null
-     * where there is none, which leaves such a write refused under IAM enforcement.
+     * {@code selectReadGrants} are the grants S3 Select reads objects with, null for none. {@code roleAccess} decides
+     * the KMS requests of a write a role makes.
      */
     @Inject
     public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
@@ -70,7 +59,7 @@ public class S3KmsEncryption {
         this.request = request;
         this.regions = regions;
         this.selectReadGrants = selectReadGrants;
-        this.roleAccess = roleAccess;
+        this.roleAccess = Objects.requireNonNull(roleAccess);
     }
 
     public record Material(S3KmsEnvelope envelope, byte[] plaintextKey) implements AutoCloseable {
@@ -108,7 +97,7 @@ public class S3KmsEncryption {
         }
         context.put("aws:s3:arn", AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "s3", "",
                 bucketKey ? bucket : bucket + "/" + object).toString());
-        if (callerRole == null || roleAccess == null) {
+        if (callerRole == null) {
             authorize(arn, "kms:GenerateDataKey", context, region);
         } else {
             authorizeRole(callerRole, arn, context, region);

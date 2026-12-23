@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -361,7 +362,8 @@ class SsmCommandServiceDirectExecutionTest {
 
         SsmCommandService commandService = new SsmCommandService(
                 new SingleCommandStoreFactory(commandStore), objectMapper, regionResolver, executor, null, true);
-        SsmJsonHandler jsonHandler = new SsmJsonHandler(mock(SsmService.class), commandService, null, objectMapper, null,
+        SsmJsonHandler jsonHandler = new SsmJsonHandler(mock(SsmService.class), commandService, null, objectMapper,
+                mock(IamEnforcementFilter.class),
                 mock(SsmPatchBaselineService.class), null, null, null, null);
 
         Command command = commandService.sendCommand(objectMapper.readTree("""

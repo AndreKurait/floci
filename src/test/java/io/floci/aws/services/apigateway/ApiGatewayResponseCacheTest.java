@@ -12,6 +12,7 @@ import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -82,7 +84,9 @@ class ApiGatewayResponseCacheTest {
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
                 new RegionResolver(REGION, OWNER), JacksonConfig.jsonMapper(), null, null, null, null, null,
                 new ApiGatewayExecuteRouteContext(), null, new RequestContext(), null, null, null, direct,
-                mock(ServiceRoleCallAuthorizer.class), callers, null, clock);
+                mock(ServiceRoleCallAuthorizer.class), callers, null,
+                new HttpProxyInvoker(), clock, allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     @Test

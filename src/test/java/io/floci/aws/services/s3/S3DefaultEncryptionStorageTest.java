@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.MultipartUpload;
@@ -154,7 +155,8 @@ class S3DefaultEncryptionStorageTest {
             IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
             S3Service service = new S3Service(factory, config, null, null, null, null, null, regions,
                     JacksonConfig.jsonMapper(), null, new S3KmsEncryption(kms, authorization, request, regions, iam,
-                    grants));
+                    grants,
+                    mock(RoleResourceAccessAuthorizer.class)));
             service.createBucket(BUCKET, "us-east-1");
             String keyArn = kms.createKey("select wrapping key", "us-east-1").getArn();
             kms.createAlias("alias/select-wrapping", keyArn, "us-east-1");
@@ -413,7 +415,8 @@ class S3DefaultEncryptionStorageTest {
     private static S3Service service(StorageFactory factory, EmulatorConfig config) {
         RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
         S3KmsEncryption encryption = new S3KmsEncryption(new KmsService(factory, regions),
-                mock(IamEnforcementFilter.class), new RequestContext(), regions, mock(IamService.class));
+                mock(IamEnforcementFilter.class), new RequestContext(), regions, mock(IamService.class), null,
+                mock(RoleResourceAccessAuthorizer.class));
         return new S3Service(factory, config, null, null, null, null, null,
                 regions, JacksonConfig.jsonMapper(), null, encryption);
     }

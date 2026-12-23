@@ -161,7 +161,8 @@ class FirehoseServiceTest {
                     Executors.newSingleThreadScheduledExecutor(), access);
         }
         return new FirehoseService(storageFactory, s3Service, kinesisService,
-                regionResolver, clock, config, mock(FirehoseParquetConverter.class), lambdaTransformer);
+                regionResolver, clock, config, mock(FirehoseParquetConverter.class), lambdaTransformer,
+                mock(FirehoseDeliveryAccess.class));
     }
 
     /** The committed source checkpoint, as a restarted service would read it back. */
@@ -869,7 +870,7 @@ class FirehoseServiceTest {
         s3.setDynamicPartitioningConfiguration(partitioning);
         firehoseService.createDeliveryStream("partitioned-stream", s3);
         List<byte[]> transformed = List.of(bytes("a"), bytes("b"), bytes("c"), bytes("d"));
-        when(lambdaTransformer.transform(any(), anyString(), anyList(), any())).thenReturn(
+        when(lambdaTransformer.transform(any(), anyString(), anyList(), any(), any())).thenReturn(
                 new FirehoseLambdaTransformer.Outcome(transformed,
                         List.of(Map.of("tenant", "t1"), Map.of("tenant", "t2"),
                                 Map.of("tenant", "t1", "unused", "x"), Map.of("tenant", "t2")),

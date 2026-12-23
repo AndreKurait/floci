@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -51,7 +52,7 @@ class SnsQueueConfirmationTest {
                 .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(TOPIC_REGION, OWNER),
-                queues, null, null, authorizer, Clock.fixed(NOW, ZoneOffset.UTC));
+                queues, null, null, authorizer, AllowingAuthorizers::allowQueueKeys, Clock.fixed(NOW, ZoneOffset.UTC));
         try {
             String topic = service.createTopic("inventory", Map.of(), Map.of(), TOPIC_REGION).getTopicArn();
             Subscription subscription = service.subscribe(topic, "sqs", QUEUE, TOPIC_REGION, Map.of());

@@ -17,6 +17,7 @@ import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -72,8 +74,8 @@ class SnsServiceTest {
             new InMemoryStorage<>(),
             regionResolver,
             null,
-            null
-        );
+            null,
+            allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 
     @Test
@@ -81,7 +83,8 @@ class SnsServiceTest {
         InMemoryStorage<String, SentSms> smsStore = new InMemoryStorage<>();
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), smsStore,
-                new RegionResolver(REGION, ACCOUNT), null, null, BASE_URL, new ObjectMapper());
+                new RegionResolver(REGION, ACCOUNT), null, null, BASE_URL, new ObjectMapper(),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Instant base = Instant.parse("2026-12-19T20:31:27Z");
         int[] sentAtSeconds = {0, 5, 3, 1, 4, 2};
         for (int i = 0; i < sentAtSeconds.length; i++) {
@@ -121,7 +124,8 @@ class SnsServiceTest {
         when(regionResolver.getAccountId()).thenReturn("111122223333", "444455556666", "111122223333");
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), regionResolver, null, null, null, BASE_URL, JacksonConfig.jsonMapper());
+                new InMemoryStorage<>(), regionResolver, null, null, null, BASE_URL, JacksonConfig.jsonMapper(),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         service.setSmsAttributes(Map.of("DefaultSMSType", "Transactional", "MonthlySpendLimit", "10"), REGION);
 
@@ -191,7 +195,8 @@ class SnsServiceTest {
     void publish_retriesTransientSqsSubscriptionDeliveryFailure() {
         SqsService sqs = mock(SqsService.class);
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), sqs, null);
+                new RegionResolver(REGION, ACCOUNT), sqs, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Topic topic = service.createTopic("retry-topic", null, null, REGION);
         String queueArn = "arn:aws:sqs:us-east-1:000000000000:retry-queue";
         String queueUrl = BASE_URL + "/" + ACCOUNT + "/retry-queue";
@@ -212,7 +217,8 @@ class SnsServiceTest {
     void publish_sendsExhaustedSqsSubscriptionDeliveryToConfiguredDlq() throws Exception {
         SqsService sqs = mock(SqsService.class);
         SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), sqs, null);
+                new RegionResolver(REGION, ACCOUNT), sqs, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Topic topic = service.createTopic("dlq-topic", null, null, REGION);
         String queueArn = "arn:aws:sqs:us-east-1:000000000000:unavailable-queue";
         String queueUrl = BASE_URL + "/" + ACCOUNT + "/unavailable-queue";
@@ -1433,7 +1439,8 @@ class SnsServiceTest {
         assertSame(accepted, rawSubscriptions.get(subscriptionKey).orElseThrow());
         SnsService owner = new SnsService(new AccountAwareStorageBackend<>(rawTopics, null, ACCOUNT),
                 new AccountAwareStorageBackend<>(rawSubscriptions, null, ACCOUNT),
-                new RegionResolver(REGION, ACCOUNT), null, lambda);
+                new RegionResolver(REGION, ACCOUNT), null, lambda,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         assertEquals(topicArn, owner.createTopic("legacy-fanout", null, null, REGION).getTopicArn());
 
         if (batch) {
@@ -1478,7 +1485,8 @@ class SnsServiceTest {
         raw.put(key, topic);
         AccountAwareStorageBackend<Topic> store = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
         SnsService service = new SnsService(store, new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, null);
+                new RegionResolver(REGION, ACCOUNT), null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         assertTrue(service.topicExists(arn, REGION));
         assertEquals(topic, raw.get(accountId + "/" + key).orElseThrow());
@@ -1497,7 +1505,8 @@ class SnsServiceTest {
         raw.put(key, otherTopic);
         AccountAwareStorageBackend<Topic> store = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
         SnsService service = new SnsService(store, new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, null);
+                new RegionResolver(REGION, ACCOUNT), null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         assertFalse(service.topicExists(arn, REGION));
         assertEquals(otherTopic, raw.get(key).orElseThrow());
@@ -1512,7 +1521,8 @@ class SnsServiceTest {
         AccountAwareStorageBackend<Topic> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
         store.putForAccount("000000000002", "topic::" + REGION + "::" + arn, topic);
         SnsService service = new SnsService(store, new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, null);
+                new RegionResolver(REGION, ACCOUNT), null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         assertEquals(Optional.of("{\"Version\":\"2012-10-17\",\"Statement\":[]}"), service.findTopicPolicy(arn));
     }
@@ -1523,7 +1533,8 @@ class SnsServiceTest {
         AccountAwareStorageBackend<Topic> store = AccountAwareStorageBackend.inMemory(ACCOUNT);
         store.putForAccount("000000000002", "topic::" + REGION + "::" + arn, new Topic("no-policy", arn));
         SnsService service = new SnsService(store, new InMemoryStorage<>(),
-                new RegionResolver(REGION, ACCOUNT), null, null);
+                new RegionResolver(REGION, ACCOUNT), null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         String policy = service.findTopicPolicy(arn).orElseThrow();
 
@@ -1860,8 +1871,8 @@ class SnsServiceTest {
                 new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT),
                 null,
-                lambdaService
-        );
+                lambdaService,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Topic topic = service.createTopic("lambda-topic", null, null, REGION);
         String aliasArn = "arn:aws:lambda:us-east-1:000000000000:function:order-processor:PROD";
         service.subscribe(topic.getTopicArn(), "lambda", aliasArn, REGION, Map.of());
@@ -1881,8 +1892,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService
-        );
+                firehoseService,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-topic", null, null, REGION);
         String streamArn = "arn:aws:firehose:us-east-1:000000000000:deliverystream/test-stream";
@@ -1918,8 +1929,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService
-        );
+                firehoseService,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-topic-raw", null, null, REGION);
         String streamArn = "arn:aws:firehose:us-east-1:000000000000:deliverystream/test-stream-raw";
@@ -1947,8 +1958,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService
-        );
+                firehoseService,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-bare-topic", null, null, REGION);
         service.subscribe(topic.getTopicArn(), "firehose", "bare-stream", REGION,
@@ -1974,8 +1985,8 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService
-        );
+                firehoseService,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-fail-topic", null, null, REGION);
         service.subscribe(topic.getTopicArn(), "firehose",

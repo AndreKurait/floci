@@ -13,6 +13,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
@@ -44,6 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 
 import static io.floci.aws.services.eventbridgev2.JsonataTransformers.jsonata;
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -112,7 +114,9 @@ class EventBridgeV2LambdaRetryTest {
         sqsService = mock(SqsService.class);
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         clock = new ManualClock(Instant.parse(INGESTED));
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService,
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService,
+                new SqsJsonHandler(sqsService, allowQueueKeys(), JacksonConfig.jsonMapper()), mock(SnsService.class),
+                lambdaService,
                 config, clock, new JsonataEvaluator(MAPPER), role, (duration, scope) -> {
                     sleeping.incrementAndGet();
                     if (waitOnScope) {

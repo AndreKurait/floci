@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -89,21 +90,9 @@ public class SqsEventSourcePoller implements Resettable {
                 filterMatcher, newPollExecutor(), keyAuthorizer);
     }
 
-    /** Test seam: {@code pollExecutor} runs the polls, so a test can run them inline. */
-    SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
-                         LambdaExecutorService executorService,
-                         LambdaTargetResolver targetResolver,
-                         EsmStore esmStore, EmulatorConfig config,
-                         ObjectMapper objectMapper,
-                         PipesFilterMatcher filterMatcher,
-                         ExecutorService pollExecutor) {
-        this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, pollExecutor, null);
-    }
-
     /**
-     * {@code keyAuthorizer} checks the function's execution role on the key of an encrypted queue; a test seam may
-     * leave it null, which checks no key.
+     * Test seam: {@code pollExecutor} runs the polls, so a test can run them inline. {@code keyAuthorizer} checks the
+     * function's execution role on the key of an encrypted queue.
      */
     SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
                          LambdaExecutorService executorService,
@@ -115,7 +104,7 @@ public class SqsEventSourcePoller implements Resettable {
                          SqsKeyAuthorizer keyAuthorizer) {
         this.vertx = vertx;
         this.sqsService = sqsService;
-        this.keyAuthorizer = keyAuthorizer;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
         this.executorService = executorService;
         this.targetResolver = targetResolver;
         this.esmStore = esmStore;
@@ -246,28 +235,24 @@ public class SqsEventSourcePoller implements Resettable {
 
                 // The execution role decrypts what the queue's key encrypted, as the Lambda developer guide asks of
                 // a queue that uses a customer managed key: kms:Decrypt on the function's role.
-                if (keyAuthorizer != null) {
-                    try {
-                        keyAuthorizer.requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion());
-                    } catch (AwsException e) {
-                        LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
-                                esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
-                        return;
-                    }
+                try {
+                    keyAuthorizer.requireConsumer(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion());
+                } catch (AwsException e) {
+                    LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
+                            esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+                    return;
                 }
                 List<Message> received = sqsService.receiveMessage(
                         esm.getQueueUrl(), Math.min(10, wanted), visibilityTimeout, 0, esm.getRegion());
                 // A message sent after the check above is checked on the key it was encrypted with, and put back
                 // when the role may not decrypt it.
-                if (keyAuthorizer != null) {
-                    try {
-                        keyAuthorizer.requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion(),
-                                received);
-                    } catch (AwsException e) {
-                        LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
-                                esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
-                        return;
-                    }
+                try {
+                    keyAuthorizer.requireReceived(Caller.role(fn.getRole()), esm.getQueueUrl(), esm.getRegion(),
+                            received);
+                } catch (AwsException e) {
+                    LOG.warnv("ESM {0}: the role of function {1} may not read queue {2}: {3}", esm.getUuid(),
+                            esm.getFunctionName(), esm.getEventSourceArn(), e.getMessage());
+                    return;
                 }
 
                 List<Message> messages;

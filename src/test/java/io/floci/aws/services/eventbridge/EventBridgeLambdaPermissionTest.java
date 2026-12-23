@@ -26,6 +26,8 @@ import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
@@ -49,6 +51,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -151,9 +155,11 @@ class EventBridgeLambdaPermissionTest {
                         new ResourceArnBuilder(), mock(IamConditionContextResolver.class)),
                 new ServiceRoleCallAuthorizer(config, roleService, new AssumeRolePolicyEvaluator(mapper, evaluator),
                         evaluator, providers, scpInstance, mock(IamConditionContextResolver.class)),
-                authorizer, new PassedRoleLookups(roleService, List.of()));
+                authorizer, new PassedRoleLookups(roleService, List.of()),
+                allowQueueKeys(), allowing(SnsKeyAuthorizer.class));
         EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), null, null, null,
-                null, null, null, null, mock(RedshiftDataService.class), null, mock(ServiceRegistry.class),
+                null, null, null, null, mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class),
+                mock(ServiceRegistry.class),
                 mock(RegionResolver.class), mapper, config, null, null, access);
         dispatcher = new TargetDispatcher(invoker, access, sqs, config.baseUrl(), clock, null);
     }

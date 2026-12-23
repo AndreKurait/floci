@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
@@ -33,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -66,7 +68,8 @@ class TargetDispatcherTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn(BASE_URL);
         invoker = new EventBridgeInvoker(
-                lambdaService, sqsService, mock(SnsService.class), JacksonConfig.jsonMapper(), config);
+                lambdaService, sqsService, mock(SnsService.class), allowing(RedshiftTargetAuthorizer.class),
+                JacksonConfig.jsonMapper(), config);
         targetAccess = EventBridgeTargetAccess.withoutIam(config);
         time = TestTime.startingAt(T0);
         clock = time.clock();

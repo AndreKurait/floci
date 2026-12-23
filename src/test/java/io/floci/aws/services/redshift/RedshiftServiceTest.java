@@ -57,6 +57,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -78,6 +79,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
@@ -493,7 +495,8 @@ class RedshiftServiceTest {
         RegionResolver resolver = spy(new RegionResolver("us-east-1", "111111111111"));
         doReturn(region).when(resolver).getRegion();
         return new RedshiftService(sf, cm, config, resolver, proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, JacksonConfig.jsonMapper(), null, null);
+                credentialBroker, secretsManagerService, JacksonConfig.jsonMapper(), null, null,
+                allowServiceCalls());
     }
 
     @ParameterizedTest
@@ -507,7 +510,8 @@ class RedshiftServiceTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         RedshiftService original = new RedshiftService(sf, cm, config,
                 new RegionResolver("us-west-2", "111111111111"), proxyManager, dockerHostResolver,
-                credentialBroker, secretsManagerService, mapper, null, null);
+                credentialBroker, secretsManagerService, mapper, null, null,
+                allowServiceCalls());
         original.enableLogging("warehouse", null, null, "cloudwatch", List.of("connectionlog"));
 
         Cluster restored = mapper.readValue(mapper.writeValueAsBytes(cluster), Cluster.class);
@@ -517,9 +521,11 @@ class RedshiftServiceTest {
         when(cm.getContainer("111111111111", "warehouse")).thenReturn(Optional.of(
                 new RedshiftContainerHandle("container", "warehouse", "localhost", 5432)));
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
-        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs);
+        RedshiftAuditLogPublisher publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null,
+                Clock.systemUTC());
         RedshiftService restarted = new RedshiftService(sf, cm, config, regionResolver,
-                proxyManager, dockerHostResolver, credentialBroker, secretsManagerService, mapper, null, publisher);
+                proxyManager, dockerHostResolver, credentialBroker, secretsManagerService, mapper, null, publisher,
+                allowServiceCalls());
 
         restarted.onStart(null);
         if (refresh) {
@@ -1204,7 +1210,8 @@ class RedshiftServiceTest {
                 credentialBroker, secretsManagerService, mapper,
                 new DynamoDbApiStreamReader(streams, CheckpointLifetime.PROCESS), null, events, integrationEvents,
                 new RedshiftZeroEtlEndpoints(zeroEtlDynamoDb, zeroEtlServerless, zeroEtlS3, regionResolver),
-                autoCopyConsumer);
+                autoCopyConsumer,
+                allowServiceCalls());
     }
 
     private static final String ORDERS_TABLE_ARN = "arn:aws:dynamodb:us-east-1:111111111111:table/orders";
@@ -3163,7 +3170,7 @@ class RedshiftServiceTest {
     void enableLoggingRejectsNonexistentS3Bucket() {
         S3Service mockS3 = mock(S3Service.class);
         when(mockS3.bucketExists("missing-bucket")).thenReturn(false);
-        RedshiftService s3AwareService = s3Service(mockS3, null);
+        RedshiftService s3AwareService = s3Service(mockS3, allowServiceCalls());
 
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("my-cluster");

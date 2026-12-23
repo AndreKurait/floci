@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -15,9 +16,11 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -42,7 +45,8 @@ class WebSocketIntegrationInvokerTemplateTest {
         ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
         when(serviceCalls.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
         invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(),
-                vtlEngine, serviceCalls, new RegionResolver("us-east-1", "000000000000"), null, null);
+                vtlEngine, serviceCalls, new RegionResolver("us-east-1", "000000000000"), null, null,
+                InetAddress::getAllByName, allowing(ApiGatewayIntegrationAuthorizer.class));
         when(vtlEngine.evaluate(any(), any()))
                 .thenReturn(new VtlTemplateEngine.EvaluateResult("rendered", null, Map.of()));
         when(lambdaService.invokeTarget(any(), any(), any(), any())).thenReturn(new InvokeResult(

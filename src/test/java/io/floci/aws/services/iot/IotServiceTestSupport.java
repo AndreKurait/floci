@@ -16,8 +16,10 @@ import io.floci.aws.services.iot.model.Thing;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import tools.jackson.databind.ObjectMapper;
 
@@ -85,6 +87,7 @@ final class IotServiceTestSupport {
                 mock(FirehoseService.class),
                 mock(CloudWatchLogsService.class),
                 certificateAuthority,
-                new IamPolicyEvaluator(objectMapper), () -> fleetIndexing);
+                new IamPolicyEvaluator(objectMapper), () -> fleetIndexing,
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
     }
 }

@@ -7,6 +7,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -56,7 +58,8 @@ class SnsConfirmationMigrationOrderTest {
         SnsService service = new SnsService(new AccountAwareStorageBackend<Topic>(new InMemoryStorage<>(), null, ACCOUNT),
                 new AccountAwareStorageBackend<Subscription>(raw, null, ACCOUNT), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), mock(SqsService.class),
-                mock(LambdaService.class));
+                mock(LambdaService.class),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         service.createTopic("guarded", Map.of(), Map.of(), REGION);
         Subscription subscription = service.subscribe(TOPIC, "email", "ops@example.com", REGION, Map.of());
         watched.set(subscription);

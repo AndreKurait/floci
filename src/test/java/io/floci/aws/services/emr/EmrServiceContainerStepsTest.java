@@ -18,6 +18,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.docker.ContainerTeardown;
@@ -1789,7 +1790,8 @@ class EmrServiceContainerStepsTest {
         EmulatorConfig enforcing = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(enforcing.services().iam().enforcementEnabled()).thenReturn(true);
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> new LambdaExecutionRoleCredentials(iam, null, enforcing).forRole("EMR_EC2_DefaultRole", ACCOUNT,
+                () -> new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class),
+                        enforcing).forRole("EMR_EC2_DefaultRole", ACCOUNT,
                         "workload"));
         assertEquals("The role EMR_EC2_DefaultRole does not exist.", refused.getMessage());
     }

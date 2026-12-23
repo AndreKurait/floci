@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.core.storage.InMemoryStorage;
@@ -55,7 +56,8 @@ class LambdaExecutionRoleCredentialsTest {
                 new RegionResolver("us-east-1", ACCOUNT_ID));
         iamService.createRole(ROLE_NAME, "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
         iamService.putRolePolicy(ROLE_NAME, "DenyS3", POLICY);
-        credentials = new LambdaExecutionRoleCredentials(iamService);
+        credentials = new LambdaExecutionRoleCredentials(iamService, mock(LambdaExecutionRoleTrust.class),
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     }
 
     @Test
@@ -159,7 +161,8 @@ class LambdaExecutionRoleCredentialsTest {
         when(iam.findRole(ACCOUNT_ID, ROLE_NAME)).thenReturn(Optional.of(
                 new IamRole("AROAOWN", ROLE_NAME, "/", ROLE_ARN, EMPTY_POLICY_DOCUMENT)));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        LambdaExecutionRoleCredentials shared = new LambdaExecutionRoleCredentials(iam, null, config);
+        LambdaExecutionRoleCredentials shared = new LambdaExecutionRoleCredentials(iam,
+                mock(LambdaExecutionRoleTrust.class), config);
 
         assertTrue(shared.forRole(otherAccountsRole, ACCOUNT_ID, "workload").isPresent());
 
@@ -177,7 +180,8 @@ class LambdaExecutionRoleCredentialsTest {
         String missing = "arn:aws:iam::" + ACCOUNT_ID + ":role/MissingRole";
         String otherPath = "arn:aws:iam::" + ACCOUNT_ID + ":role/team/" + ROLE_NAME;
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        LambdaExecutionRoleCredentials shared = new LambdaExecutionRoleCredentials(iamService, null, config);
+        LambdaExecutionRoleCredentials shared = new LambdaExecutionRoleCredentials(iamService,
+                mock(LambdaExecutionRoleTrust.class), config);
 
         assertEquals(Optional.empty(), shared.forRole(missing, ACCOUNT_ID, "workload"));
         assertTrue(shared.forRole(otherPath, ACCOUNT_ID, "workload").isPresent());

@@ -95,7 +95,8 @@ class FirehoseRedshiftServiceTest {
 
         service = new FirehoseService(storageFactory, s3Service, new KinesisService(storageFactory, regionResolver),
                 regionResolver, clock, config, mock(FirehoseParquetConverter.class),
-                transformer, delivery, Runnable::run);
+                transformer, delivery, Runnable::run,
+                mock(FirehoseDeliveryAccess.class));
     }
 
     private static final String LAMBDA_PROCESSING = ", \"ProcessingConfiguration\": {\"Enabled\": true, "
@@ -380,7 +381,8 @@ class FirehoseRedshiftServiceTest {
     void deliveryUnavailableLeavesStagedObjectInS3() throws Exception {
         FirehoseService serviceWithoutDelivery = new FirehoseService(storageFactory, s3Service,
                 new KinesisService(storageFactory, regionResolver), regionResolver, clock, config,
-                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), null, Runnable::run);
+                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), null, Runnable::run,
+                mock(FirehoseDeliveryAccess.class));
         RedshiftDestination destination = mapper.readValue("""
                 {"RoleARN": "arn:aws:iam::000000000000:role/firehose",
                  "ClusterJDBCURL": "jdbc:redshift://c1.abc.us-east-1.redshift.amazonaws.com:5439/dev",
@@ -472,7 +474,9 @@ class FirehoseRedshiftServiceTest {
         };
         FirehoseService rejectingService = new FirehoseService(storageFactory, s3Service,
                 new KinesisService(storageFactory, regionResolver), regionResolver, clock, config,
-                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), delivery, rejectingExecutor);
+                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), delivery,
+                rejectingExecutor,
+                mock(FirehoseDeliveryAccess.class));
 
         RedshiftDestination destination = mapper.readValue("""
                 {"RoleARN": "arn:aws:iam::000000000000:role/firehose",
@@ -496,7 +500,8 @@ class FirehoseRedshiftServiceTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         FirehoseService shutdownService = new FirehoseService(storageFactory, s3Service,
                 new KinesisService(storageFactory, regionResolver), regionResolver, clock, config,
-                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), delivery, executor);
+                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), delivery, executor,
+                mock(FirehoseDeliveryAccess.class));
 
         RedshiftDestination destination = mapper.readValue("""
                 {"RoleARN": "arn:aws:iam::000000000000:role/firehose",
@@ -522,7 +527,8 @@ class FirehoseRedshiftServiceTest {
         ExecutorService mockExecutor = mock(ExecutorService.class);
         FirehoseService shutdownService = new FirehoseService(storageFactory, s3Service,
                 new KinesisService(storageFactory, regionResolver), regionResolver, clock, config,
-                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), delivery, mockExecutor);
+                mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), delivery, mockExecutor,
+                mock(FirehoseDeliveryAccess.class));
 
         RedshiftDestination destination = mapper.readValue("""
                 {"RoleARN": "arn:aws:iam::000000000000:role/firehose",

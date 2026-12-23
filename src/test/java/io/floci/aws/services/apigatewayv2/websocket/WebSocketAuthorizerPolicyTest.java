@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
@@ -25,6 +26,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -87,7 +89,8 @@ class WebSocketAuthorizerPolicyTest {
         when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda,
                 new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000")), mapper,
-                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)),
+                null, null, null, allowing(ApiGatewayIntegrationAuthorizer.class));
 
         WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate(
                 new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, "127.0.0.1", "agent"), "auth",
@@ -108,7 +111,8 @@ class WebSocketAuthorizerPolicyTest {
                 .thenThrow(new AwsException("NotFoundException", "Authorizer not found", 404));
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda,
                 new WebSocketProxyEventBuilder(mapper, new RegionResolver("us-east-1", "000000000000")), mapper,
-                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)));
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)),
+                null, null, null, allowing(ApiGatewayIntegrationAuthorizer.class));
 
         assertThrows(RuntimeException.class, () -> service.invokeAndEvaluate(
                 new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, "127.0.0.1", "agent"), "auth",
@@ -143,7 +147,8 @@ class WebSocketAuthorizerPolicyTest {
                 });
         WebSocketAuthorizerService service = new WebSocketAuthorizerService(gateway, lambda, builder, mapper,
                 new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)),
-                mock(ServiceCallAuthorizer.class), regions, mock(ServiceRoleCallAuthorizer.class));
+                mock(ServiceCallAuthorizer.class), regions, mock(ServiceRoleCallAuthorizer.class),
+                allowing(ApiGatewayIntegrationAuthorizer.class));
         WebSocketAuthorizerService.AuthorizerResult result = service.invokeAndEvaluate(
                 new ConnectionInfo("connection", "api", "test", "us-east-1", 0, 0, sourceIp, "agent"), "auth",
                 Map.of(), Map.of(), new RequestConnection(sourceIp, secureTransport, Map.of()), Map.of());

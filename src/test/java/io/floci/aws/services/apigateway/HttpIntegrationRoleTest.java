@@ -7,6 +7,7 @@ import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.ServiceRoleLambdaContract;
@@ -21,8 +22,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.List;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -60,7 +63,9 @@ class HttpIntegrationRoleTest extends ServiceRoleLambdaContract {
         routeContext.routeToHttpApi("us-east-1");
         controller = new ApiGatewayExecuteController(null, null, gateway, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, null, null, null, null, null,
-                routeContext, null, new RequestContext(), null, null, null, direct, roles, null, null);
+                routeContext, null, new RequestContext(), null, null, null, direct, roles, null, null,
+                new HttpProxyInvoker(), Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     @ParameterizedTest

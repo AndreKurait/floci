@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -140,7 +141,8 @@ class CloudWatchLogsExportPersistenceTest {
     }
 
     private static CloudWatchLogsExportService service(AccountAwareStorageBackend<LogExportTask> tasks, S3Service s3) {
-        return new CloudWatchLogsExportService(tasks, mock(CloudWatchLogsService.class), s3, null,
+        return new CloudWatchLogsExportService(tasks, mock(CloudWatchLogsService.class), s3,
+                mock(IamEnforcementFilter.class),
                 new RegionResolver(REGION, ACCOUNT), Clock.systemUTC(), Executors.newSingleThreadExecutor());
     }
 

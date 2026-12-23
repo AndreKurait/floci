@@ -44,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -93,7 +94,6 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
     private final ObjectMapper mapper;
     private final Clock clock;
     private final String stagingBucket;
-    /** Both null where nothing is written under IAM enforcement, as in a unit test. */
     private final ServiceRoleCallAuthorizer roles;
     private final IamEnforcementFilter enforcement;
 
@@ -102,19 +102,13 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
     /** How long the session floci-duck converts one table with lives at most. */
     static final Duration STAGING_SESSION_LIFETIME = Duration.ofMinutes(60);
 
-    public PostgresSnapshotExporter(RdsContainerManager containerManager, FlociDuckClient duckClient,
-                                    S3Service s3Service, ObjectMapper mapper, Clock clock,
-                                    EmulatorConfig config) {
-        this(containerManager, duckClient, s3Service, mapper, clock, config, null, null);
-    }
-
     @Inject
     public PostgresSnapshotExporter(RdsContainerManager containerManager, FlociDuckClient duckClient,
                                     S3Service s3Service, ObjectMapper mapper, Clock clock,
                                     EmulatorConfig config, ServiceRoleCallAuthorizer roles,
                                     IamEnforcementFilter enforcement) {
-        this.roles = roles;
-        this.enforcement = enforcement;
+        this.roles = Objects.requireNonNull(roles);
+        this.enforcement = Objects.requireNonNull(enforcement);
         this.containerManager = containerManager;
         this.duckClient = duckClient;
         this.s3Service = s3Service;
@@ -391,7 +385,7 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
      * table's staged objects and writes its Parquet object alone, never with the account's id.
      */
     private void convert(ExportTask task, String copy, String stagingRoot, String stagedParquet) {
-        if (enforcement == null || !enforcement.enforces()) {
+        if (!enforcement.enforces()) {
             duckClient.execute("SELECT 1 AS ok", copy, null, task.getAccountId());
             return;
         }
@@ -413,7 +407,7 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
      * bucket's have to allow {@code s3:PutObject} on the object. The task then fails with the reason.
      */
     private void requirePut(ExportTask task, String key) {
-        if (roles == null || enforcement == null || !enforcement.enforces()) {
+        if (!enforcement.enforces()) {
             return;
         }
         String objectArn = S3ResourceArns.object(AwsArnUtils.parse(task.getSourceArn()).partition(),

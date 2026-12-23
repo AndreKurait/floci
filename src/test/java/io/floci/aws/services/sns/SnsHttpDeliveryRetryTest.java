@@ -7,6 +7,7 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.storage.InMemoryStorage;
@@ -33,6 +34,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -104,7 +106,8 @@ class SnsHttpDeliveryRetryTest {
                         task.run();
                     }
                     return CompletableFuture.completedFuture(null);
-                });
+                },
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 
     @AfterEach

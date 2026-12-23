@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -22,10 +23,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -33,7 +36,7 @@ import static org.mockito.Mockito.*;
 class WebSocketIntegrationPermissionTest {
     private static final String OWNER = "111122223333";
     private static final String REGION = "us-east-1";
-    private static final String SOURCE = "arn:aws:execute-api:us-east-1:" + OWNER + ":api/prod/$connect";
+    private static final String SOURCE = "arn:aws:execute-api:us-west-2:" + OWNER + ":api/prod/$connect";
     private static final String TARGET = "arn:aws:lambda:us-west-2:444455556666:function:auth:live";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Integration integration = new Integration();
@@ -67,7 +70,9 @@ class WebSocketIntegrationPermissionTest {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         service = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), mapper,
                 mock(VtlTemplateEngine.class), new ServiceCallAuthorizer(config, evaluator, providers),
-                new RegionResolver(REGION, OWNER), mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class));
+                new RegionResolver(REGION, OWNER), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class),
+                InetAddress::getAllByName, allowing(ApiGatewayIntegrationAuthorizer.class));
         when(lambda.invokeTarget(eq(REGION), eq(TARGET), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(new InvokeResult(200, null, """
                         {"statusCode":200,"body":"ok"}
@@ -81,7 +86,7 @@ class WebSocketIntegrationPermissionTest {
     }
 
     @Test
-    void grantAndRevocationUseForeignQualifiedTargetAndApiRegionSource() {
+    void grantAndRevocationUseForeignQualifiedTargetAndItsRegionInTheSource() {
         policy = grant();
         assertEquals(200, invoke());
         policy = null;
@@ -100,7 +105,7 @@ class WebSocketIntegrationPermissionTest {
             case "api" -> grant().replace("api/prod", "other/prod");
             case "stage" -> grant().replace("api/prod", "api/other");
             case "route" -> grant().replace("/$connect", "/$default");
-            case "region" -> grant().replace("execute-api:us-east-1", "execute-api:us-west-2");
+            case "region" -> grant().replace("execute-api:us-west-2", "execute-api:us-east-1");
             case "qualifier" -> grant().replace("function:auth:live", "function:auth:other");
             default -> throw new AssertionError(mismatch);
         };
@@ -150,8 +155,11 @@ class WebSocketIntegrationPermissionTest {
     }
 
     @Test
-    void callerPassthroughRemainsSeparateFromServicePrincipalPermissions() {
+    void callerPassthroughWithoutAnIdentityIsDecidedByTheFunctionPolicy() {
         integration.setCredentialsArn("arn:aws:iam::*:user/*");
+        assertEquals(500, invoke());
+        verifyNoInteractions(lambda);
+        policy = grant();
         assertEquals(200, invoke());
     }
 

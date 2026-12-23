@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -83,7 +84,7 @@ class LambdaResolvedImageUriServiceTest {
 
     private static LambdaController newController(LambdaService lambda) {
         return new LambdaController(lambda, new RegionResolver(REGION, "000000000000"), new ObjectMapper(), null,
-                null);
+                mock(IamEnforcementFilter.class));
     }
 
     private void imageHasDigest(String digest) {

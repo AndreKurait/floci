@@ -13,6 +13,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.security.SecureRandom;
+import java.util.Objects;
 import java.util.Optional;
 
 /** Mints and revokes the IAM sessions used by Lambda execution environments. */
@@ -30,25 +31,15 @@ public class LambdaExecutionRoleCredentials {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final IamService iamService;
-    // null in unit tests, which check no execution role's trust policy
     private final LambdaExecutionRoleTrust executionRoleTrust;
-    // null in unit tests that run without IAM enforcement
     private final EmulatorConfig config;
-
-    public LambdaExecutionRoleCredentials(IamService iamService) {
-        this(iamService, null, null);
-    }
-
-    public LambdaExecutionRoleCredentials(IamService iamService, LambdaExecutionRoleTrust executionRoleTrust) {
-        this(iamService, executionRoleTrust, null);
-    }
 
     @Inject
     public LambdaExecutionRoleCredentials(IamService iamService, LambdaExecutionRoleTrust executionRoleTrust,
                                           EmulatorConfig config) {
         this.iamService = iamService;
-        this.executionRoleTrust = executionRoleTrust;
-        this.config = config;
+        this.executionRoleTrust = Objects.requireNonNull(executionRoleTrust);
+        this.config = Objects.requireNonNull(config);
     }
 
     /**
@@ -76,9 +67,7 @@ public class LambdaExecutionRoleCredentials {
      * fallback: the role is read again each time a session is minted.
      */
     public Optional<SessionCreds> forFunction(LambdaFunction function) {
-        if (executionRoleTrust != null) {
-            executionRoleTrust.requireAssumable(function.getRole(), function.getFunctionArn());
-        }
+        executionRoleTrust.requireAssumable(function.getRole(), function.getFunctionArn());
         Optional<SessionCreds> credentials = forRole(
                 function.getRole(), sessionAccountId(function), function.getFunctionName());
         if (credentials.isPresent()) {
@@ -196,7 +185,7 @@ public class LambdaExecutionRoleCredentials {
     }
 
     private boolean enforcementEnabled() {
-        return config != null && config.services().iam().enforcementEnabled();
+        return config.services().iam().enforcementEnabled();
     }
 
     private static SessionCreds mint() {

@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.testing.ParallelLocks;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EventSourceMappingSerializationTest {
@@ -23,7 +25,7 @@ class EventSourceMappingSerializationTest {
     @BeforeEach
     void setUp() {
         objectMapper = JacksonConfig.jsonMapper();
-        controller = new LambdaController(null, null, objectMapper, null, null);
+        controller = new LambdaController(null, null, objectMapper, null, mock(IamEnforcementFilter.class));
     }
 
     @Test

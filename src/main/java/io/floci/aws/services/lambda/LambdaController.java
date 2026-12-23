@@ -72,7 +72,7 @@ public class LambdaController {
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.presignGenerator = presignGenerator;
-        this.iamEnforcementFilter = iamEnforcementFilter;
+        this.iamEnforcementFilter = Objects.requireNonNull(iamEnforcementFilter);
     }
 
     // ──────────────────────────── CreateFunction ────────────────────────────
@@ -172,9 +172,6 @@ public class LambdaController {
      */
     private void withoutUnallowedMembers(ObjectNode response, String operation, String resource,
                                          String authorization) {
-        if (iamEnforcementFilter == null) {
-            return;
-        }
         for (IamAuthorizedActions.ReturnedOnlyIf gate : IamAuthorizedActions.returnedOnlyIf(operation)) {
             if (!response.has(gate.member())) {
                 continue;

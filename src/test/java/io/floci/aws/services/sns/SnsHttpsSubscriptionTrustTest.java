@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ExtraCaConfigs;
 import io.floci.aws.testing.LocalHttpsServer;
 import io.floci.aws.testing.ParallelLocks;
@@ -25,6 +26,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.LocalHttpsServer.hookUrl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -108,7 +110,8 @@ class SnsHttpsSubscriptionTrustTest {
                 extraCaPath);
         when(config.effectiveBaseUrl()).thenReturn(BASE_URL);
         return new SnsService(StorageFactories.open(config, "memory"), config, new RegionResolver(REGION, ACCOUNT),
-                null, null, null, JacksonConfig.jsonMapper(), SnsMessageSigner.inMemory(BASE_URL), null);
+                null, null, null, JacksonConfig.jsonMapper(), SnsMessageSigner.inMemory(BASE_URL),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 
     // A localhost HTTPS endpoint serving a certificate ca issued, queueing the SNS message type of each request.

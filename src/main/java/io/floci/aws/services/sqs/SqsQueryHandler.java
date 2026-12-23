@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -46,11 +47,7 @@ public class SqsQueryHandler {
     @Inject
     public SqsQueryHandler(SqsService sqsService, SqsKeyAuthorizer keyAuthorizer) {
         this.sqsService = sqsService;
-        this.keyAuthorizer = keyAuthorizer;
-    }
-
-    SqsQueryHandler(SqsService sqsService) {
-        this(sqsService, null);
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
     }
 
     /** A request an API Gateway integration or another service makes with an execution role. */
@@ -112,21 +109,15 @@ public class SqsQueryHandler {
     }
 
     private void requireProducerKey(Caller caller, String queueUrl, String region) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireProducer(caller, queueUrl, region);
-        }
+        keyAuthorizer.requireProducer(caller, queueUrl, region);
     }
 
     private void requireConsumerKey(Caller caller, String queueUrl, String region) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireConsumer(caller, queueUrl, region);
-        }
+        keyAuthorizer.requireConsumer(caller, queueUrl, region);
     }
 
     private void requireReceivedKeys(Caller caller, String queueUrl, String region, List<Message> received) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireReceived(caller, queueUrl, region, received);
-        }
+        keyAuthorizer.requireReceived(caller, queueUrl, region, received);
     }
 
     private Response handleAddPermission(MultivaluedMap<String, String> params, String region) {

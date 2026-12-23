@@ -47,6 +47,7 @@ import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -1407,7 +1408,8 @@ class EmrClusterStorageTest {
                 new IamRole("AROAEMR", "EMR_EC2_DefaultRole", "/", otherAccountsRole, "{}")));
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrClusterStorage enforcing = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-                new LambdaExecutionRoleCredentials(iam, null, config), currentContainer, config, s3,
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), currentContainer,
+                config, s3,
                 Duration.ofSeconds(120), System::nanoTime);
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
@@ -1424,7 +1426,8 @@ class EmrClusterStorageTest {
         IamService iam = mock(IamService.class);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrClusterStorage enforcing = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-                new LambdaExecutionRoleCredentials(iam, null, config), currentContainer, config, s3,
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), currentContainer,
+                config, s3,
                 Duration.ofSeconds(120), System::nanoTime);
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,

@@ -137,7 +137,9 @@ class RestIntegrationCallerTest {
         integrationAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null));
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, new VtlTemplateEngine(mapper, config), serviceRouter, null, null, null,
-                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles, callers, null, null, Clock.systemUTC(), integrationAuthorizer);
+                new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles,
+                callers, null, null, Clock.systemUTC(), integrationAuthorizer,
+                mock(ExecuteApiResourcePolicy.class));
     }
 
     @ParameterizedTest

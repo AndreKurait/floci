@@ -137,7 +137,8 @@ class FirehoseFlushTickTest {
         FirehoseService service = new FirehoseService(storageFactory, s3Service,
                 new KinesisService(storageFactory, regionResolver), regionResolver, time.clock(), config,
                 mock(FirehoseParquetConverter.class), mock(FirehoseLambdaTransformer.class), null, null,
-                time.scheduler());
+                time.scheduler(),
+                mock(FirehoseDeliveryAccess.class));
         service.onStart(null);
         return service;
     }

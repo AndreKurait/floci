@@ -2277,7 +2277,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * role lacks.
      */
     private void requireQueueAccess(String roleArn, String queueArn, String region) {
-        if (roleAccess == null || !config.services().iam().enforcementEnabled()) {
+        if (!enforcesIam()) {
             return;
         }
         String namespace = AwsArnUtils.parse(queueArn).service();
@@ -3765,9 +3765,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * UpdateFunctionConfiguration do ({@link LambdaExecutionRoleTrust}).
      */
     private void requireAssumableRole(String role, String functionArn) {
-        if (executionRoleTrust != null) {
+        if (enforcesIam()) {
             executionRoleTrust.requireAssumable(role, functionArn);
         }
+    }
+
+    /** Whether IAM enforcement is on; a service built without a configuration has none to turn it on with. */
+    private boolean enforcesIam() {
+        return config != null && config.services().iam().enforcementEnabled();
     }
 
     /**

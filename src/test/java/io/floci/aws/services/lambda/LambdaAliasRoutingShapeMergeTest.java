@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -21,7 +22,8 @@ class LambdaAliasRoutingShapeMergeTest {
         RegionResolver regions = mock(RegionResolver.class);
         HttpHeaders headers = mock(HttpHeaders.class);
         when(regions.resolveRegion(headers)).thenReturn("us-east-1");
-        LambdaController controller = new LambdaController(service, regions, JacksonConfig.jsonMapper(), null, null);
+        LambdaController controller = new LambdaController(service, regions, JacksonConfig.jsonMapper(), null,
+                mock(IamEnforcementFilter.class));
         String body = """
                 {"Name":"live","FunctionVersion":"1","RoutingConfig":{"AdditionalVersionWeights":"invalid"}}
                 """;

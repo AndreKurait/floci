@@ -51,7 +51,7 @@ public class LambdaExecutionRoleTrust {
 
     /** Whether Lambda cannot assume {@code roleArn} for {@code functionArn}, under IAM enforcement. */
     boolean refuses(String roleArn, String functionArn) {
-        if (config == null || !config.services().iam().enforcementEnabled()) {
+        if (!config.services().iam().enforcementEnabled()) {
             return false;
         }
         String function = functionArn == null ? null : LambdaArnUtils.unqualifiedArn(functionArn);

@@ -216,11 +216,10 @@ public class EventBridgeV2Delivery {
                 (duration, scope) -> scope.awaitClosed(duration), service::get, classicService::get);
     }
 
-    EventBridgeV2Delivery(SqsService sqsService, SnsService snsService, LambdaService lambdaService,
-                          EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
+    EventBridgeV2Delivery(SqsService sqsService, SqsJsonHandler sqsJson, SnsService snsService,
+                          LambdaService lambdaService, EmulatorConfig config, Clock clock, JsonataEvaluator jsonata,
                           EventBridgeV2DeliveryRole role, Sleeper sleeper, Supplier<EventBridgeV2Service> service) {
-        this(sqsService, new SqsJsonHandler(sqsService, JacksonConfig.jsonMapper()), snsService, lambdaService,
-                config, clock, jsonata, role, sleeper, service, () -> {
+        this(sqsService, sqsJson, snsService, lambdaService, config, clock, jsonata, role, sleeper, service, () -> {
                     throw new IllegalStateException("No EventBridge service is wired into this delivery");
                 });
     }

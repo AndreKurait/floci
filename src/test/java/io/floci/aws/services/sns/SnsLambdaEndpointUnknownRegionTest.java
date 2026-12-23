@@ -4,8 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -17,7 +19,8 @@ class SnsLambdaEndpointUnknownRegionTest {
     @Test
     void anUnknownRegionInTheEndpointArnIsAnInvalidParameter() {
         SnsService sns = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", ACCOUNT), null, null);
+                new RegionResolver("us-east-1", ACCOUNT), null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Topic topic = sns.createTopic("t", null, null, "us-east-1");
 
         for (String region : new String[] {"local-1", "foo"}) {
@@ -33,7 +36,8 @@ class SnsLambdaEndpointUnknownRegionTest {
     @Test
     void anSqsOrFirehoseEndpointArnInAnUnknownRegionIsRefusedWithItsOwnWords() {
         SnsService sns = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", ACCOUNT), null, null);
+                new RegionResolver("us-east-1", ACCOUNT), null, null,
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         Topic topic = sns.createTopic("t", null, null, "us-east-1");
 
         AwsException sqs = assertThrows(AwsException.class, () -> sns.subscribe(topic.getTopicArn(), "sqs",

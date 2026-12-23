@@ -11,6 +11,7 @@ import io.floci.aws.services.lambda.LambdaLayerPolicyService;
 import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testutil.LogCapture;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,7 +65,8 @@ class SnsLambdaPermissionTest {
                 config, new IamPolicyEvaluator(mapper), providers);
         sns = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, SOURCE),
-                null, lambda, null, authorizer);
+                null, lambda, null, authorizer,
+                AllowingAuthorizers::allowQueueKeys);
         sns.createTopic("notifications", null, null, REGION);
     }
 

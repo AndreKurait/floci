@@ -30,6 +30,7 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -80,7 +81,8 @@ class ManageConnectionsRetainedContractTest {
         controller = new ApiGatewayExecuteController(null, null, gateway, null,
                 new RegionResolver("us-east-1", "999999999999"), mapper, null, null, connections,
                 null, null, new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature,
-                null, null, null, null, callers, null, null, Clock.systemUTC(), null,
+                null, null, null, null, callers, null, null, Clock.systemUTC(),
+                allowing(ApiGatewayIntegrationAuthorizer.class),
                 new ExecuteApiResourcePolicy(enforcement, mock(ApiGatewayService.class)));
     }
 

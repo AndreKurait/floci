@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -59,7 +60,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         ManualClock clock = new ManualClock(Instant.parse("2026-12-11T10:00:00.000Z"));
         SqsService sqsService = mock(SqsService.class);
-        delivery = new EventBridgeV2Delivery(sqsService, new SqsJsonHandler(sqsService, MAPPER),
+        delivery = new EventBridgeV2Delivery(sqsService, new SqsJsonHandler(sqsService, allowQueueKeys(), MAPPER),
                 mock(SnsService.class), mock(LambdaService.class), config, clock, new JsonataEvaluator(MAPPER), role, (duration, scope) -> {
                     clock.advance(duration);
                     return false;

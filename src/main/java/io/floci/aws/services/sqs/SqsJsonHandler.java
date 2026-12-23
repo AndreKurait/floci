@@ -23,6 +23,7 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -39,13 +40,8 @@ public class SqsJsonHandler {
     @Inject
     public SqsJsonHandler(SqsService sqsService, SqsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper) {
         this.sqsService = sqsService;
-        this.keyAuthorizer = keyAuthorizer;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
         this.objectMapper = objectMapper;
-    }
-
-    /** A handler beside the queues alone, as the tests of the services that send to a queue build one. */
-    public SqsJsonHandler(SqsService sqsService, ObjectMapper objectMapper) {
-        this(sqsService, null, objectMapper);
     }
 
     /**
@@ -96,21 +92,15 @@ public class SqsJsonHandler {
     }
 
     private void requireProducerKey(Caller caller, String queueUrl, String region) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireProducer(caller, queueUrl, region);
-        }
+        keyAuthorizer.requireProducer(caller, queueUrl, region);
     }
 
     private void requireConsumerKey(Caller caller, String queueUrl, String region) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireConsumer(caller, queueUrl, region);
-        }
+        keyAuthorizer.requireConsumer(caller, queueUrl, region);
     }
 
     private void requireReceivedKeys(Caller caller, String queueUrl, String region, List<Message> received) {
-        if (keyAuthorizer != null) {
-            keyAuthorizer.requireReceived(caller, queueUrl, region, received);
-        }
+        keyAuthorizer.requireReceived(caller, queueUrl, region, received);
     }
 
     private Response handleAddPermission(JsonNode request, String region) {

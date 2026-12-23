@@ -6,6 +6,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.MultipartUpload;
@@ -75,7 +76,8 @@ class S3DefaultEncryptionServiceTest {
         otherKmsKeyArn = kms.createKey("explicit object key", "us-east-1").getArn();
         defaultKmsKeyArn = kms.describeKey("alias/aws/s3", "us-east-1").getArn();
         S3KmsEncryption encryption = new S3KmsEncryption(kms, mock(IamEnforcementFilter.class),
-                new RequestContext(), regions, mock(IamService.class));
+                new RequestContext(), regions, mock(IamService.class), null,
+                mock(RoleResourceAccessAuthorizer.class));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().mode()).thenReturn("persistent");

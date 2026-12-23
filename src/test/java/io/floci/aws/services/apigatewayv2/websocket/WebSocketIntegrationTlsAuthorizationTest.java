@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -56,7 +58,8 @@ class WebSocketIntegrationTlsAuthorizationTest {
                 lambda, mock(AwsServiceRouter.class), mapper, mock(VtlTemplateEngine.class), config,
                 new ServiceCallAuthorizer(config, new IamPolicyEvaluator(mapper), providers),
                 new RegionResolver("us-east-1", "111122223333"),
-                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class));
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class),
+                allowing(ApiGatewayIntegrationAuthorizer.class), null);
         AtomicInteger trustedRequests = new AtomicInteger();
         AtomicInteger untrustedRequests = new AtomicInteger();
         HttpsServer trustedServer = LocalHttpsServer.hook(trusted, exchange -> trustedRequests.incrementAndGet());

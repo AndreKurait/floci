@@ -31,6 +31,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -113,20 +114,10 @@ public class AsyncInvokeDestinationRouter {
         this.eventBridgeService = eventBridgeService;
         this.sqsService = sqsService;
         this.snsService = snsService;
-        this.sqsKeyAuthorizer = sqsKeyAuthorizer;
-        this.snsKeyAuthorizer = snsKeyAuthorizer;
+        this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
+        this.snsKeyAuthorizer = Objects.requireNonNull(snsKeyAuthorizer);
         this.objectMapper = objectMapper;
         this.baseUrl = config.baseUrl();
-    }
-
-    /** For a test that sends to no encrypted queue or topic: the execution role's use of a key is not checked. */
-    AsyncInvokeDestinationRouter(Instance<LambdaService> lambdaService,
-                                 Instance<EventBridgeService> eventBridgeService,
-                                 Instance<SqsService> sqsService,
-                                 Instance<SnsService> snsService,
-                                 ObjectMapper objectMapper,
-                                 EmulatorConfig config) {
-        this(lambdaService, eventBridgeService, sqsService, snsService, null, null, objectMapper, config);
     }
 
     /**
@@ -378,10 +369,8 @@ public class AsyncInvokeDestinationRouter {
      */
     private boolean mayUseKey(LambdaFunction fn, String arn, String what) {
         Optional<String> refusal = switch (AwsArnUtils.parse(arn).service()) {
-            case "sqs" -> sqsKeyAuthorizer == null ? Optional.empty()
-                    : sqsKeyAuthorizer.get().roleProducerRefusal(fn.getRole(), arn);
-            case "sns" -> snsKeyAuthorizer == null ? Optional.empty()
-                    : snsKeyAuthorizer.get().roleProducerRefusal(fn.getRole(), arn);
+            case "sqs" -> sqsKeyAuthorizer.get().roleProducerRefusal(fn.getRole(), arn);
+            case "sns" -> snsKeyAuthorizer.get().roleProducerRefusal(fn.getRole(), arn);
             default -> Optional.empty();
         };
         refusal.ifPresent(reason -> LOG.warnv("The role of function {0} may not use the key of {1}, dropping the "

@@ -9,12 +9,14 @@ import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,7 +66,8 @@ class SnsSubscriptionAttributeCommitTest {
         service = new SnsService(new AccountAwareStorageBackend<Topic>(new InMemoryStorage<>(), null, ACCOUNT),
                 new AccountAwareStorageBackend<Subscription>(new Refusing<>(), null, ACCOUNT),
                 new Refusing<PlatformApplication>(), new Refusing<PlatformEndpoint>(),
-                new RegionResolver(REGION, ACCOUNT), mock(SqsService.class), mock(LambdaService.class));
+                new RegionResolver(REGION, ACCOUNT), mock(SqsService.class), mock(LambdaService.class),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         service.createTopic("guarded", Map.of(), Map.of(), REGION);
         subscription = service.subscribe(TOPIC, "email", "ops@example.com", REGION, Map.of());
         service.setSubscriptionAttribute(subscription.getSubscriptionArn(), "SubscriptionRoleArn", ROLE, REGION);

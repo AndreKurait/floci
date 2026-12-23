@@ -24,6 +24,7 @@ import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -674,7 +675,7 @@ class EmrServerlessSparkRunnerTest {
                 new IamRole("AROAJOB", "job", "/", otherAccountsRole, "{}")));
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrServerlessSparkRunner runner = runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS),
-                new LambdaExecutionRoleCredentials(iam, null, config));
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config));
         SparkJobRunner.Job job = new SparkJobRunner.Job(service, "run-1", "123456789012", "eu-west-1", "emr-7.5.0",
                 SPARK, null, null, "floci-network", otherAccountsRole, Map.of(), List.of("s3://bucket/jobs/app.jar"),
                 null, Duration.ZERO, null, null, Map.of(), List.of(), null, Map.of(), Map.of(), Map.of(), Map.of(),
@@ -696,7 +697,7 @@ class EmrServerlessSparkRunnerTest {
         IamService iam = mock(IamService.class);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrServerlessSparkRunner runner = runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS),
-                new LambdaExecutionRoleCredentials(iam, null, config));
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config));
         SparkJobRunner.Job job = new SparkJobRunner.Job(service, "run-1", "123456789012", "eu-west-1", "emr-7.5.0",
                 SPARK, null, null, "floci-network", missingRole, Map.of(), List.of("s3://bucket/jobs/app.jar"),
                 null, Duration.ZERO, null, null, Map.of(), List.of(), null, Map.of(), Map.of(), Map.of(), Map.of(),

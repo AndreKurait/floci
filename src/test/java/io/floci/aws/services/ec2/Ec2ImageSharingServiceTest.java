@@ -621,6 +621,7 @@ class Ec2ImageSharingServiceTest {
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
         when(config.defaultAccountId()).thenReturn(account);
         when(config.services()).thenReturn(services);
+        when(services.iam()).thenReturn(mock(EmulatorConfig.IamServiceConfig.class));
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(mockMode);
         StorageFactory storage = new StorageFactory(null, null) {

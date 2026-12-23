@@ -22,8 +22,10 @@ import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.IotWebSocketSigV4;
 import io.floci.aws.testing.MqttPackets;
 import io.floci.aws.testing.ParallelLocks;
@@ -2681,7 +2683,8 @@ class IotMqttBrokerServiceTest {
                 mock(S3Service.class), mock(KinesisService.class),
                 new DynamoDbFacade(items, mock(DynamoDbTableAccess.class), new RegionResolver("us-east-1", "000000000000")),
                 mock(LambdaService.class), mock(FirehoseService.class), mock(CloudWatchLogsService.class), ca,
-                new IamPolicyEvaluator(mapper), null);
+                new IamPolicyEvaluator(mapper), null,
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
         when(iotService.get()).thenReturn(service);
         service.createTopicRule("toTable", mapper.readTree("""
                 {"sql": "SELECT * FROM 'devices/+/metrics'",

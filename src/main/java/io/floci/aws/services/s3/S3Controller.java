@@ -126,6 +126,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -212,7 +213,7 @@ public class S3Controller {
                         Clock clock) {
         this(s3Service, s3SelectService, regionResolver, snsQueryHandler, currentVertxRequest, uiPages,
                 cloudTrailService, accountResolver, requestContext, iamService, iamEnforcementFilter,
-                iamEnforcementFilter == null ? null : iamEnforcementFilter.conditionContextResolver(),
+                iamEnforcementFilter.conditionContextResolver(),
                 closedAccountLookup, config, virtualHostFilter, clock);
     }
 
@@ -270,7 +271,7 @@ public class S3Controller {
         this.accountResolver = accountResolver;
         this.requestContext = requestContext;
         this.iamService = iamService;
-        this.iamEnforcementFilter = iamEnforcementFilter;
+        this.iamEnforcementFilter = Objects.requireNonNull(iamEnforcementFilter);
         this.conditionContextResolver = conditionContextResolver;
         this.closedAccountLookup = closedAccountLookup;
         this.config = config;
@@ -5546,7 +5547,7 @@ public class S3Controller {
     private S3SelectReadGrants.Grant selectGrant(String bucket, String key, S3Object selected) {
         String owner = s3Service.getBucketOwnerAccountId(bucket);
         if (selectReadGrants != null && (s3Service.isAuthEnforced() || config.auth().validateSignatures()
-                || iamEnforcementFilter != null && iamEnforcementFilter.enforces())) {
+                || iamEnforcementFilter.enforces())) {
             return selectReadGrants.grant(owner, S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
                     S3SelectReadGrants.Snapshot.of(selected, s3Service.objectKmsKey(selected)));
         }

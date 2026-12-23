@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -73,7 +74,7 @@ public class CloudWatchLogsExportService implements Resettable {
         this.tasks = tasks;
         this.logs = logs;
         this.s3 = s3;
-        this.iam = iam;
+        this.iam = Objects.requireNonNull(iam);
         this.regions = regions;
         this.clock = clock;
         this.executor = executor;
@@ -106,10 +107,8 @@ public class CloudWatchLogsExportService implements Resettable {
         String sourceArn = AwsArnUtils.Arn.of("logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix() + group).toString();
         LogExportDestination receipt = s3.readLogExportDestination(account, region, destination);
         for (String key : keys) {
-            if (iam != null) {
-                iam.authorizeAdditionalResourceWithPolicies(authorization, "s3:PutObject",
-                        receipt.objectArn(key), account, receipt.policyDocuments());
-            }
+            iam.authorizeAdditionalResourceWithPolicies(authorization, "s3:PutObject",
+                    receipt.objectArn(key), account, receipt.policyDocuments());
         }
         LogExportDestination admitted = s3.admitLogExportDestination(receipt, sourceArn, keys);
         LogExportTask task = new LogExportTask(account, region, id, name, group, from, to, destination,

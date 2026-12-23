@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
@@ -87,7 +88,8 @@ class CloudWatchLogsExportSnapshotTest {
         streams.getForAccount(ACCOUNT, REGION + "::group::one").orElseThrow().setLogGroupName("foreign-parent");
         AccountAwareStorageBackend<LogExportTask> tasks = AccountAwareStorageBackend.inMemory(ACCOUNT);
         S3Service destination = mock(S3Service.class);
-        CloudWatchLogsExportService exports = new CloudWatchLogsExportService(tasks, service, destination, null,
+        CloudWatchLogsExportService exports = new CloudWatchLogsExportService(tasks, service, destination,
+                mock(IamEnforcementFilter.class),
                 new RegionResolver(REGION, ACCOUNT), Clock.systemUTC(), Executors.newSingleThreadExecutor());
         Set<String> sourceKeys = Set.copyOf(events.keysForAccount(ACCOUNT));
         try {

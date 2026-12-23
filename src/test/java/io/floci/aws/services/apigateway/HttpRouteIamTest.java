@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -118,7 +119,7 @@ class HttpRouteIamTest {
         controller = new ApiGatewayExecuteController(null, null, gateway, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, null, null, null, null, null,
                 routeContext, null, new RequestContext(), signature, null, null, direct, roles, callers,
-                null, null, Clock.systemUTC(), null,
+                null, null, Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
                 new ExecuteApiResourcePolicy(enforcement, mock(ApiGatewayService.class), callers));
     }
 

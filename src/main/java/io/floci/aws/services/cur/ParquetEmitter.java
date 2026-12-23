@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -109,12 +110,6 @@ public class ParquetEmitter {
 
     ParquetEmitter(FocusRowProjector projector, FlociDuckClient duckClient,
                    S3Service s3Service, ObjectMapper objectMapper,
-                   String stagingBucket, String defaultRegion) {
-        this(projector, duckClient, s3Service, objectMapper, stagingBucket, defaultRegion, null, null, null);
-    }
-
-    ParquetEmitter(FocusRowProjector projector, FlociDuckClient duckClient,
-                   S3Service s3Service, ObjectMapper objectMapper,
                    String stagingBucket, String defaultRegion, IamEnforcementFilter enforcement,
                    ServiceCallAuthorizer serviceCalls, RegionResolver regionResolver) {
         this.projector = projector;
@@ -123,7 +118,7 @@ public class ParquetEmitter {
         this.objectMapper = objectMapper;
         this.stagingBucket = stagingBucket;
         this.defaultRegion = defaultRegion;
-        this.enforcement = enforcement;
+        this.enforcement = Objects.requireNonNull(enforcement);
         this.serviceCalls = serviceCalls;
         this.regionResolver = regionResolver;
     }
@@ -214,7 +209,7 @@ public class ParquetEmitter {
                     + "' (FORMAT PARQUET);";
             String sql = "SELECT 1 AS ok";
 
-            if (enforcement == null || !enforcement.enforces()) {
+            if (!enforcement.enforces()) {
                 duckClient.execute(sql, setupSql, resultS3Path, ownerAccountId);
             } else {
                 deliverAsService(delivery, ownerAccountId, destBucket, destKey, stagingKey, resultKey,

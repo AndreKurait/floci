@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,7 +62,7 @@ class RedshiftDataServerlessAuditTest {
             }
             return null;
         }).when(logs).putLogEventsForAccount(anyString(), anyString(), anyString(), anyList(), anyString());
-        publisher = new RedshiftAuditLogPublisher(logs);
+        publisher = new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null);
         factory = mock(RedshiftDataConnectionFactory.class);
         Connection connection = mock(Connection.class);
         when(connection.prepareStatement(anyString())).thenReturn(mock(PreparedStatement.class));

@@ -42,6 +42,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -90,8 +91,8 @@ class SqsEventSourcePollerTest {
                 config,
                 OBJECT_MAPPER,
                 new PipesFilterMatcher(OBJECT_MAPPER),
-                polls
-        );
+                polls,
+                allowQueueKeys());
         emulatorConfig = config;
     }
 
@@ -716,7 +717,8 @@ class SqsEventSourcePollerTest {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         poller = new SqsEventSourcePoller(mock(Vertx.class), sqsService,
                 executorService, new LambdaTargetResolver(functionStore, aliasStore), mock(EsmStore.class),
-                config, OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls);
+                config, OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls,
+                allowQueueKeys());
         EventSourceMapping esm = esm();
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("throwfn");
@@ -1126,7 +1128,8 @@ class SqsEventSourcePollerTest {
         when(store.getForAccount(stored.getAccountId(), stored.getUuid())).thenReturn(Optional.of(stored));
         SqsEventSourcePoller timed = new SqsEventSourcePoller(TimelineVertx.timersOn(time), sqsService,
                 executorService, new LambdaTargetResolver(functionStore, aliasStore), store, emulatorConfig, OBJECT_MAPPER,
-                new PipesFilterMatcher(OBJECT_MAPPER), PollExecutor.inline());
+                new PipesFilterMatcher(OBJECT_MAPPER), PollExecutor.inline(),
+                allowQueueKeys());
         timed.setClockForTest(time::currentTimeMillis);
         return timed;
     }
@@ -1252,7 +1255,8 @@ class SqsEventSourcePollerTest {
         Vertx vertx = mock(Vertx.class);
         SqsEventSourcePoller persisted = new SqsEventSourcePoller(vertx, sqsService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), store, emulatorConfig, OBJECT_MAPPER,
-                new PipesFilterMatcher(OBJECT_MAPPER), polls);
+                new PipesFilterMatcher(OBJECT_MAPPER), polls,
+                allowQueueKeys());
 
         persisted.startPersistedPollers();
 

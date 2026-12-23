@@ -87,16 +87,6 @@ public class EventBridgeTargetAccess {
                 targetKeyDecision(Objects.requireNonNull(queueKeys), Objects.requireNonNull(topicKeys)));
     }
 
-    /** Leaves the key of an encrypted queue or topic to the caller's own checks, as a test builds one. */
-    public EventBridgeTargetAccess(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
-                                   RoleResourceAccessAuthorizer roleAccess, ServiceRoleCallAuthorizer roleSessions,
-                                   ServiceCallAuthorizer serviceCalls, PassedRoleLookups passedRoles) {
-        this(config, iamDecision(Objects.requireNonNull(serviceRoles), Objects.requireNonNull(roleAccess),
-                Objects.requireNonNull(roleSessions), Objects.requireNonNull(passedRoles)),
-                policyDecision(Objects.requireNonNull(serviceCalls)),
-                (ruleArn, ruleAccount, targetArn, roleArn) -> Optional.empty());
-    }
-
     private EventBridgeTargetAccess(EmulatorConfig config, RoleDecision decision, PolicyDecision policyDecision,
                                     TargetKeyDecision targetKeyDecision) {
         this.config = Objects.requireNonNull(config);

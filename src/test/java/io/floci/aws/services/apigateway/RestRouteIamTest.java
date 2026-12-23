@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -121,7 +122,8 @@ class RestRouteIamTest {
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, null, null, null, null, null,
                 new ApiGatewayExecuteRouteContext(), null, new RequestContext(), signature, null, null, direct, roles,
-                callers, null, null, Clock.systemUTC(), null, new ExecuteApiResourcePolicy(enforcement, gateway, callers));
+                callers, null, null, Clock.systemUTC(), allowing(ApiGatewayIntegrationAuthorizer.class),
+                new ExecuteApiResourcePolicy(enforcement, gateway, callers));
     }
 
     private void signedBy(String accessKey, String callerArn) {

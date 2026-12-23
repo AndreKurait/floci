@@ -52,6 +52,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -187,7 +188,7 @@ public class SsmJsonHandler {
         this.stateManagerService = stateManagerService;
         this.sessionHandler = sessionHandler;
         this.objectMapper = objectMapper;
-        this.iamEnforcementFilter = iamEnforcementFilter;
+        this.iamEnforcementFilter = Objects.requireNonNull(iamEnforcementFilter);
         this.patchBaselines = patchBaselines;
         this.resourceDataSyncs = resourceDataSyncs;
         this.agentAssociations = agentAssociations;
@@ -2165,7 +2166,7 @@ public class SsmJsonHandler {
     // ── Agent registration ─────────────────────────────────────────────────
 
     private Response handleUpdateInstanceInformation(JsonNode request, String region) {
-        if (iamEnforcementFilter != null && iamEnforcementFilter.enforces()) {
+        if (iamEnforcementFilter.enforces()) {
             // Under enforcement a heartbeat reports only a node its caller can be shown to be.
             ec2Registrations.requireOwnHeartbeat(request, region);
         }

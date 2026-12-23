@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.LocalHttpsServer.hookUrl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -137,7 +139,8 @@ class ApiGatewayHttpsBackendTrustTest {
     private IntegrationResult webSocket(String integrationType, Optional<String> extraCaPath) {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class),
                 mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class),
-                ExtraCaConfigs.config(false, extraCaPath), null, null);
+                ExtraCaConfigs.config(false, extraCaPath),
+                null, null, null, null, allowing(ApiGatewayIntegrationAuthorizer.class), null);
         return invoker.invoke("us-east-1", "api", "prod", "$default",
                 integration(integrationType), "{}", Map.of(), Map.of(), Map.of());
     }

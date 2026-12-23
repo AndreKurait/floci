@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,6 +18,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -106,6 +108,7 @@ class SnsDriftReadTest {
 
     private static SnsService service(AccountAwareStorageBackend<Topic> topics) {
         return new SnsService(topics, new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT),
-                mock(SqsService.class), mock(LambdaService.class));
+                mock(SqsService.class), mock(LambdaService.class),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
     }
 }

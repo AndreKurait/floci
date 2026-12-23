@@ -39,6 +39,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -76,7 +77,8 @@ class RedshiftEventServiceTest {
         service.replaceSubscriptionTags("watcher", Map.of("phase", "initial", "remove", "initial"));
         RedshiftService redshift = new RedshiftService(factory, null, null,
                 new RegionResolver("us-east-1", "000000000000"), null, null, null, null,
-                objectMapper, null, null, service);
+                objectMapper, null, null, service,
+                allowServiceCalls());
         String arn = "arn:aws:redshift:us-east-1:000000000000:eventsubscription:watcher";
         CountDownLatch started = new CountDownLatch(1);
         AtomicReference<Thread> taggingThread = new AtomicReference<>();

@@ -6,6 +6,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -61,7 +63,8 @@ class SnsAttributeCommitTest {
         };
         topics = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
         service = new SnsService(topics, new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT),
-                mock(SqsService.class), mock(LambdaService.class));
+                mock(SqsService.class), mock(LambdaService.class),
+                allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
         service.createTopic("guarded", Map.of(), Map.of(), REGION);
         service.setTopicAttributes(ARN, "DisplayName", "before", REGION);
         service.addPermission(ARN, "seed", List.of("111122223333"), List.of("Publish"), REGION);

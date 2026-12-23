@@ -50,7 +50,6 @@ import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
@@ -173,14 +172,9 @@ public class IotService {
     /** Resolved lazily: fleet indexing reads this service, and dynamic thing groups are its queries. */
     private final Provider<IotFleetIndexingService> fleetIndexing;
 
-    /**
-     * The KMS key checks of a rule action's send, set by CDI: an {@code sqs} or {@code sns} action sends as the role
-     * it names. Null only in a service built by hand in a test, which then checks no key.
-     */
-    @Inject
-    Instance<SqsKeyAuthorizer> queueKeys;
-    @Inject
-    Instance<SnsKeyAuthorizer> topicKeys;
+    /** The KMS key checks of a rule action's send: an {@code sqs} or {@code sns} action sends as the role it names. */
+    private final Provider<SqsKeyAuthorizer> queueKeys;
+    private final Provider<SnsKeyAuthorizer> topicKeys;
 
     @Inject
     public IotService(StorageFactory storageFactory,
@@ -199,7 +193,9 @@ public class IotService {
                         CloudWatchLogsService cloudWatchLogsService,
                         FlociCertificateAuthority certificateAuthority,
                         IamPolicyEvaluator policyEvaluator,
-                        Provider<IotFleetIndexingService> fleetIndexing) {
+                        Provider<IotFleetIndexingService> fleetIndexing,
+                        Provider<SqsKeyAuthorizer> queueKeys,
+                        Provider<SnsKeyAuthorizer> topicKeys) {
         this(storageFactory.create("iot", "iot-things.json", new TypeReference<Map<String, Thing>>() {}),
                 storageFactory.create("iot", "iot-certificates.json", new TypeReference<Map<String, IotCertificate>>() {}),
                 storageFactory.create("iot", "iot-policies.json", new TypeReference<Map<String, IotPolicy>>() {}),
@@ -215,7 +211,7 @@ public class IotService {
                 storageFactory.create("iot", "iot-thing-group-memberships.json", new TypeReference<Map<String, Set<String>>>() {}),
                 config, regionResolver, objectMapper, publishEventRecorder, mqttBrokerService, sqsService, snsService,
                 s3Service, kinesisService, dynamoDb, lambdaService, firehoseService, cloudWatchLogsService, certificateAuthority,
-                policyEvaluator, fleetIndexing);
+                policyEvaluator, fleetIndexing, queueKeys, topicKeys);
     }
 
     IotService(StorageBackend<String, Thing> thingStore,
@@ -246,7 +242,9 @@ public class IotService {
                   CloudWatchLogsService cloudWatchLogsService,
                   FlociCertificateAuthority certificateAuthority,
                   IamPolicyEvaluator policyEvaluator,
-                  Provider<IotFleetIndexingService> fleetIndexing) {
+                  Provider<IotFleetIndexingService> fleetIndexing,
+                  Provider<SqsKeyAuthorizer> queueKeys,
+                  Provider<SnsKeyAuthorizer> topicKeys) {
         this.thingStore = thingStore;
         this.certificateStore = certificateStore;
         this.policyStore = policyStore;
@@ -277,6 +275,8 @@ public class IotService {
         this.policyEvaluator = policyEvaluator;
         this.ruleSqlEvaluator = new RuleSqlEvaluator(objectMapper, Clock.systemUTC());
         this.fleetIndexing = fleetIndexing;
+        this.queueKeys = Objects.requireNonNull(queueKeys);
+        this.topicKeys = Objects.requireNonNull(topicKeys);
     }
 
     public String describeEndpoint(String endpointType) {
@@ -2280,20 +2280,16 @@ public class IotService {
                     String body = JsonNodes.asBoolean(action.path("useBase64"), false)
                             ? Base64.getEncoder().encodeToString(payload)
                             : new String(payload, StandardCharsets.UTF_8);
-                    if (queueKeys != null) {
-                        queueKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
-                                queueUrl, region);
-                    }
+                    queueKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
+                            queueUrl, region);
                     sqsService.sendMessage(queueUrl, body, null, region);
                 }
             }
             case "sns" -> {
                 String targetArn = JsonNodes.asText(action.path("targetArn"), null);
                 if (targetArn != null && !targetArn.isBlank()) {
-                    if (topicKeys != null) {
-                        topicKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
-                                targetArn);
-                    }
+                    topicKeys.get().requireProducer(Caller.role(JsonNodes.asText(action.path("roleArn"), null)),
+                            targetArn);
                     snsService.publish(targetArn, null, new String(payload, StandardCharsets.UTF_8), null, region);
                 }
             }

@@ -28,6 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -328,7 +329,7 @@ class RedshiftDataAuditTest {
             service = new RedshiftDataService(resolver, factory, new RedshiftDataStatementStore(24, Clock.systemUTC()),
                     mapper, null, executor, null, null, null,
                     new RedshiftDataIdempotencyStore(AccountAwareStorageBackend.inMemory("000000000000"), Clock.systemUTC()),
-                    new RedshiftDataSessions(), new RedshiftAuditLogPublisher(logs));
+                    new RedshiftDataSessions(), new RedshiftAuditLogPublisher(logs, null, allowServiceCalls(), null));
         }
 
         private List<String> records(String type) {
