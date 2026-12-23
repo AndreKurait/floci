@@ -76,8 +76,13 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         List<String> capabilities = ctx.resolveStringList(props, "Capabilities");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String description = ctx.resolveOptional(props, "Description");
+        String administrationRoleArn = ctx.resolveOptionalWritten(props, "AdministrationRoleARN");
+        String executionRoleName = ctx.resolveOptionalWritten(props, "ExecutionRoleName");
         JsonNode autoDeployment = props.path("AutoDeployment");
         List<InstanceGroup> groups = resolveGroups(props, ctx);
+        if (administrationRoleArn != null && !administrationRoleArn.isBlank()) {
+            ctx.passRole(r, props, "cloudformation:CreateStackSet", "AdministrationRoleARN", administrationRoleArn);
+        }
 
         if (ctx.isUpdate()) {
             if (requiresUpdateRecovery(r)) {
@@ -93,7 +98,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                     permissionModel,
                     Boolean.TRUE.equals(optionalBoolean(autoDeployment, "Enabled", ctx)),
                     Boolean.TRUE.equals(optionalBoolean(autoDeployment, "RetainStacksOnAccountRemoval", ctx)),
-                    Boolean.TRUE.equals(optionalBoolean(props.path("ManagedExecution"), "Active", ctx)));
+                    Boolean.TRUE.equals(optionalBoolean(props.path("ManagedExecution"), "Active", ctx)),
+                    administrationRoleArn, executionRoleName);
             setIdentity(r, stackSet);
             CREATE_ONLY_INPUTS.record(r, ctx, attributesBefore, inputs);
             ReplacementCleanup.record(r, ctx, attributesBefore);
@@ -132,7 +138,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 requireSuccess(stackSets.updateStackSetResource(name, templateBody, parameters, capabilities, tags, description,
                         optionalBoolean(autoDeployment, "Enabled", ctx),
                         optionalBoolean(autoDeployment, "RetainStacksOnAccountRemoval", ctx),
-                        optionalBoolean(props.path("ManagedExecution"), "Active", ctx)));
+                        optionalBoolean(props.path("ManagedExecution"), "Active", ctx),
+                        administrationRoleArn, executionRoleName));
                 createInstances(stackSets, name, groups);
                 removeDroppedTargets(stackSets, name, serviceManaged, deployed, groups);
                 setIdentity(r, stackSet);
@@ -232,6 +239,7 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                                 prior.getParameters(), prior.getCapabilities(), prior.getTags(), prior.getDescription(),
                                 serviceManaged ? prior.isAutoDeploymentEnabled() : null,
                                 prior.isRetainStacksOnAccountRemoval(), prior.isManagedExecutionActive()));
+                        stackSets.restoreRoles(name, prior.getAdministrationRoleArn(), prior.getExecutionRoleName());
                         createInstances(stackSets, name, groups);
                     });
                 });

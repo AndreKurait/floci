@@ -20,6 +20,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -67,6 +68,49 @@ class StackSetServiceTest {
         StackSet after = service.describeStackSet(SET);
         assertEquals(TEMPLATE, after.getTemplateBody());
         assertEquals("original", after.getDescription());
+        assertThat(service.listStackSetOperations(SET), is(empty()));
+    }
+
+    @Test
+    void aRoleLeftOutOfAnUpdateIsKeptAndOneGivenReplacesItAndRestoreRolesSetsBothAsGiven() {
+        String administrator = "arn:aws:iam::" + ACCOUNT + ":role/Administrator";
+        service.createStackSet("roles-set", TEMPLATE, null, null, null, null, "SELF_MANAGED", false, false, false,
+                administrator, "FirstExecutor");
+
+        service.updateStackSet("roles-set", null, null, null, null, "described");
+        StackSet kept = service.describeStackSet("roles-set");
+        assertEquals(administrator, kept.getAdministrationRoleArn());
+        assertEquals("FirstExecutor", kept.getExecutionRoleName());
+
+        service.updateStackSetResource("roles-set", TEMPLATE, null, null, null, null, null, null, null, null,
+                "SecondExecutor");
+        StackSet replaced = service.describeStackSet("roles-set");
+        assertEquals(administrator, replaced.getAdministrationRoleArn());
+        assertEquals("SecondExecutor", replaced.getExecutionRoleName());
+
+        service.restoreRoles("roles-set", null, "FirstExecutor");
+        StackSet restored = service.describeStackSet("roles-set");
+        assertNull(restored.getAdministrationRoleArn());
+        assertEquals("FirstExecutor", restored.getExecutionRoleName());
+    }
+
+    @Test
+    void aRoleOutsideTheApiLengthsOrNameCharactersIsRefusedBeforeAnythingChanges() {
+        for (String executionRole : List.of("", "x".repeat(65), "has space")) {
+            AwsException refused = assertThrows(AwsException.class, () -> service.createStackSet("bad-roles", TEMPLATE,
+                    null, null, null, null, "SELF_MANAGED", false, false, false, null, executionRole));
+            assertEquals("ValidationError", refused.getErrorCode());
+        }
+        AwsException tooShort = assertThrows(AwsException.class, () -> service.createStackSet("bad-roles", TEMPLATE,
+                null, null, null, null, "SELF_MANAGED", false, false, false, "arn:aws:iam::1:r", null));
+        assertEquals("ValidationError", tooShort.getErrorCode());
+        assertEquals("StackSetNotFoundException",
+                assertThrows(AwsException.class, () -> service.describeStackSet("bad-roles")).getErrorCode());
+
+        AwsException refusedUpdate = assertThrows(AwsException.class, () -> service.updateStackSet(SET, null, null,
+                null, null, "changed", null, null, null, null, null, "has space"));
+        assertEquals("ValidationError", refusedUpdate.getErrorCode());
+        assertEquals("original", service.describeStackSet(SET).getDescription());
         assertThat(service.listStackSetOperations(SET), is(empty()));
     }
 

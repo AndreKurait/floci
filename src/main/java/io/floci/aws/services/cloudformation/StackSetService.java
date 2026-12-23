@@ -75,6 +75,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private static final String STACK_SET_RESOURCE = CloudFormationResourceType.STACK_SET.prefix();
     private static final int STACK_SET_LIMIT = 1000;
     private static final Pattern STACK_SET_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9-]{0,127}");
+    private static final Pattern EXECUTION_ROLE_NAME = Pattern.compile("[a-zA-Z_0-9+=,.@-]+");
     private static final Pattern OPERATION_ID = Pattern.compile("[A-Za-z0-9][-A-Za-z0-9]{0,127}");
     private static final Pattern OU_OR_ROOT_ID = Pattern.compile("(?:ou-[a-z0-9]{4,32}-[a-z0-9]{8,32}|r-[a-z0-9]{4,32})");
     private static final Pattern REGION_PATTERN = Pattern.compile("[A-Za-z0-9-]{1,128}");
@@ -144,11 +145,26 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 "SELF_MANAGED", false, false, false);
     }
 
+    public StackSet createStackSet(String name, String templateBody, Map<String, String> parameters,
+                                   List<String> capabilities, Map<String, String> tags, String description,
+                                   String permissionModel, boolean autoDeploymentEnabled,
+                                   boolean retainStacksOnAccountRemoval, boolean managedExecutionActive) {
+        return createStackSet(name, templateBody, parameters, capabilities, tags, description, permissionModel,
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, null, null);
+    }
+
+    /**
+     * Creates a stack set. The administration role ARN and the execution role name are kept and returned as
+     * DescribeStackSet gives them; neither is assumed or applied, so a stack set deploys as the default
+     * execution role of the target account whichever it names.
+     */
     public synchronized StackSet createStackSet(String name, String templateBody, Map<String, String> parameters,
                                                 List<String> capabilities, Map<String, String> tags, String description,
                                                 String permissionModel, boolean autoDeploymentEnabled,
-                                                boolean retainStacksOnAccountRemoval, boolean managedExecutionActive) {
+                                                boolean retainStacksOnAccountRemoval, boolean managedExecutionActive,
+                                                String administrationRoleArn, String executionRoleName) {
         validateStackSetName(name);
+        requireValidRoles(administrationRoleArn, executionRoleName);
         if (stackSets.get(name).isPresent()) {
             throw new AwsException("NameAlreadyExistsException", "StackSet already exists: " + name, 409);
         }
@@ -193,6 +209,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         ss.setAutoDeploymentEnabled(autoDeploymentEnabled);
         ss.setRetainStacksOnAccountRemoval(retainStacksOnAccountRemoval);
         ss.setManagedExecutionActive(managedExecutionActive);
+        ss.setAdministrationRoleArn(administrationRoleArn);
+        ss.setExecutionRoleName(executionRoleName);
         if (parameters != null) ss.setParameters(new LinkedHashMap<>(parameters));
         if (capabilities != null) ss.getCapabilities().addAll(capabilities);
         if (tags != null) ss.getTags().putAll(tags);
@@ -289,15 +307,40 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 null, null, null, null);
     }
 
+    public StackSetOperation updateStackSet(String name, String templateBody, Map<String, String> parameters,
+                                            List<String> capabilities, Map<String, String> tags,
+                                            String description, String requestedOperationId,
+                                            Boolean autoDeploymentEnabled, Boolean retainStacksOnAccountRemoval,
+                                            Boolean managedExecutionActive) {
+        return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, null, null);
+    }
+
+    /**
+     * Updates a stack set. A role given replaces the one the stack set has; one left out keeps it, as
+     * UpdateStackSet's page says a stack set stays with the role it was associated with.
+     */
     public synchronized StackSetOperation updateStackSet(String name, String templateBody,
                                                          Map<String, String> parameters,
                                                          List<String> capabilities, Map<String, String> tags,
                                                          String description, String requestedOperationId,
                                                          Boolean autoDeploymentEnabled,
                                                          Boolean retainStacksOnAccountRemoval,
-                                                         Boolean managedExecutionActive) {
+                                                         Boolean managedExecutionActive,
+                                                         String administrationRoleArn, String executionRoleName) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
-                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, false);
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
+                executionRoleName, false);
+    }
+
+    public StackSetOperation updateStackSetResource(String name, String templateBody,
+                                                    Map<String, String> parameters,
+                                                    List<String> capabilities, Map<String, String> tags,
+                                                    String description, Boolean autoDeploymentEnabled,
+                                                    Boolean retainStacksOnAccountRemoval,
+                                                    Boolean managedExecutionActive) {
+        return updateStackSetResource(name, templateBody, parameters, capabilities, tags, description,
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, null, null);
     }
 
     public synchronized StackSetOperation updateStackSetResource(String name, String templateBody,
@@ -305,17 +348,47 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                  List<String> capabilities, Map<String, String> tags,
                                                                  String description, Boolean autoDeploymentEnabled,
                                                                  Boolean retainStacksOnAccountRemoval,
-                                                                 Boolean managedExecutionActive) {
+                                                                 Boolean managedExecutionActive,
+                                                                 String administrationRoleArn,
+                                                                 String executionRoleName) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, null,
-                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, true);
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
+                executionRoleName, true);
+    }
+
+    /**
+     * Sets the administration role ARN and the execution role name the stack set had, each as given and none
+     * left as it is, which a rolled back update needs to clear a role the failed update added.
+     */
+    public synchronized void restoreRoles(String name, String administrationRoleArn, String executionRoleName) {
+        StackSet ss = getStackSetOrThrow(name);
+        ss.setAdministrationRoleArn(administrationRoleArn);
+        ss.setExecutionRoleName(executionRoleName);
+        stackSets.put(name, ss);
+    }
+
+    private static void requireValidRoles(String administrationRoleArn, String executionRoleName) {
+        if (administrationRoleArn != null
+                && (administrationRoleArn.length() < 20 || administrationRoleArn.length() > 2048)) {
+            throw new AwsException("ValidationError",
+                    "AdministrationRoleARN must be between 20 and 2048 characters.", 400);
+        }
+        if (executionRoleName != null
+                && (executionRoleName.isEmpty() || executionRoleName.length() > 64
+                || !EXECUTION_ROLE_NAME.matcher(executionRoleName).matches())) {
+            throw new AwsException("ValidationError",
+                    "ExecutionRoleName must be between 1 and 64 characters of [a-zA-Z_0-9+=,.@-].", 400);
+        }
     }
 
     private StackSetOperation updateStackSet(String name, String templateBody, Map<String, String> parameters,
                                              List<String> capabilities, Map<String, String> tags, String description,
                                              String requestedOperationId, Boolean autoDeploymentEnabled,
                                              Boolean retainStacksOnAccountRemoval, Boolean managedExecutionActive,
+                                             String administrationRoleArn, String executionRoleName,
                                              boolean replaceSettings) {
         StackSet ss = getStackSetOrThrow(name);
+        requireValidRoles(administrationRoleArn, executionRoleName);
         if (replaceSettings) {
             if ("SERVICE_MANAGED".equals(ss.getPermissionModel())) {
                 autoDeploymentEnabled = Boolean.TRUE.equals(autoDeploymentEnabled);
@@ -357,6 +430,12 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         if (retainStacksOnAccountRemoval != null) ss.setRetainStacksOnAccountRemoval(retainStacksOnAccountRemoval);
         if (managedExecutionActive != null) ss.setManagedExecutionActive(managedExecutionActive);
+        if (administrationRoleArn != null) {
+            ss.setAdministrationRoleArn(administrationRoleArn);
+        }
+        if (executionRoleName != null) {
+            ss.setExecutionRoleName(executionRoleName);
+        }
         stackSets.put(name, ss);
 
         List<StackInstance> deployed = new ArrayList<>();

@@ -534,6 +534,118 @@ class StackSetCfnIntegrationTest {
     }
 
     @Test
+    void stackSetRolesAreReturnedKeptWhenLeftOutAndChangedByAnUpdate() {
+        String stack = "roles-" + UUID.randomUUID().toString().substring(0, 8);
+        String name = "set-" + stack;
+        ObjectNode body = simpleStackSetTemplate(name);
+        ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
+        properties.put("AdministrationRoleARN", "arn:aws:iam::" + MANAGEMENT + ":role/FirstAdministrator");
+        properties.put("ExecutionRoleName", "FirstExecutor");
+        cloudFormation("CreateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(200)
+                .body(containsString("<AdministrationRoleARN>arn:aws:iam::" + MANAGEMENT
+                        + ":role/FirstAdministrator</AdministrationRoleARN>"))
+                .body(containsString("<ExecutionRoleName>FirstExecutor</ExecutionRoleName>"));
+
+        properties.remove("AdministrationRoleARN");
+        properties.remove("ExecutionRoleName");
+        properties.put("Description", "second");
+        cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(200)
+                .body(containsString("<Description>second</Description>"))
+                .body(containsString("<AdministrationRoleARN>arn:aws:iam::" + MANAGEMENT
+                        + ":role/FirstAdministrator</AdministrationRoleARN>"))
+                .body(containsString("<ExecutionRoleName>FirstExecutor</ExecutionRoleName>"));
+
+        properties.put("AdministrationRoleARN", "arn:aws:iam::" + MANAGEMENT + ":role/SecondAdministrator");
+        properties.put("ExecutionRoleName", "SecondExecutor");
+        cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(200)
+                .body(containsString("<AdministrationRoleARN>arn:aws:iam::" + MANAGEMENT
+                        + ":role/SecondAdministrator</AdministrationRoleARN>"))
+                .body(containsString("<ExecutionRoleName>SecondExecutor</ExecutionRoleName>"));
+        CfnStackWaits.deleteStack(stack, auth(MANAGEMENT, "cloudformation"));
+    }
+
+    @Test
+    void inPlaceRollbackRestoresTheRolesAfterALaterResourceFails() {
+        String stack = "inplace-roles-" + UUID.randomUUID().toString().substring(0, 8);
+        String name = "set-" + stack;
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectNode body = simpleStackSetTemplate(name);
+        ObjectNode resources = (ObjectNode) body.path("Resources");
+        ObjectNode obstacle = mapper.createObjectNode().put("Type", "AWS::SSM::Parameter");
+        obstacle.set("Properties", mapper.createObjectNode().put("Name", stack)
+                .put("Type", "String").put("Value", "original"));
+        resources.set("Obstacle", obstacle);
+        ObjectNode properties = (ObjectNode) resources.path("Set").path("Properties");
+        properties.put("ExecutionRoleName", "OriginalExecutor");
+        cloudFormation("CreateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", auth(MANAGEMENT, "cloudformation"));
+
+        properties.put("ExecutionRoleName", "AttemptedExecutor");
+        properties.put("AdministrationRoleARN", "arn:aws:iam::" + MANAGEMENT + ":role/AttemptedAdministrator");
+        ObjectNode broken = obstacle.deepCopy();
+        broken.set("DependsOn", mapper.createArrayNode().add("Set").add("Obstacle"));
+        resources.set("Broken", broken);
+        cloudFormation("UpdateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack,
+                auth(MANAGEMENT, "cloudformation")).status());
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(200)
+                .body(containsString("<ExecutionRoleName>OriginalExecutor</ExecutionRoleName>"))
+                .body(not(containsString("AdministrationRoleARN")));
+        CfnStackWaits.deleteStack(stack, auth(MANAGEMENT, "cloudformation"));
+    }
+
+    @Test
+    void anInvalidExecutionRoleNameFailsTheStackWithoutCreatingTheStackSet() {
+        String stack = "bad-role-" + UUID.randomUUID().toString().substring(0, 8);
+        String name = "set-" + stack;
+        ObjectNode body = simpleStackSetTemplate(name);
+        ObjectNode properties = (ObjectNode) body.path("Resources").path("Set").path("Properties");
+        properties.put("ExecutionRoleName", "not a role name");
+        cloudFormation("CreateStack", "StackName", stack, "TemplateBody", body.toString()).then().statusCode(200);
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack,
+                auth(MANAGEMENT, "cloudformation")).status());
+        assertTrue(CfnStackWaits.failedResourceReason(stack, auth(MANAGEMENT, "cloudformation"))
+                .contains("ExecutionRoleName"));
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(404);
+        CfnStackWaits.deleteStack(stack, auth(MANAGEMENT, "cloudformation"));
+    }
+
+    @Test
+    void stackSetApiReturnsRolesKeepsThemWhenAnUpdateLeavesThemOutAndRefusesInvalidOnes() {
+        String name = "api-roles-" + UUID.randomUUID().toString().substring(0, 8);
+        String templateBody = "{\"Resources\":{\"Queue\":{\"Type\":\"AWS::SQS::Queue\"}}}";
+        String administrator = "arn:aws:iam::" + MANAGEMENT + ":role/ApiAdministrator";
+        cloudFormation("CreateStackSet", "StackSetName", name, "PermissionModel", "SELF_MANAGED",
+                "TemplateBody", templateBody, "AdministrationRoleARN", administrator,
+                "ExecutionRoleName", "ApiExecutor").then().statusCode(200);
+        cloudFormation("UpdateStackSet", "StackSetName", name, "TemplateBody", templateBody)
+                .then().statusCode(200);
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(200)
+                .body(containsString("<AdministrationRoleARN>" + administrator + "</AdministrationRoleARN>"))
+                .body(containsString("<ExecutionRoleName>ApiExecutor</ExecutionRoleName>"));
+        cloudFormation("UpdateStackSet", "StackSetName", name, "ExecutionRoleName", "ChangedExecutor")
+                .then().statusCode(200);
+        cloudFormation("DescribeStackSet", "StackSetName", name).then().statusCode(200)
+                .body(containsString("<AdministrationRoleARN>" + administrator + "</AdministrationRoleARN>"))
+                .body(containsString("<ExecutionRoleName>ChangedExecutor</ExecutionRoleName>"));
+        cloudFormation("UpdateStackSet", "StackSetName", name, "ExecutionRoleName", "x".repeat(65))
+                .then().statusCode(400).body(containsString("<Code>ValidationError</Code>"));
+        cloudFormation("UpdateStackSet", "StackSetName", name, "AdministrationRoleARN", "arn:aws:iam::1:r")
+                .then().statusCode(400).body(containsString("<Code>ValidationError</Code>"));
+        cloudFormation("CreateStackSet", "StackSetName", name + "-other", "PermissionModel", "SELF_MANAGED",
+                "TemplateBody", templateBody, "ExecutionRoleName", "").then().statusCode(400)
+                .body(containsString("<Code>ValidationError</Code>"));
+        cloudFormation("DescribeStackSet", "StackSetName", name + "-other").then().statusCode(404);
+        cloudFormation("DeleteStackSet", "StackSetName", name).then().statusCode(200);
+    }
+
+    @Test
     void inPlaceRollbackRestoresTargetsAndInstancesAfterALaterResourceFails() {
         rollbackInstances(false);
     }

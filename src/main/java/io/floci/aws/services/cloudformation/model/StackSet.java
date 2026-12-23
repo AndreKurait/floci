@@ -24,6 +24,10 @@ public class StackSet {
     private boolean autoDeploymentEnabled;
     private boolean retainStacksOnAccountRemoval;
     private boolean managedExecutionActive;
+    /** The administration role ARN the stack set was given; kept and returned, never assumed. */
+    private String administrationRoleArn;
+    /** The execution role name the stack set was given; kept and returned, never applied. */
+    private String executionRoleName;
 
     public String getStackSetId() { return stackSetId; }
     public void setStackSetId(String stackSetId) { this.stackSetId = stackSetId; }
@@ -49,4 +53,8 @@ public class StackSet {
     public void setRetainStacksOnAccountRemoval(boolean value) { this.retainStacksOnAccountRemoval = value; }
     public boolean isManagedExecutionActive() { return managedExecutionActive; }
     public void setManagedExecutionActive(boolean value) { this.managedExecutionActive = value; }
+    public String getAdministrationRoleArn() { return administrationRoleArn; }
+    public void setAdministrationRoleArn(String administrationRoleArn) { this.administrationRoleArn = administrationRoleArn; }
+    public String getExecutionRoleName() { return executionRoleName; }
+    public void setExecutionRoleName(String executionRoleName) { this.executionRoleName = executionRoleName; }
 }

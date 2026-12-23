@@ -1132,7 +1132,9 @@ public class CloudFormationQueryHandler {
                     params.getFirst("PermissionModel"),
                     Boolean.parseBoolean(params.getFirst("AutoDeployment.Enabled")),
                     Boolean.parseBoolean(params.getFirst("AutoDeployment.RetainStacksOnAccountRemoval")),
-                    Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")));
+                    Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")),
+                    params.getFirst("AdministrationRoleARN"),
+                    params.getFirst("ExecutionRoleName"));
             String xml = new XmlBuilder()
                     .start("CreateStackSetResponse", CF_NS)
                     .start("CreateStackSetResult")
@@ -1161,6 +1163,12 @@ public class CloudFormationQueryHandler {
                     .elem("Description", ss.getDescription())
                     .elem("TemplateBody", ss.getTemplateBody())
                     .elem("PermissionModel", ss.getPermissionModel());
+            if (ss.getAdministrationRoleArn() != null) {
+                xml.elem("AdministrationRoleARN", ss.getAdministrationRoleArn());
+            }
+            if (ss.getExecutionRoleName() != null) {
+                xml.elem("ExecutionRoleName", ss.getExecutionRoleName());
+            }
             if ("SERVICE_MANAGED".equals(ss.getPermissionModel())) {
                 xml.start("AutoDeployment")
                         .elem("Enabled", Boolean.toString(ss.isAutoDeploymentEnabled()))
@@ -1228,7 +1236,9 @@ public class CloudFormationQueryHandler {
                     params.containsKey("AutoDeployment.RetainStacksOnAccountRemoval")
                             ? Boolean.parseBoolean(params.getFirst("AutoDeployment.RetainStacksOnAccountRemoval")) : null,
                     params.containsKey("ManagedExecution.Active")
-                            ? Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")) : null);
+                            ? Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")) : null,
+                    params.getFirst("AdministrationRoleARN"),
+                    params.getFirst("ExecutionRoleName"));
             return operationResponse("UpdateStackSet", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
