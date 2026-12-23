@@ -2137,6 +2137,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         settleInterruptedEbsDataCopies();
+        settleInterruptedVpcEndpoints();
         if (config.services().ec2().mock()) {
             return;
         }
@@ -13082,6 +13083,86 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          String policyDocument, List<Tag> endpointTags,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations, String ipAddressType,
                                          boolean dryRun, VpcEndpointExtras extras) {
+        return putOnNetwork(region, storeVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
+                securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations, ipAddressType,
+                dryRun, extras, false));
+    }
+
+    /**
+     * {@link #createVpcEndpoint} for CreateVpcEndpoint, which doesn't wait for the network of an interface endpoint.
+     * While many containers start, that takes longer than a client waits for its answer. The client then repeats the
+     * call and has a second endpoint. The endpoint is {@code pending}, as AWS answers, until its PrivateLink frontends
+     * and packet routes are there.
+     */
+    VpcEndpoint startVpcEndpointCreation(String region, String vpcId, String serviceName, String endpointType,
+                                         List<String> routeTableIds, List<String> subnetIds,
+                                         List<String> securityGroupIds, Boolean privateDnsEnabled,
+                                         String policyDocument, List<Tag> endpointTags,
+                                         List<VpcEndpointSubnetConfiguration> subnetConfigurations,
+                                         String ipAddressType, boolean dryRun, VpcEndpointExtras extras) {
+        VpcEndpoint endpoint = storeVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
+                securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations, ipAddressType,
+                dryRun, extras, true);
+        if (!"pending".equals(endpoint.getState())) {
+            return putOnNetwork(region, endpoint);
+        }
+        String account = callerAccountId();
+        Thread.ofVirtual().name("vpc-endpoint-creation-" + endpoint.getVpcEndpointId()).start(() ->
+                RequestScopes.runAs(account, region, () -> finishVpcEndpointCreation(account, region, endpoint)));
+        return endpoint;
+    }
+
+    private VpcEndpoint putOnNetwork(String region, VpcEndpoint endpoint) {
+        try {
+            syncPrivateLink(callerAccountId(), endpoint);
+        } catch (RuntimeException failure) {
+            deleteVpcEndpoints(region, List.of(endpoint.getVpcEndpointId()));
+            throw failure;
+        }
+        notifyGatewayEndpointChanged(endpoint);
+        return endpoint;
+    }
+
+    /** Makes the network of a {@code pending} endpoint, which is {@code available} or {@code failed} afterwards. */
+    private void finishVpcEndpointCreation(String account, String region, VpcEndpoint endpoint) {
+        String id = endpoint.getVpcEndpointId();
+        String state = "available";
+        try {
+            syncPrivateLink(account, endpoint);
+            notifyGatewayEndpointChanged(endpoint);
+        } catch (RuntimeException failure) {
+            LOG.errorv(failure, "Could not put VPC endpoint {0} on the network; it has failed and can be deleted", id);
+            state = "failed";
+        }
+        synchronized (lockFor(key(region, id))) {
+            if (!"pending".equals(endpoint.getState())) {
+                return; // deleted or rejected meanwhile, which takes it off the network
+            }
+            if (vpcEndpoints.get(key(region, id)).isPresent()) {
+                endpoint.setState(state);
+                vpcEndpoints.put(key(region, id), endpoint);
+                if (!purgedAccounts.contains(account)) {
+                    return;
+                }
+                vpcEndpoints.delete(key(region, id));
+            }
+            endpoint.setState("deleted");
+        }
+        // Its account was purged, or everything was reset, while the network was made.
+        syncPrivateLink(account, endpoint);
+    }
+
+    /**
+     * Checks and stores an endpoint that is not on the network yet. With {@code pending}, one that needs a network
+     * starts in that state, unless the service's owner has to accept it first.
+     */
+    private VpcEndpoint storeVpcEndpoint(String region, String vpcId, String serviceName, String endpointType,
+                                         List<String> routeTableIds, List<String> subnetIds,
+                                         List<String> securityGroupIds, Boolean privateDnsEnabled,
+                                         String policyDocument, List<Tag> endpointTags,
+                                         List<VpcEndpointSubnetConfiguration> subnetConfigurations,
+                                         String ipAddressType, boolean dryRun, VpcEndpointExtras extras,
+                                         boolean pending) {
         validateVpcEndpointIpAddressType(ipAddressType);
         validateVpcEndpointDnsOptions(extras.dnsOptions());
         ensureDefaultResources(region);
@@ -13138,6 +13219,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (endpointTags != null && !endpointTags.isEmpty()) {
             endpoint.setTags(new ArrayList<>(endpointTags));
         }
+        if (pending && "available".equals(endpoint.getState()) && "Interface".equalsIgnoreCase(effectiveType)
+                && (privateLinkNetworks(endpoint).isPresent() || packetRouting() != null && routesPackets(endpoint))) {
+            endpoint.setState("pending");
+        }
         synchronized (attachmentTopologyLock(region)) {
             getRequiredVpc(region, vpcId);
             // Re-checked under the lock DeleteSecurityGroup holds, so the endpoint cannot publish a
@@ -13150,14 +13235,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
         }
-        try {
-            syncPrivateLink(callerAccountId(), endpoint);
-        } catch (RuntimeException failure) {
-            deleteVpcEndpoints(region, List.of(endpoint.getVpcEndpointId()));
-            throw failure;
-        }
-        notifyGatewayEndpointChanged(endpoint);
         return endpoint;
+    }
+
+    /** Floci stopped while the network of these endpoints was made. A start makes that of every endpoint again. */
+    void settleInterruptedVpcEndpoints() {
+        for (AccountAwareStorageBackend.AccountEntry<VpcEndpoint> entry : entriesOfEveryAccount(vpcEndpoints)) {
+            VpcEndpoint endpoint = entry.value();
+            if (endpoint != null && "pending".equals(endpoint.getState())) {
+                endpoint.setState("available");
+                AccountAwareStorageBackend.putInAccount(vpcEndpoints, accountOrDefault(entry.accountId()), entry.key(),
+                        endpoint);
+            }
+        }
     }
 
     /** Rebuild protected endpoints after their provider load balancers and listeners have been restored. */

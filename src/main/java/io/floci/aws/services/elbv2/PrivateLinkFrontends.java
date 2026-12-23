@@ -50,7 +50,7 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable, Accoun
             return;
         }
         retire(id);
-        if (!"available".equals(endpoint.getState())) {
+        if (!endpoint.accepted()) {
             return;
         }
         String region = endpoint.getRegion();

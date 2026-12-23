@@ -3330,7 +3330,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateVpcEndpoint(MultivaluedMap<String, String> p, String region) {
-        VpcEndpoint endpoint = service.createVpcEndpoint(
+        VpcEndpoint endpoint = service.startVpcEndpointCreation(
                 region,
                 p.getFirst("VpcId"),
                 p.getFirst("ServiceName"),

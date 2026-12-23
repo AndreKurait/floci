@@ -2,10 +2,12 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.ec2.model.VpcEndpointExtras;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -84,6 +86,125 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         verify(routing, times(2)).reconcile();
         service.deleteVpcEndpoints(REGION, List.of(endpoint.getVpcEndpointId()));
         verify(routing, times(3)).reconcile();
+    }
+
+    /**
+     * A pass can take longer than a client of CreateVpcEndpoint waits, and one that repeats the call has two endpoints.
+     * So the call doesn't wait for it: the endpoint is {@code pending} until it ends, as AWS answers.
+     */
+    @Test
+    void creatingAnInterfaceEndpointDoesNotWaitForTheRoutes() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        HeldRoutes held = new HeldRoutes(routing);
+        String id;
+        try {
+            VpcEndpoint created = startInterfaceEndpoint(service);
+            id = created.getVpcEndpointId();
+            held.awaitPass();
+
+            assertEquals("pending", created.getState());
+            assertEquals(List.of(created), service.describeVpcEndpoints(REGION, List.of(id),
+                    List.of(Map.entry("vpc-endpoint-state", List.of("pending")))));
+        } finally {
+            held.release();
+        }
+        await().until(() -> "available".equals(stateOf(service, id)));
+        verify(routing, times(1)).reconcile();
+    }
+
+    @Test
+    void creatingAGatewayEndpointAnswersOnceItsRoutesAreThere() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.189.0.0/16", false).getVpcId();
+
+        VpcEndpoint created = service.startVpcEndpointCreation(REGION, vpc, "com.amazonaws." + REGION + ".s3",
+                "Gateway", List.of(), List.of(), List.of(), null, null, List.of(), List.of(), null, false,
+                VpcEndpointExtras.NONE);
+
+        assertEquals("available", created.getState());
+        verify(routing, times(1)).reconcile();
+    }
+
+    @Test
+    void anEndpointWhoseNetworkCannotBeMadeHasFailedAndCanBeDeleted() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        doThrow(new IllegalStateException("Docker is busy")).doNothing().when(routing).reconcile();
+
+        String id = startInterfaceEndpoint(service).getVpcEndpointId();
+
+        await().until(() -> "failed".equals(stateOf(service, id)));
+        service.startVpcEndpointDeletion(REGION, List.of(id));
+        await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
+    }
+
+    /** Catches: an endpoint deleted while its network is made that is stored again, as available, once it is there. */
+    @Test
+    void anEndpointDeletedWhileItsNetworkIsMadeStaysDeleted() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        HeldRoutes held = new HeldRoutes(routing);
+        try {
+            String id = startInterfaceEndpoint(service).getVpcEndpointId();
+            held.awaitPass();
+            assertEquals(List.of(), service.startVpcEndpointDeletion(REGION, List.of(id)).notFound());
+        } finally {
+            held.release();
+        }
+        await().during(500, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS)
+                .until(() -> service.describeVpcEndpoints(REGION, List.of(), Map.of()).isEmpty());
+        verify(routing, times(2)).reconcile();
+    }
+
+    /** Catches: an endpoint put back into the wiped stores of an account that is purged while its network is made. */
+    @Test
+    void anEndpointWhoseAccountIsPurgedWhileItsNetworkIsMadeIsNotStoredAgain() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        AccountAwareStorageBackend<VpcEndpoint> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        Ec2Service service = service(routing, new InMemoryStorageFactory(ACCOUNT)
+                .withStore("ec2-vpc-endpoints.json", stored));
+        HeldRoutes held = new HeldRoutes(routing);
+        VpcEndpoint created;
+        try {
+            created = startInterfaceEndpoint(service);
+            held.awaitPass();
+            service.purgeAccount(ACCOUNT);
+            stored.clear();
+        } finally {
+            held.release();
+        }
+        await().until(() -> "deleted".equals(created.getState()));
+        assertTrue(stored.scanAllAccounts().isEmpty());
+    }
+
+    /** A start makes the network of every stored endpoint, so none is left {@code pending} by the Floci before it. */
+    @Test
+    void anEndpointPendingWhenFlociStoppedIsAvailableAfterTheNextStart() throws Exception {
+        VpcEndpoint interrupted = new VpcEndpoint();
+        interrupted.setVpcEndpointId("vpce-0123456789abcdef0");
+        interrupted.setRegion(REGION);
+        interrupted.setState("pending");
+        AccountAwareStorageBackend<VpcEndpoint> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        stored.putForAccount("111122223333", REGION + "::vpce-0123456789abcdef0", interrupted);
+        Ec2Service service = service(mock(VpcRoutingManager.class), new InMemoryStorageFactory(ACCOUNT)
+                .withStore("ec2-vpc-endpoints.json", stored));
+
+        service.settleInterruptedVpcEndpoints();
+
+        assertEquals("available", stored.getForAccount("111122223333", REGION + "::vpce-0123456789abcdef0")
+                .orElseThrow().getState());
+    }
+
+    private static VpcEndpoint startInterfaceEndpoint(Ec2Service service) {
+        String vpc = service.createVpc(REGION, "10.190.0.0/16", false).getVpcId();
+        return service.startVpcEndpointCreation(REGION, vpc, "com.amazonaws." + REGION + ".inspector-scan", "Interface",
+                List.of(), List.of(), List.of(), true, null, List.of(), List.of(), null, false, VpcEndpointExtras.NONE);
+    }
+
+    private static String stateOf(Ec2Service service, String endpointId) {
+        return service.describeVpcEndpoints(REGION, List.of(endpointId), List.of()).getFirst().getState();
     }
 
     /**
