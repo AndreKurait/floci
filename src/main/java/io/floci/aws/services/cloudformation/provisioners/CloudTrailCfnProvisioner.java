@@ -55,7 +55,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             trail = trailService.createTrail(ctx.region(), name, s3BucketName, s3KeyPrefix, snsTopicName,
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail);
             resource.setPhysicalId(trail.trailArn());
-            applySelectors(resolved, ctx.region(), name);
+            applySelectors(resolved, ctx.region(), name, false);
             if (JsonNodes.asBoolean(resolved.path("IsLogging"), false)) {
                 trailService.startLogging(ctx.region(), name);
             }
@@ -64,8 +64,11 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
                     ? JsonNodes.asBoolean(resolved.path("IncludeGlobalServiceEvents"), false) : null;
             Boolean isMultiRegionTrail = resolved.has("IsMultiRegionTrail")
                     ? JsonNodes.asBoolean(resolved.path("IsMultiRegionTrail"), false) : null;
+            // Log file validation defaults to false: the previous template's setting that this one drops goes
+            // back to it, while one nobody declared, set on the trail outside the stack, stays.
             Boolean enableLogFileValidation = resolved.has("EnableLogFileValidation")
-                    ? JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false) : null;
+                    ? Boolean.valueOf(JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false))
+                    : ctx.previouslyDeclared("EnableLogFileValidation") ? Boolean.FALSE : null;
             Boolean isOrganizationTrail = resolved.has("IsOrganizationTrail")
                     ? JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false) : null;
             trail = trailService.updateTrail(ctx.region(), previousPhysicalId, s3BucketName, s3KeyPrefix,
@@ -74,7 +77,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             if (s3KeyPrefix == null && ctx.changes(CLOUDTRAIL_TRAIL, props).dropped().contains("S3KeyPrefix")) {
                 trail = trailService.replaceTrailS3KeyPrefix(ctx.region(), previousPhysicalId, null);
             }
-            applySelectors(resolved, ctx.region(), previousPhysicalId);
+            applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
             if (resolved.has("IsLogging")) {
                 if (JsonNodes.asBoolean(resolved.path("IsLogging"), false)) {
                     trailService.startLogging(ctx.region(), previousPhysicalId);
@@ -104,7 +107,14 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void applySelectors(JsonNode resolved, String region, String trailNameOrArn) {
+    /**
+     * Applies the selectors the template declares. When it declares none and {@code basicSelectorsDropped}
+     * says the previous template declared EventSelectors, the trail goes back to the selectors of a trail
+     * created without any: all read and write management events and no data events. Selectors nobody
+     * declared, put on the trail outside the stack, stay.
+     */
+    private void applySelectors(JsonNode resolved, String region, String trailNameOrArn,
+                                boolean basicSelectorsDropped) {
         boolean hasBasic = resolved.has("EventSelectors") && resolved.path("EventSelectors").isArray()
                 && !resolved.path("EventSelectors").isEmpty();
         boolean hasAdvanced = resolved.has("AdvancedEventSelectors") && resolved.path("AdvancedEventSelectors").isArray()
@@ -120,6 +130,8 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         } else if (hasBasic) {
             List<EventSelector> selectors = CloudTrailSelectorJson.parseEventSelectors(resolved.path("EventSelectors"));
             trailService.putEventSelectors(region, trailNameOrArn, selectors);
+        } else if (basicSelectorsDropped) {
+            trailService.resetEventSelectors(region, trailNameOrArn);
         }
     }
 

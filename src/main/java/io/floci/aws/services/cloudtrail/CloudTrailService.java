@@ -322,6 +322,17 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return normalized;
     }
 
+    /**
+     * Puts the trail back to the selectors a trail has when none were put: no stored selectors, so it logs
+     * all read and write management events and no data events. Only a CloudFormation update that drops
+     * the template's EventSelectors calls it.
+     */
+    public void resetEventSelectors(String region, String trailNameOrArn) {
+        Trail trail = findTrailOrThrow(region, trailNameOrArn);
+        String key = regionKey(trail.homeRegion(), trail.name());
+        withTrailLock(key, () -> store.get(key).ifPresent(entry -> store.put(key, entry.withSelectors(List.of(), false))));
+    }
+
     public List<EventSelector> getEventSelectors(String region, String trailNameOrArn) {
         Trail trail = findTrailOrThrow(region, trailNameOrArn);
         return store.get(regionKey(trail.homeRegion(), trail.name()))

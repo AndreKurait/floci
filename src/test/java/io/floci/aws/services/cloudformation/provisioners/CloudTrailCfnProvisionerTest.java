@@ -19,9 +19,11 @@ import java.util.HashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -261,5 +263,91 @@ class CloudTrailCfnProvisionerTest {
         Trail stored = real.getTrail("us-east-1", "audit");
         assertEquals("dest-bucket", stored.s3BucketName());
         assertEquals(topicBefore, stored.snsTopicArn());
+    }
+
+    // --- dropped EnableLogFileValidation and EventSelectors ---
+
+    private static final String WITH_VALIDATION = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket","EnableLogFileValidation":true}
+            """;
+    private static final String WITHOUT_VALIDATION = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket"}
+            """;
+    private static final String WITH_SELECTORS = """
+            {"TrailName":"audit","S3BucketName":"dest-bucket",
+             "EventSelectors":[{"ReadWriteType":"ReadOnly","IncludeManagementEvents":false}]}
+            """;
+
+    @Test
+    void enableLogFileValidationDroppedFromTheTemplateGoesBackToFalse() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_VALIDATION);
+        assertTrue(real.getTrail("us-east-1", "audit").logFileValidationEnabled());
+
+        updateTrail(real, r, WITH_VALIDATION, WITHOUT_VALIDATION);
+
+        assertFalse(real.getTrail("us-east-1", "audit").logFileValidationEnabled());
+    }
+
+    @Test
+    void changedEnableLogFileValidationStillApplies() throws Exception {
+        CloudTrailService real = realTrails();
+        String off = WITH_VALIDATION.replace("true", "false");
+        StackResource r = deployTrail(real, off);
+
+        updateTrail(real, r, off, WITH_VALIDATION);
+
+        assertTrue(real.getTrail("us-east-1", "audit").logFileValidationEnabled());
+    }
+
+    @Test
+    void enableLogFileValidationSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITHOUT_VALIDATION);
+        real.updateTrail("us-east-1", "audit", null, null, null, null, null, true, null);
+
+        updateTrail(real, r, WITHOUT_VALIDATION, WITHOUT_VALIDATION.replace("dest-bucket", "other-bucket"));
+
+        Trail stored = real.getTrail("us-east-1", "audit");
+        assertTrue(stored.logFileValidationEnabled());
+        assertEquals("other-bucket", stored.s3BucketName());
+    }
+
+    @Test
+    void eventSelectorsDroppedFromTheTemplateGoBackToTheDefault() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_SELECTORS);
+        assertEquals(1, real.getEventSelectors("us-east-1", "audit").size());
+        assertTrue(real.getTrail("us-east-1", "audit").hasCustomEventSelectors());
+
+        updateTrail(real, r, WITH_SELECTORS, WITHOUT_VALIDATION);
+
+        assertTrue(real.getEventSelectors("us-east-1", "audit").isEmpty());
+        assertFalse(real.getTrail("us-east-1", "audit").hasCustomEventSelectors());
+    }
+
+    @Test
+    void changedEventSelectorsStillApply() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITH_SELECTORS);
+
+        updateTrail(real, r, WITH_SELECTORS, WITH_SELECTORS.replace("ReadOnly", "WriteOnly"));
+
+        List<EventSelector> stored = real.getEventSelectors("us-east-1", "audit");
+        assertEquals(1, stored.size());
+        assertEquals("WriteOnly", stored.get(0).readWriteType());
+    }
+
+    @Test
+    void eventSelectorsPutOutsideTheStackSurviveAnUpdateThatNeverDeclaredThem() throws Exception {
+        CloudTrailService real = realTrails();
+        StackResource r = deployTrail(real, WITHOUT_VALIDATION);
+        real.putEventSelectors("us-east-1", "audit",
+                List.of(new EventSelector("ReadOnly", true, List.of(), List.of())));
+
+        updateTrail(real, r, WITHOUT_VALIDATION, WITHOUT_VALIDATION.replace("dest-bucket", "other-bucket"));
+
+        assertEquals(1, real.getEventSelectors("us-east-1", "audit").size());
+        assertTrue(real.getTrail("us-east-1", "audit").hasCustomEventSelectors());
     }
 }
