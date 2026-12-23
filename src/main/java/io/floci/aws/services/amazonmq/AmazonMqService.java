@@ -82,6 +82,9 @@ public class AmazonMqService implements ResourceProvider {
 
     @PostConstruct
     public void init() {
+        // A broker saved before stores kept accounts apart goes to the account its ARN names.
+        storage.registerLegacyOwner(broker ->
+                AwsArnUtils.accountOrDefault(broker.getBrokerArn(), broker.getAccountId()));
         migrateLegacyKeys();
         startReadinessPoller();
     }
@@ -569,8 +572,8 @@ public class AmazonMqService implements ResourceProvider {
 
     /**
      * Moves brokers persisted before they were keyed by Region, in every account, from the bare
-     * broker id onto the Region-scoped key, in the Region their ARN names. Each stays in the
-     * account partition that stored it.
+     * broker id onto the Region-scoped key, in the Region their ARN names. Each stays in its
+     * account.
      */
     private void migrateLegacyKeys() {
         storage.migrateLegacyEntriesInAllAccounts(key -> !key.contains(KEY_SEPARATOR), this::brokerKey);
