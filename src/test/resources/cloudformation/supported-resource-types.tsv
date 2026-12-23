@@ -128,6 +128,8 @@ AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCEndpointService	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCEndpointServicePermissions	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
+AWS::EC2::Volume	Ec2VolumeCfnProvisioner
+AWS::EC2::VolumeAttachment	Ec2VolumeCfnProvisioner
 AWS::ECR::RegistryPolicy	ResourcePolicyCfnProvisioner
 AWS::ECR::Repository	EcrCfnProvisioner
 AWS::ECS::CapacityProvider	EcsCapacityCfnProvisioner

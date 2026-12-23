@@ -273,6 +273,12 @@
     "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "Volume": {
+    "type": "AWS::EC2::Volume",
+    "fixed": {"AvailabilityZone": "us-east-1a", "Size": 100},
+    "a": {"VolumeType": "gp3", "Iops": 4000, "Throughput": 250, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"VolumeType": "io2", "Iops": 5000, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "LoadBalancer": {
     "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
     "fixed": {"Scheme": "internal"},

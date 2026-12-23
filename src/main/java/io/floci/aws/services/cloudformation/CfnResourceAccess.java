@@ -139,6 +139,16 @@ public class CfnResourceAccess {
                 decision(AwsRegions.partitionFor(region), region, request)));
     }
 
+    /**
+     * Who makes the operation's requests, for a service that decides itself what else they need, as EC2 does for the
+     * KMS key of a volume. Empty where nothing is checked.
+     *
+     * @throws AwsException {@code AccessDenied} when nobody is known for the operation
+     */
+    public Optional<Caller> requester(String region) {
+        return enforces() ? Optional.of(caller(AwsRegions.partitionFor(region))) : Optional.empty();
+    }
+
     private RoleResourceAccessAuthorizer.CheckDecision decision(String partition, String region, SentRequest request) {
         Caller.Session caller = caller(partition);
         return (check, context) -> roleAccess.sessionRefusal(caller.policies(), caller.session(), check.action(),

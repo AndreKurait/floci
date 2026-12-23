@@ -127,6 +127,8 @@ AWS::EC2::VPCEndpoint	CreationTimestamp,DnsEntries,Id,NetworkInterfaceIds	DnsOpt
 AWS::EC2::VPCEndpointService	ServiceId	AcceptanceRequired,ContributorInsightsEnabled,GatewayLoadBalancerArns,NetworkLoadBalancerArns,PayerResponsibility,PrivateDnsName,PrivateDnsNameConfiguration,SupportedIpAddressTypes,SupportedRegions,Tags
 AWS::EC2::VPCEndpointServicePermissions		AllowedPrincipals,ServiceId,TransitGatewayAttachmentAllowedPrincipals
 AWS::EC2::VPCGatewayAttachment	AttachmentType	InternetGatewayId,VpcId,VpnGatewayId
+AWS::EC2::Volume	VolumeId	AutoEnableIO,AvailabilityZone,AvailabilityZoneId,Encrypted,Iops,KmsKeyId,MultiAttachEnabled,MultiAvailabilityZoneConfiguration,OutpostArn,Size,SnapshotId,SourceVolumeId,Tags,Throughput,TrimOnAttach,VolumeInitializationRate,VolumeType
+AWS::EC2::VolumeAttachment		Device,EbsCardIndex,InstanceId,VolumeId
 AWS::ECR::RegistryPolicy	RegistryId	PolicyText
 AWS::ECR::Repository	Arn,RepositoryUri	EmptyOnDelete,EncryptionConfiguration,ImageScanningConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,RepositoryName,RepositoryPolicyText,Tags
 AWS::ECS::CapacityProvider		AutoScalingGroupProvider,ClusterName,ManagedInstancesProvider,Name,Tags	iam:PassRole

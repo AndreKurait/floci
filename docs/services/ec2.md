@@ -2955,7 +2955,9 @@ the [EBS](https://docs.aws.amazon.com/ebs/latest/userguide/how-ebs-encryption-wo
   refuses every encrypted volume made from an unencrypted snapshot.
 - The permissions are the caller's, for an instant fleet too. A Spot Instance needs them as the
   `AWSServiceRoleForEC2Spot` role, an Auto Scaling group's instance as the group's service-linked role, and an EKS Auto
-  Mode node as the cluster's role, by the key's policy or a grant.
+  Mode node as the cluster's role, by the key's policy or a grant. An `AWS::EC2::Volume` or
+  `AWS::EC2::VolumeAttachment` of a CloudFormation stack needs them as the stack's service role, else as the caller of
+  the stack operation.
 - The AWS managed key's policy lets every principal of the account use it through EBS, so nobody needs a policy of their
   own for it, but one that denies the action still refuses it.
 

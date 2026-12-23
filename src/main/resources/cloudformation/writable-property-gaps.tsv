@@ -52,6 +52,13 @@ AWS::EC2::VPC	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::VPC	VpcEncryptionControl	accepted and ignored
 AWS::EC2::VPCEndpointService	ContributorInsightsEnabled	accepted and ignored: Floci keeps no Contributor Insights rules
 AWS::EC2::VPCEndpointService	PrivateDnsNameConfiguration	read-only members only; Floci generates them from PrivateDnsName
+AWS::EC2::Volume	AutoEnableIO	accepted and ignored: Floci never disables I/O to a volume
+AWS::EC2::Volume	MultiAttachEnabled	accepted and ignored: Floci attaches a volume to one instance at a time
+AWS::EC2::Volume	MultiAvailabilityZoneConfiguration	accepted and ignored: Floci volumes are in one Availability Zone
+AWS::EC2::Volume	OutpostArn	accepted and ignored: Floci has no Outposts
+AWS::EC2::Volume	TrimOnAttach	accepted and ignored: Floci does not report TRIM support
+AWS::EC2::Volume	VolumeInitializationRate	accepted and ignored: Floci copies a snapshot at once
+AWS::EC2::VolumeAttachment	EbsCardIndex	accepted and ignored: Floci instances have one EBS card
 AWS::EFS::FileSystem	BypassPolicyLockoutSafetyCheck	Floci's EFS service applies a file system policy without a lockout check, so there is nothing to bypass
 AWS::EKS::Cluster	ActiveCertificateAuthorityId	accepted and ignored: a Floci cluster keeps its one certificate authority, so there is none to rotate to
 AWS::EKS::Cluster	BootstrapSelfManagedAddons	accepted and ignored: the k3s node brings its own pod network, DNS and kube-proxy, and an EKS add-on installs none to take their place

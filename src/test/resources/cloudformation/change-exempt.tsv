@@ -78,6 +78,7 @@ AWS::EC2::VPCEndpoint	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCEndpointService	updates the native service specification and owned tags using the prior physical id
 AWS::EC2::VPCEndpointServicePermissions	replaces the allowed-principal set; a changed ServiceId revokes the prior service permissions
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
+AWS::EC2::VolumeAttachment	every property is create-only; the engine's replacement makes the new attachment
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
 AWS::ECS::TaskDefinition	update not yet on the engine's changes (#6606)
 AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)

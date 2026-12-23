@@ -623,6 +623,7 @@ public class CloudControlService {
             case "AWS::EC2::InternetGateway" -> "InternetGatewayId";
             case "AWS::EC2::RouteTable" -> "RouteTableId";
             case "AWS::EC2::LaunchTemplate" -> "LaunchTemplateId";
+            case "AWS::EC2::Volume" -> "VolumeId";
             case "AWS::IAM::ServiceLinkedRole" -> "RoleName";
             case "AWS::ApiGatewayV2::ApiMapping" -> "ApiMappingId";
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";

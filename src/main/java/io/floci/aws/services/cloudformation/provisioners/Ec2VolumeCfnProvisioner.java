@@ -1,0 +1,262 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.EbsKeyUser;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.Volume;
+import io.floci.aws.services.ec2.model.VolumeModification;
+import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * Provisions {@code AWS::EC2::Volume} and {@code AWS::EC2::VolumeAttachment}. The KMS key of an encrypted volume is
+ * used as whoever the stack operation makes its requests as, for the volume and for attaching it.
+ */
+@ApplicationScoped
+public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final String VOLUME = "AWS::EC2::Volume";
+    private static final String ATTACHMENT = "AWS::EC2::VolumeAttachment";
+    private static final String SNAPSHOT_ATTR = "__FlociEc2VolumeUpdateSnapshot";
+    private static final String TAG_KEYS_ATTR = "__FlociEc2VolumeTagKeys";
+    /** "Update requires: Updates are not supported." */
+    private static final List<String> FIXED = List.of("AvailabilityZone", "AvailabilityZoneId", "Encrypted",
+            "KmsKeyId", "SnapshotId");
+    /** The types whose IOPS ModifyVolume takes. */
+    private static final Set<String> TYPES_WITH_IOPS = Set.of("gp3", "io1", "io2");
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    private final Ec2Service ec2;
+    private final CfnResourceAccess access;
+
+    public Ec2VolumeCfnProvisioner(Ec2Service ec2, CfnResourceAccess access) {
+        this.ec2 = ec2;
+        this.access = access;
+    }
+
+    @Override
+    public Set<String> resourceTypes() {
+        return Set.of(VOLUME, ATTACHMENT);
+    }
+
+    @Override
+    public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+        boolean update = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        switch (r.getResourceType()) {
+            case VOLUME -> {
+                String digest = SettledValues.digest(props, ctx);
+                if (update && SettledValues.unchanged(r, props, digest, ctx)) {
+                    return;
+                }
+                if (update) {
+                    updateVolume(r, props, ctx);
+                } else {
+                    createVolume(r, props, ctx);
+                }
+                SettledValues.record(r, digest);
+            }
+            case ATTACHMENT -> {
+                if (!update || ctx.writes(ATTACHMENT, props)) {
+                    attach(r, props, ctx);
+                }
+            }
+            default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
+        }
+    }
+
+    private void createVolume(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String region = ctx.region();
+        Integer size = ctx.resolveOptionalInt(props, "Size");
+        String snapshotId = ctx.resolveOptional(props, "SnapshotId");
+        String kmsKeyId = ctx.resolveOptional(props, "KmsKeyId");
+        if (ctx.resolveOptional(props, "SourceVolumeId") != null) {
+            throw new AwsException("UnsupportedOperation", VOLUME + " cannot copy a volume (SourceVolumeId).", 400);
+        }
+        if (size == null && snapshotId == null) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter size/snapshot", 400);
+        }
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        List<Tag> volumeTags = Ec2Tags.validatedTags(tags);
+        Ec2Service.validateNewResourceTags(volumeTags);
+
+        Volume volume;
+        try (EbsKeyUser.Scope keys = keyUser(region).enter()) {
+            volume = ec2.createVolume(region, zone(props, ctx), ctx.resolveOptional(props, "VolumeType"),
+                    size == null ? 0 : size, ctx.resolveOptionalBoolean(props, "Encrypted"), kmsKeyId,
+                    ctx.resolveOptionalInt(props, "Iops"), ctx.resolveOptionalInt(props, "Throughput"), snapshotId,
+                    volumeTags, null);
+        }
+        String volumeId = volume.getVolumeId();
+        r.setPhysicalId(volumeId);
+        r.getAttributes().put("VolumeId", volumeId);
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+        CfnRollback.guarded(r, ctx, true, () -> ec2.deleteVolume(region, volumeId), () -> { }, () -> {
+            // EC2 answers before it asks for the key, so only the volume's state tells that it was refused.
+            Volume made = volume(volumeId, region);
+            if ("error".equals(made.getState())) {
+                throw new AwsException("AccessDenied", "Volume " + volumeId + " is in the error state: its KMS key"
+                        + " cannot be used, or not by who makes the stack's requests.", 403);
+            }
+            if (kmsKeyId != null && !made.isEncrypted()) {
+                throw new AwsException("ValidationError", VOLUME + " with a KmsKeyId requires Encrypted: true.", 400);
+            }
+        });
+    }
+
+    private static String zone(JsonNode props, ProvisionContext ctx) {
+        String zone = ctx.resolveOptional(props, "AvailabilityZone");
+        String zoneId = ctx.resolveOptional(props, "AvailabilityZoneId");
+        if ((zone == null) == (zoneId == null)) {
+            throw new AwsException("ValidationError", VOLUME
+                    + " requires either AvailabilityZone or AvailabilityZoneId, but not both.", 400);
+        }
+        return zone != null ? zone : Ec2Service.zoneNameForZoneId(ctx.region(), zoneId);
+    }
+
+    /**
+     * Tags first, ModifyVolume last: it takes the size, type and performance in one step. Size never goes back, as
+     * "AWS CloudFormation does not attempt to modify an Amazon EBS volume to a smaller size on rollback".
+     */
+    private void updateVolume(StackResource r, JsonNode props, ProvisionContext ctx) {
+        PropertyChanges changes = ctx.changes(VOLUME, props);
+        Set<String> written = changes.byName().keySet().stream()
+                .filter(name -> changes.kindOf(name) != PropertyChanges.Kind.DROPPED
+                        && EksCfnProvisioner.changed(changes, name, ctx))
+                .collect(Collectors.toSet());
+        FIXED.stream().filter(written::contains).findFirst().ifPresent(name -> {
+            throw new AwsException("ValidationError", "Updates are not supported for property " + name + " of "
+                    + VOLUME + ".", 400);
+        });
+        String region = ctx.region();
+        String volumeId = ctx.priorPhysicalId();
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        Map<String, String> currentTags = Ec2Tags.current(ec2, region, volumeId);
+        Volume volume = volume(volumeId, region);
+        // A new type goes with the performance the template gives it, changed or not.
+        boolean retyped = written.contains("VolumeType");
+        Integer size = written.contains("Size") ? ctx.resolveOptionalInt(props, "Size") : null;
+        String type = retyped ? ctx.resolveOptional(props, "VolumeType") : null;
+        Integer iops = retyped || written.contains("Iops") ? ctx.resolveOptionalInt(props, "Iops") : null;
+        Integer throughput = retyped || written.contains("Throughput")
+                ? ctx.resolveOptionalInt(props, "Throughput") : null;
+        boolean modifies = differs(size, volume.getSize()) || differs(type, volume.getVolumeType())
+                || differs(iops, volume.getIops()) || differs(throughput, volume.getThroughput());
+
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("volumeId", volumeId)
+                .put("volumeType", volume.getVolumeType()).put("iops", volume.getIops())
+                .put("throughput", volume.getThroughput());
+        Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
+            Ec2Tags.reconcileOwned(ec2, region, volumeId, owned, tags, currentTags);
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+            if (modifies) {
+                modify(region, volumeId, size, type, iops, throughput);
+            }
+        });
+    }
+
+    private static boolean differs(Object declared, Object current) {
+        return declared != null && !declared.equals(current);
+    }
+
+    private void modify(String region, String volumeId, Integer size, String type, Integer iops, Integer throughput) {
+        VolumeModification modification = ec2.modifyVolume(region, volumeId, size, type, iops, throughput, null, false);
+        if ("failed".equals(modification.getModificationState())) {
+            throw new AwsException("InternalFailure", modification.getStatusMessage(), 500);
+        }
+    }
+
+    private void undoInPlace(StackResource r) {
+        JsonNode before = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
+        if (before == null) {
+            return;
+        }
+        String region = CfnRollback.snapshotText(before, "region");
+        String volumeId = CfnRollback.snapshotText(before, "volumeId");
+        Volume volume = volume(volumeId, region);
+        String type = CfnRollback.snapshotText(before, "volumeType");
+        int iops = JsonNodes.asInt(before.path("iops"), 0);
+        Integer throughput = before.path("throughput").isNull() ? null : JsonNodes.asInt(before.path("throughput"), 0);
+        if (!type.equals(volume.getVolumeType()) || iops != volume.getIops()
+                || !Objects.equals(throughput, volume.getThroughput())) {
+            modify(region, volumeId, null, type, TYPES_WITH_IOPS.contains(type) ? iops : null, throughput);
+        }
+        Ec2Tags.restoreOwned(ec2, region, volumeId, r, TAG_KEYS_ATTR, before);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    /** Every property is create-only; a volume still attached can't be attached again, on AWS too. */
+    private void attach(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String volumeId = ctx.resolveOptional(props, "VolumeId");
+        String instanceId = ctx.resolveOptional(props, "InstanceId");
+        try (EbsKeyUser.Scope keys = keyUser(ctx.region()).enter()) {
+            ec2.attachVolume(ctx.region(), volumeId, instanceId, ctx.resolveOptional(props, "Device"));
+        }
+        r.setPhysicalId(volumeId + "|" + instanceId);
+    }
+
+    private EbsKeyUser keyUser(String region) {
+        return access.requester(region).map(EbsKeyUser::of).orElseGet(EbsKeyUser::unchecked);
+    }
+
+    private Volume volume(String volumeId, String region) {
+        return ec2.describeVolumes(region, List.of(volumeId), Map.of(), null, null).volumes().getFirst();
+    }
+
+    @Override
+    public void delete(String resourceType, String physicalId, String region) {
+        if (VOLUME.equals(resourceType)) {
+            CfnDeletes.safeDelete("volume", physicalId, () -> ec2.deleteVolume(region, physicalId),
+                    "InvalidVolume.NotFound");
+            return;
+        }
+        int separator = physicalId.indexOf('|');
+        CfnDeletes.safeDelete("volume attachment", physicalId, () -> ec2.detachVolume(region,
+                        physicalId.substring(0, separator), physicalId.substring(separator + 1), null, false),
+                "InvalidVolume.NotFound", "InvalidVolume.NotAttached", "InvalidAttachment.NotFound",
+                "InvalidInstanceID.NotFound");
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        SettledValues.forget(resource);
+        if (!ReplacementCleanup.rollback(resource, this::delete)) {
+            undoInPlace(resource);
+        }
+        return true;
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+}
