@@ -4,10 +4,13 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.TestTime;
 import io.quarkus.arc.Arc;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.*;
 import tools.jackson.databind.ObjectMapper;
 
@@ -682,5 +685,48 @@ class PipesPollerIntegrationTest {
             .delete("/v1/pipes/msgattr-pipe")
         .then()
             .statusCode(200);
+    }
+
+    // ──────────────────────────── Another Account's Pipe ────────────────────────────
+
+    /** A poll serves no request, so the account it acts in is the pipe's own. */
+    @Test
+    @Order(60)
+    void aPipeOfAnotherAccountStartsTheStateMachineOfThatAccount() {
+        String account = "000000000111";
+        String queueUrl = as(account, "sqs").contentType(SQS_CONTENT_TYPE)
+                .formParam("Action", "CreateQueue").formParam("QueueName", "pipe-account-source").when().post("/")
+                .then().statusCode(200).extract().xmlPath()
+                .getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        String machineArn = states(account, "CreateStateMachine", """
+                {"name": "pipe-account-machine", "roleArn": "arn:aws:iam::000000000111:role/machine",
+                 "definition": "{\\"StartAt\\":\\"Done\\",\\"States\\":{\\"Done\\":{\\"Type\\":\\"Succeed\\"}}}"}""")
+                .getString("stateMachineArn");
+        as(account, "pipes").contentType("application/json").body("""
+                {"Source": "arn:aws:sqs:us-east-1:000000000111:pipe-account-source", "Target": "%s",
+                 "RoleArn": "arn:aws:iam::000000000111:role/pipe-role"}""".formatted(machineArn))
+                .when().post("/v1/pipes/account-pipe").then().statusCode(200);
+        try {
+            as(account, "sqs").contentType(SQS_CONTENT_TYPE).formParam("Action", "SendMessage")
+                    .formParam("QueueUrl", queueUrl).formParam("MessageBody", "start").when().post("/")
+                    .then().statusCode(200);
+
+            time.advance(POLL_INTERVAL);
+
+            assertEquals(1, states(account, "ListExecutions", "{\"stateMachineArn\": \"" + machineArn + "\"}")
+                    .getList("executions").size());
+        } finally {
+            as(account, "pipes").when().delete("/v1/pipes/account-pipe").then().statusCode(200);
+        }
+    }
+
+    private static RequestSpecification as(String account, String service) {
+        return given().header("Authorization", EnforcementFixtures.auth(account, service));
+    }
+
+    private static JsonPath states(String account, String operation, String body) {
+        return as(account, "states").contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "AWSStepFunctions." + operation).body(body).when().post("/")
+                .then().statusCode(200).extract().jsonPath();
     }
 }

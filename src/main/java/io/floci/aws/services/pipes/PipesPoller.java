@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
@@ -247,20 +248,8 @@ public class PipesPoller implements Resettable, AccountPurgeable {
                 if (pipe.getDesiredState() != DesiredState.RUNNING) {
                     return;
                 }
-                String sourceArn = pipe.getSource();
-                // A source that names no Region, such as a self-managed Kafka URI, polls in the default Region.
-                String region = regionResolver.regionOf(sourceArn);
-                if (AwsArnUtils.isArnFor(sourceArn, "sqs")) {
-                    pollSqs(pipe, region);
-                } else if (AwsArnUtils.isArnFor(sourceArn, "kinesis")) {
-                    pollKinesis(pipe, region);
-                } else if (AwsArnUtils.isArnFor(sourceArn, "dynamodb")) {
-                    pollDynamoDbStreams(pipe, region);
-                } else if (isKafkaSource(sourceArn)) {
-                    pollKafka(pipe, region);
-                } else {
-                    LOG.warnv("Pipe {0}: unsupported source type: {1}", pipe.getName(), sourceArn);
-                }
+                AwsArnUtils.Arn owner = AwsArnUtils.parse(pipe.getArn());
+                RequestScopes.runAs(owner.accountId(), owner.region(), () -> pollSource(pipe));
             } catch (Exception e) {
                 LOG.warnv("Pipe {0}: poll error: {1} ({2})",
                         pipe.getName(), e.getMessage(), e.getClass().getSimpleName());
@@ -268,6 +257,23 @@ public class PipesPoller implements Resettable, AccountPurgeable {
                 activePolls.remove(pipeKey);
             }
         });
+    }
+
+    private void pollSource(Pipe pipe) {
+        String sourceArn = pipe.getSource();
+        // A source that names no Region, such as a self-managed Kafka URI, polls in the default Region.
+        String region = regionResolver.regionOf(sourceArn);
+        if (AwsArnUtils.isArnFor(sourceArn, "sqs")) {
+            pollSqs(pipe, region);
+        } else if (AwsArnUtils.isArnFor(sourceArn, "kinesis")) {
+            pollKinesis(pipe, region);
+        } else if (AwsArnUtils.isArnFor(sourceArn, "dynamodb")) {
+            pollDynamoDbStreams(pipe, region);
+        } else if (isKafkaSource(sourceArn)) {
+            pollKafka(pipe, region);
+        } else {
+            LOG.warnv("Pipe {0}: unsupported source type: {1}", pipe.getName(), sourceArn);
+        }
     }
 
     /**

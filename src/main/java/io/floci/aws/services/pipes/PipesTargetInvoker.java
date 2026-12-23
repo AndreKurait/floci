@@ -126,7 +126,7 @@ public class PipesTargetInvoker {
         }
 
         if (AwsArnUtils.isArnFor(targetArn, "lambda")) {
-            invokeLambda(targetArn, payload, region);
+            invokeLambda(targetArn, payload);
         } else if (AwsArnUtils.isArnFor(targetArn, "sqs")) {
             requireKeyAllowed(pipe, targetArn);
             invokeSqs(targetArn, payload, region, tp, event);
@@ -229,7 +229,7 @@ public class PipesTargetInvoker {
             payload = applyInputTemplate(JsonNodes.asText(ep.get("InputTemplate")), payload);
         }
         if (AwsArnUtils.isArnFor(enrichment, "lambda")) {
-            InvokeResult result = invokePipeFunction(enrichment, payload, region);
+            InvokeResult result = invokePipeFunction(enrichment, payload);
             if (result.getFunctionError() != null) {
                 throw new AwsException("InternalException",
                         "Pipe enrichment Lambda " + LambdaArnUtils.invokeReference(enrichment)
@@ -265,15 +265,12 @@ public class PipesTargetInvoker {
                         + "emulated): " + enrichment, 500);
     }
 
-    private InvokeResult invokePipeFunction(String arn, String payload, String region) {
-        // Keep the namespace for a function named "function", but stay in the pipe's account.
-        String reference = "function:" + LambdaArnUtils.invokeReference(arn);
-        return lambdaService.invoke(AwsArnUtils.regionOrDefault(arn, region), reference,
-                payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
+    private InvokeResult invokePipeFunction(String arn, String payload) {
+        return lambdaService.invokeArn(arn, payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
     }
 
-    private void invokeLambda(String arn, String payload, String region) {
-        InvokeResult result = invokePipeFunction(arn, payload, region);
+    private void invokeLambda(String arn, String payload) {
+        InvokeResult result = invokePipeFunction(arn, payload);
         // A target Lambda that returns a FunctionError is a failed delivery, not a success — surface it
         // so the caller retries it or routes it to the DLQ instead of silently consuming it.
         if (result.getFunctionError() != null) {
