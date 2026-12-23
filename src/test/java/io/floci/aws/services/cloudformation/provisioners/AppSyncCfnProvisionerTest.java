@@ -16,8 +16,12 @@ import io.floci.aws.services.appsync.model.ResolverKind;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
 import io.floci.aws.services.cloudformation.CfnDropPolicyTable;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
@@ -28,6 +32,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -61,9 +66,11 @@ class AppSyncCfnProvisionerTest {
     private static final String API_ARN = "arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID;
 
     private final AppSyncService appSync = mock(AppSyncService.class);
+    private final S3Service s3 = mock(S3Service.class);
+    private final CfnS3Documents documents = CfnResourceAccesses.uncheckedDocuments(s3);
     private final TestTime time = TestTime.create();
     private final AppSyncCfnProvisioner provisioner =
-            new AppSyncCfnProvisioner(appSync, time::nanoTime, time::sleepAdvancing);
+            new AppSyncCfnProvisioner(appSync, documents, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -367,15 +374,31 @@ class AppSyncCfnProvisionerTest {
         assertTrue(e.getMessage().contains("Unknown type Widget"), e.getMessage());
     }
 
+    private void inS3(String key, String text) {
+        when(s3.getObject("texts", key, null)).thenReturn(
+                new S3Object("texts", key, text.getBytes(StandardCharsets.UTF_8), "text/plain"));
+    }
+
     @Test
-    void schemaFromS3IsRefusedRatherThanSilentlyEmpty() {
+    void schemaIsReadFromItsS3Location() {
+        schemaCompletesImmediately();
+        inS3("api/schema.graphql", "type Query { ping: String }");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID)
+                .put("DefinitionS3Location", "s3://texts/api/schema.graphql");
+
+        provisioner.provision(resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema"), props, ctx());
+
+        verify(appSync).startSchemaCreation(API_ID, "type Query { ping: String }");
+    }
+
+    @Test
+    void anEmptySchemaInS3IsRefused() {
+        inS3("empty.graphql", "");
         StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
-        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID);
-        props.putObject("DefinitionS3Location").put("Bucket", "b").put("Key", "schema.graphql");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID)
+                .put("DefinitionS3Location", "s3://texts/empty.graphql");
 
-        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-
-        assertTrue(e.getMessage().contains("DefinitionS3Location"), e.getMessage());
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
         verify(appSync, never()).startSchemaCreation(anyString(), anyString());
     }
 
@@ -651,17 +674,68 @@ class AppSyncCfnProvisionerTest {
     }
 
     @Test
-    void resolverCodeFromS3IsRefused() {
+    void resolverTextsAreReadFromTheirS3Locations() {
+        inS3("resolver.js", "code");
+        inS3("request.vtl", "request");
+        inS3("response.vtl", "response");
+        when(appSync.createResolver(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(new Resolver());
+        ObjectNode props = mapper.createObjectNode()
+                .put("ApiId", API_ID)
+                .put("TypeName", "Query")
+                .put("FieldName", "getMessages")
+                .put("CodeS3Location", "s3://texts/resolver.js")
+                .put("RequestMappingTemplateS3Location", "s3://texts/request.vtl")
+                .put("ResponseMappingTemplateS3Location", "s3://texts/response.vtl");
+
+        provisioner.provision(resource("AWS::AppSync::Resolver", "GraphQlResolver"), props, ctx());
+
+        verify(appSync).createResolver(API_ID, Map.of("typeName", "Query", "fieldName", "getMessages",
+                "code", "code", "requestMappingTemplate", "request", "responseMappingTemplate", "response"),
+                "eu-west-1");
+    }
+
+    @Test
+    void anS3LocationThatNamesNoObjectIsRefused() {
         StackResource r = resource("AWS::AppSync::Resolver", "GraphQlResolver");
         ObjectNode props = mapper.createObjectNode()
                 .put("ApiId", API_ID)
                 .put("TypeName", "Query")
                 .put("FieldName", "getMessages")
-                .put("CodeS3Location", "s3://bucket/resolver.js");
+                .put("CodeS3Location", "resolver.js");
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
         assertTrue(e.getMessage().contains("CodeS3Location"), e.getMessage());
+        verifyNoInteractions(appSync, s3);
+    }
+
+    @Test
+    void functionUpdateKeepsCodeThatMovesBetweenTheTemplateAndS3AndClearsCodeThatIsGone() throws Exception {
+        inS3("fn.js", "from S3");
+        FunctionConfiguration fn = new FunctionConfiguration();
+        fn.setFunctionId("fn123");
+        fn.setName("fn");
+        fn.setFunctionArn("arn:fn");
+        when(appSync.updateFunction(eq(API_ID), eq("fn123"), any())).thenReturn(fn);
+        StackResource r = resource("AWS::AppSync::FunctionConfiguration", "GraphQlFn");
+        r.getAttributes().put("ApiId", API_ID);
+        r.getAttributes().put("FunctionId", "fn123");
+        String bare = "{\"ApiId\":\"" + API_ID + "\",\"Name\":\"fn\"";
+        String inline = bare + ",\"Code\":\"inline\"}";
+        String located = bare + ",\"CodeS3Location\":\"s3://texts/fn.js\"}";
+
+        provisioner.provision(r, mapper.readTree(located), updateCtx("arn:fn", inline));
+        provisioner.provision(r, mapper.readTree(inline), updateCtx("arn:fn", located));
+        provisioner.provision(r, mapper.readTree(bare + "}"), updateCtx("arn:fn", located));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(appSync, Mockito.times(3)).updateFunction(eq(API_ID), eq("fn123"), captor.capture());
+        List<Map<String, Object>> requests = requests(captor);
+        assertEquals("from S3", requests.get(0).get("code"));
+        assertEquals("inline", requests.get(1).get("code"));
+        assertTrue(requests.get(2).containsKey("code"));
+        assertNull(requests.get(2).get("code"));
     }
 
     // ── ApiKey ───────────────────────────────────────────────────────────────
@@ -1324,7 +1398,7 @@ class AppSyncCfnProvisionerTest {
     void aRollbackThatTheServiceRefusesLeavesTheApiKeyAsTheUpdateLeftItAndKeepsTheSnapshot() throws Exception {
         Instant start = time.now();
         AppSyncService real = AppSyncServiceFixture.create(time.clock(), "eu-west-1");
-        AppSyncCfnProvisioner onRealService = new AppSyncCfnProvisioner(real);
+        AppSyncCfnProvisioner onRealService = new AppSyncCfnProvisioner(real, documents);
         GraphqlApi created = real.createGraphqlApi(Map.of("name", "keys", "authenticationType", "API_KEY"), "eu-west-1");
         long soonExpiry = start.getEpochSecond() + Duration.ofHours(25).getSeconds();
         long laterExpiry = start.getEpochSecond() + Duration.ofDays(100).getSeconds();
@@ -1352,7 +1426,7 @@ class AppSyncCfnProvisionerTest {
     void aSnapshotThatIsNotJsonFailsTheRollbackNamingTheResourceAndChangesNothing() {
         AppSyncService real = AppSyncServiceFixture.create(
                 Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC), "eu-west-1");
-        AppSyncCfnProvisioner onRealService = new AppSyncCfnProvisioner(real);
+        AppSyncCfnProvisioner onRealService = new AppSyncCfnProvisioner(real, documents);
         GraphqlApi created = real.createGraphqlApi(Map.of("name", "corrupt", "authenticationType", "API_KEY"), "eu-west-1");
         real.createDataSource(created.getApiId(), Map.of("name", "ds", "type", "NONE", "description", "kept"), "eu-west-1");
         StackResource r = resource("AWS::AppSync::DataSource", "CorruptSnapshotDs");

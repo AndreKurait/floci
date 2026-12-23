@@ -91,16 +91,16 @@ AWS::AppSync::DataSource	ServiceRoleArn	clear
 AWS::AppSync::DataSource	Type	keep:required
 AWS::AppSync::FunctionConfiguration	ApiId	create-only
 AWS::AppSync::FunctionConfiguration	Code	clear
-AWS::AppSync::FunctionConfiguration	CodeS3Location	clear	not stored by the service; the provisioner refuses a value
+AWS::AppSync::FunctionConfiguration	CodeS3Location	clear	read into Code; clears the code unless the template gives it inline
 AWS::AppSync::FunctionConfiguration	DataSourceName	keep:required
 AWS::AppSync::FunctionConfiguration	Description	clear
 AWS::AppSync::FunctionConfiguration	FunctionVersion	default:2018-05-29
 AWS::AppSync::FunctionConfiguration	MaxBatchSize	clear
 AWS::AppSync::FunctionConfiguration	Name	keep:prior name is reused
 AWS::AppSync::FunctionConfiguration	RequestMappingTemplate	clear
-AWS::AppSync::FunctionConfiguration	RequestMappingTemplateS3Location	clear	not stored by the service
+AWS::AppSync::FunctionConfiguration	RequestMappingTemplateS3Location	clear	read into RequestMappingTemplate; clears it unless the template gives it inline
 AWS::AppSync::FunctionConfiguration	ResponseMappingTemplate	clear
-AWS::AppSync::FunctionConfiguration	ResponseMappingTemplateS3Location	clear	not stored by the service
+AWS::AppSync::FunctionConfiguration	ResponseMappingTemplateS3Location	clear	read into ResponseMappingTemplate; clears it unless the template gives it inline
 AWS::AppSync::FunctionConfiguration	Runtime	clear
 AWS::AppSync::FunctionConfiguration	SyncConfig	clear	not stored by the service
 AWS::AppSync::GraphQLApi	AdditionalAuthenticationProviders	default:[]
@@ -124,7 +124,7 @@ AWS::AppSync::GraphQLApi	XrayEnabled	default:false
 AWS::AppSync::Resolver	ApiId	create-only
 AWS::AppSync::Resolver	CachingConfig	clear
 AWS::AppSync::Resolver	Code	clear
-AWS::AppSync::Resolver	CodeS3Location	clear	not stored by the service; the provisioner refuses a value
+AWS::AppSync::Resolver	CodeS3Location	clear	read into Code; clears the code unless the template gives it inline
 AWS::AppSync::Resolver	DataSourceName	keep:required for a UNIT resolver, cleared only for a PIPELINE resolver
 AWS::AppSync::Resolver	FieldName	create-only
 AWS::AppSync::Resolver	Kind	default:UNIT
@@ -132,9 +132,9 @@ AWS::AppSync::Resolver	MaxBatchSize	clear
 AWS::AppSync::Resolver	MetricsConfig	clear
 AWS::AppSync::Resolver	PipelineConfig	clear
 AWS::AppSync::Resolver	RequestMappingTemplate	clear
-AWS::AppSync::Resolver	RequestMappingTemplateS3Location	clear	not stored by the service
+AWS::AppSync::Resolver	RequestMappingTemplateS3Location	clear	read into RequestMappingTemplate; clears it unless the template gives it inline
 AWS::AppSync::Resolver	ResponseMappingTemplate	clear
-AWS::AppSync::Resolver	ResponseMappingTemplateS3Location	clear	not stored by the service
+AWS::AppSync::Resolver	ResponseMappingTemplateS3Location	clear	read into ResponseMappingTemplate; clears it unless the template gives it inline
 AWS::AppSync::Resolver	Runtime	clear
 AWS::AppSync::Resolver	SyncConfig	clear
 AWS::AppSync::Resolver	TypeName	create-only
