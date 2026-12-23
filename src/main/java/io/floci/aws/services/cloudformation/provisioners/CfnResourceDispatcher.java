@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -545,12 +546,12 @@ public class CfnResourceDispatcher {
     }
 
     /**
-     * The resources of {@code stackResources} that {@code resource} has to ask before it takes a policy off a target:
+     * The resources of {@code stack} that {@code resource} has to ask before it takes a policy off a target:
      * those still in the stack, other than itself, that kept a claim on what they wrote (see
      * {@link CfnWrittenPolicy}). Empty for almost every resource.
      */
-    public List<StackResource> claimingPeers(StackResource resource, Collection<StackResource> stackResources) {
-        return CfnWrittenPolicy.claimingPeers(resource, stackResources);
+    public List<StackResource> claimingPeers(StackResource resource, Stack stack) {
+        return CfnWrittenPolicy.claimingPeers(resource, stack.resourcesSnapshot().values());
     }
 
     /**

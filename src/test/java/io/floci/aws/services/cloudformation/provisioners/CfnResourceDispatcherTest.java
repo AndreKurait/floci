@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.PartitionMatrix;
 import org.junit.jupiter.api.Test;
@@ -399,8 +400,12 @@ class CfnResourceDispatcherTest {
         StackResource unclaiming = claimingResource("Plain", "CREATE_COMPLETE", false);
         StackResource deleted = claimingResource("Gone", "DELETE_COMPLETE", true);
 
-        List<StackResource> peers = dispatcher.claimingPeers(resource,
-                List.of(resource, claiming, unclaiming, deleted));
+        Stack stack = new Stack();
+        for (StackResource each : List.of(resource, claiming, unclaiming, deleted)) {
+            stack.getResources().put(each.getLogicalId(), each);
+        }
+
+        List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
 
         assertEquals(List.of(claiming), peers);
     }

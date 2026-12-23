@@ -5402,7 +5402,7 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     private UpdateCleanupResult completeUpdate(Stack stack, StackResource resource) {
-        List<StackResource> peers = dispatcher.claimingPeers(resource, stack.resourcesSnapshot().values());
+        List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
         return peers.isEmpty() ? dispatcher.completeUpdate(resource, stack.getRegion())
                 : dispatcher.completeUpdate(resource, stack.getRegion(), peers);
     }
@@ -5470,7 +5470,7 @@ public class CloudFormationService implements ResourceProvider {
                     STACK_TYPE, "DELETE_IN_PROGRESS", null);
             deleteStackResources(child, List.of(), region, accountId, createRollback);
         } else {
-            List<StackResource> peers = dispatcher.claimingPeers(resource, stack.resourcesSnapshot().values());
+            List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
             if (peers.isEmpty()) {
                 dispatcher.delete(resource, region);
             } else {
@@ -5915,7 +5915,7 @@ public class CloudFormationService implements ResourceProvider {
     private boolean rollbackUpdate(Stack stack, StackResource resource, String region) {
         Consumer<StackEvent> progress = event -> addEvent(stack, resource.getLogicalId(), event.getPhysicalResourceId(),
                 resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason());
-        List<StackResource> peers = dispatcher.claimingPeers(resource, stack.resourcesSnapshot().values());
+        List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
         return peers.isEmpty() ? dispatcher.rollbackUpdate(resource, region, progress)
                 : dispatcher.rollbackUpdate(resource, region, progress, peers);
     }
