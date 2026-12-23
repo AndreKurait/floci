@@ -36,6 +36,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -837,6 +838,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (desiredGroups != null) {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
+        requireMayPassAddedRoles(roles, instance, region);
         BackupReplication replication = backupReplication(props, engine);
         if (created && replication != null) {
             Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
@@ -2283,6 +2285,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "REQUIRED".equalsIgnoreCase(a.getIamAuth())
                         || "ENABLED".equalsIgnoreCase(a.getIamAuth()));
         Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, engine);
+        if (r.getPhysicalId() == null) {
+            requireMayPassProxyRole("rds:CreateDBProxy", roleArn, region);
+        }
         DbProxy proxy = r.getPhysicalId() == null
                 ? rdsService.createDbProxy(name, engineFamily, requireTls, iamAuth,
                 defaultAuthScheme, roleArn, subnetIds, sgIds, auth, idleClientTimeout,
@@ -2296,6 +2301,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (proxy.getVpcId() != null) {
             r.getAttributes().put("VpcId", proxy.getVpcId());
         }
+    }
+
+    /** The proxy reads its secrets as its role, so whoever gives it one has to be allowed to pass it. */
+    private void requireMayPassProxyRole(String operation, String roleArn, String region) {
+        operationCaller.requireMayPassRoles(operation, Collections.singletonMap("RoleArn", roleArn), region);
     }
 
     private DbProxy updateDbProxy(
@@ -2327,6 +2337,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     "Changing DBProxyName, EngineFamily, VpcSubnetIds, EndpointNetworkType, or "
                             + "TargetConnectionNetworkType requires CloudFormation replacement, "
                             + "which is not yet supported by Floci.", 400);
+        }
+        if (!Objects.equals(existing.getRoleArn(), roleArn)) {
+            requireMayPassProxyRole("rds:ModifyDBProxy", roleArn, region);
         }
         return rdsService.modifyDbProxy(existing.getDbProxyName(), defaultAuthScheme, auth,
                 requireTls, idleClientTimeout, debugLogging, roleArn,
@@ -2683,6 +2696,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (settings.monitoringRoleArn() != null) {
             operationCaller.requireMayPassRoles(operation,
                     Map.of("MonitoringRoleArn", settings.monitoringRoleArn()), region);
+        }
+    }
+
+    /**
+     * RDS acts as the roles of an instance, so whoever has a stack add one has to be allowed to pass it. One the
+     * instance, null for a new one, has already is not passed again.
+     */
+    private void requireMayPassAddedRoles(List<DbRoleAssociation> roles, DbInstance instance, String region) {
+        for (DbRoleAssociation role : roles) {
+            if (instance == null || !containsRole(instance.getAssociatedRoles(), role)) {
+                operationCaller.requireMayPassRoles("rds:AddRoleToDBInstance",
+                        Collections.singletonMap("RoleArn", role.getRoleArn()), region);
+            }
         }
     }
 
