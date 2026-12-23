@@ -145,11 +145,12 @@ public class SqsKeyAuthorizer {
      *
      * <p>With IAM enforcement off a message is still refused, and put back, when the key it was encrypted with is
      * disabled or pending deletion: SQS cannot decrypt it whoever asks, and the permissions of the caller are not
-     * asked.
+     * asked. A queue deleted since the receive returns nothing: the caller gets {@code NonExistentQueue}, not
+     * messages whose key was never checked.
      *
      * @throws AwsException {@code KMS.AccessDeniedException} when the caller's policies or the key's refuse it,
      *         {@code KMS.DisabledException} or {@code KMS.KMSInvalidStateException} when KMS holds the key and
-     *         cannot use it
+     *         cannot use it, {@code AWS.SimpleQueueService.NonExistentQueue} when the queue is gone
      */
     public void requireReceived(Caller caller, String queueUrl, String region, List<Message> received) {
         Set<String> keyArns = new LinkedHashSet<>();
@@ -196,10 +197,11 @@ public class SqsKeyAuthorizer {
     }
 
     private void requireDecryptable(Caller caller, ReceiveKeys receive, Collection<String> keyArns) {
-        if (receive.queueArn() == null) {
-            return;
-        }
         for (String keyArn : keyArns) {
+            if (receive.queueArn() == null) {
+                throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400);
+            }
             QueueKey key = new QueueKey(receive.queueArn(), keyArn, receive.reusePeriodSeconds());
             refusal(caller, RECEIVE, key, Use.CONSUME).ifPresent(refusal -> {
                 throw refusal;
