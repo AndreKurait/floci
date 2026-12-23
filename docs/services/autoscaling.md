@@ -604,7 +604,8 @@ Target tracking policies preserve `TargetTrackingConfiguration` for predefined m
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once the group's instances are terminated. See [deleting a group with its instances](#deleting-a-group-with-its-instances) |
+| `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once the group's instances are terminated. See [requests that wait for instances](#requests-that-wait-for-instances) |
+| `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES` | `false` | Let `UpdateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](#requests-that-wait-for-instances) |
 
 ## Usage Example
 
@@ -645,16 +646,20 @@ Launch-configuration metadata options (`HttpTokens`, `HttpEndpoint`, and `HttpPu
 
 For scale-in and instance refresh, Classic load balancer deregistration starts before EC2 termination. Instances remain in the group while any Classic frontend reports active draining; a later reconciliation pass terminates them after draining completes. Failed drain lookups retain the instances for retry.
 
-### Deleting a group with its instances
+### Requests that wait for instances
 
-`DeleteAutoScalingGroup` with `ForceDelete=true` answers as soon as the termination of the group's instances has
-begun, as on AWS. The network interfaces of the instances are `in-use` until their guests have stopped. That takes
-seconds on EC2 and usually less than one here. A client that looks for them right after the answer therefore still
-finds them, and one that then waits a fixed time before it looks again loses that time.
+`UpdateAutoScalingGroup` and `DeleteAutoScalingGroup` with `ForceDelete=true` answer as soon as instances begin to
+launch or to end, as on AWS. A client that looks at the group or at the network interfaces right after the answer
+therefore finds instances that are not in service yet, or interfaces that are still `in-use`. If it then waits a fixed
+time before it looks again, it loses that time, although the instances are ready or gone much earlier here than on EC2.
 
-`FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES=true` spares it the wait: the request answers once the
-instances are terminated and their interfaces are gone, after 25 seconds at the latest. This is not what AWS does, so
-it is off by default.
+Two settings spare such a client the wait. The request then answers later, after 25 seconds at the latest. **This is not
+what AWS does**, so both are off by default:
+
+- `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES=true`: `UpdateAutoScalingGroup` answers once the group has its
+  desired number of instances in service. A stack that updates a group doesn't wait for that.
+- `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES=true`: `DeleteAutoScalingGroup` with `ForceDelete=true`
+  answers once the instances are terminated and their network interfaces are gone.
 
 ### Reconciliation scheduling
 

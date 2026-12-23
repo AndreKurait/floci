@@ -28,7 +28,10 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.when;
 
-/** With the setting, nothing of a force-deleted group's instances is left once the request has its answer. */
+/**
+ * With their settings, an updated group has its instances in service, and nothing is left of a force-deleted group's
+ * instances, once the request has its answer.
+ */
 @QuarkusTest
 @TestProfile(AutoScalingForceDeleteDockerIntegrationTest.Profile.class)
 class AutoScalingForceDeleteDockerIntegrationTest {
@@ -37,6 +40,7 @@ class AutoScalingForceDeleteDockerIntegrationTest {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.services.autoscaling.force-delete-awaits-instances", "true",
+                    "floci.services.autoscaling.update-awaits-instances", "true",
                     "floci.services.ec2.mock", "false",
                     "floci.services.ec2.privileged", "false",
                     "floci.services.ec2.volume-block-devices", "false",
@@ -77,6 +81,11 @@ class AutoScalingForceDeleteDockerIntegrationTest {
                     .map(Instance::instanceId).toList(), found -> found.size() == 2);
             Filter ofTheGroup = Filter.builder().name("group-id").values(security).build();
             assertEquals(2, ec2.describeNetworkInterfaces(b -> b.filters(ofTheGroup)).networkInterfaces().size());
+
+            groups.updateAutoScalingGroup(b -> b.autoScalingGroupName(name).minSize(1).maxSize(3).desiredCapacity(3));
+            assertEquals(List.of(LifecycleState.IN_SERVICE, LifecycleState.IN_SERVICE, LifecycleState.IN_SERVICE),
+                    groups.describeAutoScalingGroups(b -> b.autoScalingGroupNames(name)).autoScalingGroups().getFirst()
+                            .instances().stream().map(Instance::lifecycleState).toList());
 
             groups.deleteAutoScalingGroup(b -> b.autoScalingGroupName(name).forceDelete(true));
 
