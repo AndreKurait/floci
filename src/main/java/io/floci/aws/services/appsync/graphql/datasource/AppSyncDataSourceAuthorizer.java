@@ -3,6 +3,7 @@ package io.floci.aws.services.appsync.graphql.datasource;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -11,6 +12,7 @@ import io.floci.aws.services.appsync.AppSyncResourceType;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.dynamodb.DynamoDbResourceType;
+import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -28,6 +30,11 @@ import java.util.Optional;
 /** Checks the data source role before a resolver accesses a backing AWS resource. */
 @ApplicationScoped
 public class AppSyncDataSourceAuthorizer {
+
+    private static final String SESSION_NAME = "APPSYNC_ASSUME_ROLE";
+    private static final String LAMBDA_REFUSAL = "Lambda:IllegalArgument";
+    private static final String DYNAMODB_REFUSAL = "DynamoDB:DynamoDbException";
+    private static final String LAMBDA_EXCEPTION = "software.amazon.awssdk.services.lambda.model.LambdaException: ";
 
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustEvaluator;
@@ -107,12 +114,33 @@ public class AppSyncDataSourceAuthorizer {
             return;
         }
         for (Permission permission : permissions) {
-            if (access.failClosedResourceRefusal(roleArn, permission.action(), permission.resource(), region,
-                    Map.of()).isPresent()) {
-                throw denied(dataSource, "service role cannot perform " + permission.action()
-                        + " on " + permission.resource());
+            Optional<String> refusal = access.failClosedResourceRefusal(roleArn, permission.action(),
+                    permission.resource(), region, Map.of());
+            if (refusal.isPresent()) {
+                throw refused(dataSource, permission, refusal.get(), roleArn);
             }
         }
+    }
+
+    /**
+     * The error for a role the backing service refuses. AppSync does not answer for the service: it relays the
+     * service's own refusal, naming the role's {@code APPSYNC_ASSUME_ROLE} session, under that service's error
+     * type, {@code Lambda:IllegalArgument} for a function and {@code DynamoDB:DynamoDbException} for a table.
+     * Lambda's refusal is recorded whole, as the AWS SDK for Java 2.x's exception for the call that failed.
+     * DynamoDB's is recorded by the action it names, so its text is the refusal alone. A data source of another
+     * type, whose refusal is not recorded, keeps {@code AccessDeniedException}.
+     */
+    private static AwsException refused(DataSource dataSource, Permission permission, String refusal,
+                                        String roleArn) {
+        String text = AccessDeniedMessages.withCaller(refusal,
+                RoleResourceAccessAuthorizer.sessionArn(roleArn) + "/" + SESSION_NAME);
+        return switch (dataSource.getType()) {
+            case AWS_LAMBDA -> new AwsException(LAMBDA_REFUSAL,
+                    AwsErrorMessages.relayed(LAMBDA_EXCEPTION + text, "Lambda", 403), 403);
+            case AMAZON_DYNAMODB -> new AwsException(DYNAMODB_REFUSAL, text, 403);
+            default -> denied(dataSource, "service role cannot perform " + permission.action()
+                    + " on " + permission.resource());
+        };
     }
 
     private List<Permission> permissions(DataSource dataSource, Object request, String region,

@@ -326,7 +326,11 @@ any Deny in them refuses the call. An indexed DynamoDB Query or Scan checks the 
 `rds-data:ExecuteStatement` on the cluster, and the Data API then checks the role for `secretsmanager:GetSecretValue`
 on the secret and for [its KMS key](secrets-manager.md#the-secrets-kms-key), answering `SecretsErrorException`.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling
-the underlying service. IAM condition support here is limited to what Floci's trust and policy
+the underlying service. A role that Lambda or DynamoDB refuses fails the field under that service's
+error type, `Lambda:IllegalArgument` or `DynamoDB:DynamoDbException`, with a message that names the
+role's `APPSYNC_ASSUME_ROLE` session, the action it lacks and the kind of policy that does not allow it.
+A missing role, missing trust and an RDS refusal answer `AccessDeniedException`; AWS answers
+`Unauthorized` when a DynamoDB data source's role does not trust AppSync. IAM condition support here is limited to what Floci's trust and policy
 evaluators implement. `aws:SourceArn` and `aws:SourceAccount` trust conditions are checked for
 the calling API; identity-policy checks include `aws:RequestedRegion` for the resolver invocation.
 Unsupported trust conditions and unmapped DynamoDB operations fail closed. This is not a complete

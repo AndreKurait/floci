@@ -114,7 +114,7 @@ class AppSyncDataSourceInvokersTest {
                 """)));
         AwsException error = assertThrows(AwsException.class,
                 () -> dispatch.invoke(source, request, "us-east-1"));
-        assertEquals("AccessDeniedException", error.getErrorCode());
+        assertEquals("Lambda:IllegalArgument", error.getErrorCode());
         verify(invoker, never()).invoke(any(), any(), any());
 
         when(iam.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of("""
