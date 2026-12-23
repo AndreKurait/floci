@@ -176,10 +176,11 @@ class KmsPolicyLockoutHandlerTest {
     }
 
     @Test
-    void aPolicyThatHandsTheKeyToAnotherRoleLocksTheRootOut() {
+    void aPolicyThatHandsTheKeyToARoleOfTheAccountIsKeptFromACallerKnownByItsAccountAlone() {
         Fixture fixture = fixture(false);
-        String keyId = create(fixture, mapper.createObjectNode());
-        refusal(fixture, "PutKeyPolicy", request(statement(OTHER_ROLE, "kms:*")).put("KeyId", keyId));
+        String policy = statement(OTHER_ROLE, "kms:*");
+        String keyId = create(fixture, request(policy));
+        assertEquals(policy, fixture.service().describeKey(keyId, REGION).getPolicy());
     }
 
     @Test
