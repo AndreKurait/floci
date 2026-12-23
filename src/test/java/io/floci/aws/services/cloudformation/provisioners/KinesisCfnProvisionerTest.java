@@ -69,13 +69,18 @@ class KinesisCfnProvisionerTest {
     }
 
     private StackResource provision(String json, String priorPhysicalId) {
+        return provision(json, priorPhysicalId, null);
+    }
+
+    private StackResource provision(String json, String priorPhysicalId, String priorJson) {
         StackResource r = new StackResource();
         r.setLogicalId("Stream");
         r.setResourceType("AWS::Kinesis::Stream");
         r.setPhysicalId(priorPhysicalId);
         r.setAttributes(new HashMap<>());
         provisioner.provision(r, props(json),
-                new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId));
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> { },
+                        priorJson == null ? null : props(priorJson)));
         return r;
     }
 
@@ -216,6 +221,25 @@ class KinesisCfnProvisionerTest {
                 """, "s");
         verify(kinesis, never()).increaseStreamRetentionPeriod("s", 24, REGION);
         verify(kinesis, never()).decreaseStreamRetentionPeriod("s", 24, REGION);
+    }
+
+    @Test
+    void aRetentionPeriodTheUpdateDropsGoesBackToADayAndOneNeverDeclaredStays() {
+        when(kinesis.describeStream("s", REGION)).thenReturn(stream("arn", 48));
+
+        provision("""
+                {"Name": "s"}
+                """, "s", """
+                {"Name": "s"}
+                """);
+        verify(kinesis, never()).decreaseStreamRetentionPeriod(anyString(), anyInt(), anyString());
+
+        provision("""
+                {"Name": "s"}
+                """, "s", """
+                {"Name": "s", "RetentionPeriodHours": 48}
+                """);
+        verify(kinesis).decreaseStreamRetentionPeriod("s", 24, REGION);
     }
 
     @Test

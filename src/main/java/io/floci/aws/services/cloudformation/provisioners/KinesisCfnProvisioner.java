@@ -22,6 +22,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
 
     private static final int STREAM_NAME_MAX_LENGTH = 128;
     private static final int DEFAULT_SHARD_COUNT = 1;
+    private static final int DEFAULT_RETENTION_HOURS = 24;
     private static final String DEFAULT_STREAM_MODE = "PROVISIONED";
     private static final String NO_ENCRYPTION = "NONE";
     private static final String KMS_ENCRYPTION = "KMS";
@@ -113,6 +114,9 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
             tagsToRemove.forEach(remainingTags::remove);
             KinesisService.validateTagCapacity(remainingTags, tags);
+            if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
+                retention = DEFAULT_RETENTION_HOURS;
+            }
             if (retention != null) {
                 if (retention > stream.getRetentionPeriodHours()) {
                     kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
