@@ -324,6 +324,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         Integer healthCheckGracePeriodSeconds = parseHealthCheckGracePeriod(
                 ctx.resolveOptional(props, "HealthCheckGracePeriodSeconds"));
         String platformVersion = ctx.resolveOptional(props, "PlatformVersion");
+        Boolean enableExecuteCommand = parseFlag(ctx.resolveOptional(props, "EnableExecuteCommand"),
+                "EnableExecuteCommand");
+        String propagateTags = parsePropagateTags(ctx.resolveOptional(props, "PropagateTags"));
         Set<String> dropped = ctx.changes(SERVICE, props).dropped();
         String priorName = r.getAttributes().get("Name");
         String serviceName = ctx.resolveOptional(props, "ServiceName");
@@ -355,6 +358,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             update.setServiceRegistries(serviceRegistries);
             // A removed grace period is AWS's default, 0, and a removed platform version is LATEST; a value the
             // template never declared leaves the stored one alone.
+            // A removed EnableExecuteCommand is AWS's default, false, and a removed PropagateTags is NONE.
+            update.setEnableExecuteCommand(enableExecuteCommand != null ? enableExecuteCommand
+                    : dropped.contains("EnableExecuteCommand") ? Boolean.FALSE : null);
+            update.setPropagateTags(propagateTags != null ? propagateTags
+                    : dropped.contains("PropagateTags") ? "NONE" : null);
             update.setHealthCheckGracePeriodSeconds(healthCheckGracePeriodSeconds != null
                     ? healthCheckGracePeriodSeconds
                     : dropped.contains("HealthCheckGracePeriodSeconds") ? 0 : null);
@@ -384,6 +392,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setServiceRegistries(serviceRegistries);
             create.setHealthCheckGracePeriodSeconds(healthCheckGracePeriodSeconds);
             create.setPlatformVersion(platformVersion);
+            create.setEnableExecuteCommand(Boolean.TRUE.equals(enableExecuteCommand));
+            create.setPropagateTags(propagateTags);
             restore = null;
             svc = ecsService.createService(create, ctx.region());
         }
@@ -446,6 +456,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (update.getHealthCheckGracePeriodSeconds() != null) {
             restore.setHealthCheckGracePeriodSeconds(Objects.requireNonNullElse(
                     prior.getHealthCheckGracePeriodSeconds(), 0));
+        }
+        if (update.getEnableExecuteCommand() != null) {
+            restore.setEnableExecuteCommand(prior.isEnableExecuteCommand());
+        }
+        if (update.getPropagateTags() != null) {
+            restore.setPropagateTags(Objects.requireNonNullElse(prior.getPropagateTags(), "NONE"));
         }
         if (update.getPlatformVersion() != null) {
             restore.setPlatformVersion(
@@ -960,6 +976,29 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationError", "Value of property DesiredCount must be an integer.", 400);
         }
+    }
+
+    /** An absent flag is null, which leaves the stored value alone at update; anything present has to be true or false. */
+    private static Boolean parseFlag(String value, String property) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!"true".equalsIgnoreCase(value) && !"false".equalsIgnoreCase(value)) {
+            throw new AwsException("ValidationError", "Value of property " + property + " must be a boolean.", 400);
+        }
+        return Boolean.parseBoolean(value);
+    }
+
+    /** PropagateTags is SERVICE, TASK_DEFINITION or NONE; an absent one is null. */
+    private static String parsePropagateTags(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!"SERVICE".equals(value) && !"TASK_DEFINITION".equals(value) && !"NONE".equals(value)) {
+            throw new AwsException("ValidationError",
+                    "Value of property PropagateTags must be one of SERVICE, TASK_DEFINITION or NONE.", 400);
+        }
+        return value;
     }
 
     /**

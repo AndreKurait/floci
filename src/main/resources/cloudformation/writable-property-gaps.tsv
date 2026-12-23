@@ -237,13 +237,11 @@ AWS::ECS::Cluster	Tags	accepted and ignored
 AWS::ECS::Service	AvailabilityZoneRebalancing	accepted and ignored
 AWS::ECS::Service	DeploymentController	accepted and ignored
 AWS::ECS::Service	EnableECSManagedTags	accepted and ignored
-AWS::ECS::Service	EnableExecuteCommand	accepted and ignored
 AWS::ECS::Service	ForceNewDeployment	accepted and ignored
 AWS::ECS::Service	GatewayConnectors	accepted and ignored
 AWS::ECS::Service	Monitoring	accepted and ignored
 AWS::ECS::Service	PlacementConstraints	accepted and ignored
 AWS::ECS::Service	PlacementStrategies	accepted and ignored
-AWS::ECS::Service	PropagateTags	accepted and ignored
 AWS::ECS::Service	Role	accepted and ignored
 AWS::ECS::Service	SchedulingStrategy	accepted and ignored
 AWS::ECS::Service	ServiceConnectConfiguration	accepted and ignored

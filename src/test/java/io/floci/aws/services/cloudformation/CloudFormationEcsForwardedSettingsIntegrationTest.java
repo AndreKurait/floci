@@ -247,6 +247,28 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
     }
 
     @Test
+    void createStack_executeCommandAndPropagatedTags_reachTheService() {
+        String name = stackName();
+        createServiceStack(name, "\"EnableExecuteCommand\": true", "\"PropagateTags\": \"SERVICE\"");
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(true))
+            .body("services[0].propagateTags", equalTo("SERVICE"));
+    }
+
+    @Test
+    void updateStack_droppedExecuteCommandAndPropagateTags_goBackToAwsDefaults() {
+        String name = stackName();
+        createServiceStack(name, "\"EnableExecuteCommand\": true", "\"PropagateTags\": \"TASK_DEFINITION\"");
+
+        updateServiceStack(name, 1);
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(false))
+            .body("services[0].propagateTags", equalTo("NONE"));
+    }
+
+    @Test
     void createStack_healthCheckGracePeriodAndPlatformVersion_reachTheService() {
         String name = stackName();
         createServiceStack(name, "\"HealthCheckGracePeriodSeconds\": 60", "\"PlatformVersion\": \"LATEST\"");

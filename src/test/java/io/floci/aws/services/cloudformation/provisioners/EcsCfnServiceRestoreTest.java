@@ -28,6 +28,23 @@ class EcsCfnServiceRestoreTest {
     }
 
     @Test
+    void aRollbackPutsBackExecuteCommandAndPropagatedTags() {
+        EcsServiceModel prior = new EcsServiceModel();
+        prior.setEnableExecuteCommand(true);
+        prior.setPropagateTags("SERVICE");
+        UpdateServiceRequest update = new UpdateServiceRequest();
+        update.setCluster("c");
+        update.setService("s");
+        update.setEnableExecuteCommand(false);
+        update.setPropagateTags("NONE");
+
+        UpdateServiceRequest restore = EcsCfnProvisioner.restoreRequest(update, prior);
+
+        assertEquals(true, restore.getEnableExecuteCommand());
+        assertEquals("SERVICE", restore.getPropagateTags());
+    }
+
+    @Test
     void aRollbackLeavesAnUndeclaredGracePeriodAndPlatformVersionAlone() {
         EcsServiceModel prior = new EcsServiceModel();
         prior.setHealthCheckGracePeriodSeconds(45);

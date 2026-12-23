@@ -180,11 +180,13 @@ AWS::ECS::Service	CapacityProviderStrategy	keep:AWS documents a removed strategy
 AWS::ECS::Service	Cluster	create-only
 AWS::ECS::Service	DeploymentConfiguration	clear	it is stored as none, so it reads back as never set; a declared {} is stored as given
 AWS::ECS::Service	DesiredCount	keep:AWS omits it from the update, so the stored count stays
+AWS::ECS::Service	EnableExecuteCommand	default:false
 AWS::ECS::Service	HealthCheckGracePeriodSeconds	default:0
 AWS::ECS::Service	LaunchType	keep:the provisioner leaves it out of the update, so the stored value stays
 AWS::ECS::Service	LoadBalancers	keep:the provisioner leaves it out of the update, so the stored value stays
 AWS::ECS::Service	NetworkConfiguration	keep:the update leaves a missing network configuration unchanged
 AWS::ECS::Service	PlatformVersion	default:LATEST
+AWS::ECS::Service	PropagateTags	default:NONE
 AWS::ECS::Service	ServiceName	keep:the prior name is reused
 AWS::ECS::Service	ServiceRegistries	keep:AWS removes registries only through a declared empty list
 AWS::ECS::Service	TaskDefinition	keep:required for the ECS controller
