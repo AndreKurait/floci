@@ -2112,7 +2112,7 @@ public class S3Service implements Resettable, ResourceProvider {
         String listing = missingObjectAction(operation);
         if (listing != null && checksAccess(authorization) && versionId == null && isUnsignedRequest(authorization)
                 && !readableObjectExists(bucketName, key)) {
-            authorizeBucketRead(bucketName, listing, authorization);
+            authorizeBucketRead(bucketName, listing, authorization, S3ConditionKeys.listing(key));
             return;
         }
         authorizeObjectRead(bucketName, key, versionId, action, authorization);
@@ -2148,7 +2148,7 @@ public class S3Service implements Resettable, ResourceProvider {
             authorizeObjectRead(bucketName, key, null, action, authorization);
             String listing = missingObjectAction(operation);
             if (listing != null && !readableObjectExists(bucketName, key)) {
-                authorizeBucketRead(bucketName, listing, authorization);
+                authorizeBucketRead(bucketName, listing, authorization, S3ConditionKeys.listing(key));
             }
             return;
         }
@@ -2274,7 +2274,7 @@ public class S3Service implements Resettable, ResourceProvider {
         Bucket bucket = ownedBucket.value();
         String resourceArn = S3ResourceArns.object(bucketPartition(bucketName), bucketName, key);
         S3PublicAccessEvaluator.PublicAccessDecision decision = cloudFrontPolicyDecision(ownedBucket, principal,
-                sourceArn, S3ObjectActions.forOperation("GetObject"), resourceArn);
+                sourceArn, S3ObjectActions.forOperation("GetObject"), resourceArn, Map.of());
         if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY
                 || (decision != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
                         && !canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId))) {
@@ -2286,7 +2286,8 @@ public class S3Service implements Resettable, ResourceProvider {
         String listing = missingObjectAction("GetObject");
         if (listing != null && !readableObjectExists(bucketName, key)) {
             S3PublicAccessEvaluator.PublicAccessDecision listDecision = cloudFrontPolicyDecision(ownedBucket,
-                    principal, sourceArn, listing, S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
+                    principal, sourceArn, listing, S3ResourceArns.bucket(bucketPartition(bucketName), bucketName),
+                    S3ConditionKeys.listing(key));
             boolean listGranted = listDecision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
                     || canonicalUserBucketAclAllowsRead(bucket, canonicalUserId)
                     || (!effectiveBlockPublicAccess(bucketName).ignorePublicAcls()
@@ -3012,12 +3013,13 @@ public class S3Service implements Resettable, ResourceProvider {
      */
     private S3PublicAccessEvaluator.PublicAccessDecision cloudFrontPolicyDecision(
             AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket, RequestPrincipal principal, String sourceArn,
-            String action, String resourceArn) {
+            String action, String resourceArn, Map<String, List<String>> requestConditions) {
         Bucket bucket = ownedBucket.value();
-        Map<String, List<String>> context = principal.type() == RequestPrincipal.Type.SERVICE
+        Map<String, List<String>> context = new HashMap<>(principal.type() == RequestPrincipal.Type.SERVICE
                 ? IamConditionContextResolver.serviceCallContext(principal.servicePrincipal(), resourceArn,
                         ownedBucket.account(), sourceArn, null, action)
-                : bucketPolicyContext(null, ownedBucket.account(), action, null, null);
+                : bucketPolicyContext(null, ownedBucket.account(), action, null, null));
+        context.putAll(requestConditions);
         return S3PublicAccessEvaluator.policyDecision(policyEvaluator, bucket.getPolicy(), principal, action,
                 resourceArn, withExistingObjectTags(withBucketKeys(context, resourceArn, bucket), action,
                         S3ResourceArns.bucketOf(resourceArn), S3ResourceArns.keyOf(resourceArn), null));
