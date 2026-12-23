@@ -296,10 +296,12 @@ class ApiGatewayUpdateMethodIntegrationTest {
 
     @Test
     void patchRefusesAnAuthorizationTypeAMethodDoesNotHaveAndLeavesTheMethodAsItWas() {
+        // The refused type comes after an operation that would change the method: nothing of the patch is applied.
         String url = newMethod();
         patch(url, "{\"op\":\"replace\",\"path\":\"/apiKeyRequired\",\"value\":\"true\"},"
                 + "{\"op\":\"replace\",\"path\":\"/authorizationType\",\"value\":\"JWT\"}")
                 .statusCode(400);
-        given().get(url).then().body("authorizationType", equalTo("NONE"));
+        given().get(url).then().body("authorizationType", equalTo("NONE"))
+                .body("apiKeyRequired", equalTo(false));
     }
 }
