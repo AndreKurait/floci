@@ -24,20 +24,32 @@ final class UnenforcedServiceRoles extends ServiceRoleCallAuthorizer {
 
     static StreamBatchFailures batchFailures(SqsService sqs, SnsService sns, S3Service s3, ObjectMapper mapper,
                                              EmulatorConfig config) {
-        return batchFailures(sqs, sns, s3, mapper, config, mock(LambdaTargetResolver.class),
-                mock(SqsKeyAuthorizer.class), mock(SnsKeyAuthorizer.class));
+        return batchFailures(sqs, sns, s3, mock(FailedBatchBucketAccess.class), mapper, config);
     }
 
-    static StreamBatchFailures batchFailures(SqsService sqs, SnsService sns, S3Service s3, ObjectMapper mapper,
-                                             EmulatorConfig config, LambdaTargetResolver functions,
-                                             SqsKeyAuthorizer sqsKeys, SnsKeyAuthorizer snsKeys) {
-        return new StreamBatchFailures(sqs, sns, s3, mapper, config, functions, new UnenforcedServiceRoles(),
+    static StreamBatchFailures batchFailures(SqsService sqs, SnsService sns, S3Service s3,
+                                             FailedBatchBucketAccess bucketAccess, ObjectMapper mapper,
+                                             EmulatorConfig config) {
+        return batchFailures(sqs, sns, s3, bucketAccess, mapper, config, mock(SqsKeyAuthorizer.class),
+                mock(SnsKeyAuthorizer.class));
+    }
+
+    static StreamBatchFailures batchFailures(SqsService sqs, SnsService sns, S3Service s3,
+                                             FailedBatchBucketAccess bucketAccess, ObjectMapper mapper,
+                                             EmulatorConfig config, SqsKeyAuthorizer sqsKeys,
+                                             SnsKeyAuthorizer snsKeys) {
+        return new StreamBatchFailures(sqs, sns, s3, bucketAccess, mapper, config, new UnenforcedServiceRoles(),
                 sqsKeys, snsKeys);
     }
 
     @Override
     public void runWithServiceRole(String service, String roleArn, String action, String resourceArn, String account,
                                    String region, Runnable operation) {
+        operation.run();
+    }
+
+    @Override
+    public void runAsServiceRole(String service, String roleArn, String account, String region, Runnable operation) {
         operation.run();
     }
 }

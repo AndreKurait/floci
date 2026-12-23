@@ -93,15 +93,15 @@ class LambdaDestinationRoleIntegrationTest {
         SqsTestQueue queue = SqsTestQueue.create(sqsService, ACCOUNT, REGION, "esm-failures-");
         allow("sqs:ReceiveMessage");
 
-        boolean refused = failures.sendToOnFailureDestination(mappingTo(queue.arn()), BATCH, new InvokeResult(), 1,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        boolean refused = failures.sendToOnFailureDestination(mappingTo(queue.arn()), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertFalse(refused);
         assertTrue(queue.receive().isEmpty());
 
         allow("sqs:SendMessage");
-        boolean sent = failures.sendToOnFailureDestination(mappingTo(queue.arn()), BATCH, new InvokeResult(), 1,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        boolean sent = failures.sendToOnFailureDestination(mappingTo(queue.arn()), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertTrue(sent);
         assertEquals("RetryAttemptsExhausted",
@@ -113,15 +113,15 @@ class LambdaDestinationRoleIntegrationTest {
         SqsTestQueue queue = SqsTestQueue.create(sqsService, OTHER_ACCOUNT, REGION, "esm-failures-");
         allow("sqs:SendMessage");
 
-        boolean withoutPolicy = failures.sendToOnFailureDestination(mappingTo(queue.arn()), BATCH, new InvokeResult(),
-                1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        boolean withoutPolicy = failures.sendToOnFailureDestination(mappingTo(queue.arn()), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertFalse(withoutPolicy);
         assertTrue(queue.receive().isEmpty());
 
         queue.addPermission("allow-the-function-account", ACCOUNT, "SendMessage");
-        boolean withPolicy = failures.sendToOnFailureDestination(mappingTo(queue.arn()), BATCH, new InvokeResult(),
-                1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        boolean withPolicy = failures.sendToOnFailureDestination(mappingTo(queue.arn()), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertTrue(withPolicy);
         assertEquals("RetryAttemptsExhausted",
@@ -134,8 +134,8 @@ class LambdaDestinationRoleIntegrationTest {
         queue.addPermission("allow-the-function-account", ACCOUNT, "SendMessage");
         allow("sqs:ReceiveMessage");
 
-        boolean sent = failures.sendToOnFailureDestination(mappingTo(queue.arn()), BATCH, new InvokeResult(), 1,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        boolean sent = failures.sendToOnFailureDestination(mappingTo(queue.arn()), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertFalse(sent);
         assertTrue(queue.receive().isEmpty());
@@ -147,21 +147,21 @@ class LambdaDestinationRoleIntegrationTest {
         String otherAccount = createTopic(OTHER_ACCOUNT);
         allow("sns:Subscribe");
 
-        assertFalse(failures.sendToOnFailureDestination(mappingTo(sameAccount), BATCH, new InvokeResult(), 1,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+        assertFalse(failures.sendToOnFailureDestination(mappingTo(sameAccount), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
 
         allow("sns:Publish");
 
-        assertTrue(failures.sendToOnFailureDestination(mappingTo(sameAccount), BATCH, new InvokeResult(), 1,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
-        assertFalse(failures.sendToOnFailureDestination(mappingTo(otherAccount), BATCH, new InvokeResult(), 1,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+        assertTrue(failures.sendToOnFailureDestination(mappingTo(sameAccount), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+        assertFalse(failures.sendToOnFailureDestination(mappingTo(otherAccount), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
 
         RequestScopes.runAs(OTHER_ACCOUNT, () -> snsService.addPermission(otherAccount, "allow-the-function-account",
                 List.of(ACCOUNT), List.of("Publish"), REGION));
 
-        assertTrue(failures.sendToOnFailureDestination(mappingTo(otherAccount), BATCH, new InvokeResult(), 1,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+        assertTrue(failures.sendToOnFailureDestination(mappingTo(otherAccount), function.getRole(), BATCH,
+                new InvokeResult(), 1, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
     }
 
     @Test

@@ -338,7 +338,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
             // A throttled batch is retried until it is older than MaximumRecordAgeInSeconds, as on AWS.
             if (stillActive(esm) && StreamBatchFailures.maximumRecordAgeExceeded(
                     esm, matched.get(0).getApproximateArrivalTimestamp(), clock.getAsLong())) {
-                discard(esm, shardId, batchKey, matched, window, new InvokeResult(429, null, null, null, null),
+                discard(esm, fn, shardId, batchKey, matched, window, new InvokeResult(429, null, null, null, null),
                         retryCounts.getOrDefault(batchKey, 0), StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED,
                         newestFetchedSeq);
                 return;
@@ -393,7 +393,7 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
         int invokeCount = retryCounts.getOrDefault(retryKey, 0) + 1;
         Optional<String> discardCondition = discardCondition(esm, failed, invokeCount, now);
         if (discardCondition.isPresent()) {
-            discard(esm, shardId, retryKey, failed, window, invokeResult, invokeCount, discardCondition.get(),
+            discard(esm, fn, shardId, retryKey, failed, window, invokeResult, invokeCount, discardCondition.get(),
                     newestFetchedSeq);
         } else {
             String reason = invokeResult.getFunctionError() != null ? invokeResult.getFunctionError()
@@ -504,12 +504,13 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
      * send can be slow, so the mapping is checked again under the monitor that stopPolling, a reset
      * and shutdown take: a mapping stopped meanwhile keeps no state and is not written back.
      */
-    private void discard(EventSourceMapping esm, String shardId, String stateKey, List<KinesisRecord> discarded,
-                         ShardWindow window, InvokeResult invokeResult, int invokeCount, String condition, String newestFetchedSeq) {
+    private void discard(EventSourceMapping esm, LambdaFunction fn, String shardId, String stateKey,
+                         List<KinesisRecord> discarded, ShardWindow window, InvokeResult invokeResult, int invokeCount,
+                         String condition, String newestFetchedSeq) {
         LOG.warnv("Kinesis ESM {0}: {1} after {2} invocation(s), discarding {3} record(s) of shard {4}",
                 esm.getUuid(), condition, invokeCount, discarded.size(), shardId);
-        boolean delivered = batchFailures.sendToOnFailureDestination(esm, discardedBatch(esm, shardId, discarded, window),
-                invokeResult, invokeCount, condition);
+        boolean delivered = batchFailures.sendToOnFailureDestination(esm, fn.getRole(),
+                discardedBatch(esm, shardId, discarded, window), invokeResult, invokeCount, condition);
         if (delivered) {
             activity.onFailureDestinationDelivered(esm.getUuid(), discarded.size());
         } else {
@@ -796,6 +797,11 @@ public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
         @Override
         public String shardId() {
             return shardId;
+        }
+
+        @Override
+        public String executionRole() {
+            return fn.getRole();
         }
 
         @Override

@@ -98,6 +98,7 @@ class KinesisEventSourcePollerTest {
     private static final String QUEUE_URL = "http://localhost:4566/000000000000/k-dlq";
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:k-failures";
     private static final String BUCKET_ARN = "arn:aws:s3:::k-failures";
+    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/fn-role";
     /** The first record of {@link #stubShard}; each later record arrives one second after the one before. */
     private static final Instant FIRST_ARRIVAL = Instant.parse("2026-10-20T12:07:26.012Z");
 
@@ -113,6 +114,7 @@ class KinesisEventSourcePollerTest {
     private KinesisKeyAuthorizer keyAuthorizer;
     private EmulatorConfig config;
     private final PollExecutor polls = PollExecutor.onThreads();
+    private FailedBatchBucketAccess bucketAccess;
     private final AtomicLong clock = new AtomicLong();
     /** What the store holds for the mapping while a poll runs; a test changes it to delete or disable it. */
     private final AtomicReference<Optional<EventSourceMapping>> storedMapping = new AtomicReference<>();
@@ -139,10 +141,12 @@ class KinesisEventSourcePollerTest {
         snsService = mock(SnsService.class);
         s3Service = mock(S3Service.class);
         keyAuthorizer = mock(KinesisKeyAuthorizer.class);
+        bucketAccess = mock(FailedBatchBucketAccess.class);
 
         poller = new KinesisEventSourcePoller(mock(Vertx.class), kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
-                new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
+                new PipesFilterMatcher(MAPPER),
+                UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, bucketAccess, MAPPER, config),
                 keyAuthorizer, clock::get, polls);
     }
 
@@ -270,6 +274,7 @@ class KinesisEventSourcePollerTest {
     private void stubFunction() {
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("fn");
+        fn.setRole(ROLE_ARN);
         when(functionStore.getForAccount(ACCOUNT, REGION, "fn")).thenReturn(Optional.of(fn));
     }
 
@@ -718,6 +723,7 @@ class KinesisEventSourcePollerTest {
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service, times(1)).putObject(eq("k-failures"), key.capture(), body.capture(),
                 eq("application/json"), eq(Map.of()));
+        verify(bucketAccess).writeRefusal(ROLE_ARN, "arn:aws:s3:::k-failures", key.getValue(), REGION);
         assertTrue(key.getValue().matches("aws/lambda/k-esm/shardId-000000000000/\\d{4}/\\d{2}/\\d{2}/"
                         + "\\d{4}-\\d{2}-\\d{2}T\\d{2}\\.\\d{2}\\.\\d{2}-" + UUID_PATTERN),
                 "unexpected S3 key " + key.getValue());

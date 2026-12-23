@@ -496,12 +496,12 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
             if (hasExceededMaximumRecordAge(esm, failedRecords, now)) {
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum record age exceeded for batch ending at {1}",
                         esm.getUuid(), newestFetchedSeq);
-                dispose(esm, shardId, nextBatchKey, new PendingFailure(failedRecords, aggregated, invokeResult,
+                dispose(esm, fn, shardId, nextBatchKey, new PendingFailure(failedRecords, aggregated, invokeResult,
                         currentRetries, StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED, newestFetchedSeq));
             } else if (StreamBatchFailures.retryAttemptsExhausted(esm, currentRetries)) {
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum retry attempts ({1}) exhausted for batch ending at {2}",
                         esm.getUuid(), esm.getMaximumRetryAttempts(), newestFetchedSeq);
-                dispose(esm, shardId, nextBatchKey, new PendingFailure(failedRecords, aggregated, invokeResult,
+                dispose(esm, fn, shardId, nextBatchKey, new PendingFailure(failedRecords, aggregated, invokeResult,
                         currentRetries, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED, newestFetchedSeq));
             } else {
                 retryNotBefore.put(nextBatchKey, now + retryBackoffMs(currentRetries));
@@ -515,7 +515,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum record age exceeded for batch ending at {1}",
                         esm.getUuid(), newestFetchedSeq);
                 clearBatchState(batchKey);
-                dispose(esm, shardId, persistedKey, new PendingFailure(matched, window, invokeResult,
+                dispose(esm, fn, shardId, persistedKey, new PendingFailure(matched, window, invokeResult,
                         currentRetries, StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED, newestFetchedSeq));
             } else if (StreamBatchFailures.splitsOnFunctionError(esm, invokeResult, matched.size())) {
                 // ponytail: the halved limit is keyed by checkpoint, so once a good half advances the
@@ -530,7 +530,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum retry attempts ({1}) exhausted for batch ending at {2}",
                         esm.getUuid(), esm.getMaximumRetryAttempts(), newestFetchedSeq);
                 clearBatchState(batchKey);
-                dispose(esm, shardId, persistedKey, new PendingFailure(matched, window, invokeResult,
+                dispose(esm, fn, shardId, persistedKey, new PendingFailure(matched, window, invokeResult,
                         currentRetries, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED, newestFetchedSeq));
             } else {
                 retryCounts.put(batchKey, currentRetries);
@@ -659,14 +659,15 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
                                   InvokeResult invokeResult, int invokeCount, String condition, String advanceTo) {}
 
     /** Sends a discarded batch to its OnFailure destination and checkpoints past it. */
-    private void dispose(EventSourceMapping esm, String shardId, String key, PendingFailure failure) {
+    private void dispose(EventSourceMapping esm, LambdaFunction fn, String shardId, String key,
+                         PendingFailure failure) {
         if (isStopped(esm)) {
             clearBatchState(key);
             return;
         }
-        boolean delivered = batchFailures.sendToOnFailureDestination(esm,
-                discardedBatch(esm, shardId, failure.records(), failure.window()), failure.invokeResult(), failure.invokeCount(),
-                failure.condition());
+        boolean delivered = batchFailures.sendToOnFailureDestination(esm, fn.getRole(),
+                discardedBatch(esm, shardId, failure.records(), failure.window()), failure.invokeResult(),
+                failure.invokeCount(), failure.condition());
         if (delivered) {
             activity.onFailureDestinationDelivered(esm.getUuid(), failure.records().size());
         } else {
@@ -883,6 +884,11 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
         @Override
         public String shardId() {
             return shardId;
+        }
+
+        @Override
+        public String executionRole() {
+            return fn.getRole();
         }
 
         @Override

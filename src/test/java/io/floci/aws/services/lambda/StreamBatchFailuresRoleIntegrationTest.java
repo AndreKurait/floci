@@ -12,6 +12,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -58,6 +60,7 @@ class StreamBatchFailuresRoleIntegrationTest {
     private S3Client s3;
     private KmsClient kms;
     private String keyArn;
+    private LambdaFunction function;
 
     @BeforeEach
     void createFunctionAndEncryptedBucket() {
@@ -68,7 +71,7 @@ class StreamBatchFailuresRoleIntegrationTest {
         s3.putBucketEncryption(request -> request.bucket(name).serverSideEncryptionConfiguration(config -> config
                 .rules(rule -> rule.applyServerSideEncryptionByDefault(byDefault -> byDefault
                         .sseAlgorithm(ServerSideEncryption.AWS_KMS).kmsMasterKeyID(keyArn)))));
-        LambdaFunction function = new LambdaFunction();
+        function = new LambdaFunction();
         function.setFunctionName(name);
         function.setVersion("$LATEST");
         function.setRole(iam.createRole(name, "/", """
@@ -99,10 +102,11 @@ class StreamBatchFailuresRoleIntegrationTest {
         iam.putRolePolicy(name, "Write", """
                 {"Version":"2012-10-17","Statement":[
                 {"Effect":"Allow","Action":"%s","Resource":"arn:aws:s3:::%s/aws/*"},
-                {"Effect":"Allow","Action":"%s","Resource":"%s"}]}""".formatted(onObjects, name, onKey, keyArn));
+                {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::%s"},
+                {"Effect":"Allow","Action":"%s","Resource":"%s"}]}""".formatted(onObjects, name, name, onKey, keyArn));
 
-        failures.sendToOnFailureDestination(mapping(), BATCH, new InvokeResult(), 11,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        failures.sendToOnFailureDestination(mapping(), function.getRole(), BATCH, new InvokeResult(),
+                11, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         List<S3Object> objects = objects();
         assertEquals(written, objects.size());
@@ -110,6 +114,20 @@ class StreamBatchFailuresRoleIntegrationTest {
             assertTrue(s3.getObjectAsBytes(request -> request.bucket(name).key(object.key())).asUtf8String()
                     .contains("\"condition\":\"RetryAttemptsExhausted\""));
         }
+    }
+
+    @Test
+    void anExecutionRoleLambdaMayNotAssumeWritesNothing() {
+        iam.putRolePolicy(name, "Write", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*","kms:*"],"Resource":"*"}]}""");
+        iam.updateAssumeRolePolicy(name, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                "Principal":{"Service":"ec2.amazonaws.com"}}]}""");
+
+        assertFalse(failures.sendToOnFailureDestination(mapping(), function.getRole(), BATCH, new InvokeResult(), 11,
+                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+
+        assertEquals(List.of(), objects());
     }
 
     private List<S3Object> objects() {

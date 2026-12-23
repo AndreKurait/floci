@@ -38,6 +38,7 @@ class ParallelShardDeliveryTest {
 
     private static final long POLL_INTERVAL_MS = 1_000;
     private static final String SHARD_ID = "shard-0";
+    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/failing-function";
 
     /** A record written as {@code a1}: its partition key, then its number. Its position in the stream is its sequence number. */
     private record Rec(int position, String name) {
@@ -126,6 +127,11 @@ class ParallelShardDeliveryTest {
         @Override
         public String shardId() {
             return SHARD_ID;
+        }
+
+        @Override
+        public String executionRole() {
+            return ROLE_ARN;
         }
 
         @Override
@@ -285,8 +291,8 @@ class ParallelShardDeliveryTest {
         pollAfterBackoff();
         assertEquals(List.of(List.of("a2", "a3")), delivered());
         assertEquals(3, checkpoint, "one retry was allowed, so the second failure from a2 on discards the rest");
-        verify(batchFailures).sendToOnFailureDestination(eq(esm), argThat(batch -> batch.batchSize() == 2), any(), eq(2),
-                eq(StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+        verify(batchFailures).sendToOnFailureDestination(eq(esm), eq(ROLE_ARN),
+                argThat(batch -> batch.batchSize() == 2), any(), eq(2), eq(StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
     }
 
     @Test
@@ -302,8 +308,8 @@ class ParallelShardDeliveryTest {
 
         assertEquals(List.of(List.of("a1", "a2", "a3", "a4"), List.of("a1", "a2"), List.of("a3", "a4"), List.of("a3"),
                 List.of("a4")), batches);
-        verify(batchFailures).sendToOnFailureDestination(eq(esm), argThat(batch -> batch.batchSize() == 1), any(), eq(1),
-                eq(StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+        verify(batchFailures).sendToOnFailureDestination(eq(esm), eq(ROLE_ARN),
+                argThat(batch -> batch.batchSize() == 1), any(), eq(1), eq(StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
     }
 
     @Test
@@ -325,8 +331,8 @@ class ParallelShardDeliveryTest {
         maximumRecordAgeMs = clock.get();
         poll();
         assertEquals(2, checkpoint);
-        verify(batchFailures).sendToOnFailureDestination(eq(esm), any(), argThat(result -> result.getStatusCode() == 429),
-                eq(0), eq(StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED));
+        verify(batchFailures).sendToOnFailureDestination(eq(esm), eq(ROLE_ARN), any(),
+                argThat(result -> result.getStatusCode() == 429), eq(0), eq(StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED));
     }
 
     @Test
@@ -373,7 +379,7 @@ class ParallelShardDeliveryTest {
         poll();
 
         assertEquals(0, checkpoint);
-        verify(batchFailures, never()).sendToOnFailureDestination(any(), any(), any(), anyInt(), anyString());
+        verify(batchFailures, never()).sendToOnFailureDestination(any(), any(), any(), any(), anyInt(), anyString());
     }
 
     @Test

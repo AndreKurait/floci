@@ -64,6 +64,7 @@ class StreamBatchFailuresKeyIntegrationTest {
     private SnsClient sns;
     private KmsClient kms;
     private String keyArn;
+    private LambdaFunction function;
     private String queueUrl;
     private String queueArn;
 
@@ -77,7 +78,7 @@ class StreamBatchFailuresKeyIntegrationTest {
                 .attributes(Map.of(QueueAttributeName.KMS_MASTER_KEY_ID, keyArn))).queueUrl();
         queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queueUrl)
                 .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
-        LambdaFunction function = new LambdaFunction();
+        function = new LambdaFunction();
         function.setFunctionName(name);
         function.setVersion("$LATEST");
         function.setRole(iam.createRole(name, "/", """
@@ -107,8 +108,8 @@ class StreamBatchFailuresKeyIntegrationTest {
     void theExecutionRoleNeedsTheQueuesKeyToSendTheRecord(String generate, String decrypt, int sent) {
         allow(generate, decrypt);
 
-        failures.sendToOnFailureDestination(mapping(queueArn), BATCH, new InvokeResult(), 11,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        failures.sendToOnFailureDestination(mapping(queueArn), function.getRole(), BATCH, new InvokeResult(),
+                11, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10)
                 .visibilityTimeout(0)).messages();
@@ -123,16 +124,16 @@ class StreamBatchFailuresKeyIntegrationTest {
         allow("kms:GenerateDataKey", "kms:Decrypt");
         kms.disableKey(request -> request.keyId(keyArn));
 
-        boolean whileDisabled = failures.sendToOnFailureDestination(mapping(queueArn), BATCH, new InvokeResult(), 11,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        boolean whileDisabled = failures.sendToOnFailureDestination(mapping(queueArn), function.getRole(), BATCH, new InvokeResult(),
+                11, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertFalse(whileDisabled);
         assertEquals(0, sqs.receiveMessage(request -> request.queueUrl(queueUrl).visibilityTimeout(0))
                 .messages().size());
 
         kms.enableKey(request -> request.keyId(keyArn));
-        boolean whileEnabled = failures.sendToOnFailureDestination(mapping(queueArn), BATCH, new InvokeResult(), 11,
-                StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+        boolean whileEnabled = failures.sendToOnFailureDestination(mapping(queueArn), function.getRole(), BATCH, new InvokeResult(),
+                11, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertTrue(whileEnabled);
         assertEquals(1, sqs.receiveMessage(request -> request.queueUrl(queueUrl).visibilityTimeout(0))
@@ -159,8 +160,8 @@ class StreamBatchFailuresKeyIntegrationTest {
                         .attributeName("RawMessageDelivery").attributeValue("true"));
                 allow(generate, decrypt);
 
-                boolean result = failures.sendToOnFailureDestination(mapping(topicArn), BATCH, new InvokeResult(), 11,
-                        StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
+                boolean result = failures.sendToOnFailureDestination(mapping(topicArn), function.getRole(), BATCH, new InvokeResult(),
+                        11, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
                 assertEquals(sent, result);
                 assertEquals(sent ? 1 : 0, sqs.receiveMessage(request -> request.queueUrl(plainQueueUrl)

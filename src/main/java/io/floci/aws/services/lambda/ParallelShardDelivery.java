@@ -43,6 +43,9 @@ final class ParallelShardDelivery<R> {
 
         String shardId();
 
+        /** The execution role of the function the batches go to, which Lambda sends a discarded one as. */
+        String executionRole();
+
         String sequenceNumber(R record);
 
         String partitionKey(R record);
@@ -308,8 +311,8 @@ final class ParallelShardDelivery<R> {
         private void discard(List<R> records, InvokeResult result, int invokeCount, String condition) {
             LOG.warnv("ESM {0}: {1} after {2} invocation(s), discarding {3} record(s) of shard {4}",
                     esm.getUuid(), condition, invokeCount, records.size(), shard.shardId());
-            boolean delivered = batchFailures.sendToOnFailureDestination(esm, shard.discardedBatch(records), result,
-                    invokeCount, condition);
+            boolean delivered = batchFailures.sendToOnFailureDestination(esm, shard.executionRole(),
+                    shard.discardedBatch(records), result, invokeCount, condition);
             if (delivered) {
                 activity.onFailureDestinationDelivered(esm.getUuid(), records.size());
             } else {

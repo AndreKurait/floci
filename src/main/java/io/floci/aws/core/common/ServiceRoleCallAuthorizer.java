@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** Evaluates a service's configured execution role, separately from direct service-principal calls. */
 @ApplicationScoped
@@ -361,14 +362,32 @@ public class ServiceRoleCallAuthorizer {
      */
     public void runWithServiceRole(String service, String roleArn, String action, String resourceArn, String account,
                                    String region, Runnable operation) {
+        runAsRole(service, roleArn, account, region, session -> evaluateSession(action, resourceArn, session.role(),
+                        session.principal(), session.caller(), session.now(), region, Map.of()) == Decision.ALLOW,
+                operation, "The role " + roleArn + " is not authorized to perform " + action + " on resource "
+                        + resourceArn + ".");
+    }
+
+    /**
+     * As {@link #runWithServiceRole}, for an operation that checks itself what the role may do before it does it: only
+     * that the role is the account's and trusts the service is checked here.
+     *
+     * @throws AwsException AccessDenied when the role is not the account's or does not trust the service
+     */
+    public void runAsServiceRole(String service, String roleArn, String account, String region, Runnable operation) {
+        runAsRole(service, roleArn, account, region, session -> true, operation,
+                "The role " + roleArn + " cannot be assumed by " + ServicePrincipals.of(service) + ".");
+    }
+
+    private void runAsRole(String service, String roleArn, String account, String region,
+                           Predicate<RoleSessionContext> allows, Runnable operation, String refusal) {
         if (!config.services().iam().enforcementEnabled()) {
             operation.run();
             return;
         }
         RoleTrustSource source = new RoleTrustSource(account, AwsRegions.partitionFor(region), null, null);
         boolean allowed = withIssuedSession(service, roleArn, source, (session, accessKeyId) -> {
-            if (evaluateSession(action, resourceArn, session.role(), session.principal(), session.caller(),
-                    session.now(), region, Map.of()) != Decision.ALLOW) {
+            if (!allows.test(session)) {
                 return false;
             }
             RequestScopes.callAsCredential(account, accessKeyId, () -> {
@@ -378,8 +397,7 @@ public class ServiceRoleCallAuthorizer {
             return true;
         }, false);
         if (!allowed) {
-            throw new AwsException("AccessDenied", "The role " + roleArn + " is not authorized to perform " + action
-                    + " on resource " + resourceArn + ".", 403);
+            throw new AwsException("AccessDenied", refusal, 403);
         }
     }
 
