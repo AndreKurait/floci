@@ -79,6 +79,7 @@ class VpcPublicInstanceRecoveryTest {
         eni.setPrivateIpAddress("10.0.1.10");
         when(ec2.describeNetworkInterfaces(ACCOUNT, REGION, List.of("eni"), Map.of()))
                 .thenReturn(new NetworkInterfaceListResult(List.of(eni), null));
+        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
         attachments.put("control", attachment("internal-id", PUBLIC_IP));
         attachments.put("vpc", attachment("vpc-id", "10.0.1.10"));
         when(docker.inspectContainerCmd("helper").exec().getNetworkSettings().getNetworks()).thenReturn(attachments);

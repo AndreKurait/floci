@@ -1050,6 +1050,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private void notifyPacketTopologyChanged(Collection<String> vpcIds) {
         VpcRoutingManager routing = packetRouting();
         if (routing != null && vpcIds.stream().anyMatch(vpcId -> vpcId == null || !routing.isIdle(vpcId))) {
+            routing.makeRoutedNats(vpcIds);
             routing.reconcile();
         }
     }
@@ -7725,6 +7726,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .toList();
                 String accountId = callerAccountId();
                 ResolvedAmiImage resolvedImage = dockerImage;
+                makeNatGatewaysAhead(region, inst.getVpcId(), inst.getSubnetId());
                 containerManager.launch(inst, resolvedImage, publicKey, region, desiredPublishedPorts(region, inst),
                         policyGroups, policyPrefixLists(region, policyGroups),
                         () -> RequestScopes.callAs(accountId, region,
@@ -23788,11 +23790,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return clientToken == null ? natGateway : new NatGateway(natGateway);
     }
 
-    /** Waits for the gateway's namespace only when its VPC has a workload that could use it. */
+    /** A new interface's namespace needs the NAT gateways that its subnet routes to; they are made beside it. */
+    private void makeNatGatewaysAhead(String region, String vpcId, String subnetId) {
+        VpcRoutingManager routing = packetRouting();
+        if (routing != null) {
+            routing.makeNatsAhead(callerAccountId(), region, vpcId, subnetId);
+        }
+    }
+
+    /** While no workload is in its VPC, the gateway's namespace waits for one in a subnet that routes to it. */
     private static void createNatRuntime(VpcRoutingManager routing, String account, String region, NatGateway gateway) {
-        if (routing.isIdle(gateway.getVpcId())) {
-            routing.createNatAhead(account, region, gateway);
-        } else {
+        if (!routing.isIdle(gateway.getVpcId())) {
             routing.createNat(account, region, gateway);
         }
     }
@@ -28524,6 +28532,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
                 networkInterfaces.put(key(region, eniId), ni);
                 putTags(region, eniId, new ArrayList<>(ni.getTagSet()));
+                makeNatGatewaysAhead(region, ni.getVpcId(), subnetId);
                 return ni;
             }
         }
