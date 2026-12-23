@@ -25,11 +25,23 @@ public final class DenyStatements {
      * {@code Deny} in a list inside the list follows at the end, so that every other statement keeps its position.
      */
     public static JsonNode readable(JsonNode statements) {
+        return readable(statements, false);
+    }
+
+    /**
+     * The same for a trust policy, but with each {@code NotAction} as it is written: one that names no action by a
+     * string leaves no action out there, so its {@code Deny} covers them all, and reading more names would deny less.
+     */
+    static JsonNode readableTrust(JsonNode statements) {
+        return readable(statements, true);
+    }
+
+    private static JsonNode readable(JsonNode statements, boolean trust) {
         if (statements.isArray()) {
             ArrayNode read = JsonNodeFactory.instance.arrayNode();
             List<JsonNode> inner = new ArrayList<>();
             for (JsonNode statement : statements) {
-                JsonNode value = readable(statement);
+                JsonNode value = readable(statement, trust);
                 read.add(value);
                 if (value.isArray()) {
                     value.valueStream().filter(DenyStatements::isDeny).forEach(inner::add);
@@ -46,7 +58,8 @@ public final class DenyStatements {
             read.set(element.getKey(), switch (element.getKey()) {
                 case "Principal", "Action", "Resource" -> strings(value);
                 // One more name here denies less, so only where there is none, which would deny nobody.
-                case "NotPrincipal", "NotAction", "NotResource" -> namesAny(value) ? value : strings(value);
+                case "NotPrincipal", "NotAction", "NotResource" -> namesAny(value)
+                        || trust && "NotAction".equals(element.getKey()) ? value : strings(value);
                 case "Condition" -> condition(value);
                 default -> value;
             });

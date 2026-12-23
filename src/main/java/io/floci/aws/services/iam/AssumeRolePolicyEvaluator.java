@@ -298,7 +298,7 @@ public class AssumeRolePolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return TrustDecision.NEUTRAL;
         }
-        statements = DenyStatements.readable(statements);
+        statements = DenyStatements.readableTrust(statements);
         String version = JsonNodes.asText(root.path("Version"), null);
         String callerArn = caller == null ? null : caller.callerArn();
         String principalArn = caller == null ? null : caller.principalArn();
@@ -352,7 +352,7 @@ public class AssumeRolePolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
-        statements = DenyStatements.readable(statements);
+        statements = DenyStatements.readableTrust(statements);
         boolean allow = false;
         if (statements.isArray()) {
             for (JsonNode statement : statements) {
@@ -423,7 +423,7 @@ public class AssumeRolePolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
-        statements = DenyStatements.readable(statements);
+        statements = DenyStatements.readableTrust(statements);
         String version = JsonNodes.asText(root.path("Version"), null);
         Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
                 IamConditionContextResolver.serviceCallContext(servicePrincipal, null, null, sourceArn, sourceAccount),
