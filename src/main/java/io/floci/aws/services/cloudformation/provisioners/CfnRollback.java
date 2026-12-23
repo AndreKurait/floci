@@ -431,6 +431,15 @@ public final class CfnRollback {
     public static final String APPCONFIG_UPDATE_SNAPSHOT_ATTR = "__FlociAppConfigUpdateSnapshot";
 
     /**
+     * Holds the parent and the tags an Organizations account carried before an in-place update moved
+     * or retagged it, so a failed stack update can put it back. Written by
+     * {@code OrganizationsCfnProvisioner} before its first mutating call and spent by its
+     * {@code rollbackUpdate}; when its own undo did not complete, the provisioner carries it onto the
+     * restored resource through {@code mergeFailedUpdateResourceTracking}.
+     */
+    public static final String ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR = "__FlociOrganizationsAccountUpdateSnapshot";
+
+    /**
      * Holds what a Verified Permissions policy store, policy template or static policy was before an
      * in-place update changed it: the store's validation mode, description, deletion protection,
      * schema and the tags the stack owns, a template's or policy's statement, description and name. A

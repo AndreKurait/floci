@@ -319,6 +319,11 @@ AWS::Logs::LogGroup	LogGroupName	create-only
 AWS::Logs::LogGroup	ResourcePolicyDocument	clear	the schema lists DeleteResourcePolicy among the update permissions
 AWS::Logs::LogGroup	RetentionInDays	clear	the field reads back absent, also when the template never declared it
 AWS::Logs::LogGroup	Tags	clear	every update drives the log group's tags to the template, those added outside the stack included
+AWS::Organizations::Account	AccountName	keep:a drop fails the update, as a change does; AWS's handler cannot change the name
+AWS::Organizations::Account	Email	keep:a drop fails the update, as a change does; AWS's handler cannot change the email
+AWS::Organizations::Account	ParentIds	default:the root	the CloudFormation page says the account goes to the root when ParentIds is not specified, so a drop moves it there
+AWS::Organizations::Account	RoleName	keep:a drop fails the update, as a change does; AWS's handler cannot change the access role
+AWS::Organizations::Account	Tags	clear	every update drives the account's tags to the template, so a dropped property removes them all
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
 AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
 AWS::SES::ConfigurationSet	Name	create-only

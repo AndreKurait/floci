@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -13,6 +14,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -38,6 +41,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private static final String ACCOUNT = "AWS::Organizations::Account";
     private static final String POLICY = "AWS::Organizations::Policy";
     private static final String RESOURCE_POLICY = "AWS::Organizations::ResourcePolicy";
+    private static final String SNAPSHOT = CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR;
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final OrganizationsService organizationsService;
 
@@ -158,9 +163,18 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
         OrganizationAccount account;
         if (r.getPhysicalId() != null) {
-            refuseFixedAccountSettings(ctx.changes(ACCOUNT, props), ctx.priorProperties() != null);
+            PropertyChanges changes = ctx.changes(ACCOUNT, props);
+            refuseFixedAccountSettings(changes, ctx.priorProperties() != null);
             account = organizationsService.describeAccount(ctx.accountId(), r.getPhysicalId());
-            replaceTags(ctx.accountId(), account.getId(), tags);
+            // A property the template no longer declares is not left as it was: the tags are driven to
+            // the template's, so none are left, and the account goes to the root, the parent a
+            // template without ParentIds gets. One the template never declared is not touched.
+            Map<String, String> wantedTags = tags != null ? tags
+                    : changes.dropped().contains("Tags") ? Map.of() : null;
+            String wantedParent = desiredParent != null ? desiredParent
+                    : changed(changes, "ParentIds")
+                    ? organizationsService.describeOrganization(ctx.accountId()).getRoot().getId() : null;
+            account = updateAccount(r, ctx, account, wantedParent, wantedTags);
         } else {
             CreateAccountStatus status = organizationsService.createAccount(ctx.accountId(), email, accountName,
                     tags, ctx.resolveOptionalWritten(props, "RoleName"), false);
@@ -177,12 +191,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
             r.setPhysicalId(status.getAccountId());
             account = organizationsService.describeAccount(ctx.accountId(), status.getAccountId());
-        }
-
-        if (desiredParent != null && !desiredParent.equals(account.getParentId())) {
-            organizationsService.moveAccount(
-                    ctx.accountId(), account.getId(), account.getParentId(), desiredParent);
-            account = organizationsService.describeAccount(ctx.accountId(), account.getId());
+            if (desiredParent != null && !desiredParent.equals(account.getParentId())) {
+                organizationsService.moveAccount(
+                        ctx.accountId(), account.getId(), account.getParentId(), desiredParent);
+                account = organizationsService.describeAccount(ctx.accountId(), account.getId());
+            }
         }
 
         r.getAttributes().put("AccountId", account.getId());
@@ -199,6 +212,126 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         // move above: the path has to name the parent the account actually ended up in.
         r.getAttributes().put("Paths",
                 organizationsService.organizationPath(ctx.accountId(), account.getId()));
+    }
+
+    /**
+     * Moves a kept account to {@code parent} from the one it is in now and drives its tags to
+     * {@code tags}, each only when it differs; null leaves it as it is. What the account was is
+     * recorded first, so a step that fails here, or a later resource that fails the stack update,
+     * puts the parent and the tags back. The move changes which service control policies apply to
+     * the account, and is made as the management account.
+     */
+    private OrganizationAccount updateAccount(StackResource r, ProvisionContext ctx, OrganizationAccount account,
+                                              String parent, Map<String, String> tags) {
+        String caller = ctx.accountId();
+        String id = account.getId();
+        String previousParent = account.getParentId();
+        boolean moves = parent != null && !parent.equals(previousParent);
+        Map<String, String> previousTags = tags == null ? null : organizationsService.listTagsForResource(caller, id);
+        boolean retags = tags != null && !tags.equals(previousTags);
+        if (!moves && !retags) {
+            return account;
+        }
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreAccount(r), () -> {
+            ObjectNode snapshot = MAPPER.createObjectNode().put("caller", caller);
+            if (moves) {
+                snapshot.put("parentId", previousParent);
+            }
+            if (retags) {
+                previousTags.forEach(snapshot.putObject("tags")::put);
+            }
+            r.getAttributes().put(SNAPSHOT, snapshot.toString());
+            if (moves) {
+                organizationsService.moveAccount(caller, id, previousParent, parent);
+            }
+            if (retags) {
+                replaceTags(caller, id, tags);
+            }
+        });
+        return moves ? organizationsService.describeAccount(caller, id) : account;
+    }
+
+    /**
+     * Puts an account back in the parent it was in and gives it the tags it had before an update
+     * of it, and spends the snapshot of both. Nothing happens for an account no update changed. The
+     * snapshot stays when a step fails, so a ContinueUpdateRollback tries again.
+     */
+    private void restoreAccount(StackResource r) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT);
+        if (snapshot == null) {
+            return;
+        }
+        String caller = CfnRollback.snapshotText(snapshot, "caller");
+        String id = r.getPhysicalId();
+        RuntimeException failure = null;
+        try {
+            String parentId = CfnRollback.snapshotText(snapshot, "parentId");
+            if (parentId != null) {
+                OrganizationAccount current = organizationsService.describeAccount(caller, id);
+                if (!parentId.equals(current.getParentId())) {
+                    organizationsService.moveAccount(caller, id, current.getParentId(), parentId);
+                }
+            }
+        } catch (RuntimeException e) {
+            failure = e;
+        }
+        try {
+            JsonNode tags = snapshot.get("tags");
+            if (tags != null && tags.isObject()) {
+                Map<String, String> previous = new LinkedHashMap<>();
+                tags.properties().forEach(tag -> previous.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
+                replaceTags(caller, id, previous);
+            }
+        } catch (RuntimeException e) {
+            if (failure == null) {
+                failure = e;
+            } else {
+                failure.addSuppressed(e);
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        r.getAttributes().remove(SNAPSHOT);
+    }
+
+    /**
+     * The account an update moved or retagged is put back, even when the update that failed was of
+     * another resource; every account is reported as restored, since one no update changed has
+     * nothing to restore. The other types keep the default, which undoes a recorded replacement.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        if (!ACCOUNT.equals(resource.getResourceType())) {
+            return CfnResourceProvisioner.super.rollbackUpdate(resource);
+        }
+        restoreAccount(resource);
+        return true;
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
+            resource.getAttributes().remove(SNAPSHOT);
+        }
+        return CfnResourceProvisioner.super.completeUpdate(resource);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        CfnResourceProvisioner.super.clearUpdate(resource);
+    }
+
+    @Override
+    public boolean requiresUpdateRecovery(StackResource resource) {
+        return "UPDATE_FAILED".equals(resource.getStatus()) && resource.getAttributes().containsKey(SNAPSHOT);
+    }
+
+    /** Keeps the snapshot of an account whose own undo did not complete, for a ContinueUpdateRollback. */
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
     }
 
     /**

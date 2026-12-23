@@ -921,7 +921,11 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
   it in favour of; Floci does not model the `PENDING_ACTIVATION` or `CLOSED` phases that only
   `State` can express. `RoleName` names the role the new account gets for the management account,
   `OrganizationAccountAccessRole` when it is left out. As on AWS, an update that changes `RoleName`,
-  `AccountName` or `Email` fails.
+  `AccountName` or `Email` fails. An update drives the account's `Tags` to the template's through
+  `TagResource` and `UntagResource`, so a dropped `Tags` removes every tag, and moves the account
+  from the parent it is in to the one `ParentIds` names, or to the organization root when the
+  property is dropped, as AWS does. The move changes which service control policies apply to the
+  account. A stack update that fails puts the parent and the tags of an account it changed back.
 - `Policy` — `TargetIds` is reconciled on update: targets the template adds are attached and ones
   it drops are detached. Deleting the resource detaches its remaining targets first, since
   `DeletePolicy` refuses while a policy is still attached.

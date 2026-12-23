@@ -850,5 +850,17 @@
     "a": {"Version": "1.32"},
     "b": {"Version": "1.33"},
     "oneWay": true
+  },
+  "OrganizationsAccount": {
+    "type": "AWS::Organizations::Account",
+    "fixed": {"AccountName": "{S}", "Email": "{S}@example.com"},
+    "a": {"ParentIds": ["@{OuOneId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ParentIds": ["@{OuTwoId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "OrganizationsAccountDropped": {
+    "type": "AWS::Organizations::Account",
+    "fixed": {"AccountName": "{S}", "Email": "{S}@example.com"},
+    "a": {"ParentIds": ["@{OuOneId}"], "Tags": [{"Key": "kept", "Value": "1"}]},
+    "b": {}
   }
 }
