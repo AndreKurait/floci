@@ -235,6 +235,20 @@ class SsmLegacyOwnerTest {
         assertEquals(List.of("old secret", "new secret"), values(service.getParameterHistory(NAME, REGION)));
     }
 
+    /** Its owner can't be told, so the default account keeps it, but not as the past of a parameter it makes later. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", DEFAULT_ACCOUNT + "/"})
+    void aNewParameterStartsItsHistoryWithoutTheValuesLeftUnderItsName(String prefix) {
+        rawHistories.put(prefix + KEY, historyHolding("old secret"));
+        SsmService service = start();
+        caller.set(DEFAULT_ACCOUNT);
+
+        service.putParameter(NAME, "first", "String", null, false, REGION);
+        service.putParameter(NAME, "second", "String", null, true, REGION);
+
+        assertEquals(List.of("first", "second"), values(service.getParameterHistory(NAME, REGION)));
+    }
+
     @Test
     void whereTheOwnerAlreadyHasAHistoryItStaysAndTheLegacyOneIsDropped() {
         List<ParameterHistory> current = historyHolding("current");

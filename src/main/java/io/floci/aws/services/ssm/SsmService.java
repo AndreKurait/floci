@@ -531,7 +531,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         }
 
         parameterStore.put(storageKey, parameter);
-        addHistory(storageKey, parameter);
+        // A new parameter has no earlier values, whatever is left under its name.
+        addHistory(storageKey, existing == null ? List.of() : historyStore.get(storageKey).orElse(List.of()),
+                parameter);
 
         LOG.infov("Put parameter: {0} in region {1} (version {2})", name, region, version);
         return parameter;
@@ -2822,11 +2824,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return region + "::" + name;
     }
 
-    private void addHistory(String storageKey, Parameter parameter) {
-        List<ParameterHistory> history = historyStore.get(storageKey)
-                .orElse(new ArrayList<>());
-
-        history = new ArrayList<>(history);
+    private void addHistory(String storageKey, List<ParameterHistory> earlier, Parameter parameter) {
+        List<ParameterHistory> history = new ArrayList<>(earlier);
         history.add(new ParameterHistory(parameter));
 
         while (history.size() > maxParameterHistory) {
