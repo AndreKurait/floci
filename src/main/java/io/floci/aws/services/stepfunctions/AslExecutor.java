@@ -644,8 +644,8 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null,
-                InetAddress::getAllByName);
+                null, null, null, null, null, null,
+                new PassedRoleLookups(null, List.of()), InetAddress::getAllByName);
     }
 
     // Kept for tests that do not exercise the Redshift Data API integration.
@@ -667,8 +667,8 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 clock, sleeper, maxWaitSecondsOverride, null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null,
-                InetAddress::getAllByName);
+                null, null, null, null,
+                new PassedRoleLookups(null, List.of()), InetAddress::getAllByName);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaFunctionStore functionStore,
