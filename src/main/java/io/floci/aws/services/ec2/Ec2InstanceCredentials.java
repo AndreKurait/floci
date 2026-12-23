@@ -222,9 +222,9 @@ final class Ec2InstanceCredentials {
         String account = AwsArnUtils.parse(role.getArn()).accountId();
         SessionCredential session = new SessionCredential(newAccessKey(account), randomString(30), randomString(48),
                 role.getArn(), now.plusSeconds(3600), null, account);
-        iam.registerSessionForAccount(account, session.getAccessKeyId(), session.getSecretAccessKey(),
-                session.getSessionToken(), role.getArn(), session.getExpiration(), null, sessionName,
-                role.getRoleId() + ":" + sessionName);
+        session.setRoleSessionName(sessionName);
+        session.setAssumedRoleId(role.getRoleId() + ":" + sessionName);
+        iam.registerServiceAssumedRoleSession(session);
         return session;
     }
 

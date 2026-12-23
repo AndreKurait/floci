@@ -16,9 +16,6 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 
 class MetadataHostsTest {
@@ -152,9 +149,10 @@ class MetadataHostsTest {
         SessionCredential session = granted(hosts.at(FIRST).orElseThrow(), "worker", RoleDelivery.IMDS_V2);
 
         assertNull(session.getEc2InstanceId());
-        verify(fixture.iam()).registerSessionForAccount(eq(ACCOUNT), eq(session.getAccessKeyId()),
-                eq(session.getSecretAccessKey()), eq(session.getSessionToken()), eq(role.getArn()), any(), isNull(),
-                eq("worker-1"), eq(role.getRoleId() + ":worker-1"));
+        assertEquals(role.getArn(), session.getRoleArn());
+        assertEquals("worker-1", session.getRoleSessionName());
+        assertEquals(role.getRoleId() + ":worker-1", session.getAssumedRoleId());
+        verify(fixture.iam()).registerServiceAssumedRoleSession(session);
         assertRefused("hosts.example.internal", hosts.at(SECOND).orElseThrow(), "worker");
     }
 

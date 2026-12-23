@@ -8064,6 +8064,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /**
+     * Registers the session of a role that an AWS service assumed for a workload, in the role's account and outside
+     * request scope. STS issued it to that service, so it verifies as every session of AssumeRole does.
+     */
+    public void registerServiceAssumedRoleSession(SessionCredential session) {
+        session.setAssumeRoleIssued(true);
+        putSessionForAccount(session.getOriginAccountId(), session.getAccessKeyId(), session);
+    }
+
     /** IMDS registrations are rebuilt on startup; discard credentials from the previous server. */
     public int sweepOrphanedEc2InstanceSessions() {
         List<SessionCredential> stored = sessions instanceof AccountAwareStorageBackend<SessionCredential> aware
