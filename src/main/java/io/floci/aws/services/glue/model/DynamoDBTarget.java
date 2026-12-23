@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -8,10 +9,13 @@ public class DynamoDBTarget {
     @JsonProperty("Path")
     private String path;
 
-    @JsonProperty("ScanAll")
+    // The API's names; CloudFormation capitalizes them, as state saved by an earlier version does.
+    @JsonProperty("scanAll")
+    @JsonAlias("ScanAll")
     private Boolean scanAll;
 
-    @JsonProperty("ScanRate")
+    @JsonProperty("scanRate")
+    @JsonAlias("ScanRate")
     private Double scanRate;
 
     public DynamoDBTarget() {}
