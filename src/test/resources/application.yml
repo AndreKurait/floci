@@ -335,7 +335,7 @@ floci:
       mock: false
       proxy-base-port: 8182
       proxy-max-port: 8282
-      default-image: "tinkerpop/gremlin-server:3.7.3"
+      default-image: "tinkerpop/gremlin-server:3.7.3@sha256:675d648b4b272c32ce556da68be6d79cfa45c104dd24fd06e49a556cee44aa9c"
     eventbridge:
       enabled: true
     eventbridgev2:
@@ -747,7 +747,7 @@ floci:
       # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false
-      default-image: "mongo:7.0"
+      default-image: "mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208"
     bedrock-agent-core:
       enabled: true
     bedrock-agent-core-control:

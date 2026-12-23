@@ -2813,11 +2813,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String dbType();
 
         /** Image used when {@code db-type=gremlin}. */
-        @WithDefault("tinkerpop/gremlin-server:3.7.3")
+        @WithDefault("tinkerpop/gremlin-server:3.7.3@sha256:675d648b4b272c32ce556da68be6d79cfa45c104dd24fd06e49a556cee44aa9c")
         String defaultImage();
 
         /** Image used when {@code db-type=neo4j} (openCypher / Bolt). */
-        @WithDefault("neo4j:5-community")
+        @WithDefault("neo4j:5-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5")
         String defaultNeo4jImage();
 
         /**
@@ -2840,7 +2840,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("false")
         boolean mock();
 
-        @WithDefault("mongo:7.0")
+        @WithDefault("mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208")
         String defaultImage();
 
         Optional<String> dockerNetwork();
@@ -3733,7 +3733,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** When set, Floci uses this URL and skips floci-duck container management. */
         Optional<String> url();
 
-        @WithDefault("floci/floci-duck:1.2.0")
+        @WithDefault("floci/floci-duck:1.2.0@sha256:d29c8a177433cbac3168a331c73793092cfc919ead8819ab96abd8f3e5848232")
         String defaultImage();
 
         /**
@@ -4454,7 +4454,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean mock();
 
         /** InfluxDB 2.x image backing DB instances. Env: FLOCI_SERVICES_TIMESTREAM_INFLUXDB_DEFAULT_IMAGE */
-        @WithDefault("influxdb:2.7")
+        @WithDefault("influxdb:2.7@sha256:b8d940ca9376f85118260f5b6bd236b8a00b1749c3350c5578d4cde8e27f31f2")
         String defaultImage();
 
         /** Lowest host port the InfluxDB HTTP listener (container port 8086) is published on. */

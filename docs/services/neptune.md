@@ -136,8 +136,8 @@ A requested `Port` is honoured when it is free and inside the proxy port range (
 | `FLOCI_SERVICES_NEPTUNE_PROXY_BASE_PORT` | `8182` | First host port in the Gremlin proxy range |
 | `FLOCI_SERVICES_NEPTUNE_PROXY_MAX_PORT` | `8282` | Last host port in the proxy range |
 | `FLOCI_SERVICES_NEPTUNE_DB_TYPE` | `gremlin` | Backend engine: `gremlin` (Gremlin/WebSocket) or `neo4j` (openCypher/Bolt) |
-| `FLOCI_SERVICES_NEPTUNE_DEFAULT_IMAGE` | `tinkerpop/gremlin-server:3.7.3` | Image used when `db-type=gremlin` |
-| `FLOCI_SERVICES_NEPTUNE_DEFAULT_NEO4J_IMAGE` | `neo4j:5-community` | Image used when `db-type=neo4j` |
+| `FLOCI_SERVICES_NEPTUNE_DEFAULT_IMAGE` | `tinkerpop/gremlin-server:3.7.3@sha256:675d648b4b272c32ce556da68be6d79cfa45c104dd24fd06e49a556cee44aa9c` | Image used when `db-type=gremlin` |
+| `FLOCI_SERVICES_NEPTUNE_DEFAULT_NEO4J_IMAGE` | `neo4j:5-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5` | Image used when `db-type=neo4j` |
 | `FLOCI_SERVICES_NEPTUNE_DOCKER_NETWORK` | `floci-aws-backend-neptune`, made for them | Docker network for the Gremlin Server and Neo4j containers, which authenticate no one: only these and Floci are on it, never the network Lambda functions, ECS tasks or EC2 instances share; see [Backend networks](../configuration/docker.md#backend-networks). Every cluster's backend shares it, so it keeps workloads away from the backends but does not separate one cluster's backend from another's; the proxy runs no client's code on a backend, so no client can use one cluster's backend to reach another's |
 
 ### Graph data

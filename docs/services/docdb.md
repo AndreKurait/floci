@@ -73,7 +73,7 @@ Mock mode snapshots and restores contain metadata only.
 |----------|---------|-------------|
 | `FLOCI_SERVICES_DOCDB_ENABLED` | `true` | Enable or disable DocumentDB |
 | `FLOCI_SERVICES_DOCDB_MOCK` | `false` | Mock mode: skip the container and return a placeholder endpoint |
-| `FLOCI_SERVICES_DOCDB_DEFAULT_IMAGE` | `mongo:7.0` | MongoDB Docker image |
+| `FLOCI_SERVICES_DOCDB_DEFAULT_IMAGE` | `mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208` | MongoDB Docker image |
 | `FLOCI_SERVICES_DOCDB_DOCKER_NETWORK` | _(host default)_ | Docker network for container connectivity |
 
 Mock mode is useful for control-plane tests that do not need a live database; the cluster reports `localhost:27017` and no container is started.

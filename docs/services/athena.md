@@ -381,7 +381,7 @@ As on Athena, `OPTIMIZE` and `VACUUM` are refused (S3 manages compaction and sna
 | Property | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ATHENA_MOCK` | `false` | Set to `true` to disable DuckDB execution: queries immediately succeed with empty results |
-| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0` | DuckDB sidecar image pulled on first use |
+| `FLOCI_SERVICES_DUCK_DEFAULT_IMAGE` | `floci/floci-duck:1.2.0@sha256:d29c8a177433cbac3168a331c73793092cfc919ead8819ab96abd8f3e5848232` | DuckDB sidecar image pulled on first use |
 | `FLOCI_SERVICES_DUCK_URL` | *(unset)* | Point to an existing floci-duck instance and skip container management |
 | `FLOCI_SERVICES_DUCK_TOKEN` | *(unset)* | Bearer token floci-duck requires on its SQL endpoints; the managed container is started with it, or, unset, with one Floci mints for the process, and an instance at `FLOCI_SERVICES_DUCK_URL` must use the same `FLOCI_DUCK_TOKEN`. Printable ASCII with no whitespace; it travels over plain HTTP, so a remote instance should sit behind TLS or on a trusted network |
 

@@ -372,8 +372,8 @@ class ApplicationDefaultsTest {
         String image = productionConfig().path("floci").path("services")
                 .path("duck").path("default-image").asText();
 
-        assertEquals("floci/floci-duck:1.2.0", image,
-                "application.yml should name a floci-duck release this client speaks, not a moving tag");
+        assertTrue(image.matches("floci/floci-duck:1\\.2\\.0@sha256:[0-9a-f]{64}"),
+                "application.yml should name a floci-duck release this client speaks, by digest, not a moving tag");
         assertEquals(image, EmulatorConfig.DuckConfig.class
                 .getMethod("defaultImage")
                 .getAnnotation(WithDefault.class).value(), "the @WithDefault must match application.yml");

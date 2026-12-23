@@ -203,6 +203,12 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         ("src/test/java/io/floci/aws/services/redshift/RedshiftServiceTest.java", "redshift", "image-version"),
         ("DsqlDataPlaneIntegrationTest", "dsql", "image"),
         ("MwaaEnvironmentRestartDockerNightlyIntegrationTest", "mwaa", "default-postgres-image"),
+        ("src/test/java/io/floci/aws/services/neptune/NeptuneServiceTest.java", "neptune", "default-image"),
+        ("src/test/java/io/floci/aws/services/neptune/NeptuneServiceTest.java", "neptune", "default-neo4j-image"),
+        ("src/test/java/io/floci/aws/services/docdb/DocDbServiceTest.java", "docdb", "default-image"),
+        ("src/test/java/io/floci/aws/services/timestreaminfluxdb/TimestreamInfluxDbServiceTest.java",
+         "timestream-influxdb", "default-image"),
+        ("S3SelectDuckDockerNightlyIntegrationTest", "duck", "default-image"),
     )
     ecr_shard = "src/test/java/io/floci/aws/services/ecr/EcrServiceTest.java"
     helper_checks = (
@@ -285,6 +291,12 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
             self.assertIn('rds_default ' + name, text)
         self.assertIn('service-image.sh redshift image-version', text)
         self.assertNotRegex(text, r"\bmysql:8\.0\b|\bpostgres:1[56]-alpine\b")
+
+    def test_compatibility_pre_pull_reads_the_influxdb_and_duck_images_from_application_yml(self):
+        text = (ROOT / ".github/workflows/compatibility.yml").read_text()
+        self.assertIn('service-image.sh timestream-influxdb default-image', text)
+        self.assertIn('service-image.sh duck default-image', text)
+        self.assertNotRegex(text, r"\binfluxdb:2\.7\b|floci-duck:1\.2\.0")
 
 
 if __name__ == "__main__":

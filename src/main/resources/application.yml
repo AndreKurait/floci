@@ -873,8 +873,8 @@ floci:
       proxy-base-port: 8182
       proxy-max-port: 8282
       db-type: "gremlin"
-      default-image: "tinkerpop/gremlin-server:3.7.3"
-      default-neo4j-image: "neo4j:5-community"
+      default-image: "tinkerpop/gremlin-server:3.7.3@sha256:675d648b4b272c32ce556da68be6d79cfa45c104dd24fd06e49a556cee44aa9c"
+      default-neo4j-image: "neo4j:5-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5"
     eventbridge:
       enabled: true
     eventbridgev2:
@@ -1031,7 +1031,7 @@ floci:
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:1.2.0"
+      default-image: "floci/floci-duck:1.2.0@sha256:d29c8a177433cbac3168a331c73793092cfc919ead8819ab96abd8f3e5848232"
       # token: change-me   # the bearer token floci-duck requires on /query and /execute; unset, Floci mints one per process for the container it starts
     glue:
       enabled: true
@@ -1443,7 +1443,7 @@ floci:
     timestream-influxdb:
       enabled: true
       mock: false                                 # FLOCI_SERVICES_TIMESTREAM_INFLUXDB_MOCK: true = metadata only, no Docker
-      default-image: "influxdb:2.7"
+      default-image: "influxdb:2.7@sha256:b8d940ca9376f85118260f5b6bd236b8a00b1749c3350c5578d4cde8e27f31f2"
       host-port-base: 8086
       host-port-max: 8185
       readiness-timeout-seconds: 120
@@ -1629,7 +1629,7 @@ floci:
       # container-cpu-units: 1024  # Optional positive quota in 1/1024 CPU units; unset preserves daemon defaults.
       enabled: true
       mock: false
-      default-image: "mongo:7.0"
+      default-image: "mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208"
     bedrock-agent-core:
       enabled: true
       # invoke-response: '{"output":"yes"}'   # Body returned by InvokeAgentRuntime
