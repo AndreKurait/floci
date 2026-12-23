@@ -705,6 +705,14 @@ public class Ec2PrivateLinkService {
         return held;
     }
 
+    /**
+     * False only for an endpoint service held here whose owner gave it no private DNS name. One that Floci does not hold
+     * belongs to an account outside the emulator, which may have given it one.
+     */
+    boolean mayHavePrivateDnsName(String region, String serviceName) {
+        return findByName(region, serviceName).map(service -> service.getPrivateDnsName() != null).orElse(true);
+    }
+
     public boolean ownedByCaller(VpcEndpointServiceConfiguration service) {
         return regionResolver.getAccountId().equals(service.getOwnerId());
     }

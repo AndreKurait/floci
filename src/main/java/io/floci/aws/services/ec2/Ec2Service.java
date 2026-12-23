@@ -12909,17 +12909,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Whether an endpoint gets private DNS when a request asks for {@code requested}, null when it does not say. It is
-     * on by default where the service publishes a private DNS name. At one that publishes none there is nothing to turn
-     * on, so asking for it is refused.
+     * on by default where Floci knows the service's private DNS name. At a service that has none there is nothing to
+     * turn on, so asking for it is refused.
      */
-    private static boolean privateDnsFor(VpcEndpoint endpoint, Boolean requested) {
-        boolean published = endpointPrivateDnsName(endpoint) != null;
-        if (Boolean.TRUE.equals(requested) && !published
+    private boolean privateDnsFor(VpcEndpoint endpoint, Boolean requested) {
+        boolean known = endpointPrivateDnsName(endpoint) != null;
+        if (!known && Boolean.TRUE.equals(requested)
                 && "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
+            if (ownerMayHaveNamed(endpoint)) {
+                return true;
+            }
             throw new AwsException("InvalidParameter", "Private DNS can't be enabled because the service "
                     + endpoint.getServiceName() + " does not provide a private DNS name.", 400);
         }
-        return published && !Boolean.FALSE.equals(requested);
+        return known && !Boolean.FALSE.equals(requested);
+    }
+
+    /** Whether the endpoint's service is one whose owner chooses its private DNS name, and does not lack one. */
+    private boolean ownerMayHaveNamed(VpcEndpoint endpoint) {
+        return endpoint.getServiceName().contains("vpce-svc-")
+                && (privateLinkServices == null || privateLinkServices.isUnsatisfied()
+                || privateLinkServices.get().mayHavePrivateDnsName(endpoint.getRegion(), endpoint.getServiceName()));
     }
 
     /**

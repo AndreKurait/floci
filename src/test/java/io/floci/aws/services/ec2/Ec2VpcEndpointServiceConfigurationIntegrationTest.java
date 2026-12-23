@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AllowedPrincipal;
+import software.amazon.awssdk.services.ec2.model.CreateVpcEndpointRequest;
 import software.amazon.awssdk.services.ec2.model.CreateVpcEndpointServiceConfigurationResponse;
 import software.amazon.awssdk.services.ec2.model.DeleteVpcEndpointServiceConfigurationsResponse;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
@@ -18,6 +19,8 @@ import software.amazon.awssdk.services.ec2.model.ServiceState;
 import software.amazon.awssdk.services.ec2.model.ServiceType;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagDescription;
+import software.amazon.awssdk.services.ec2.model.VpcEndpoint;
+import software.amazon.awssdk.services.ec2.model.VpcEndpointType;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerSchemeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
@@ -154,6 +157,34 @@ class Ec2VpcEndpointServiceConfigurationIntegrationTest {
             assertEquals("InvalidParameter", unknown.awsErrorDetails().errorCode());
             assertThrows(Ec2Exception.class, () -> ec2.createVpcEndpointServiceConfiguration(r -> { }));
             assertEquals(List.of(), ec2.describeVpcEndpointServiceConfigurations(r -> { }).serviceConfigurations());
+        }
+    }
+
+    @Test
+    void aConsumerGetsPrivateDnsOnceTheOwnerHasNamedTheService() {
+        String account = "111100000406";
+        try (Ec2Client ec2 = ec2(account); ElasticLoadBalancingV2Client elb = elb(account)) {
+            String loadBalancer = loadBalancer(ec2, elb, "named", LoadBalancerTypeEnum.NETWORK);
+            ServiceConfiguration service = ec2.createVpcEndpointServiceConfiguration(
+                    r -> r.networkLoadBalancerArns(loadBalancer)).serviceConfiguration();
+            String vpc = ec2.createVpc(r -> r.cidrBlock("10.89.0.0/16")).vpc().vpcId();
+            String subnet = ec2.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.89.1.0/24")).subnet().subnetId();
+            CreateVpcEndpointRequest request = CreateVpcEndpointRequest.builder().vpcId(vpc).subnetIds(subnet)
+                    .serviceName(service.serviceName()).vpcEndpointType(VpcEndpointType.INTERFACE).build();
+
+            Ec2Exception unnamed = assertThrows(Ec2Exception.class,
+                    () -> ec2.createVpcEndpoint(request.toBuilder().privateDnsEnabled(true).build()));
+            assertEquals("InvalidParameter", unnamed.awsErrorDetails().errorCode());
+            assertEquals("Private DNS can't be enabled because the service " + service.serviceName()
+                    + " does not provide a private DNS name.", unnamed.awsErrorDetails().errorMessage());
+            VpcEndpoint endpoint = ec2.createVpcEndpoint(request).vpcEndpoint();
+            assertFalse(endpoint.privateDnsEnabled());
+
+            ec2.modifyVpcEndpointServiceConfiguration(
+                    r -> r.serviceId(service.serviceId()).privateDnsName("api.example.com"));
+            ec2.modifyVpcEndpoint(r -> r.vpcEndpointId(endpoint.vpcEndpointId()).privateDnsEnabled(true));
+            assertTrue(ec2.describeVpcEndpoints(r -> r.vpcEndpointIds(endpoint.vpcEndpointId())).vpcEndpoints().get(0)
+                    .privateDnsEnabled());
         }
     }
 
