@@ -1,8 +1,10 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -40,13 +42,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 @ApplicationScoped
-public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
+public class SageMakerEndpointManager implements ContainerTeardown, Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SageMakerEndpointManager.class);
+    private static final String SERVICE = "sagemaker";
+    private static final String COMPONENT = "endpoint";
     private static final int PORT = 8080;
     private static final int DEFAULT_FILE_MODE = 0644;
     private static final int PING_LOG_FREQUENCY = 15;
@@ -61,6 +66,13 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
     // Keyed by account, Region and name, which together identify an endpoint.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
+    // The starts running now. A purge of their account cannot finish while one is, as it could bring up a container
+    // after the purge looked for them.
+    private final Set<EndpointStart> starts = ConcurrentHashMap.newKeySet();
+    // The accounts this process started an endpoint for, the only ones that can have a container to remove.
+    private final Set<String> accountsWithEndpoints = ConcurrentHashMap.newKeySet();
+    // The accounts that were purged: a start of one of theirs brings up nothing until the next reset.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
     /** Authorizes private ECR image pulls; null only where a test builds the manager without enforcement. */
@@ -92,8 +104,15 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     }
 
     private void startEndpoint(EndpointResource endpoint, SageMakerService service, long backoffMillis) {
+        // Recorded before the purged flag is read: a purge sees this start or this start sees the purge.
+        EndpointStart start = new EndpointStart(endpoint.accountId);
+        starts.add(start);
+        if (endpoint.accountId != null) {
+            accountsWithEndpoints.add(endpoint.accountId);
+        }
         String containerId = null;
         try {
+            requireNotPurged(endpoint);
             ModelResource model = service.modelForEndpoint(endpoint);
             Map<String, Object> c = model.primaryContainer;
             String image = string(c.get("Image"));
@@ -112,12 +131,12 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
                     .withEmbeddedDns()
                     .withPortBinding(PORT, 0)
                     .withLogRotation()
-                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "sagemaker", endpoint.endpointName, endpoint.accountId, endpoint.region))
+                    .withLabels(labels(endpoint))
                     .inVpcOf(endpoint.accountId, endpoint.region, null, subnetIds(model.vpcConfig));
             applyEntrypoint(builder, c, "serve");
             ContainerSpec spec = builder.build();
             containerId = createContainer(endpoint, model, spec);
+            requireNotPurged(endpoint);
             String modelDataUrl = string(c.get("ModelDataUrl"));
             if (modelDataUrl != null && !modelDataUrl.isBlank()) {
                 copyModelData(containerId, modelDataUrl, backoffMillis);
@@ -128,7 +147,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             endpoint.invokeHost = ep.host();
             endpoint.invokePort = ep.port();
             containers.put(identity(endpoint), containerId);
-            waitForPing(endpoint.invokeHost, endpoint.invokePort);
+            waitForPing(endpoint);
             endpoint.endpointStatus = "InService";
             endpoint.failureReason = null;
             finishStart(endpoint, service);
@@ -140,6 +159,21 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             endpoint.endpointStatus = "Failed";
             endpoint.failureReason = e.getMessage();
             finishStart(endpoint, service);
+        } finally {
+            starts.remove(start);
+        }
+    }
+
+    private Map<String, String> labels(EndpointResource endpoint) {
+        Map<String, String> labels = ContainerStorageHelper.ownedIdentityLabels(
+                config, SERVICE, endpoint.endpointName, endpoint.accountId, endpoint.region);
+        labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
+        return labels;
+    }
+
+    private void requireNotPurged(EndpointResource endpoint) {
+        if (endpoint.accountId != null && purgedAccounts.contains(endpoint.accountId)) {
+            throw new IllegalStateException("The account of the endpoint was closed");
         }
     }
 
@@ -208,7 +242,33 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
                 id -> lifecycleManager.stopAndRemove(id, null),
                 "Could not stop every SageMaker endpoint container");
         containers.clear();
+        accountsWithEndpoints.clear();
+        purgedAccounts.clear();
         executor.shutdownNow();
+    }
+
+    /**
+     * Removes the endpoint containers Floci started for the account, found by the labels it put on them, so another
+     * account's containers and ones Floci did not start stay. An endpoint still starting is stopped at its next step
+     * and brings up nothing more, which only a later purge can tell, so a start still running fails the purge until it
+     * has ended.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        if (accountsWithEndpoints.contains(accountId)) {
+            new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
+        }
+        containers.keySet().removeIf(identity -> identity.startsWith(accountId + "/"));
+        if (isStarting(accountId)) {
+            throw new IllegalStateException("Endpoints of the account are still starting");
+        }
+        accountsWithEndpoints.remove(accountId);
+    }
+
+    /** Whether a start of an endpoint of the account is running. */
+    boolean isStarting(String accountId) {
+        return starts.stream().anyMatch(start -> accountId.equals(start.accountId));
     }
 
     @Override
@@ -306,11 +366,12 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         tar.closeArchiveEntry();
     }
 
-    private void waitForPing(String host, int port) throws Exception {
+    private void waitForPing(EndpointResource endpoint) throws Exception {
         long deadline = System.currentTimeMillis() + PING_TIMEOUT.toMillis();
-        URI uri = URI.create("http://" + host + ":" + port + "/ping");
+        URI uri = URI.create("http://" + endpoint.invokeHost + ":" + endpoint.invokePort + "/ping");
         int failures = 0;
         while (System.currentTimeMillis() < deadline) {
+            requireNotPurged(endpoint);
             try {
                 HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build();
                 if (httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 200) {
@@ -351,5 +412,14 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
 
     static String string(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+
+    /** One start of an endpoint's container, which counts on its own however alike two starts are. */
+    private static final class EndpointStart {
+        private final String accountId;
+
+        private EndpointStart(String accountId) {
+            this.accountId = accountId;
+        }
     }
 }

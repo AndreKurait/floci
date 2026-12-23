@@ -1,6 +1,9 @@
 package io.floci.aws.services.sagemaker;
 
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Container;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
@@ -9,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -29,22 +33,30 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -339,6 +351,213 @@ class SageMakerEndpointManagerTest {
         manager.startEndpointAsync(endpoint, service);
         assertTrue(published.await(5, TimeUnit.SECONDS));
         manager.stopManagedContainers();
+    }
+
+    // Catches: a closed account's endpoint containers stay up, or another account's, another Floci's, a training
+    // job's or an unlabelled container goes with them.
+    @Test
+    void purgingAnAccountRemovesItsEndpointContainersOnly() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        fixture.start(fixture.endpoint(ACCOUNT));
+        String owner = ContainerStorageHelper.ownerIdentity(fixture.config);
+        Container unlabelled = mock(Container.class);
+        when(unlabelled.getId()).thenReturn("unlabelled");
+        when(unlabelled.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "sagemaker"));
+        fixture.listing(List.of(
+                container("own", ACCOUNT, owner, "endpoint"),
+                container("of-another-account", "111111111111", owner, "endpoint"),
+                container("of-another-floci", ACCOUNT, "another-floci/1", "endpoint"),
+                container("training", ACCOUNT, owner, "training"),
+                unlabelled));
+
+        fixture.manager.purgeAccount(ACCOUNT);
+
+        verify(fixture.lifecycle).removeIfExistsStrict("own", true);
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("of-another-account"), anyBoolean());
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("of-another-floci"), anyBoolean());
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("training"), anyBoolean());
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("unlabelled"), anyBoolean());
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: the labels a start gives its container are not the ones a purge looks for, so nothing is ever removed.
+    @Test
+    void aContainerAnEndpointStartLabelledIsTheOneAPurgeOfItsAccountRemoves() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        fixture.start(fixture.endpoint(ACCOUNT));
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(fixture.specBuilder).withLabels(labels.capture());
+        Container created = mock(Container.class);
+        when(created.getId()).thenReturn("created");
+        when(created.getLabels()).thenReturn(labels.getValue());
+        fixture.listing(List.of(created));
+
+        fixture.manager.purgeAccount(ACCOUNT);
+
+        verify(fixture.lifecycle).removeIfExistsStrict("created", true);
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: a container that stays after the purge is taken for removed, so the purge is never tried again.
+    @Test
+    void aContainerThatCannotBeRemovedFailsThePurgeUntilItIsGone() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        fixture.start(fixture.endpoint(ACCOUNT));
+        fixture.listing(List.of(container("left", ACCOUNT, ContainerStorageHelper.ownerIdentity(fixture.config),
+                "endpoint")));
+        doThrow(new IllegalStateException("daemon busy")).doNothing().when(fixture.lifecycle)
+                .removeIfExistsStrict("left", true);
+
+        assertThrows(IllegalStateException.class, () -> fixture.manager.purgeAccount(ACCOUNT));
+        fixture.manager.purgeAccount(ACCOUNT);
+
+        verify(fixture.lifecycle, times(2)).removeIfExistsStrict("left", true);
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: a purge while an endpoint's container is being created is taken for finished, and the start goes on
+    // to run a container nothing will remove.
+    @Test
+    void aPurgeWhileAnEndpointIsStartingFailsAndTheStartBringsUpNothingMore() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        fixture.listing(List.of());
+        AtomicReference<IllegalStateException> purgeFailure = new AtomicReference<>();
+        when(fixture.lifecycle.create(any())).thenAnswer(creating -> {
+            try {
+                fixture.manager.purgeAccount(ACCOUNT);
+            } catch (IllegalStateException expected) {
+                // This start is still running, so the purge has to fail and be tried again.
+                purgeFailure.set(expected);
+            }
+            return "container-id";
+        });
+        EndpointResource endpoint = fixture.endpoint(ACCOUNT);
+
+        fixture.start(endpoint);
+
+        assertNotNull(purgeFailure.get());
+        assertEquals("Failed", endpoint.endpointStatus);
+        assertTrue(endpoint.failureReason.contains("closed"), endpoint.failureReason);
+        verify(fixture.lifecycle).stopAndRemove("container-id", null);
+        verify(fixture.lifecycle, never()).startCreated(any(), any());
+        fixture.manager.purgeAccount(ACCOUNT);
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: the purge of one account fails, or waits, because another account's endpoint is starting.
+    @Test
+    void aPurgeOfAnotherAccountLeavesAnEndpointStartingAlone() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        AtomicReference<IllegalStateException> purgeFailure = new AtomicReference<>();
+        when(fixture.lifecycle.create(any())).thenAnswer(creating -> {
+            try {
+                fixture.manager.purgeAccount("111111111111");
+            } catch (IllegalStateException failed) {
+                purgeFailure.set(failed);
+            }
+            return "container-id";
+        });
+
+        fixture.start(fixture.endpoint(ACCOUNT));
+
+        assertNull(purgeFailure.get());
+        verify(fixture.lifecycle).startCreated(eq("container-id"), any());
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: an endpoint handed over after its account's purge starts a container nothing will ever remove.
+    @Test
+    void anEndpointOfAPurgedAccountStartsNoContainerUntilTheNextReset() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        fixture.manager.purgeAccount(ACCOUNT);
+        EndpointResource late = fixture.endpoint(ACCOUNT);
+
+        fixture.start(late);
+
+        assertEquals("Failed", late.endpointStatus);
+        verify(fixture.lifecycle, never()).create(any());
+        fixture.manager.stopManagedContainers();
+        fixture.manager.afterReset();
+        fixture.start(fixture.endpoint(ACCOUNT));
+        verify(fixture.lifecycle).create(any());
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: a purge in a deployment that runs no SageMaker endpoints asks for Docker, and never finishes without it.
+    @Test
+    void purgingAnAccountThatStartedNoEndpointAsksNothingOfDocker() {
+        PurgeFixture fixture = new PurgeFixture();
+
+        fixture.manager.purgeAccount(ACCOUNT);
+
+        verifyNoInteractions(fixture.docker);
+    }
+
+    private static final String ACCOUNT = "000000000000";
+
+    private static Container container(String id, String accountId, String owner, String component) {
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getLabels()).thenReturn(Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, "sagemaker",
+                ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId,
+                ContainerStorageHelper.COMPONENT_LABEL, component));
+        return container;
+    }
+
+    /** A manager over fakes, whose Docker client lists the containers a test sets. */
+    private static final class PurgeFixture {
+        private final DockerClient docker = mock(DockerClient.class);
+        private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        private final ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        private final SageMakerService service = mock(SageMakerService.class);
+        private final SageMakerEndpointManager manager;
+
+        private PurgeFixture() {
+            ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+            when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+            when(lifecycle.getDockerClient()).thenReturn(docker);
+            manager = new SageMakerEndpointManager(containerBuilder, lifecycle, config,
+                    mock(ContainerDetector.class), mock(S3Service.class));
+            ModelResource model = new ModelResource();
+            model.primaryContainer.put("Image", "example/serve:1");
+            when(service.modelForEndpoint(any())).thenReturn(model);
+        }
+
+        private EndpointResource endpoint(String accountId) {
+            EndpointResource endpoint = new EndpointResource();
+            endpoint.endpointName = "purged";
+            endpoint.region = "us-east-1";
+            endpoint.accountId = accountId;
+            return endpoint;
+        }
+
+        // A listing of its own: the client is a plain mock, so the command a test sets is what every listing gets.
+        private void listing(List<Container> containers) {
+            ListContainersCmd command = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(command.exec()).thenReturn(containers);
+            when(docker.listContainersCmd()).thenReturn(command);
+        }
+
+        /** Starts the endpoint and waits until its start has ended, which is just after it publishes its outcome. */
+        private void start(EndpointResource endpoint) throws InterruptedException {
+            CountDownLatch published = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                published.countDown();
+                return true;
+            }).when(service).finalizeEndpointStart(endpoint);
+            manager.startEndpointAsync(endpoint, service);
+            assertTrue(published.await(5, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (manager.isStarting(endpoint.accountId)) {
+                assertTrue(System.nanoTime() < deadline, "the start did not end");
+                Thread.sleep(5);
+            }
+        }
     }
 
     private static SageMakerEndpointManager manager() {
