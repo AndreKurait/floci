@@ -35,6 +35,11 @@ public final class CfnPassedRoles {
         this.restores = restores;
     }
 
+    /** Whether a rollback puts the resource back on its previous properties. */
+    boolean restores() {
+        return restores;
+    }
+
     /** Whether IAM enforcement is on; without it no role is asked for or remembered. */
     boolean enforced() {
         return access.enforces();

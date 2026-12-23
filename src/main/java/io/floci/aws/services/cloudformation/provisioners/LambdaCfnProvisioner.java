@@ -164,7 +164,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 deleteReplacedLambda(region, r.getPhysicalId());
             }
         } else {
-            func = updateLambdaFunction(region, existing, desired, r, codeEdited(ctx, props));
+            func = updateLambdaFunction(region, existing, desired, r,
+                    ctx.restoresPrevious() || codeEdited(ctx, props));
             reconcileTags(func.getFunctionArn(), templateTagKeys(r, ctx), desired.tags());
         }
 
@@ -493,7 +494,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private LambdaFunction updateLambdaFunction(String region,
                                                 LambdaFunction existing,
                                                 LambdaDesiredState desired,
-                                                StackResource r, boolean codeEdited) {
+                                                StackResource r, boolean compareCode) {
         LambdaFunction current = existing;
         if (lambdaConfigurationChanged(current, desired.configRequest())) {
             Map<String, Object> configuration = new HashMap<>(desired.configRequest());
@@ -504,7 +505,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                     operationCaller.caller(region));
         }
         if (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))
-                || (codeEdited && lambdaCodeChanged(current, desired.code(), null))) {
+                || (compareCode && lambdaCodeChanged(current, desired.code(), null))) {
             current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request(),
                     operationCaller.caller(region));
         }
@@ -516,6 +517,9 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
      * identity a function records is the one its last successful provision wrote, which is no help when
      * a rollback puts the previous template back on a function that already runs the attempted code: it
      * then reads the identity of the code to restore, so this tells the update to look at the function.
+     * A rollback does not rely on it ({@link ProvisionContext#restoresPrevious}): the code of an inline
+     * function also depends on its {@code Handler} and {@code Runtime}, and the code of any function on a
+     * value another resource changed, none of which the {@code Code} property shows.
      */
     private static boolean codeEdited(ProvisionContext ctx, JsonNode props) {
         PropertyChanges.Kind kind = ctx.changes(FUNCTION, props).kindOf("Code");

@@ -111,6 +111,19 @@ class ProvisionContextTest {
     }
 
     @Test
+    void aContextSaysItRestoresThePreviousPropertiesOnlyWhenARollbackMadeIt() {
+        ProvisionContext forward = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", "prior-id",
+                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, false));
+        ProvisionContext rollback = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", "prior-id",
+                event -> { }, null, null, null, null, null, null, new CfnPassedRoles(null, true));
+
+        assertFalse(context("prior-id").restoresPrevious());
+        assertFalse(forward.restoresPrevious());
+        assertTrue(rollback.restoresPrevious());
+        assertTrue(rollback.withPriorPhysicalId("other-id").restoresPrevious());
+    }
+
+    @Test
     void previouslyDeclaredReadsThePreviousTemplatesProperties() {
         ProvisionContext ctx = contextWithPriorProperties("""
                 {"Declared": {"Fn::GetAtt": ["Other", "Arn"]}, "ExplicitNull": null}

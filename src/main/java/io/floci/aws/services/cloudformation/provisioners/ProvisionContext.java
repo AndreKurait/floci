@@ -126,6 +126,15 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 || !changed.dropped().isEmpty();
     }
 
+    /**
+     * Whether a rollback puts the resource back on its previous properties through this provision. What the
+     * resource records of its last provision then describes the attempted properties, not the ones put back, and
+     * the values the update is told apart by (the other template's, or the recorded ones) cannot be relied on.
+     */
+    boolean restoresPrevious() {
+        return passedRoles != null && passedRoles.restores();
+    }
+
     /** Whether {@link #passRoles} decides anything. */
     boolean checksPassedRoles() {
         return passedRoles != null && passedRoles.enforced();

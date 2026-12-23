@@ -404,6 +404,36 @@ class LambdaCfnProvisionerTest {
                 eq(CALLER));
     }
 
+    /** {@link #replayCtx} as the dispatcher hands it to a rollback, which says the previous properties are put back. */
+    private ProvisionContext restoringCtx(String physicalId, JsonNode attempted, JsonNode previous) {
+        ProvisionContext replay = replayCtx(physicalId, attempted, previous);
+        return new ProvisionContext(replay.engine(), replay.region(), replay.accountId(), replay.stackName(),
+                physicalId, replay.progress(), attempted, replay.changes(), null, replay.priorEngine(), null, null,
+                new CfnPassedRoles(resourceAccess, true));
+    }
+
+    @Test
+    void rollbackWritesBackTheCodeWhenOnlyTheHandlerOfAnInlineFunctionDiffers() {
+        LambdaFunction running = stubInPlaceUpdate("my-fn", Map.of());
+        running.setCodeSha256("sha-of-the-attempted-code");
+        ObjectNode previous = props("my-fn");
+        previous.put("Handler", "index.handler");
+        previous.putObject("Code").put("ZipFile", "exports.handler = async () => 'same';");
+        ObjectNode attempted = props("my-fn");
+        attempted.put("Handler", "main.handler");
+        attempted.putObject("Code").put("ZipFile", "exports.handler = async () => 'same';");
+        StackResource r = function("my-fn");
+        r.getAttributes().put("FlociLambdaCodeIdentity",
+                "inline:nodejs18.x\nindex.handler\nexports.handler = async () => 'same';");
+
+        provisioner.provision(r, previous, restoringCtx("my-fn", attempted, previous));
+
+        // Catches: a rollback that looked at the function's own code only when the template's Code differs, which
+        // left the zip the attempted Handler named running although the stack reported a complete rollback.
+        verify(lambda).updateFunctionCode(eq(REGION), eq("my-fn"), argThat(request -> request.containsKey("ZipFile")),
+                eq(CALLER));
+    }
+
     @Test
     void rollbackTakesBackTheTagsTheAttemptedTemplateAdded() {
         stubInPlaceUpdate("my-fn", Map.of("team", "b", "stage", "prod", "added", "yes", "oob", "x"));

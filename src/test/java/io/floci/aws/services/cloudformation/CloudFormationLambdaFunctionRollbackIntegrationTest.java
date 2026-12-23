@@ -50,6 +50,25 @@ class CloudFormationLambdaFunctionRollbackIntegrationTest {
     }
 
     @Test
+    void failedUpdateThatOnlyChangesTheHandlerGivesTheFunctionItsCodeBack() {
+        stack.create(original());
+        LambdaClient lambda = stack.client(LambdaClient.builder());
+        GetFunctionConfigurationResponse before = lambda.getFunctionConfiguration(request -> request.functionName(stack.name() + "-fn"));
+
+        stack.update(TEMPLATE.formatted(stack.name(), "RoleA", 10, 256, "original", "{\"A\": \"one\"}",
+                "[{\"Key\": \"team\", \"Value\": \"a\"}, {\"Key\": \"stage\", \"Value\": \"prod\"}]",
+                ", \"ReservedConcurrentExecutions\": 3", CfnStackWaits.failingResourceAfter("Fn"))
+                .replace("index.handler", "main.handler"), "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: a rollback that compared the function's code only when the template's Code differs, which left
+        // the code the attempted Handler gave the function (the zip names the file after it) and still reported
+        // UPDATE_ROLLBACK_COMPLETE.
+        GetFunctionConfigurationResponse after = lambda.getFunctionConfiguration(request -> request.functionName(stack.name() + "-fn"));
+        assertEquals("index.handler", after.handler());
+        assertEquals(before.codeSha256(), after.codeSha256());
+    }
+
+    @Test
     void failedUpdateGivesTheFunctionItsRoleConfigurationCodeAndTagsBack() {
         stack.create(original());
         LambdaClient lambda = stack.client(LambdaClient.builder());
