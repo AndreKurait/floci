@@ -30,7 +30,8 @@ import java.util.List;
  * refusal answers with that code and the sentence above. What the pages leave open is read as
  * allowing: a statement is counted as allowing when it is an {@code Allow} whose principal, action
  * and resource elements name the caller and {@code kms:PutKeyPolicy}, whatever its {@code Condition}
- * says, and a {@code Deny} is not weighed against it.
+ * says, and a {@code Deny} is not weighed against it. A principal names the caller only as written,
+ * as IAM's "AWS JSON policy elements: Principal" page says a principal takes no wildcard but {@code *}.
  */
 final class KmsPolicyLockout {
 
@@ -109,11 +110,14 @@ final class KmsPolicyLockout {
     /**
      * Whether any of the principals names the caller: everyone ({@code *}), the caller's own ARN, the role a
      * session assumed, the account's root, or the bare account id, which stands for the account's root as well.
+     * A principal is compared as written, letter case included, because the IAM {@code Principal} element
+     * page says "You cannot use a wildcard to match part of a principal name or ARN", so {@code *} is the one
+     * wildcard and an ARN with a pattern in it names no one.
      */
     private static boolean names(List<String> principals, KmsService.GrantCaller caller) {
         for (String principal : principals) {
             if ("*".equals(principal) || principal.equals(caller.accountId())
-                    || caller.principals().stream().anyMatch(own -> IamPolicyEvaluator.globMatches(principal, own))) {
+                    || caller.principals().contains(principal)) {
                 return true;
             }
         }

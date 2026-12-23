@@ -168,9 +168,57 @@ class KmsPolicyLockoutTest {
         refused(policy(allow(aws(OTHER_ROLE), "\"kms:*\"")), ROLE_CALLER);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:iam::" + ACCOUNT + ":role/deploy*",
+            "arn:aws:iam::" + ACCOUNT + ":role/deploye?",
+            "arn:aws:iam::" + ACCOUNT + ":role/*",
+            "arn:aws:iam::" + ACCOUNT + ":user/*",
+            "arn:aws:iam::" + ACCOUNT + ":*",
+            "arn:aws:iam::*:root",
+            "arn:aws:sts::" + ACCOUNT + ":assumed-role/deployer/*",
+            "arn:aws:*",
+            "1111*",
+            "11111111111?"})
+    void aPrincipalWithAWildcardOtherThanEveryoneNamesNoOne(String principal) {
+        refused(policy(allow(aws(principal), "\"kms:*\"")), ROLE_CALLER);
+        refused(policy(allow(aws(principal), "\"kms:*\"")), ROOT_CALLER);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "ARN:AWS:IAM::" + ACCOUNT + ":ROLE/DEPLOYER",
+            "arn:aws:iam::" + ACCOUNT + ":role/Deployer",
+            "arn:aws:iam::" + ACCOUNT + ":role/deployer ",
+            "arn:aws:sts::" + ACCOUNT + ":assumed-role/deployer/BUILD",
+            "arn:aws:iam::" + ACCOUNT + ":ROOT"})
+    void anArnInAnotherLetterCaseNamesNoOne(String principal) {
+        refused(policy(allow(aws(principal), "\"kms:*\"")), ROLE_CALLER);
+    }
+
     @Test
-    void aRolePrincipalPatternNamesTheSessionsRole() {
-        accepted(policy(allow(aws("arn:aws:iam::" + ACCOUNT + ":role/deploy*"), "\"kms:*\"")), ROLE_CALLER);
+    void aWildcardEntryDoesNotHideAnExactOneInTheSameList() {
+        accepted(policy(allow("{\"AWS\":[\"arn:aws:iam::" + ACCOUNT + ":role/deploy*\",\"" + ROLE + "\"]}",
+                "\"kms:*\"")), ROLE_CALLER);
+    }
+
+    @Test
+    void aRoleSessionIsNamedByEveryoneOrItsAccountIdButNotByAnotherSession() {
+        accepted(policy(allow(aws(ACCOUNT), "\"kms:*\"")), ROLE_CALLER);
+        accepted(policy(allow(aws("*"), "\"kms:*\"")), ROLE_CALLER);
+        refused(policy(allow(aws("arn:aws:sts::" + ACCOUNT + ":assumed-role/deployer/other"), "\"kms:*\"")),
+                ROLE_CALLER);
+    }
+
+    @Test
+    void aNotPrincipalNamesTheCallerOnlyAsWrittenToo() {
+        String leavesTheRoleOut = "{\"Effect\":\"Allow\",\"NotPrincipal\":" + aws(ROLE)
+                + ",\"Action\":\"kms:*\",\"Resource\":\"*\"}";
+        String namesAnotherCase = "{\"Effect\":\"Allow\",\"NotPrincipal\":"
+                + aws("arn:aws:iam::" + ACCOUNT + ":role/Deployer")
+                + ",\"Action\":\"kms:*\",\"Resource\":\"*\"}";
+        refused(policy(leavesTheRoleOut), ROLE_CALLER);
+        accepted(policy(namesAnotherCase), ROLE_CALLER);
     }
 
     @Test
