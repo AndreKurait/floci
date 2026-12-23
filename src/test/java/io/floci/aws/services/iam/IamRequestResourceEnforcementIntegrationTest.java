@@ -3253,6 +3253,61 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "{\"AcceleratorArn\":\"" + other + "\"}"), "globalaccelerator:DescribeAccelerator");
     }
 
+    /**
+     * The tag operations take a listener's ARN and an endpoint group's as well as an accelerator's, and are checked on
+     * the one given: a deny on that ARN or on its tags holds beside an allow on every resource, and an allow on it
+     * reaches no other.
+     */
+    @Test
+    void globalAcceleratorTagsOfAListenerAndAnEndpointGroupAreCheckedOnTheirArns() {
+        String accelerator = accelerator(null);
+        String listener = globalAcceleratorChild("Listener", "\"AcceleratorArn\":\"" + accelerator
+                + "\",\"Protocol\":\"TCP\",\"PortRanges\":[{\"FromPort\":80,\"ToPort\":80}]");
+        String endpointGroup = globalAcceleratorChild("EndpointGroup", "\"ListenerArn\":\"" + listener
+                + "\",\"EndpointGroupRegion\":\"us-east-1\"");
+        String everyAction = allowOn("globalaccelerator:*", "*") + ",";
+        User user = user("res-accelerator-children");
+
+        for (String arn : List.of(listener, endpointGroup)) {
+            user.policy(everyAction + denyOn("globalaccelerator:*", arn));
+            refusedJson(tagCall(user, "TagResource", arn), "globalaccelerator:TagResource");
+            refusedJson(tagCall(user, "UntagResource", arn), "globalaccelerator:UntagResource");
+            refusedJson(tagCall(user, "ListTagsForResource", arn), "globalaccelerator:ListTagsForResource");
+            tagCall(user, "TagResource", accelerator).statusCode(200);
+
+            user.policy(allowOn("globalaccelerator:TagResource", arn));
+            tagCall(user, "TagResource", arn).statusCode(200);
+            refusedJson(tagCall(user, "TagResource", accelerator), "globalaccelerator:TagResource");
+
+            user.policy(everyAction + "{\"Effect\":\"Deny\",\"Action\":\"globalaccelerator:UntagResource\","
+                    + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+            refusedJson(tagCall(user, "UntagResource", arn), "globalaccelerator:UntagResource");
+        }
+        user.policy(allowOn("globalaccelerator:TagResource", listener));
+        refusedJson(tagCall(user, "TagResource", endpointGroup), "globalaccelerator:TagResource");
+    }
+
+    /** A Global Accelerator tag operation on {@code arn}, one that takes a tag or a key with {@code team}. */
+    private static ValidatableResponse tagCall(User user, String operation, String arn) {
+        String members = switch (operation) {
+            case "TagResource" -> ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]";
+            case "UntagResource" -> ",\"TagKeys\":[\"team\"]";
+            default -> "";
+        };
+        return send(user, "globalaccelerator", "GlobalAccelerator_V20180706." + operation, "1.1",
+                "{\"ResourceArn\":\"" + arn + "\"" + members + "}");
+    }
+
+    /** The ARN of a listener or an endpoint group an administrator creates, deleted after. */
+    private String globalAcceleratorChild(String type, String members) {
+        String arn = adminJson("globalaccelerator", "GlobalAccelerator_V20180706.Create" + type)
+                .body("{" + members + ",\"IdempotencyToken\":\"" + suffix() + "\"}")
+                .post("/").then().statusCode(200).extract().path(type + "." + type + "Arn");
+        cleanup.register(() -> adminJson("globalaccelerator", "GlobalAccelerator_V20180706.Delete" + type)
+                .body("{\"" + type + "Arn\":\"" + arn + "\"}").post("/"));
+        return arn;
+    }
+
     /** The ARN of a disabled accelerator an administrator creates, with the {@code tags} list if any, deleted after. */
     private String accelerator(String tags) {
         String arn = adminJson("globalaccelerator", "GlobalAccelerator_V20180706.CreateAccelerator")

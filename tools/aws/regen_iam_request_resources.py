@@ -674,8 +674,8 @@ MEASURED_GUIDE_CONTRADICTIONS: dict[tuple[str, str], dict] = {
 # CHECKED_NARROWER: the types whose ARNs an action reading a wider type is checked on as given, not on `*`.
 #
 # An action's ARN member is read as the type whose format it fits, unless it also fits a narrower type's format
-# (`narrowerFormats`) the action does not read: an endpoint group's ARN given where an accelerator's is read is not the
-# accelerator's, and the request is checked on `*`. That is right where AWS checks such an ARN on no resource of the
+# (`narrowerFormats`) the action does not read: a model version's ARN given where a Rekognition project's is read is
+# not the project's, and the request is checked on `*`. That is right where AWS checks such an ARN on no resource of the
 # action's, and wrong where AWS matches the policy's Resource against the ARN the request acts on, as it does for
 # every resource-level action. An entry says the second: the outer type's actions are checked on an ARN of the inner
 # types as the request gives it (`checkedNarrower`). The generator enforces that each inner type is one the outer type's
@@ -694,7 +694,22 @@ _LABELLED_EXECUTION_EVIDENCE = (
     "StopExecution on a child rest on the Service Reference listing the labelled execution type and on IAM matching "
     "a resource-level action's Resource against the ARN the request names (AWS gives no sentence naming them); the "
     "Service Reference lists the labelled execution type for no action")
+_ACCELERATOR_CHILD_EVIDENCE = (
+    "the Global Accelerator API Reference, 'ListTagsForResource' "
+    "(https://docs.aws.amazon.com/global-accelerator/latest/api/API_ListTagsForResource.html), whose errors include "
+    "'ListenerNotFoundException: The listener that you specified doesn't exist.' and 'EndpointGroupNotFoundException: "
+    "The endpoint group that you specified doesn't exist.', so its one input, ResourceArn, takes a listener's ARN and "
+    "an endpoint group's, though the page describes it as 'the accelerator to list tags for'; and the Service "
+    "Authorization Reference "
+    "(https://docs.aws.amazon.com/service-authorization/latest/reference/list_globalaccelerator.html), which gives "
+    "both types an ARN and the condition key aws:ResourceTag/${TagKey}. Indirect: that page lists only the accelerator "
+    "and the attachment for the three tag actions, and the Developer Guide, 'Tagging in AWS Global Accelerator' "
+    "(https://docs.aws.amazon.com/global-accelerator/latest/dg/tagging-in-global-accelerator.html), says 'AWS Global "
+    "Accelerator supports tagging for accelerators and cross-account attachments', so AWS may refuse the tag calls on "
+    "the other two; that the check is on the ARN given rests on IAM matching a resource-level action's Resource "
+    "against the ARN the request names")
 CHECKED_NARROWER: dict[str, dict[str, tuple[list[str], str]]] = {
+    "globalaccelerator": {"accelerator": (["endpointgroup", "listener"], _ACCELERATOR_CHILD_EVIDENCE)},
     "states": {"execution": (["labelled execution"], _LABELLED_EXECUTION_EVIDENCE)},
 }
 
