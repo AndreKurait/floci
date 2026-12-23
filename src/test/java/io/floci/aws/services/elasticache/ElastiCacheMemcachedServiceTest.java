@@ -32,6 +32,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -67,6 +68,30 @@ class ElastiCacheMemcachedServiceTest {
 
         service = new ElastiCacheMemcachedService(containerManager, storageFactory, config, provisioningIds,
                 REGION_RESOLVER);
+    }
+
+    @Test
+    void purgingAnAccountStopsItsClustersAndTriesAgainWhenOneDoesNotStop() {
+        service.createCacheCluster(request("my-cluster"));
+        when(containerManager.runs("my-cluster", "cid")).thenReturn(true);
+        doThrow(new IllegalStateException("Docker did not answer")).doNothing()
+                .when(containerManager).stopConfirmed("my-cluster");
+
+        service.purgeAccount("111111111111");
+        verify(containerManager, never()).stopConfirmed(anyString());
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount("000000000000"));
+        service.purgeAccount("000000000000");
+
+        verify(containerManager, times(2)).stopConfirmed("my-cluster");
+    }
+
+    @Test
+    void purgingAnAccountLeavesAClusterThatRunsUnderTheSameIdForAnotherAccount() {
+        service.createCacheCluster(request("my-cluster"));
+
+        service.purgeAccount("000000000000");
+
+        verify(containerManager, never()).stopConfirmed(anyString());
     }
 
     @Test
