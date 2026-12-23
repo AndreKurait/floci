@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Context;
 import io.vertx.core.http.ServerWebSocket;
@@ -9,6 +10,8 @@ import org.jboss.logging.Logger;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -22,7 +25,7 @@ import java.util.concurrent.TimeoutException;
  * Tracks connection metadata and live socket references.
  */
 @ApplicationScoped
-public class WebSocketConnectionManager implements Resettable {
+public class WebSocketConnectionManager implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(WebSocketConnectionManager.class);
 
@@ -159,6 +162,46 @@ public class WebSocketConnectionManager implements Resettable {
             }
         }
         serverInitiatedCloses.clear();
+    }
+
+    /**
+     * Closes the open connections to the APIs of {@code accountId}, whose Lambda functions go with the account, and
+     * forgets them. The close is marked as the server's, so the {@code $disconnect} route is not invoked for them.
+     * Connections of other accounts stay. A connection that could not be closed stays registered and the purge fails,
+     * to be run again.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<String> owned = connections.entrySet().stream()
+                .filter(connection -> accountId.equals(connection.getValue().accountId()))
+                .map(Map.Entry::getKey)
+                .toList();
+        AccountPurgeable.purgeEach(owned, this::closeForPurge);
+    }
+
+    private void closeForPurge(String connectionId) {
+        // Removed before the socket is taken: an upgrade completing meanwhile finds its connection gone and closes
+        // its own socket, and a socket attached just before is the one taken below.
+        ConnectionInfo info = connections.remove(connectionId);
+        CompletableFuture<ServerWebSocket> pending = pendingSockets.remove(connectionId);
+        if (pending != null) {
+            pending.cancel(false);
+        }
+        ServerWebSocket ws = sockets.remove(connectionId);
+        if (ws == null) {
+            return;
+        }
+        serverInitiatedCloses.add(connectionId);
+        try {
+            ws.close();
+        } catch (RuntimeException e) {
+            serverInitiatedCloses.remove(connectionId);
+            sockets.put(connectionId, ws);
+            if (info != null) {
+                connections.put(connectionId, info);
+            }
+            throw e;
+        }
     }
 
     /**

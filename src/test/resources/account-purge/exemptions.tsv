@@ -14,7 +14,6 @@ services.account.AccountService	storage only
 services.acmpca.AcmPcaService	storage only
 services.amazonmq.AmazonMqConfigurationService	storage only
 services.apigateway.ApiGatewayService	to do: throttle buckets and cached stage responses
-services.apigatewayv2.websocket.WebSocketConnectionManager	to do: open WebSocket connections
 services.appconfig.AppConfigLambdaValidator	to do: running validator invocations
 services.appconfig.AppConfigService	to do: list page tokens and monitor failures
 services.applicationautoscaling.ApplicationAutoScalingScheduledActionScheduler	no account state: a sweep over stored records
