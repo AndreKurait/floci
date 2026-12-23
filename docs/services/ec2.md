@@ -163,11 +163,12 @@ ports, private-address reservation and cleanup identity until teardown completes
 Repeated termination requests share the pending operation.
 Retries and synchronous shutdown resume the unfinished phases of that captured operation.
 Successful lease releases and metadata cleanup are retained in process after a later phase fails.
-Attached network interfaces stay `in-use` until physical teardown completes, so
-interface waiters cannot observe release while security groups still have a live
-instance dependency. Completion deletes interfaces with `DeleteOnTermination=true`
-and detaches retained interfaces in their owner's account. A retained interface
-continues to protect its security groups until the interface is deleted.
+Attached network interfaces stay `in-use` until the guest has stopped. As on AWS, an
+interface with `DeleteOnTermination=true` is then `available`, without an attachment and
+no longer listed with the instance, until completion deletes it. It protects its security
+groups until then. A retained interface stays `in-use` until completion detaches it in its
+owner's account, because another instance can take it as soon as it is free. It continues
+to protect its security groups until it is deleted.
 An ownership mismatch keeps teardown pending and leaves the unverified container
 untouched. Recovery declines that instance without aborting other instances'
 recovery or registering its cached metadata addresses.

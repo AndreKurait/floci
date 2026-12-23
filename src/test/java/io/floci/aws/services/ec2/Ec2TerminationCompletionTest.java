@@ -9,8 +9,12 @@ import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -112,6 +116,33 @@ class Ec2TerminationCompletionTest {
                 }));
 
         assertEquals("terminated", instance.getState().getName());
+    }
+
+    @Test
+    void awaitTerminationWaitsForTheInstanceAndItsInterfaces() throws Exception {
+        NativeFixture fixture = new NativeFixture();
+        Instance instance = launch(fixture.service);
+        fixture.nativeMode();
+        AtomicReference<Runnable> afterTeardown = new AtomicReference<>();
+        doAnswer(call -> {
+            instance.setState(InstanceState.shuttingDown());
+            afterTeardown.set(call.getArgument(1));
+            return null;
+        }).when(fixture.containers).terminate(eq(instance), any(Runnable.class));
+        List<String> ids = List.of("i-00000000000000000", instance.getInstanceId());
+        fixture.service.terminateInstances(REGION, List.of(instance.getInstanceId()));
+        fixture.service.awaitTermination(REGION, ids, Duration.ofMillis(30));
+        assertEquals("shutting-down", instance.getState().getName(), "It returns at its limit");
+
+        CompletableFuture<Void> waiting = CompletableFuture.runAsync(
+                () -> fixture.service.awaitTermination(REGION, ids, Duration.ofSeconds(30)));
+        assertThrows(TimeoutException.class, () -> waiting.get(100, TimeUnit.MILLISECONDS));
+        instance.setState(InstanceState.terminated());
+        assertThrows(TimeoutException.class, () -> waiting.get(100, TimeUnit.MILLISECONDS),
+                "The instance still has its interface");
+        afterTeardown.get().run();
+        waiting.get(10, TimeUnit.SECONDS);
+        assertTrue(instance.getNetworkInterfaces().isEmpty());
     }
 
     private static Instance launch(Ec2Service service) {
