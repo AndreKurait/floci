@@ -499,6 +499,16 @@ event bus, an SQS queue, an SNS topic, and another Lambda function. A function w
 is unaffected, and delivery never changes what the caller sees: the invoke still answers `202` immediately, and
 a destination that rejects the record is logged rather than reported back.
 
+With IAM enforcement on, the record, like the event of a dead-letter queue, is sent as the function's execution
+role, which AWS's destinations page says has to hold the permissions of the destination: `sqs:SendMessage`,
+`sns:Publish`, `events:PutEvents` or `lambda:InvokeFunction` on the target. The target's own policy also has to
+allow the role when the target is in another account, as IAM asks of any request across accounts; AWS's page does
+not say this of destinations, so it is not a measured behavior. A role that may not send drops the record with a
+warning, which AWS counts as a `DestinationDeliveryFailures` or `DeadLetterErrors` datapoint, and the function's
+own answer does not change. Floci does not refuse `PutFunctionEventInvokeConfig`, `UpdateFunctionConfiguration`
+with a `DeadLetterConfig` or `CreateEventSourceMapping` for a role that lacks these actions: AWS's pages for those
+calls name no such refusal. With IAM enforcement off nothing is asked of the role.
+
 Every destination receives the same invocation record AWS sends:
 
 ```json
@@ -2191,7 +2201,7 @@ For Kinesis mappings, a function error leaves the shard checkpoint in place and 
 
 With IAM enforcement on, Floci writes the record for an S3 `OnFailure` destination of either kind of mapping with the function's execution role, as Lambda does. The role needs `s3:PutObject` on the object and, when the bucket encrypts with a customer managed KMS key, `kms:GenerateDataKey` on the key. Without them the record is not written and the batch is discarded all the same.
 
-An SQS or SNS `OnFailure` destination that encrypts with a customer managed KMS key is written as the execution role too: with IAM enforcement on, the role needs the KMS actions a send or publish to that queue or topic asks of the key. A key that is disabled or pending deletion refuses the record whether or not IAM enforcement is on, and the batch is discarded all the same.
+An SQS or SNS `OnFailure` destination is written as the execution role too: with IAM enforcement on, the role needs `sqs:SendMessage` or `sns:Publish` on the queue or topic, and the target's own policy has to allow the role when it is in another account. When the queue or topic encrypts with a customer managed KMS key, the role also needs the KMS actions a send or publish to it asks of the key. A key that is disabled or pending deletion refuses the record whether or not IAM enforcement is on, and the batch is discarded all the same.
 
 For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` (2 seconds by default), and each later retry waits twice as long as the one before, up to 60 seconds.
 

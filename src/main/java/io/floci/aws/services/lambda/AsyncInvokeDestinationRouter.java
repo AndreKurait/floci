@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Delivers the result of an asynchronous Lambda invocation to the {@code OnSuccess} or
@@ -54,10 +56,15 @@ import java.util.Optional;
  * <p>Retries and event age are applied before delivery to {@code OnFailure}, so its record's
  * {@code approximateInvokeCount} reflects the attempts executed.
  *
- * <p>An SQS or SNS destination, or dead-letter target, that is encrypted with a KMS key is sent to as the
- * function's execution role, which Lambda sends as. The key's policy and the role's must allow it the key
- * actions of a send, as they would any sender; this is inferred, not read from a page on Lambda. A record the
- * role may not send is dropped, as one a destination rejects is.
+ * <p>Every send is made as the function's execution role, which Lambda sends as: the role has to be allowed
+ * {@code sqs:SendMessage}, {@code sns:Publish}, {@code events:PutEvents} or {@code lambda:InvokeFunction} on the
+ * destination or dead-letter target, and so does the target's own policy when it is in another account. An SQS or
+ * SNS target that is encrypted with a KMS key also asks the role the key actions of a send, and its key has to be
+ * enabled. The Lambda Developer Guide says the execution role has to hold the permissions of the destination, lists
+ * those actions, and says a record Lambda cannot deliver, among other causes for lack of permissions, is dropped
+ * with a failure metric. The target's own policy in another account follows IAM's rule for a request across
+ * accounts, not a Lambda page. A record the role may not send is dropped with a warning, as one a destination
+ * rejects is, and never changes the answer of the function.
  *
  * <p>Created at startup. Its first use is on one of {@link LambdaExecutorService}'s retry
  * threads, and a bean created there for the first time resolves its own injections, such as
@@ -98,6 +105,7 @@ public class AsyncInvokeDestinationRouter {
     private final Instance<SnsService> snsService;
     private final Instance<SqsKeyAuthorizer> sqsKeyAuthorizer;
     private final Instance<SnsKeyAuthorizer> snsKeyAuthorizer;
+    private final Instance<ServiceRoleCallAuthorizer> roles;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
 
@@ -108,6 +116,7 @@ public class AsyncInvokeDestinationRouter {
                                         Instance<SnsService> snsService,
                                         Instance<SqsKeyAuthorizer> sqsKeyAuthorizer,
                                         Instance<SnsKeyAuthorizer> snsKeyAuthorizer,
+                                        Instance<ServiceRoleCallAuthorizer> roles,
                                         ObjectMapper objectMapper,
                                         EmulatorConfig config) {
         this.lambdaService = lambdaService;
@@ -116,6 +125,7 @@ public class AsyncInvokeDestinationRouter {
         this.snsService = snsService;
         this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
         this.snsKeyAuthorizer = Objects.requireNonNull(snsKeyAuthorizer);
+        this.roles = Objects.requireNonNull(roles);
         this.objectMapper = objectMapper;
         this.baseUrl = config.baseUrl();
     }
@@ -201,23 +211,13 @@ public class AsyncInvokeDestinationRouter {
 
         try {
             boolean delivered = switch (AwsArnUtils.parse(arn).service()) {
-                case "sqs" -> {
-                    if (!mayUseKey(fn, arn, "DeadLetterConfig")) {
-                        yield false;
-                    }
-                    RequestScopes.runAs(destinationAccount, () ->
-                            sqsService.get().sendMessage(AwsArnUtils.arnToQueueUrl(arn, baseUrl),
-                                    body, null, null, null, attributes, region));
-                    yield true;
-                }
-                case "sns" -> {
-                    if (!mayUseKey(fn, arn, "DeadLetterConfig")) {
-                        yield false;
-                    }
-                    RequestScopes.runAs(destinationAccount, () ->
-                            snsService.get().publish(arn, null, null, body, "Lambda", attributes, region));
-                    yield true;
-                }
+                case "sqs" -> sendAsRole(fn, "sqs:SendMessage", arn, region, "DeadLetterConfig", () ->
+                        RequestScopes.runAs(destinationAccount, () ->
+                                sqsService.get().sendMessage(AwsArnUtils.arnToQueueUrl(arn, baseUrl),
+                                        body, null, null, null, attributes, region)));
+                case "sns" -> sendAsRole(fn, "sns:Publish", arn, region, "DeadLetterConfig", () ->
+                        RequestScopes.runAs(destinationAccount, () ->
+                                snsService.get().publish(arn, null, null, body, "Lambda", attributes, region)));
                 default -> {
                     LOG.warnv("Unsupported DeadLetterConfig service, dropping the record: {0}", arn);
                     yield false;
@@ -325,30 +325,21 @@ public class AsyncInvokeDestinationRouter {
         boolean delivered = LambdaInvocationChain.callAtDepth(chainDepth + 1, () ->
                 switch (AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).service() : "") {
                     case "events" -> {
-                        RequestScopes.runAs(accountId, () ->
-                                putOnEventBus(arn, body, region, failed, fn.getFunctionArn()));
+                        asRole(fn, "events:PutEvents", arn, region, () -> RequestScopes.runAs(accountId, () ->
+                                putOnEventBus(arn, body, region, failed, fn.getFunctionArn())));
                         yield true;
                     }
-                    case "sqs" -> {
-                        if (!mayUseKey(fn, arn, side(failed) + " destination")) {
-                            yield false;
-                        }
-                        RequestScopes.runAs(accountId, () ->
-                                sqsService.get().sendMessage(AwsArnUtils.arnToQueueUrl(arn, baseUrl), body, null, region));
-                        yield true;
-                    }
-                    case "sns" -> {
-                        if (!mayUseKey(fn, arn, side(failed) + " destination")) {
-                            yield false;
-                        }
-                        RequestScopes.runAs(accountId, () ->
-                                snsService.get().publish(arn, null, body, "Lambda", region));
-                        yield true;
-                    }
+                    case "sqs" -> sendAsRole(fn, "sqs:SendMessage", arn, region, side(failed) + " destination", () ->
+                            RequestScopes.runAs(accountId, () ->
+                                    sqsService.get().sendMessage(AwsArnUtils.arnToQueueUrl(arn, baseUrl), body, null,
+                                            region)));
+                    case "sns" -> sendAsRole(fn, "sns:Publish", arn, region, side(failed) + " destination", () ->
+                            RequestScopes.runAs(accountId, () ->
+                                    snsService.get().publish(arn, null, body, "Lambda", region)));
                     case "lambda" -> {
-                        RequestScopes.runAs(accountId, () ->
+                        asRole(fn, "lambda:InvokeFunction", arn, region, () -> RequestScopes.runAs(accountId, () ->
                                 lambdaService.get().invokeArnFromDestination(
-                                        arn, body.getBytes(StandardCharsets.UTF_8), chainDepth + 1));
+                                        arn, body.getBytes(StandardCharsets.UTF_8), chainDepth + 1)));
                         yield true;
                     }
                     default -> {
@@ -360,6 +351,32 @@ public class AsyncInvokeDestinationRouter {
         if (delivered) {
             LOG.debugv("Lambda {0} destination delivered to {1}", side(failed), arn);
         }
+    }
+
+    /**
+     * Runs {@code send} as the function's execution role, which Lambda sends as, once the role's policies and the
+     * policy of the target {@code arn} names, which decides for a target in another account, allow it {@code action}
+     * on it. A role that may not is refused with {@code AccessDenied}, which the caller logs and drops the record
+     * on. Runs it as it is when IAM is not enforced.
+     */
+    private void asRole(LambdaFunction fn, String action, String arn, String region, Runnable send) {
+        roles.get().runWithServiceRole("lambda", fn.getRole(), action, arn, fn.getAccountId(), region, send);
+    }
+
+    /**
+     * {@link #asRole} for a queue or topic, which a send to it also asks of its KMS key; returns whether the record
+     * was sent, which it is not when the key refuses the role.
+     */
+    private boolean sendAsRole(LambdaFunction fn, String action, String arn, String region, String what,
+                               Runnable send) {
+        AtomicBoolean sent = new AtomicBoolean();
+        asRole(fn, action, arn, region, () -> {
+            if (mayUseKey(fn, arn, what)) {
+                send.run();
+                sent.set(true);
+            }
+        });
+        return sent.get();
     }
 
     /**

@@ -177,6 +177,7 @@ class StreamBatchFailuresKeyIntegrationTest {
     private void allow(String generate, String decrypt) {
         iam.putRolePolicy(name, "Write", """
                 {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":["sqs:SendMessage","sns:Publish"],"Resource":"*"},
                 {"Effect":"Allow","Action":["%s","%s"],"Resource":"%s"}]}""".formatted(generate, decrypt, keyArn));
     }
 
