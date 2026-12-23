@@ -1237,6 +1237,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (!methods.isEmpty()) {
             req.put("methodSettings", methods);
         }
+        Boolean tracing = ctx.resolveOptionalBoolean(props, "TracingEnabled");
+        if (tracing != null) {
+            req.put("tracingEnabled", tracing);
+        }
         apiGatewayService.createStage(region, apiId, req);
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
@@ -1268,6 +1272,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         if (description != null || ctx.changes(STAGE, props).dropped().contains("Description")) {
             changes.put("/description", "".equals(description) ? null : description);
+        }
+        Boolean tracing = ctx.resolveOptionalBoolean(props, "TracingEnabled");
+        if (tracing != null) {
+            changes.put("/tracingEnabled", tracing.toString());
+        } else if (ctx.changes(STAGE, props).dropped().contains("TracingEnabled")) {
+            changes.put("/tracingEnabled", "false");
         }
         Map<String, String> logs = accessLogSettings(props, ctx);
         logs.forEach((field, value) -> changes.put("/accessLogSettings/" + field, value));

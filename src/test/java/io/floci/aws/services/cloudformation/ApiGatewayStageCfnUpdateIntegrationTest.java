@@ -69,6 +69,35 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
     }
 
     @Test
+    void tracingEnabledReachesTheStageAndIsClearedWhenTheTemplateDropsIt() {
+        String stack = "apigw-cfn-stage-tracing-it";
+        CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        try {
+            CfnStackWaits.createStack(cf, stack, inStack("D1", "\"TracingEnabled\":true", ""), "CREATE_COMPLETE");
+            String apiId = physicalId(cf, stack, "Api");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("tracingEnabled", equalTo(true));
+
+            CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"TracingEnabled\":false", ""), "UPDATE_COMPLETE");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("tracingEnabled", equalTo(false));
+
+            CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"TracingEnabled\":true", ""), "UPDATE_COMPLETE");
+            CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"TracingEnabled\":false",
+                    CfnStackWaits.failingResourceAfter("Stage")), "UPDATE_ROLLBACK_COMPLETE");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("tracingEnabled", equalTo(true));
+
+            CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("tracingEnabled", equalTo(false));
+        } finally {
+            CfnStackWaits.deleteStack(cf, stack);
+            cf.close();
+        }
+    }
+
+    @Test
     void aChangedStageNameOrRestApiIdMovesTheStageAndDeleteRemovesIt() {
         String stack = "apigw-cfn-stage-replace-it";
         CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);

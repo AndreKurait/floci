@@ -1570,6 +1570,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             String old = switch (path) {
                 case "/deploymentId" -> stage.getDeploymentId();
                 case "/description" -> stage.getDescription();
+                case "/tracingEnabled" -> String.valueOf(stage.isTracingEnabled());
                 case "/accessLogSettings/destinationArn" -> logs == null ? null : logs.destinationArn();
                 case "/accessLogSettings/format" -> logs == null ? null : logs.format();
                 default -> throw new IllegalArgumentException("Unsupported stack stage patch path: " + path);
@@ -1636,6 +1637,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             stage.setDescription(value);
         } else if ("/deploymentId".equals(path)) {
             stage.setDeploymentId(value);
+        } else if ("/tracingEnabled".equals(path)) {
+            stage.setTracingEnabled(Boolean.parseBoolean(value));
         } else if (path.startsWith(STAGE_METHOD_PATH)) {
             String key = path.substring(STAGE_METHOD_PATH.length());
             if (value == null) {
