@@ -7008,9 +7008,11 @@ set `FLOCI_SERVICES_IAM_BOOTSTRAP_PRINCIPALS_FILE` to a private local JSON file.
 configuration, not an AWS endpoint. Organizations `CreateAccount` remains the native way to
 create generated account IDs and its management-account access role.
 
-This option requires `FLOCI_AUTH_VALIDATE_SIGNATURES=true`,
-`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, IAM enabled, and
-`FLOCI_SERVICES_IAM_SEED_DEPLOYER_PRINCIPAL=false`. No numeric-key, unknown-key, or public
+This option requires `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, IAM enabled, and
+`FLOCI_SERVICES_IAM_SEED_DEPLOYER_PRINCIPAL=false`. Set `FLOCI_AUTH_VALIDATE_SIGNATURES=true` with it:
+only then does a request need an administrator's secret, not just its access key ID. While that check is
+off, Floci starts with a warning, so the clients of an existing setup can move to the declared keys one
+by one before it is turned on. No numeric-key, unknown-key, or public
 credential authentication exception is added. Each declared identity receives the explicit
 `AdministratorAccess` managed-policy grant in its declared partition. Use these administrators
 to provision normal scoped IAM users or roles through the AWS SDK, including CloudFormation.
