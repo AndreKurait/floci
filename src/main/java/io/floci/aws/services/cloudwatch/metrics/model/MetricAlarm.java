@@ -45,8 +45,6 @@ public class MetricAlarm extends Alarm {
     private AlarmEvaluationWindow evaluationWindow;
     /** The warm-up period the caller set, or null. */
     private AlarmWarmUpConfiguration warmUpConfiguration;
-    /** What the alarm's notifications carry, as the caller set it, or null. */
-    private AlarmActionConfiguration actionConfiguration;
     /** A PromQL alarm's criteria; null for an alarm on a metric or on metric math. */
     private AlarmEvaluationCriteria evaluationCriteria;
     /** How often, in seconds, a PromQL alarm runs its query; null for any other alarm. */
@@ -116,11 +114,6 @@ public class MetricAlarm extends Alarm {
     public AlarmWarmUpConfiguration getWarmUpConfiguration() { return warmUpConfiguration; }
     public void setWarmUpConfiguration(AlarmWarmUpConfiguration warmUpConfiguration) {
         this.warmUpConfiguration = warmUpConfiguration;
-    }
-
-    public AlarmActionConfiguration getActionConfiguration() { return actionConfiguration; }
-    public void setActionConfiguration(AlarmActionConfiguration actionConfiguration) {
-        this.actionConfiguration = actionConfiguration;
     }
 
     /**

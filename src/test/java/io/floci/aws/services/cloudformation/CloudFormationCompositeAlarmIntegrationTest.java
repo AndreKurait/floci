@@ -168,6 +168,36 @@ class CloudFormationCompositeAlarmIntegrationTest {
         CfnStackWaits.deleteStack(stack);
     }
 
+    @Test
+    void anActionConfigurationIsAppliedChangedAndRemovedWithTheTemplate() throws Exception {
+        String stack = unique("composite-actions");
+        String name = stack + "-alarm";
+        cleanup.register(() -> cw("DeleteAlarms", Map.of("AlarmNames", List.of(name))).then().statusCode(200));
+        deploy("CreateStack", stack, actionTemplate(name, Map.of("Enabled", true, "IncludedTagKeys", List.of("team"))));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        assertEquals(Map.of("AlarmTagsPropagation", Map.of("Enabled", true, "IncludedTagKeys", List.of("team"))),
+                alarm(name).get("ActionConfiguration"));
+        deploy("UpdateStack", stack, actionTemplate(name, Map.of("Enabled", false)));
+        assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE").status());
+        assertEquals(Map.of("AlarmTagsPropagation", Map.of("Enabled", false)), alarm(name).get("ActionConfiguration"));
+        deploy("UpdateStack", stack, actionTemplate(name, null));
+        assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+        assertNull(alarm(name).get("ActionConfiguration"));
+        CfnStackWaits.deleteStack(stack);
+        assertMissing(name);
+    }
+
+    private String actionTemplate(String name, Map<String, Object> propagation) throws Exception {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("AlarmName", name);
+        properties.put("AlarmRule", "TRUE");
+        if (propagation != null) {
+            properties.put("ActionConfiguration", Map.of("AlarmTagsPropagation", propagation));
+        }
+        return MAPPER.writeValueAsString(Map.of("Resources", Map.of("Alarm",
+                Map.of("Type", "AWS::CloudWatch::CompositeAlarm", "Properties", properties))));
+    }
+
     private String template(String name, String rule, Map<String, String> tags, boolean fail, boolean retain) {
         cleanup.register(() -> cw("DeleteAlarms", Map.of("AlarmNames", List.of(name))).then().statusCode(200));
         Map<String, Object> resources = new LinkedHashMap<>();

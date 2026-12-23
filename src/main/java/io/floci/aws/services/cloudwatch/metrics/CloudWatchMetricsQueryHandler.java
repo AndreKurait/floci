@@ -1060,7 +1060,6 @@ public class CloudWatchMetricsQueryHandler {
         a.setThresholdMetricId(params.getFirst("ThresholdMetricId"));
         a.setEvaluationWindow(parseEvaluationWindow(params));
         a.setWarmUpConfiguration(parseWarmUpConfiguration(params));
-        a.setActionConfiguration(parseActionConfiguration(params));
 
         return a;
     }
@@ -1111,6 +1110,7 @@ public class CloudWatchMetricsQueryHandler {
         alarm.setAlarmDescription(params.getFirst("AlarmDescription"));
         String actionsEnabled = params.getFirst("ActionsEnabled");
         alarm.setActionsEnabled(actionsEnabled == null || Boolean.parseBoolean(actionsEnabled));
+        alarm.setActionConfiguration(parseActionConfiguration(params));
         alarm.setAlarmActions(memberValues(params, params.keySet(), "AlarmActions"));
         alarm.setOkActions(memberValues(params, params.keySet(), "OKActions"));
         alarm.setInsufficientDataActions(memberValues(params, params.keySet(), "InsufficientDataActions"));
@@ -1238,21 +1238,6 @@ public class CloudWatchMetricsQueryHandler {
             }
             xml.end("WarmUpConfiguration");
         }
-        AlarmActionConfiguration actions = a.getActionConfiguration();
-        if (actions != null) {
-            xml.start("ActionConfiguration");
-            AlarmActionConfiguration.AlarmTagsPropagation propagation = actions.alarmTagsPropagation();
-            if (propagation != null) {
-                xml.start("AlarmTagsPropagation");
-                if (propagation.enabled() != null) {
-                    xml.elem("Enabled", propagation.enabled());
-                }
-                tagKeysXml(xml, "ExcludedTagKeys", propagation.excludedTagKeys());
-                tagKeysXml(xml, "IncludedTagKeys", propagation.includedTagKeys());
-                xml.end("AlarmTagsPropagation");
-            }
-            xml.end("ActionConfiguration");
-        }
     }
 
     private static void tagKeysXml(XmlBuilder xml, String list, List<String> keys) {
@@ -1285,6 +1270,25 @@ public class CloudWatchMetricsQueryHandler {
                 .elem("StateReasonData", a.getStateReasonData())
                 .elem("StateUpdatedTimestamp", Instant.ofEpochSecond(a.getStateUpdatedTimestamp()).toString())
                 .elem("StateTransitionedTimestamp", Instant.ofEpochSecond(a.lastTransitionTimestamp()).toString());
+        actionConfigurationXml(xml, a.getActionConfiguration());
+    }
+
+    private static void actionConfigurationXml(XmlBuilder xml, AlarmActionConfiguration actions) {
+        if (actions == null) {
+            return;
+        }
+        xml.start("ActionConfiguration");
+        AlarmActionConfiguration.AlarmTagsPropagation propagation = actions.alarmTagsPropagation();
+        if (propagation != null) {
+            xml.start("AlarmTagsPropagation");
+            if (propagation.enabled() != null) {
+                xml.elem("Enabled", propagation.enabled());
+            }
+            tagKeysXml(xml, "ExcludedTagKeys", propagation.excludedTagKeys());
+            tagKeysXml(xml, "IncludedTagKeys", propagation.includedTagKeys());
+            xml.end("AlarmTagsPropagation");
+        }
+        xml.end("ActionConfiguration");
     }
 
     private void toAlarmMetricsXml(XmlBuilder xml, List<AlarmMetricDataQuery> metrics) {

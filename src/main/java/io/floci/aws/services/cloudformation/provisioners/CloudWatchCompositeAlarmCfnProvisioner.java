@@ -6,11 +6,13 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -57,6 +59,8 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         alarm.setAlarmRule(ctx.resolveOptional(props, "AlarmRule"));
         alarm.setActionsEnabled(!"false".equals(ctx.resolveOptional(props, "ActionsEnabled")));
         alarm.setTags(ctx.resolveTags(props, "Tags"));
+        // A put replaces the alarm's whole configuration, so a template that no longer declares it clears it.
+        alarm.setActionConfiguration(actionConfiguration(props, ctx));
         actions(props, "AlarmActions", ctx, alarm.getAlarmActions());
         actions(props, "OKActions", ctx, alarm.getOkActions());
         actions(props, "InsufficientDataActions", ctx, alarm.getInsufficientDataActions());
@@ -85,6 +89,15 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         resource.setPhysicalId(name);
         resource.getAttributes().put("Arn", alarm.getAlarmArn());
         ReplacementCleanup.record(resource, ctx, priorAttributes, change.replaces());
+    }
+
+    private static AlarmActionConfiguration actionConfiguration(JsonNode props, ProvisionContext ctx) {
+        if (!props.hasNonNull("ActionConfiguration")) {
+            return null;
+        }
+        JsonNode node = ctx.engine().resolveNode(props.get("ActionConfiguration"));
+        CfnPropertyTypes.requireType("ActionConfiguration", node, JsonNodeType.OBJECT);
+        return MAPPER.convertValue(node, AlarmActionConfiguration.class);
     }
 
     private static void actions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {

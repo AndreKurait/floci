@@ -65,7 +65,6 @@ AWS::CloudFront::Function	FunctionMetadata	accepted and ignored
 AWS::CloudTrail::Trail	AggregationConfigurations	accepted and ignored
 AWS::CloudTrail::Trail	InsightSelectors	accepted and ignored
 AWS::CloudTrail::Trail	RecursiveLogging	accepted and ignored; recursive logging is not implemented
-AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
 AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	accepted and ignored
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records

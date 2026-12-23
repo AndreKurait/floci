@@ -34,6 +34,8 @@ public abstract class Alarm {
     private volatile long stateForcedTimestamp;
     private volatile Map<String, String> tags = new HashMap<>();
     private String region;
+    /** What the alarm's notifications carry, as the caller set it, or null. */
+    private AlarmActionConfiguration actionConfiguration;
 
 
     protected Alarm() {
@@ -43,6 +45,11 @@ public abstract class Alarm {
     }
 
     public abstract String getAlarmType();
+
+    public AlarmActionConfiguration getActionConfiguration() { return actionConfiguration; }
+    public void setActionConfiguration(AlarmActionConfiguration actionConfiguration) {
+        this.actionConfiguration = actionConfiguration;
+    }
 
     public String getAlarmName() { return alarmName; }
     public void setAlarmName(String alarmName) { this.alarmName = alarmName; }

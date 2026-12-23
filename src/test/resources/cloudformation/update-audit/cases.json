@@ -585,7 +585,7 @@
     "type": "AWS::CloudWatch::CompositeAlarm",
     "fixed": {"AlarmName": "c{S}"},
     "a": {"AlarmRule": "ALARM(\"@{Alarm}\")", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"AlarmRule": "OK(\"@{Alarm}\")", "ActionsEnabled": false, "AlarmDescription": "changed", "AlarmActions": ["@{TopicA}"], "OKActions": ["@{TopicA}"], "InsufficientDataActions": ["@{TopicB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "b": {"AlarmRule": "OK(\"@{Alarm}\")", "ActionsEnabled": false, "AlarmDescription": "changed", "AlarmActions": ["@{TopicA}"], "OKActions": ["@{TopicA}"], "InsufficientDataActions": ["@{TopicB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "ActionConfiguration": {"AlarmTagsPropagation": {"Enabled": true, "IncludedTagKeys": ["kept"]}}}
   },
   "FlowLog": {
     "type": "AWS::EC2::FlowLog",

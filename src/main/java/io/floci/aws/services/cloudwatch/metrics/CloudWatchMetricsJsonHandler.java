@@ -432,7 +432,6 @@ public class CloudWatchMetricsJsonHandler {
         alarm.setThresholdMetricId(JsonNodes.asText(request.path("ThresholdMetricId"), null));
         alarm.setEvaluationWindow(structure(request, "EvaluationWindow", AlarmEvaluationWindow.class));
         alarm.setWarmUpConfiguration(structure(request, "WarmUpConfiguration", AlarmWarmUpConfiguration.class));
-        alarm.setActionConfiguration(structure(request, "ActionConfiguration", AlarmActionConfiguration.class));
 
         JsonNode criteria = request.path("EvaluationCriteria").path("PromQLCriteria");
         CloudWatchMetricsService.PromQlCriteria promQl = criteria.isObject()
@@ -484,6 +483,7 @@ public class CloudWatchMetricsJsonHandler {
         alarm.setAlarmName(JsonNodes.asText(request.path("AlarmName")));
         alarm.setAlarmDescription(JsonNodes.asText(request.path("AlarmDescription"), null));
         alarm.setActionsEnabled(JsonNodes.asBoolean(request.path("ActionsEnabled"), true));
+        alarm.setActionConfiguration(structure(request, "ActionConfiguration", AlarmActionConfiguration.class));
 
         JsonNode alarmActions = request.path("AlarmActions");
         if (alarmActions.isArray()) {
@@ -613,9 +613,6 @@ public class CloudWatchMetricsJsonHandler {
         if (a.getWarmUpConfiguration() != null) {
             node.set("WarmUpConfiguration", objectMapper.valueToTree(a.getWarmUpConfiguration()));
         }
-        if (a.getActionConfiguration() != null) {
-            node.set("ActionConfiguration", objectMapper.valueToTree(a.getActionConfiguration()));
-        }
     }
 
     private Response handleDescribeAlarmsForMetric(JsonNode request, String region) {
@@ -704,6 +701,9 @@ public class CloudWatchMetricsJsonHandler {
         node.put("StateUpdatedTimestamp", a.getStateUpdatedTimestamp());
         node.put("StateTransitionedTimestamp", a.lastTransitionTimestamp());
         node.put("AlarmConfigurationUpdatedTimestamp", a.getAlarmConfigurationUpdatedTimestamp());
+        if (a.getActionConfiguration() != null) {
+            node.set("ActionConfiguration", objectMapper.valueToTree(a.getActionConfiguration()));
+        }
     }
 
     private Response handleDeleteAlarms(JsonNode request, String region) {

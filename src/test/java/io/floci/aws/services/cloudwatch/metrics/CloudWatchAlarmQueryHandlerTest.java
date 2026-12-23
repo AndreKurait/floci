@@ -195,6 +195,34 @@ class CloudWatchAlarmQueryHandlerTest {
     }
 
     @Test
+    void putAndDescribeCompositeAlarmKeepsTheActionConfigurationUntilAPutDropsIt() {
+        String region = "us-east-1";
+        CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver(region, "123456789012"));
+        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(service, null, null, null, null);
+        MultivaluedMap<String, String> put = new MultivaluedHashMap<>();
+        put.putSingle("AlarmName", "composite-settings-query");
+        put.putSingle("AlarmRule", "TRUE");
+        put.putSingle("ActionConfiguration.AlarmTagsPropagation.Enabled", "true");
+        put.putSingle("ActionConfiguration.AlarmTagsPropagation.ExcludedTagKeys.member.1", "secret");
+        assertEquals(200, handler.handle("PutCompositeAlarm", put, region).getStatus());
+
+        MultivaluedMap<String, String> describe = new MultivaluedHashMap<>();
+        describe.putSingle("AlarmNames.member.1", "composite-settings-query");
+        describe.putSingle("AlarmTypes.member.1", "CompositeAlarm");
+        String xml = (String) handler.handle("DescribeAlarms", describe, region).getEntity();
+        assertTrue(xml.contains("<Enabled>true</Enabled>"), xml);
+        assertTrue(xml.contains("<ExcludedTagKeys><member>secret</member></ExcludedTagKeys>"), xml);
+
+        MultivaluedMap<String, String> replace = new MultivaluedHashMap<>();
+        replace.putSingle("AlarmName", "composite-settings-query");
+        replace.putSingle("AlarmRule", "TRUE");
+        assertEquals(200, handler.handle("PutCompositeAlarm", replace, region).getStatus());
+        assertFalse(((String) handler.handle("DescribeAlarms", describe, region).getEntity())
+                .contains("<ActionConfiguration>"));
+    }
+
+    @Test
     void putMetricAlarmRejectsStatisticAndExtendedStatisticTogether() {
         String region = "us-east-1";
         CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(),

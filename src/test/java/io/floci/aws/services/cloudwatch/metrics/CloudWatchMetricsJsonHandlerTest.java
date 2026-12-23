@@ -541,6 +541,32 @@ class CloudWatchMetricsJsonHandlerTest {
         assertTrue(alarm.path("ActionConfiguration").isMissingNode());
     }
 
+    @Test
+    void putCompositeAlarm_storesAndReturnsTheActionConfigurationUntilAPutDropsIt() throws Exception {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("AlarmName", "CompositeWithActions");
+        request.put("AlarmRule", "TRUE");
+        request.set("ActionConfiguration", MAPPER.readTree(
+                "{\"AlarmTagsPropagation\":{\"Enabled\":true,\"IncludedTagKeys\":[\"team\"]}}"));
+        assertEquals(200, handler.handle("PutCompositeAlarm", request, REGION).getStatus());
+        ObjectNode describe = MAPPER.createObjectNode();
+        describe.putArray("AlarmNames").add("CompositeWithActions");
+        describe.putArray("AlarmTypes").add("CompositeAlarm");
+
+        JsonNode stored = ((ObjectNode) handler.handle("DescribeAlarms", describe, REGION).getEntity())
+                .get("CompositeAlarms").get(0);
+        JsonNode propagation = stored.path("ActionConfiguration").path("AlarmTagsPropagation");
+        assertTrue(propagation.path("Enabled").asBoolean());
+        assertEquals("team", propagation.path("IncludedTagKeys").get(0).asString());
+        assertTrue(propagation.path("ExcludedTagKeys").isMissingNode());
+
+        request.remove("ActionConfiguration");
+        assertEquals(200, handler.handle("PutCompositeAlarm", request, REGION).getStatus());
+        JsonNode replaced = ((ObjectNode) handler.handle("DescribeAlarms", describe, REGION).getEntity())
+                .get("CompositeAlarms").get(0);
+        assertTrue(replaced.path("ActionConfiguration").isMissingNode());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"\"60\"", "60.5", "true", "[60]", "4294967356"})
     void putMetricAlarm_refusesAnIntervalThatIsNoIntegerOrBeyondAnInt(String interval) throws Exception {

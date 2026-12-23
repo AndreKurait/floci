@@ -4,12 +4,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -101,6 +103,56 @@ class CloudWatchCompositeAlarmCfnProvisionerTest {
         assertEquals("current", resource.getPhysicalId());
         verify(service, times(3)).deleteAlarms(List.of("displaced"), "us-east-1");
         verify(service, never()).deleteAlarms(List.of("current"), "us-east-1");
+    }
+
+    private static final AlarmActionConfiguration PROPAGATION = new AlarmActionConfiguration(
+            new AlarmActionConfiguration.AlarmTagsPropagation(true, List.of("secret"), List.of("team")));
+
+    @Test
+    void actionConfigurationIsPutOnCreateAndReplacedOrClearedOnUpdate() {
+        CloudWatchMetricsService service = mock(CloudWatchMetricsService.class);
+        doAnswer(call -> {
+            CompositeAlarm alarm = call.getArgument(0);
+            alarm.setAlarmArn("arn:aws:cloudwatch:us-east-1:000000000000:alarm:" + alarm.getAlarmName());
+            return null;
+        }).when(service).putCompositeAlarm(any(), eq(REGION), anyBoolean());
+        CloudWatchCompositeAlarmCfnProvisioner provisioner = new CloudWatchCompositeAlarmCfnProvisioner(service);
+        StackResource resource = resource(TYPE, "Alarm");
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectNode created = mapper.createObjectNode().put("AlarmName", "notes").put("AlarmRule", "TRUE");
+        ObjectNode propagation = created.putObject("ActionConfiguration").putObject("AlarmTagsPropagation");
+        propagation.put("Enabled", true).putArray("ExcludedTagKeys").add("secret");
+        propagation.putArray("IncludedTagKeys").add("team");
+        provisioner.provision(resource, created, ctx());
+        verify(service).putCompositeAlarm(argThat(alarm -> PROPAGATION.equals(alarm.getActionConfiguration())),
+                eq(REGION), eq(false));
+
+        ObjectNode changed = created.deepCopy();
+        ((ObjectNode) changed.get("ActionConfiguration").get("AlarmTagsPropagation")).put("Enabled", false);
+        provisioner.provision(resource, changed, ctx("notes", created));
+        verify(service).putCompositeAlarm(argThat(alarm -> alarm.getActionConfiguration() != null
+                && Boolean.FALSE.equals(alarm.getActionConfiguration().alarmTagsPropagation().enabled())),
+                eq(REGION), eq(true));
+
+        ObjectNode dropped = mapper.createObjectNode().put("AlarmName", "notes").put("AlarmRule", "TRUE");
+        provisioner.clearUpdate(resource);
+        provisioner.provision(resource, dropped, ctx("notes", changed));
+        verify(service).putCompositeAlarm(argThat(alarm -> alarm.getActionConfiguration() == null),
+                eq(REGION), eq(true));
+    }
+
+    @Test
+    void aMalformedActionConfigurationIsRefusedBeforeAnythingIsWritten() {
+        CloudWatchMetricsService service = mock(CloudWatchMetricsService.class);
+        CloudWatchCompositeAlarmCfnProvisioner provisioner = new CloudWatchCompositeAlarmCfnProvisioner(service);
+        StackResource resource = resource(TYPE, "Alarm");
+        JsonNode props = JacksonConfig.jsonMapper().createObjectNode().put("AlarmName", "notes")
+                .put("AlarmRule", "TRUE").put("ActionConfiguration", "propagate");
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, props, ctx()));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verify(service, never()).putCompositeAlarm(any(), anyString(), anyBoolean());
     }
 
 }
