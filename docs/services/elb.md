@@ -381,7 +381,7 @@ load balancer's frontends.
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
 | `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | An NLB terminates TLS with its listener's ACM or IAM certificate at its [addresses in a VPC](#addresses-in-a-vpc) or, with security groups enforced, on its protected frontends. | Decrypted bytes go to `instance` or `ip` targets in a TCP target group. TLS target groups are unsupported. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
+| `TLS` | An NLB terminates TLS with its listener's ACM or IAM certificate at its [addresses in a VPC](#addresses-in-a-vpc) or, with security groups enforced, on its protected frontends. | Decrypted bytes go to `instance` or `ip` targets in a TCP target group. To a TLS target group the load balancer opens a TLS connection of its own and does not check the target's certificate. A Route 53 alias for the protected frontend returns its own address only after the listener is ready. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
@@ -718,7 +718,8 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   request needs no SNI server name or Host header to reach its load balancer.
 - An NLB TLS listener with a default certificate terminates TLS at these addresses. Each listener
   selects a certificate from its own list using SNI and forwards the decrypted stream to a TCP
-  target without parsing HTTP. A TCP listener still passes encrypted traffic through unchanged.
+  target, or encrypted again to a TLS target, without parsing HTTP. A TCP listener still passes
+  encrypted traffic through unchanged.
   Floci stores `AlpnPolicy` but does not negotiate ALPN.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with

@@ -62,6 +62,8 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.net.ClientSSLOptions;
+import io.vertx.core.net.ConnectOptions;
 import io.vertx.core.net.JdkSSLEngineOptions;
 import io.vertx.core.net.KeyCertOptions;
 import io.vertx.core.net.NetClient;
@@ -1763,8 +1765,17 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     private static boolean supportsTlsTermination(TargetGroup group) {
-        return "TCP".equalsIgnoreCase(group.getProtocol())
+        return ("TCP".equalsIgnoreCase(group.getProtocol()) || "TLS".equalsIgnoreCase(group.getProtocol()))
                 && ("instance".equals(group.getTargetType()) || "ip".equals(group.getTargetType()));
+    }
+
+    /**
+     * How a TLS listener reaches the targets of a TLS target group: over a TLS connection of its own, whose certificate
+     * it does not check ("The load balancer does not validate these certificates", user guide of Network Load Balancers,
+     * Target groups).
+     */
+    private static ClientSSLOptions targetTls() {
+        return new ClientSSLOptions().setTrustAll(true).setHostnameVerificationAlgorithm("");
     }
 
     private void relayTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
@@ -1817,6 +1828,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         int port = endpoint.port();
         String host = endpoint.host();
+        boolean encryptsAgain = socket.isSsl() && "TLS".equalsIgnoreCase(tg.getProtocol());
         NetClient upstreamClient = nativeNode ? vertx.createNetClient(new NetClientOptions()
                 .setConnectTimeout(5000).setTcpKeepAlive(true).setProxyOptions(proxy.vertxProxy())) : tcpClient;
         AtomicBoolean disconnected = new AtomicBoolean();
@@ -1828,7 +1840,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         });
         vertx.executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
                 .compose(address -> disconnected.get() ? Future.<NetSocket>failedFuture("Client disconnected")
-                        : upstreamClient.connect(port, address))
+                        : upstreamClient.connect(encryptsAgain
+                                ? new ConnectOptions().setHost(address).setPort(port).setSsl(true).setSslOptions(targetTls())
+                                : new ConnectOptions().setHost(address).setPort(port)))
                 .onSuccess(upstream -> {
                     if (disconnected.get()) {
                         upstream.close();
