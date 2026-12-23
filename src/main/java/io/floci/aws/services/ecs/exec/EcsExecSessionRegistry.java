@@ -1,5 +1,7 @@
 package io.floci.aws.services.ecs.exec;
 
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * token is single use and expires if nobody connects.
  */
 @ApplicationScoped
-public class EcsExecSessionRegistry implements Resettable {
+public class EcsExecSessionRegistry implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EcsExecSessionRegistry.class);
 
@@ -121,5 +123,12 @@ public class EcsExecSessionRegistry implements Resettable {
     @Override
     public void clear() {
         sessions.clear();
+    }
+
+    /** Drops the sessions waiting for a client to open a shell in one of the account's tasks. */
+    @Override
+    public void purgeAccount(String accountId) {
+        sessions.values()
+                .removeIf(session -> accountId.equals(AwsArnUtils.accountOrDefault(session.taskArn(), null)));
     }
 }

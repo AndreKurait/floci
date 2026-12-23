@@ -77,6 +77,19 @@ class EcsExecSessionRegistryTest {
     }
 
     @Test
+    void purgingAnAccountDropsTheSessionsOfItsTasksAlone() {
+        ExecSession open = mint();
+        ExecSession closed = registry.create("arn:aws:ecs:us-east-1:111111111111:task/my-cluster/fedcba9876543210",
+                "arn:aws:ecs:us-east-1:111111111111:cluster/my-cluster", "app", "container-arn", "deadbeef",
+                List.of("/bin/sh"), true);
+
+        registry.purgeAccount("111111111111");
+
+        assertTrue(registry.claim(closed.sessionId(), closed.tokenValue()).isEmpty());
+        assertTrue(registry.claim(open.sessionId(), open.tokenValue()).isPresent());
+    }
+
+    @Test
     void everySessionGetsItsOwnToken() {
         ExecSession first = mint();
         ExecSession second = mint();
