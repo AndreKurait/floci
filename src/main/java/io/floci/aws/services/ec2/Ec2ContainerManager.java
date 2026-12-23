@@ -2937,8 +2937,7 @@ public class Ec2ContainerManager {
                 if (primary != null) {
                     firewallManager.detachDevice(primary, eni.getNetworkInterfaceId());
                 }
-                vpcNetworkManager.detachInterfaceAcrossAddressSpaces(instance.getRegion(), eni.getVpcId(), helper,
-                        eni.getPrivateIpAddress(), eni.getMacAddress(), interfaceAccount(instance, eni));
+                removeProtectedDevice(instance, eni, helper, primary);
             } else {
                 vpcNetworkManager.detachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), networkContainerOf(instance),
                         eni.getPrivateIpAddress(), eni.getMacAddress());
@@ -2960,24 +2959,43 @@ public class Ec2ContainerManager {
         if (helper == null || helper.equals(instance.getDockerContainerId()) || primary == null) {
             return "the instance has no protected namespace";
         }
-        Optional<String> device = vpcNetworkManager.attachInterfaceAcrossAddressSpaces(instance.getRegion(),
-                eni.getVpcId(), eni.getSubnetId(), helper, instanceAccount(instance), eni.getPrivateIpAddress(),
-                eni.getMacAddress(), interfaceAccount(instance, eni));
-        if (device.isEmpty()) {
-            return "its address is not on a native VPC network Floci created";
-        }
+        Optional<String> device = Optional.empty();
         try {
-            firewallManager.attachDevice(primary, attachedIdentity(instance, eni, groups), device.get(), prefixLists);
+            // The primary interface's rules hold for a device no policy names, so it is closed before Docker adds it.
+            firewallManager.expectDevice(primary, eni.getNetworkInterfaceId());
+            device = vpcNetworkManager.attachInterfaceAcrossAddressSpaces(instance.getRegion(),
+                    eni.getVpcId(), eni.getSubnetId(), helper, instanceAccount(instance), eni.getPrivateIpAddress(),
+                    eni.getMacAddress(), interfaceAccount(instance, eni));
+            if (device.isPresent()) {
+                firewallManager.attachDevice(primary, attachedIdentity(instance, eni, groups), device.get(), prefixLists);
+                return null;
+            }
         } catch (RuntimeException failure) {
             try {
-                vpcNetworkManager.detachInterfaceAcrossAddressSpaces(instance.getRegion(), eni.getVpcId(), helper,
-                        eni.getPrivateIpAddress(), eni.getMacAddress(), interfaceAccount(instance, eni));
+                if (device.isPresent()) {
+                    removeProtectedDevice(instance, eni, helper, primary);
+                } else {
+                    firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
+                }
             } catch (RuntimeException cleanup) {
                 failure.addSuppressed(cleanup);
             }
             throw failure;
         }
-        return null;
+        firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
+        return "its address is not on a native VPC network Floci created";
+    }
+
+    /** Removes the device of an attached interface, if the namespace holds it. One that cannot be removed stays closed. */
+    private void removeProtectedDevice(Instance instance, InstanceNetworkInterface eni, String helper, String primary) {
+        try {
+            vpcNetworkManager.detachInterfaceAcrossAddressSpaces(instance.getRegion(), eni.getVpcId(), helper,
+                    eni.getPrivateIpAddress(), eni.getMacAddress(), interfaceAccount(instance, eni));
+        } finally {
+            if (firewallManager != null && primary != null) {
+                firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
+            }
+        }
     }
 
     /**
@@ -2997,8 +3015,7 @@ public class Ec2ContainerManager {
             boolean usable = isolatedHotAttach() && hotAttachBlocker(instance, eni) == null && primary != null
                     && groups != null && !groups.isEmpty() && groups.stream().noneMatch(Objects::isNull);
             if (!usable) {
-                vpcNetworkManager.detachInterfaceAcrossAddressSpaces(instance.getRegion(), eni.getVpcId(), helper,
-                        eni.getPrivateIpAddress(), eni.getMacAddress(), interfaceAccount(instance, eni));
+                removeProtectedDevice(instance, eni, helper, primary);
                 return;
             }
             Optional<String> device = vpcNetworkManager.restoreInterfaceAcrossAddressSpaces(instance.getRegion(),
@@ -3013,9 +3030,7 @@ public class Ec2ContainerManager {
             LOG.warnv("Could not restore interface {0} attached to EC2 instance {1}: {2}",
                     eni.getNetworkInterfaceId(), instance.getInstanceId(), failure.getMessage());
             try {
-                vpcNetworkManager.detachInterfaceAcrossAddressSpaces(instance.getRegion(), eni.getVpcId(),
-                        networkContainerOf(instance), eni.getPrivateIpAddress(), eni.getMacAddress(),
-                        interfaceAccount(instance, eni));
+                removeProtectedDevice(instance, eni, networkContainerOf(instance), primaryInterfaceId(instance));
             } catch (RuntimeException cleanup) {
                 LOG.warnv("Could not remove the device of interface {0}: {1}", eni.getNetworkInterfaceId(),
                         cleanup.getMessage());

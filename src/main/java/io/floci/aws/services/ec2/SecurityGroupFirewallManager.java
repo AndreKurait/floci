@@ -32,6 +32,8 @@ import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.ClosedDevices;
+import io.floci.aws.services.ec2.net.NamespaceDevices;
 import io.floci.aws.services.ec2.net.NamespaceLinks;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -130,6 +132,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     private final Map<String, Map<String, AttachedPolicy>> attachedDevices = new ConcurrentHashMap<>();
     /** Devices detached since their namespace's policy last installed; that policy's next install flushes them. */
     private final Map<String, Set<SecurityGroupNftCompiler.AttachedDevice>> retiredDevices = new HashMap<>();
+    /** By helper, the devices of its namespace that no interface's policy holds, if it has any. */
+    private final Map<String, UnnamedDevices> unnamedDevices = new HashMap<>();
     /** The endpoint of every registration that entered {@link #register} and has not left it, for {@link #enforcesAny}. */
     private final Map<Arrival, SecurityGroupNftCompiler.Endpoint> registering = new ConcurrentHashMap<>();
     /** Registrations that entered {@link #register} and have not installed their own policy yet. */
@@ -1188,6 +1192,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             throw new IllegalStateException("Two managed ENIs share a Docker transport address");
         }
         String nativeNetwork = null;
+        boolean holdsAttached = false;
         if (isolatedAddressSpaces()) {
             nativeNetwork = VpcNetworkManager.nativeNetworkName(
                     config, endpoint.accountId(), endpoint.region(), endpoint.vpcId());
@@ -1199,6 +1204,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
                 throw new IllegalStateException("The protected endpoint has no native VPC attachment");
             }
             addresses = List.of(endpoint.transportAddress());
+            holdsAttached = NamespaceDevices.holdAttached(config, helper.getNetworkSettings().getNetworks().keySet(),
+                    nativeNetwork);
         }
         ProtectedEndpoint registered = new ProtectedEndpoint(endpoint, helperId, prefixListsNow(endpoint, prefixLists),
                 new DnsOrigin(endpoint.eniId(), helperId,
@@ -1209,6 +1216,11 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         // Indexed before its policy admits anyone, so no load balancer of another VPC dials it meanwhile.
         addRouteOrigin(registered.dnsOrigin());
         try {
+            if (holdsAttached) {
+                // Before its first policy here: an earlier Floci attached them, and that policy names none of them.
+                closeUnnamed(registered);
+                closeRoutes(registered);
+            }
             admit(endpoint.eniId(), awaitPeers);
             return registration;
         } catch (RuntimeException e) {
@@ -1871,11 +1883,84 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
     }
 
+    /** The devices of one namespace that no interface's policy holds. Guarded by this monitor. */
+    private static final class UnnamedDevices {
+        /** The interfaces whose device Docker is about to add. */
+        final Set<String> expected = new HashSet<>();
+        /** The namespace's own devices, read when the last of them was expected. */
+        Set<String> own = Set.of();
+        /** Those it holds already, by name. */
+        final Set<String> devices = new HashSet<>();
+    }
+
+    private ClosedDevices closedDevices(ProtectedEndpoint primary) {
+        UnnamedDevices unnamed = unnamedDevices.get(primary.helperId());
+        return unnamed == null ? ClosedDevices.NONE
+                : new ClosedDevices(unnamed.devices, unnamed.expected.isEmpty() ? Set.of() : unnamed.own);
+    }
+
+    /** Reads which devices the namespace of {@code primary} holds without a policy of their own; its next policy closes them. */
+    private NamespaceDevices closeUnnamed(ProtectedEndpoint primary) {
+        SecurityGroupNftCompiler.Endpoint identity = primary.endpoint();
+        NamespaceDevices held = NamespaceDevices.read(dockerClient, config, primary.helperId(),
+                VpcNetworkManager.nativeNetworkName(config, identity.accountId(), identity.region(), identity.vpcId()));
+        UnnamedDevices unnamed = unnamedDevices.computeIfAbsent(primary.helperId(), ignored -> new UnnamedDevices());
+        unnamed.devices.clear();
+        unnamed.devices.addAll(held.attached());
+        attachedOf(identity.eniId()).forEach(policy -> unnamed.devices.remove(policy.device().device()));
+        return held;
+    }
+
+    private void closeRoutes(ProtectedEndpoint primary) {
+        if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+            vpcRouting.get().closeDevices(primary.helperId(), closedDevices(primary));
+        }
+    }
+
+    /**
+     * Called before Docker gives the namespace of {@code primaryEniId} the device of an attached interface: until
+     * {@link #attachDevice} names it, or {@link #settleDevices} finds it gone, nothing passes by a device the namespace
+     * does not hold now. After a failure the device must not be added.
+     */
+    public synchronized void expectDevice(String primaryEniId, String attachedEniId) {
+        ProtectedEndpoint primary = endpoints.get(primaryEniId);
+        if (primary == null) {
+            throw new IllegalStateException("Interface " + primaryEniId + " has no protected namespace");
+        }
+        Set<String> own = closeUnnamed(primary).own();
+        if (own.isEmpty()) {
+            throw new IllegalStateException("Cannot tell the devices of the protected namespace apart");
+        }
+        UnnamedDevices unnamed = unnamedDevices.get(primary.helperId());
+        unnamed.own = own;
+        unnamed.expected.add(attachedEniId);
+        policyPass(false);
+        closeRoutes(primary);
+        // A pass that a shutdown overtakes writes nothing.
+        requireRunning();
+    }
+
+    /**
+     * Called once the device of {@code attachedEniId} is removed, or could not be added or removed: opens the namespace
+     * to other devices again. One that is still there without a policy stays closed.
+     */
+    public synchronized void settleDevices(String primaryEniId, String attachedEniId) {
+        ProtectedEndpoint primary = endpoints.get(primaryEniId);
+        if (primary == null || !unnamedDevices.containsKey(primary.helperId())) {
+            return;
+        }
+        closeUnnamed(primary);
+        unnamedDevices.get(primary.helperId()).expected.remove(attachedEniId);
+        policyPass(false);
+        closeRoutes(primary);
+    }
+
     /**
      * Enforces a hot-attached interface's own security groups on its device in the protected namespace of
      * {@code primaryEniId}: the device's traffic enters only that interface's chains, and peers of its VPC
      * see it as one more interface of that VPC. Requires isolated address spaces and
-     * {@code hot-attach-across-address-spaces}; a failure leaves the namespace without the device's policy.
+     * {@code hot-attach-across-address-spaces}; a failure leaves the namespace without the device's policy,
+     * and the device closed.
      */
     public synchronized void attachDevice(String primaryEniId, SecurityGroupNftCompiler.Endpoint attached,
                                           String device, Map<String, List<String>> prefixLists) {
@@ -1908,14 +1993,18 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
         AttachedPolicy previous = held.put(attached.eniId(),
                 new AttachedPolicy(attached, handle, prefixListsNow(attached, prefixLists)));
+        UnnamedDevices unnamed = unnamedDevices.computeIfAbsent(primary.helperId(), ignored -> new UnnamedDevices());
+        unnamed.expected.remove(attached.eniId());
+        unnamed.devices.remove(device);
         try {
             reconcileAll();
             if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
-                vpcRouting.get().attachInterface(primary.endpoint(), attached, device);
+                vpcRouting.get().attachInterface(primary.endpoint(), attached, device, closedDevices(primary));
             }
         } catch (RuntimeException failure) {
             if (previous == null) {
                 held.remove(attached.eniId());
+                unnamed.devices.add(device);
             } else {
                 held.put(attached.eniId(), previous);
             }
@@ -1926,7 +2015,10 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         }
     }
 
-    /** Withdraws {@link #attachDevice}'s policy; the device's chains are flushed by the namespace's next install. */
+    /**
+     * Withdraws {@link #attachDevice}'s policy; the device's chains are flushed by the namespace's next install. The
+     * device is closed until {@link #settleDevices} finds it gone.
+     */
     public synchronized void detachDevice(String primaryEniId, String attachedEniId) {
         Map<String, AttachedPolicy> held = attachedDevices.get(primaryEniId);
         AttachedPolicy removed = held == null ? null : held.remove(attachedEniId);
@@ -1937,10 +2029,14 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             attachedDevices.remove(primaryEniId);
         }
         retiredDevices.computeIfAbsent(primaryEniId, ignored -> new LinkedHashSet<>()).add(removed.device());
-        reconcileAll();
         ProtectedEndpoint primary = endpoints.get(primaryEniId);
+        if (primary != null) {
+            unnamedDevices.computeIfAbsent(primary.helperId(), ignored -> new UnnamedDevices())
+                    .devices.add(removed.device().device());
+        }
+        reconcileAll();
         if (primary != null && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
-            vpcRouting.get().detachInterface(primary.endpoint(), attachedEniId);
+            vpcRouting.get().detachInterface(primary.endpoint(), attachedEniId, closedDevices(primary));
         }
     }
 
@@ -2186,6 +2282,8 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         // A namespace that left takes its hot-attached devices with it.
         attachedDevices.keySet().retainAll(endpoints.keySet());
         retiredDevices.keySet().retainAll(endpoints.keySet());
+        unnamedDevices.keySet().retainAll(endpoints.values().stream().map(ProtectedEndpoint::helperId)
+                .collect(Collectors.toSet()));
         List<String> vpcResolvers = vpcResolvers();
         List<SecurityGroupNftCompiler.EmulatorOrigin> origins = emulatorOrigins();
         List<SelfAddress> self = selfAddresses();
@@ -2308,14 +2406,15 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         SecurityGroupNftCompiler.Endpoint endpoint = inputs.target().endpoint();
         List<AttachedPolicy> held = inputs.held();
         List<SecurityGroupNftCompiler.AttachedDevice> devices = held.stream().map(AttachedPolicy::device).toList();
+        ClosedDevices closed = closedDevices(inputs.target());
         List<String> emulatorAddresses = emulatorAddresses(endpoint, inputs.self());
         StringBuilder compiled = new StringBuilder(decisionsOnly
                 ? SecurityGroupNftCompiler.decisions(endpoint, inputs.peers(), inputs.target().prefixLists(),
                         inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
-                        emulatorAddresses, inputs.publicInstances(), devices)
+                        emulatorAddresses, inputs.publicInstances(), devices, closed)
                 : SecurityGroupNftCompiler.compile(endpoint, inputs.peers(), inputs.target().prefixLists(),
                         inputs.vpcResolvers(), isolatedAddressSpaces(), inputs.admitted(), inputs.origins(),
-                        emulatorAddresses, inputs.publicInstances(), devices));
+                        emulatorAddresses, inputs.publicInstances(), devices, closed));
         for (AttachedPolicy policy : held) {
             compiled.append(decisionsOnly
                     ? SecurityGroupNftCompiler.attachedDecisions(policy.endpoint(), policy.device(), inputs.peers(),

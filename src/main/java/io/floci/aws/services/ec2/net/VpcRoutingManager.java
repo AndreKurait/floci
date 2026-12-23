@@ -109,6 +109,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     private long coveredRequest;
     /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
+    /** By helper, for each namespace that has any. */
+    private final Map<String, ClosedDevices> closedDevices = new ConcurrentHashMap<>();
     private static final List<String> TRANSPORT_SUBNETS = List.of("198.18.0.0/16", "198.19.0.0/16");
     /** Changed with the monitor held. It stays while a gateway is in {@link #natStarts} or {@link #nats}. */
     private volatile String publicNetwork;
@@ -334,10 +336,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     /**
      * Routes what leaves by the device of an interface of another VPC, attached to the running instance whose primary
-     * interface is {@code primary}: the route table of the attached interface's own subnet decides there.
+     * interface is {@code primary}: the route table of the attached interface's own subnet decides there. The same
+     * write closes {@code closed} in place of the devices closed before, as {@link #closeDevices} does.
      */
     public synchronized void attachInterface(SecurityGroupNftCompiler.Endpoint primary,
-                                             SecurityGroupNftCompiler.Endpoint attached, String device) {
+                                             SecurityGroupNftCompiler.Endpoint attached, String device,
+                                             ClosedDevices closed) {
         if (!enabled()) {
             return;
         }
@@ -348,9 +352,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
         AttachedInterface previous = endpoint.attached.put(attached.eniId(),
                 new AttachedInterface(attached, nativeSubnet(attached), device));
+        ClosedDevices closedBefore = recordClosed(endpoint.helper, closed);
         try {
             reconcile();
         } catch (RuntimeException failure) {
+            recordClosed(endpoint.helper, closedBefore);
             if (previous == null) {
                 endpoint.attached.remove(attached.eniId());
             } else {
@@ -360,10 +366,44 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         }
     }
 
-    /** Withdraws {@link #attachInterface}'s routes; a namespace that left took them with it. */
-    public synchronized void detachInterface(SecurityGroupNftCompiler.Endpoint primary, String attachedEni) {
+    /**
+     * Withdraws {@link #attachInterface}'s routes and closes {@code closed} in the same write; a namespace that left
+     * took them with it.
+     */
+    public synchronized void detachInterface(SecurityGroupNftCompiler.Endpoint primary, String attachedEni,
+                                             ClosedDevices closed) {
         Endpoint endpoint = endpoints.get(key(primary));
-        if (endpoint != null && endpoint.attached.remove(attachedEni) != null) {
+        if (endpoint == null) {
+            return;
+        }
+        ClosedDevices closedBefore = recordClosed(endpoint.helper, closed);
+        if (endpoint.attached.remove(attachedEni) != null || !closed.equals(closedBefore)) {
+            reconcile();
+        }
+    }
+
+    private ClosedDevices recordClosed(String helper, ClosedDevices closed) {
+        ClosedDevices previous = closed.equals(ClosedDevices.NONE)
+                ? closedDevices.remove(helper) : closedDevices.put(helper, closed);
+        return previous == null ? ClosedDevices.NONE : previous;
+    }
+
+    /**
+     * Lets nothing out by {@code closed}, whose devices replace the ones given before. A namespace that is not
+     * registered yet has them closed from its first routes on.
+     */
+    public void closeDevices(String helper, ClosedDevices closed) {
+        if (!enabled()) {
+            return;
+        }
+        recordClosed(helper, closed);
+        synchronized (endpoints) {
+            if (endpoints.values().stream().noneMatch(endpoint -> endpoint.helper.equals(helper))) {
+                return;
+            }
+        }
+        synchronized (this) {
+            requireActive();
             reconcile();
         }
     }
@@ -469,6 +509,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             detachPublicInstance(endpoint);
         }
         endpoints.remove(key, endpoint);
+        if (endpoint != null) {
+            closedDevices.remove(endpoint.helper);
+        }
         publicAddresses.remove(key, address);
         return endpoint != null || address != null;
     }
@@ -1425,7 +1468,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
                 identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
                 identity.controlListeners(), directApi, frontends, instanceIngress,
-                reads.localIpv6Routes(account, region, vpc), attachedInterfaces(endpoint, reads));
+                reads.localIpv6Routes(account, region, vpc), attachedInterfaces(endpoint, reads),
+                closedDevices.getOrDefault(endpoint.helper, ClosedDevices.NONE));
         if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
             NativePublicAddress address = endpoint.publicAddress;
             script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),

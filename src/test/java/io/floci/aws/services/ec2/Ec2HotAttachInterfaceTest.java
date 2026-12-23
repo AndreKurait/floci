@@ -25,6 +25,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
@@ -43,8 +44,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -456,6 +459,57 @@ class Ec2HotAttachInterfaceTest {
     }
 
     @Test
+    void theDeviceIsClosedBeforeDockerAddsItAndUntilDockerHasRemovedIt() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        Instance instance = protectedInstance(attached);
+        when(vpcNetworks.attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of("eth2"));
+
+        assertEquals(Optional.empty(), manager.plugNetworkInterface(instance, attached, List.of(customerGroup()), Map.of()));
+        manager.unplugNetworkInterface(instance, attached);
+
+        InOrder order = inOrder(firewall, vpcNetworks);
+        order.verify(firewall).expectDevice("eni-0primary", "eni-0customer");
+        order.verify(vpcNetworks).attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any(), any());
+        order.verify(firewall).attachDevice(any(), any(), any(), any());
+        order.verify(firewall).detachDevice("eni-0primary", "eni-0customer");
+        order.verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        order.verify(firewall).settleDevices("eni-0primary", "eni-0customer");
+    }
+
+    @Test
+    void aDeviceThatCannotBeClosedIsNotAdded() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        doThrow(new IllegalStateException("nft failed")).when(firewall).expectDevice(any(), any());
+
+        assertEquals(Optional.of("nft failed"), manager.plugNetworkInterface(protectedInstance(attached), attached,
+                List.of(customerGroup()), Map.of()));
+
+        verify(vpcNetworks, never()).attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(firewall).settleDevices("eni-0primary", "eni-0customer");
+    }
+
+    @Test
+    void aDeviceThatIsNotAddedOrCannotBeRemovedIsSettled() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        Instance instance = protectedInstance(attached);
+        when(vpcNetworks.attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+
+        assertTrue(manager.plugNetworkInterface(instance, attached, List.of(customerGroup()), Map.of()).isPresent());
+        verify(firewall).settleDevices("eni-0primary", "eni-0customer");
+
+        doThrow(new IllegalStateException("busy")).when(vpcNetworks)
+                .detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        manager.unplugNetworkInterface(instance, attached);
+        verify(firewall, times(2)).settleDevices("eni-0primary", "eni-0customer");
+    }
+
+    @Test
     void afterARestartTheDeviceGetsItsPolicyBackOrIsRemoved() {
         Ec2ContainerManager manager = isolatedManager(true);
         InstanceNetworkInterface attached = customer();
@@ -472,6 +526,7 @@ class Ec2HotAttachInterfaceTest {
         off.restoreAttachedInterface(instance, attached, List.of(customerGroup()), Map.of());
         verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(REGION, "vpc-customer", "helper-1", "172.31.5.9", MAC, "222222222222");
         verify(firewall).attachDevice(any(), any(), any(), any());
+        verify(firewall).settleDevices("eni-0primary", "eni-0customer");
     }
 
     @Test

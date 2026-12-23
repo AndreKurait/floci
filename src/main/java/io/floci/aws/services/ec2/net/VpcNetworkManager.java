@@ -2235,7 +2235,17 @@ public class VpcNetworkManager {
 
     public static String nativeNetworkName(EmulatorConfig config, String account, String region, String vpcId) {
         return ContainerStorageHelper.dockerName(config,
-                "vpc-" + config.port() + "-" + requireCompleteAccountId(account) + "-" + region + "-" + vpcId);
+                nativeNetworkPrefix(config) + requireCompleteAccountId(account) + "-" + region + "-" + vpcId);
+    }
+
+    /** Whether {@code name} is one {@link #nativeNetworkName} gives the network of some VPC. */
+    static boolean isNativeNetwork(EmulatorConfig config, String name) {
+        String prefix = ContainerStorageHelper.dockerName(config, nativeNetworkPrefix(config));
+        return name.startsWith(prefix) && name.substring(prefix.length()).matches("\\d{12}-.+");
+    }
+
+    private static String nativeNetworkPrefix(EmulatorConfig config) {
+        return "vpc-" + config.port() + "-";
     }
 
     private boolean isDefaultAccount(String accountId) {
