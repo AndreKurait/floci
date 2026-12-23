@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -243,7 +244,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             return;
         }
         boolean keepVolumes = keepsEnvironmentsAcrossRestarts();
-        for (Environment environment : allEnvironments()) {
+        ContainerTeardowns.stopContainers(allEnvironments(), environment -> {
             proxyManager.stopProxy(environmentIdentity(environment));
             if (keepVolumes) {
                 // The next start brings the environment back on them, with its DAG runs, connections and variables.
@@ -252,7 +253,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
             } else {
                 environmentManager.stopEnvironment(environment);
             }
-        }
+        }, "Could not stop every MWAA environment");
     }
 
     /** Whether the environments are stored to come back after Floci restarts, rather than kept in memory alone. */

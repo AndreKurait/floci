@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -441,13 +442,13 @@ public final class VpcAddressRelays {
      * up ({@link #recoverAll}).
      */
     public void stopAll() {
-        for (String id : List.copyOf(served.keySet())) {
+        ContainerTeardowns.stopContainers(List.copyOf(served.keySet()), id -> {
             try {
                 stop(id);
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Could not remove the relay of endpoint {0}", id);
             }
-        }
+        }, "Could not remove every relay");
     }
 
     /**

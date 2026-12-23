@@ -3,6 +3,7 @@ package io.floci.aws.services.ecs.container;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -205,9 +206,8 @@ public class EcsCredentialsProxy implements ContainerTeardown {
      */
     @Override
     public void stopManagedContainers() {
-        for (String proxyId : proxyIdByNetwork.values()) {
-            lifecycleManager.removeIfExists(proxyId);
-        }
+        ContainerTeardowns.stopContainers(List.copyOf(proxyIdByNetwork.values()), lifecycleManager::removeIfExists,
+                "Could not remove every ECS credentials proxy");
         proxyIdByNetwork.clear();
     }
 

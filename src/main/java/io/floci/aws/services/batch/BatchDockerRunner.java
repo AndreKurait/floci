@@ -3,6 +3,7 @@ package io.floci.aws.services.batch;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -323,7 +324,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
      */
     @Override
     public void stopManagedContainers() {
-        for (Map.Entry<String, String> entry : new ConcurrentHashMap<>(inFlightContainers).entrySet()) {
+        ContainerTeardowns.stopContainers(List.copyOf(Map.copyOf(inFlightContainers).entrySet()), entry -> {
             if (inFlightContainers.remove(entry.getKey(), entry.getValue())) {
                 try {
                     lifecycleManager.stopAndRemove(entry.getValue(), null);
@@ -333,7 +334,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                             entry.getKey(), e.getMessage());
                 }
             }
-        }
+        }, "Could not stop every Batch container");
     }
 
     private BatchRunResult failed(long startedAt, String logStreamName, String reason) {

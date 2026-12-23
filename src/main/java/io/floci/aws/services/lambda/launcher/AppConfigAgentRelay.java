@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda.launcher;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -128,9 +129,8 @@ public class AppConfigAgentRelay implements ContainerTeardown {
 
     @Override
     public void stopManagedContainers() {
-        for (Relay relay : List.copyOf(relays.values())) {
-            stop(relay);
-        }
+        ContainerTeardowns.stopContainers(List.copyOf(relays.values()), this::stop,
+                "Could not stop every AppConfig agent relay");
     }
 
     private static int parsePort(String port) {

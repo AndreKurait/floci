@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -125,10 +127,16 @@ class EcsCredentialsProxyTest {
     void stopManagedContainersRemovesEveryProxyThisInstanceLaunched() {
         stubSuccessfulLaunch("proxy-1");
         proxy.ensureProxyOn("floci-net");
+        stubSuccessfulLaunch("proxy-2");
+        proxy.ensureProxyOn("other-net");
+        SideBySideStops removals = new SideBySideStops(2);
+        doAnswer(removals).when(lifecycleManager).removeIfExists(anyString());
 
         proxy.stopManagedContainers();
 
         verify(lifecycleManager).removeIfExists("proxy-1");
+        verify(lifecycleManager).removeIfExists("proxy-2");
+        removals.assertBegunTogether();
     }
 
     @Test

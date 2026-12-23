@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StripedLocks;
@@ -122,9 +123,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         domainManager.markShuttingDown();
         domainManager.stopSecurityFronts();
         if (!config.services().opensearch().keepRunningOnShutdown()) {
-            for (Domain domain : allDomains()) {
-                domainManager.stopDomain(domain);
-            }
+            ContainerTeardowns.stopContainers(allDomains(), domainManager::stopDomain,
+                    "Could not stop every OpenSearch domain");
         }
     }
 

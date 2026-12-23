@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -875,7 +876,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         nodeRenewals.shutdownNow();
         if (!config.services().eks().mock()) {
             boolean keepRunning = config.services().eks().keepRunningOnShutdown();
-            for (Cluster cluster : allClusters()) {
+            ContainerTeardowns.stopContainers(allClusters(), cluster -> {
                 try {
                     if (keepRunning) {
                         clusterManager.detachCluster(cluster);
@@ -886,7 +887,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     LOG.warnv("Could not clean up EKS cluster {0} during shutdown: {1}",
                             cluster.getName(), e.getMessage());
                 }
-            }
+            }, "Could not clean up every EKS cluster");
         }
     }
 

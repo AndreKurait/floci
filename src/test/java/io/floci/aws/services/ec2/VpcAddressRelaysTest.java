@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -472,9 +473,17 @@ class VpcAddressRelaysTest {
     void stoppingEveryRelayRemovesEachOne() {
         relays.serve(relay("ep1", 5432, 7001), null);
         relays.serve(relay("ep2", 5432, 7002), null);
+        SideBySideStops stops = new SideBySideStops(2);
+        for (String container : List.of("relay-1", "relay-2")) {
+            doAnswer(stop -> {
+                stops.answer(stop);
+                return fixture.present.remove(container);
+            }).when(lifecycleManager).removeIfExistsStrict(container);
+        }
 
         relays.stopAll();
 
+        stops.assertBegunTogether();
         verify(lifecycleManager).removeIfExistsStrict("relay-1");
         verify(lifecycleManager).removeIfExistsStrict("relay-2");
         assertFalse(relays.holdsSubnet(ACCOUNT, REGION, "subnet-1"));

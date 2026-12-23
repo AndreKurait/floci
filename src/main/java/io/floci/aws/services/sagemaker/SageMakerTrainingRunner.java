@@ -5,6 +5,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -206,7 +207,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
 
     @Override
     public synchronized void stopManagedContainers() {
-        containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
+        ContainerTeardowns.stopContainers(List.copyOf(containers.values()),
+                id -> lifecycleManager.stopAndRemove(id, null),
+                "Could not stop every SageMaker training container");
         containers.clear();
         executor.shutdownNow();
     }

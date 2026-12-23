@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager.InfluxDbEndpoint;
 import io.floci.aws.services.timestreaminfluxdb.container.TimestreamInfluxDbContainerManager.InfluxDbSetup;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -225,6 +226,23 @@ class TimestreamInfluxDbContainerManagerTest {
 
         verify(lifecycleManager).stopAndRemove("container-id", null);
         verify(portAllocator).release(8090);
+    }
+
+    @Test
+    void theTeardownStopsTheContainersSideBySide() {
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerInfo("container-1", Map.of(8086, new EndpointInfo("localhost", 8090))),
+                new ContainerInfo("container-2", Map.of(8086, new EndpointInfo("localhost", 8091))));
+        manager.start("abc1234567", "volume-1", "000000000000", "us-east-1", null, Map.of());
+        manager.start("abc7654321", "volume-2", "000000000000", "us-east-1", null, Map.of());
+        SideBySideStops stops = new SideBySideStops(2);
+        doAnswer(stops).when(lifecycleManager).stopAndRemove(anyString(), any());
+
+        manager.stopManagedContainers();
+
+        stops.assertBegunTogether();
+        verify(lifecycleManager).stopAndRemove("container-1", null);
+        verify(lifecycleManager).stopAndRemove("container-2", null);
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.floci.aws.services.msk;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -161,7 +162,9 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     public void beforeReset() {
         // A restore still running starts none of the brokers it has left: their clusters are about to go.
         restoringClusters.clear();
-        stopClusterContainers();
+        if (!config.services().msk().mock()) {
+            allClusters().forEach(this::stopClusterContainers);
+        }
     }
 
     /** Nothing beyond the clusters' storage, which the reset wipes. */
@@ -1038,16 +1041,19 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
 
     private void stopClusterContainers() {
         if (!config.services().msk().mock()) {
-            for (MskCluster cluster : allClusters()) {
-                // Read again under the lock: a restore may just have started this cluster's broker, and served it in
-                // its VPC after the teardown before this removed every relay.
-                synchronized (clusterLocks.lockFor(cluster.getClusterArn())) {
-                    storedCluster(cluster.getClusterArn()).ifPresent(stored -> {
-                        brokerAddresses.discard(stored);
-                        redpandaManager.stopContainer(stored);
-                    });
-                }
-            }
+            ContainerTeardowns.stopContainers(allClusters(), this::stopClusterContainers,
+                    "Could not stop every MSK cluster");
+        }
+    }
+
+    private void stopClusterContainers(MskCluster cluster) {
+        // Read again under the lock: a restore may just have started this cluster's broker, and served it in its VPC
+        // after the teardown before this removed every relay.
+        synchronized (clusterLocks.lockFor(cluster.getClusterArn())) {
+            storedCluster(cluster.getClusterArn()).ifPresent(stored -> {
+                brokerAddresses.discard(stored);
+                redpandaManager.stopContainer(stored);
+            });
         }
     }
 

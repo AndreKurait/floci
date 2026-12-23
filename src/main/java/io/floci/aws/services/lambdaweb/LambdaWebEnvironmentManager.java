@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -515,7 +516,8 @@ public class LambdaWebEnvironmentManager implements ContainerTeardown {
 
     @Override
     public void stopManagedContainers() {
-        allEnvironments().forEach(this::discard);
+        ContainerTeardowns.stopContainers(allEnvironments(), this::discard,
+                "Could not stop every Lambda Web environment");
         metrics.awaitPublished(METRICS_WAIT);
     }
 

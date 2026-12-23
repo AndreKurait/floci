@@ -13,6 +13,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -202,7 +203,8 @@ class SageMakerEndpointManagerTest {
             ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
             when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
             ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
-            when(lifecycleManager.create(any())).thenReturn("container-of-111", "container-of-222");
+            when(lifecycleManager.create(any())).thenReturn("container-of-111", "container-of-222",
+                    "container-of-333");
             when(lifecycleManager.startCreated(anyString(), any())).thenAnswer(invocation -> new ContainerInfo(
                     invocation.getArgument(0), Map.of(8080, new EndpointInfo("127.0.0.1", ping.getAddress().getPort()))));
             SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
@@ -211,7 +213,7 @@ class SageMakerEndpointManagerTest {
             ModelResource model = new ModelResource();
             model.primaryContainer.put("Image", "example/serve:1");
             when(service.modelForEndpoint(any())).thenReturn(model);
-            for (String account : List.of("111111111111", "222222222222")) {
+            for (String account : List.of("111111111111", "222222222222", "333333333333")) {
                 CountDownLatch published = new CountDownLatch(1);
                 doAnswer(invocation -> {
                     published.countDown();
@@ -225,7 +227,12 @@ class SageMakerEndpointManagerTest {
 
             verify(lifecycleManager).stopAndRemove("container-of-111", null);
             verify(lifecycleManager, never()).stopAndRemove(eq("container-of-222"), any());
+            SideBySideStops stops = new SideBySideStops(2);
+            doAnswer(stops).when(lifecycleManager).stopAndRemove(anyString(), any());
             manager.stopManagedContainers();
+            stops.assertBegunTogether();
+            verify(lifecycleManager).stopAndRemove("container-of-222", null);
+            verify(lifecycleManager).stopAndRemove("container-of-333", null);
         } finally {
             ping.stop(0);
         }

@@ -66,6 +66,7 @@ import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
@@ -1225,6 +1226,24 @@ class EksServiceTest {
 
         verify(clusterManager).stopCluster(cluster);
         verify(clusterManager, never()).detachCluster(any(Cluster.class));
+    }
+
+    @Test
+    void shutdownStopsTheClustersSideBySideAndAFailureStopsNoOther() {
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        when(clusterManager.tryStartCluster(any())).thenReturn(true);
+        EksService service = serviceWithCluster(activeCluster(), clusterManager, false);
+        Cluster second = activeClusterWithRunningNode(service, "second-cluster");
+        SideBySideStops stops = new SideBySideStops(2);
+        doAnswer(stop -> {
+            stops.answer(stop);
+            throw new IllegalStateException("container stop failed");
+        }).when(clusterManager).stopCluster(any(Cluster.class));
+
+        service.shutdown();
+
+        stops.assertBegunTogether();
+        verify(clusterManager).stopCluster(second);
     }
 
     /** Each Auto Mode capability's own resources go with the cluster, even when another's cleanup fails. */

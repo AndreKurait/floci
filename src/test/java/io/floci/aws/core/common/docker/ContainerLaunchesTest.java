@@ -1,10 +1,15 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.aws.testing.SideBySideStops;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -27,6 +32,20 @@ class ContainerLaunchesTest {
         assertTrue(launch.stopRequested());
         assertNull(launches.end("run-1", launch));
         assertNull(launches.get("run-1"));
+    }
+
+    @Test
+    void aStopOfEveryRunRemovesTheirContainersSideBySide() {
+        launches.begin("run-1").started("container-1");
+        launches.begin("run-2").started("container-2");
+        SideBySideStops stops = new SideBySideStops(2);
+        doAnswer(stops).when(lifecycle).stopAndRemove(anyString(), isNull(), eq(0));
+
+        launches.stopAll(lifecycle, 0);
+
+        stops.assertBegunTogether();
+        verify(lifecycle).stopAndRemove("container-1", null, 0);
+        verify(lifecycle).stopAndRemove("container-2", null, 0);
     }
 
     @Test

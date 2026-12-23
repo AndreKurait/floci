@@ -6,6 +6,7 @@ import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.JsonNodes;
@@ -177,7 +178,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
      */
     @Override
     public void stopManagedContainers() {
-        for (Map.Entry<String, String> entry : new LinkedHashMap<>(runningContainers).entrySet()) {
+        ContainerTeardowns.stopContainers(List.copyOf(Map.copyOf(runningContainers).entrySet()), entry -> {
             if (runningContainers.remove(entry.getKey(), entry.getValue())) {
                 try {
                     lifecycleManager.stopAndRemove(entry.getValue(), null);
@@ -187,7 +188,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                             entry.getKey(), e.getMessage());
                 }
             }
-        }
+        }, "Could not stop every CodeBuild container");
     }
 
     public void startBuild(String region, Build build, Project project, String buildspecOverride) {

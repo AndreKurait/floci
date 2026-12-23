@@ -1,6 +1,7 @@
 package io.floci.aws.services.timestreaminfluxdb.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -255,9 +256,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         if (!resourceIds.isEmpty()) {
             LOG.infov("Stopping {0} Timestream for InfluxDB container(s) on shutdown", resourceIds.size());
         }
-        for (String resourceId : resourceIds) {
-            stop(resourceId, null);
-        }
+        ContainerTeardowns.stopContainers(resourceIds, resourceId -> stop(resourceId, null),
+                "Could not stop every Timestream for InfluxDB container");
     }
 
     /**

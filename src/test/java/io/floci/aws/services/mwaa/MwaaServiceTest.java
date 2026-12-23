@@ -24,6 +24,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -1443,9 +1444,13 @@ class MwaaServiceTest {
         void shutdownRemovesTheVolumesOfEnvironmentsKeptInMemoryOnly() {
             Environment environment = realModeService.createEnvironment("memory-env",
                     createRequest("arn:aws:s3:::my-bucket", "dags"));
+            realModeService.createEnvironment("other-env", createRequest("arn:aws:s3:::my-bucket", "dags"));
+            SideBySideStops stops = new SideBySideStops(2);
+            Mockito.doAnswer(stops).when(environmentManager).stopEnvironment(any());
 
             realModeService.shutdown();
 
+            stops.assertBegunTogether();
             verify(environmentManager).stopEnvironment(environment);
             verify(environmentManager, Mockito.never()).stopContainers(any());
         }

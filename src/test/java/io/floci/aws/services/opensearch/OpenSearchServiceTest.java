@@ -11,6 +11,7 @@ import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.storage.InMemoryStorage;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
@@ -1002,12 +1003,16 @@ class OpenSearchServiceTest {
     @Test
     void shutdownStopsStartsBeforeItStopsTheContainers() {
         storedDomain("running", ACCOUNT, US_EAST_1);
+        storedDomain("other", ACCOUNT, US_EAST_1);
+        SideBySideStops stops = new SideBySideStops(2);
+        Mockito.doAnswer(stops).when(domainManager).stopDomain(any());
 
         service.shutdown();
 
+        stops.assertBegunTogether();
         InOrder order = Mockito.inOrder(domainManager);
         order.verify(domainManager).markShuttingDown();
-        order.verify(domainManager).stopDomain(any());
+        order.verify(domainManager, Mockito.times(2)).stopDomain(any());
     }
 
     /** A domain stored in {@code account} and {@code region} whose record names the container it ran on. */

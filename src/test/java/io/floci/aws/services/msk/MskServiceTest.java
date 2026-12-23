@@ -34,6 +34,7 @@ import io.floci.aws.services.msk.model.Serverless;
 import io.floci.aws.services.msk.model.StorageInfo;
 import io.floci.aws.services.msk.model.VpcConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
@@ -1601,9 +1602,13 @@ class MskServiceTest {
     void theContainerTeardownStopsEveryBrokerItsRelaysFirstWhileTheBackendNetworksAreStillThere() {
         brokersRun();
         MskCluster cluster = mskService.createCluster("torn-down");
+        mskService.createCluster("torn-down-beside-it");
+        SideBySideStops stops = new SideBySideStops(2);
+        Mockito.doAnswer(stops).when(redpandaManager).stopContainer(Mockito.any());
 
         mskService.stopManagedContainers();
 
+        stops.assertBegunTogether();
         InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
         order.verify(brokerAddresses).discard(cluster);
         order.verify(redpandaManager).stopContainer(cluster);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -203,7 +204,9 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
 
     @Override
     public synchronized void stopManagedContainers() {
-        containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
+        ContainerTeardowns.stopContainers(List.copyOf(containers.values()),
+                id -> lifecycleManager.stopAndRemove(id, null),
+                "Could not stop every SageMaker endpoint container");
         containers.clear();
         executor.shutdownNow();
     }

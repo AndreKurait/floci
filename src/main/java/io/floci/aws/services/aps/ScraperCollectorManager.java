@@ -6,6 +6,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.EksTokens;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -1318,13 +1319,13 @@ public class ScraperCollectorManager
         synchronized (registration) {
             generation++;
         }
-        for (String arn : List.copyOf(running.keySet())) {
+        ContainerTeardowns.stopContainers(List.copyOf(running.keySet()), arn -> {
             Collector collector = running.remove(arn);
             if (collector != null) {
                 LOG.infov("Stopping the collector of AMP scraper {0}", collector.scraperId);
                 discard(collector);
             }
-        }
+        }, "Could not stop every AMP scraper collector");
     }
 
     /** A collector's address is in its subnet, so DeleteSubnet refuses the subnet while the collector runs. */
