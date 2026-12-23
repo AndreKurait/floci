@@ -9,6 +9,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
@@ -168,6 +169,7 @@ public class Route53ResolverService {
                 new TypeReference<Map<String, ObjectNode>>() {});
         this.objectMapper = objectMapper;
         this.ec2Service = ec2Service;
+        registerLegacyOwners();
     }
 
     // Package-private for hermetic tests: pass in-memory StorageBackends directly, so a test
@@ -203,6 +205,37 @@ public class Route53ResolverService {
         this.tagStore = tagStore;
         this.objectMapper = objectMapper;
         this.ec2Service = ec2Service;
+        registerLegacyOwners();
+    }
+
+    /**
+     * Records saved before accounts sit under bare keys. A domain list, endpoint or rule goes to the account its ARN
+     * names, a DNSSEC configuration to the account recorded as its owner. What carries no owner follows the record it
+     * belongs to: an endpoint's address requests go with the endpoint, a rule's associations with the account holding
+     * the rule they name, and the tags kept under a resource's ARN with the account that ARN names.
+     */
+    private void registerLegacyOwners() {
+        Function<ObjectNode, String> arnOwner = node -> AwsArnUtils.accountOrDefault(text(node, "Arn"), null);
+        AccountAwareStorageBackend.moveLegacyFollowers(endpointStore, arnOwner, endpointIpRequestStore,
+                (key, endpoint) -> key);
+        AccountAwareStorageBackend.registerLegacyOwner(endpointIpRequestStore, requests -> null);
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(tagStore, arn -> AwsArnUtils.accountOrDefault(arn, null));
+        AccountAwareStorageBackend.registerLegacyOwner(domainListStore, arnOwner);
+        AccountAwareStorageBackend.registerLegacyOwner(endpointStore, arnOwner);
+        AccountAwareStorageBackend.registerLegacyOwner(ruleStore, arnOwner);
+        AccountAwareStorageBackend.registerLegacyOwner(dnssecConfigStore, config -> text(config, "OwnerId"));
+        AccountAwareStorageBackend.registerLegacyOwner(ruleAssociationStore,
+                association -> accountHoldingRule(text(association, "ResolverRuleId")));
+    }
+
+    /** The account holding the rule {@code ruleId}, or null when no account does. */
+    private String accountHoldingRule(String ruleId) {
+        if (ruleId == null) {
+            return null;
+        }
+        return AccountAwareStorageBackend.entryInAnyAccount(ruleStore, null, ruleId, rule -> true)
+                .map(AccountEntry::accountId)
+                .orElse(null);
     }
 
     public List<FirewallDomainList> listFirewallDomainLists(String region) {

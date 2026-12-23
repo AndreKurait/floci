@@ -10,6 +10,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -71,11 +72,10 @@ class Route53ResolverTaggingStorageTest {
                 () -> service.listTagsForResource(ARN.replace(OWNER, OTHER), null, null, REGION, OTHER));
         assertEquals("ResourceNotFoundException", ownArn.getErrorCode());
 
-        // The legacy entry stays where it was; no other account's partition gained it.
-        assertTrue(delegate.get(ID).isPresent());
-        assertEquals(1, delegate.keys().size(), delegate.keys().toString());
+        // The legacy entry went to its owner when the service started, and no other account's partition gained it.
+        assertEquals(Set.of(OWNER + "/" + ID), delegate.keys());
 
-        // Its real owner can still tag it, which migrates it into the owner's partition.
+        // Its real owner can tag it where it sits.
         service.tagResource(ARN, tags("k", "v"), REGION, OWNER);
         assertEquals("v", service.listTagsForResource(ARN, null, null, REGION, OWNER)
                 .path("Tags").path(0).path("Value").asString());
