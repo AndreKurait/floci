@@ -23,8 +23,9 @@ public class CloudFormationTypes {
 
     /** The types the SAM transform expands, which no provisioner serves as such. */
     static final List<String> TRANSFORM_TYPES = List.of("AWS::Serverless::Api", "AWS::Serverless::Application",
-            "AWS::Serverless::Function", "AWS::Serverless::HttpApi", "AWS::Serverless::LayerVersion",
-            "AWS::Serverless::SimpleTable", "AWS::Serverless::StateMachine");
+            "AWS::Serverless::Connector", "AWS::Serverless::Function", "AWS::Serverless::GraphQLApi",
+            "AWS::Serverless::HttpApi", "AWS::Serverless::LayerVersion", "AWS::Serverless::SimpleTable",
+            "AWS::Serverless::StateMachine", "AWS::Serverless::WebFunction", "AWS::Serverless::WebSocketApi");
 
     private static final int DEFAULT_PAGE_SIZE = 100;
     private static final int MAX_PAGE_SIZE = 100;
