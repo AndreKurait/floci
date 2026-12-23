@@ -61,6 +61,8 @@ class RdsDataServiceTest {
     private static final String UNKNOWN_RESOURCE_ARN = "arn:aws:rds:us-east-1:000000000000:cluster:missing";
     private static final String SECRET_ARN = "arn:aws:secretsmanager:us-east-1:000000000000:secret:local/rds-data";
     private static final String REGION = "us-east-1";
+    private static final String CLOSING_ACCOUNT = "222222222222";
+    private static final String CLOSING_RESOURCE_ARN = "arn:aws:rds:us-east-1:" + CLOSING_ACCOUNT + ":cluster:test";
     // floci.services.rds-data.transaction-ttl-seconds as shipped, and the sweep interval it gives.
     private static final Duration DEFAULT_TRANSACTION_TTL = Duration.ofSeconds(180);
     private static final Duration CLEANUP_INTERVAL = Duration.ofSeconds(60);
@@ -1135,6 +1137,43 @@ class RdsDataServiceTest {
         harness.service.rollbackTransaction(harness.transactionRequest(rolledBack), REGION, SIGNER);
         assertEquals(0, harness.gate.held.get());
         assertEquals(2, harness.gate.entered.size(), "statements in a transaction reuse its hold");
+    }
+
+    @Test
+    void purgeAccount_rollsBackTheClosedAccountsTransactionsAndKeepsTheOthers() throws Exception {
+        TestHarness harness = new TestHarness();
+        harness.createTables();
+        when(harness.resolver.resolve(CLOSING_RESOURCE_ARN, REGION)).thenReturn(target(CLOSING_RESOURCE_ARN));
+        String closing = harness.service.beginTransaction(harness.beginRequest(CLOSING_RESOURCE_ARN), REGION, SIGNER)
+                .get("transactionId").asString();
+        String kept = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
+                .get("transactionId").asString();
+        ObjectNode insert = harness.request(CLOSING_RESOURCE_ARN,
+                "insert into data_api_items(id, title, score) values ('closing', 'Closing', 1)");
+        insert.put("transactionId", closing);
+        harness.service.executeStatement(insert, REGION, SIGNER);
+        assertEquals(2, harness.gate.held.get());
+
+        harness.service.purgeAccount(CLOSING_ACCOUNT);
+
+        assertEquals(1, harness.gate.held.get(), "the closed account's transaction no longer keeps its cluster awake");
+        AwsException gone = assertThrows(AwsException.class, () -> harness.service.commitTransaction(
+                harness.transactionRequest(CLOSING_RESOURCE_ARN, closing), REGION, SIGNER));
+        assertEquals("TransactionNotFoundException", gone.getErrorCode());
+        harness.service.commitTransaction(harness.transactionRequest(kept), REGION, SIGNER);
+        assertEquals(0, harness.gate.held.get());
+    }
+
+    @Test
+    void purgeAccount_unknownAccountKeepsEveryTransaction() throws Exception {
+        TestHarness harness = new TestHarness();
+        String kept = harness.service.beginTransaction(harness.beginRequest(), REGION, SIGNER)
+                .get("transactionId").asString();
+
+        harness.service.purgeAccount(CLOSING_ACCOUNT);
+
+        assertEquals(1, harness.gate.held.get());
+        harness.service.commitTransaction(harness.transactionRequest(kept), REGION, SIGNER);
     }
 
     @Test

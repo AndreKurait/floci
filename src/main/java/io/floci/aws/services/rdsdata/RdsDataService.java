@@ -1,6 +1,8 @@
 package io.floci.aws.services.rdsdata;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
@@ -48,9 +50,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 @ApplicationScoped
-public class RdsDataService implements Resettable {
+public class RdsDataService implements Resettable, AccountPurgeable {
 
     /**
      * The Data API fails an ExecuteStatement whose response is larger than 1 MiB. Only the
@@ -188,7 +191,24 @@ public class RdsDataService implements Resettable {
     }
 
     public void clear() {
+        rollBackTransactions(tx -> true);
+        transactions.clear();
+    }
+
+    /**
+     * Rolls back the open transactions on the closed account's databases and releases the clusters they kept awake,
+     * waiting for a statement that is running in one.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        rollBackTransactions(tx -> accountId.equals(AwsArnUtils.accountOrDefault(tx.resourceArn, null)));
+    }
+
+    private void rollBackTransactions(Predicate<TransactionContext> which) {
         transactions.forEach((id, tx) -> {
+            if (!which.test(tx)) {
+                return;
+            }
             tx.lock.lock();
             try {
                 if (transactions.remove(id, tx)) {
@@ -199,7 +219,6 @@ public class RdsDataService implements Resettable {
                 tx.lock.unlock();
             }
         });
-        transactions.clear();
     }
 
     public ObjectNode executeStatement(JsonNode request, String region, Caller caller) {
