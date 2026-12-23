@@ -25,14 +25,17 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for {@code AWS::EC2::SecurityGroup}. It delegates to
@@ -137,14 +140,18 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, !reused, () -> delete(SECURITY_GROUP, groupId, region), () -> undoInPlace(r), () -> {
             UnaryOperator<String> peerGroupId = peerGroupIdResolver(region);
             RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), engine, peerGroupId,
-                    r.getAttributes().get(INGRESS_RULES_ATTR));
+                    r.getAttributes().get(INGRESS_RULES_ATTR), rule -> false);
             List<IpPermission> implicitEgress = reconciled == null && initialEgressDescription == null
                     && declaredEgress != null
                     && declaredEgress.isArray() && !declaredEgress.isEmpty()
                     ? List.copyOf(sg.getIpPermissionsEgress()) : List.of();
+            // A template that declares egress rules replaces the default one, also when an update is the first to.
+            boolean firstEgress = reused && declaredEgress != null && declaredEgress.isArray() && !declaredEgress.isEmpty()
+                    && ctx.priorProperties() != null && !ctx.previouslyDeclared("SecurityGroupEgress");
             RulePlan egress = planRules(props, "SecurityGroupEgress",
                     implicitEgress.isEmpty() ? sg.getIpPermissionsEgress() : List.of(), engine, peerGroupId,
-                    r.getAttributes().get(EGRESS_RULES_ATTR));
+                    r.getAttributes().get(EGRESS_RULES_ATTR),
+                    rule -> firstEgress && isDefaultEgress(rule));
             if (reused && ctx.isUpdate()) {
                 snapshotInPlace(r, region, groupId, sg.getMaxRules(), ingress, egress, ownedTags, desiredTags);
             }
@@ -168,6 +175,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             for (IpPermission perm : egress.authorize()) {
                 ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
             }
+            describeRules(region, groupId, ingress.describe(), egress.describe());
             Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
             putRuleKeys(r, INGRESS_RULES_ATTR, ingress.declaredKeys());
             putRuleKeys(r, EGRESS_RULES_ATTR, egress.declaredKeys());
@@ -239,8 +247,37 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         return null;
     }
 
-    /** What one direction's reconcile authorizes and revokes, and the rule keys it then records. */
-    private record RulePlan(List<IpPermission> authorize, List<IpPermission> revoke, Set<String> declaredKeys) {
+    /**
+     * What one direction's reconcile authorizes, revokes and gives another description, with those rules as they were,
+     * and the rule keys it then records.
+     */
+    private record RulePlan(List<IpPermission> authorize, List<IpPermission> revoke, List<IpPermission> describe,
+                            List<IpPermission> described, Set<String> declaredKeys) {
+    }
+
+    private void describeRules(String region, String groupId, List<IpPermission> ingress, List<IpPermission> egress) {
+        if (!ingress.isEmpty()) {
+            ec2Service.updateSecurityGroupRuleDescriptionsIngress(region, groupId, ingress);
+        }
+        if (!egress.isEmpty()) {
+            ec2Service.updateSecurityGroupRuleDescriptionsEgress(region, groupId, egress);
+        }
+    }
+
+    /** One of the rules EC2 gives a new group: all traffic to every address, without a description. */
+    private static boolean isDefaultEgress(IpPermission rule) {
+        return "-1".equals(rule.getIpProtocol()) && description(rule) == null
+                && (rule.getIpRanges().stream().anyMatch(range -> "0.0.0.0/0".equals(range.getCidrIp()))
+                        || rule.getIpv6Ranges().stream().anyMatch(range -> "::/0".equals(range.getCidrIpv6())));
+    }
+
+    /** The description of a rule with one source. */
+    private static String description(IpPermission rule) {
+        return Stream.of(rule.getIpRanges().stream().map(IpRange::getDescription),
+                        rule.getIpv6Ranges().stream().map(Ipv6Range::getDescription),
+                        rule.getUserIdGroupPairs().stream().map(UserIdGroupPair::getDescription),
+                        rule.getPrefixListIds().stream().map(PrefixListId::getDescription))
+                .flatMap(descriptions -> descriptions).filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     /**
@@ -248,11 +285,13 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * not already carry (one call per rule so a reject cannot take its siblings down), and revokes a rule this
      * resource authorized on a prior run that the template no longer declares. The keys this
      * resource declared were recorded in {@code storedKeys}, so only its own rules are revoked; a
-     * rule a standalone SecurityGroupIngress/Egress resource added is never in that set.
+     * rule a standalone SecurityGroupIngress/Egress resource added is never in that set. {@code alsoRevoked}
+     * names further rules that go unless they are declared. A declared rule the group carries with another
+     * description gets the declared one.
      */
     private static RulePlan planRules(JsonNode props, String property, List<IpPermission> existing,
                                       CloudFormationTemplateEngine engine, UnaryOperator<String> peerGroupId,
-                                      String storedKeys) {
+                                      String storedKeys, Predicate<IpPermission> alsoRevoked) {
         List<IpPermission> declared = new ArrayList<>();
         if (props != null && props.has(property)) {
             for (JsonNode rule : props.get(property)) {
@@ -268,10 +307,19 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         // source the group already holds is left alone, so neither a later revoke nor a rollback
         // of this update can take it from the permission that held it first.
         Set<String> present = sourceKeys(existing, peerGroupId);
+        Map<String, IpPermission> carried = new LinkedHashMap<>();
+        existing.forEach(permission -> singleSources(permission)
+                .forEach(single -> carried.putIfAbsent(permissionKey(single, peerGroupId), single)));
         List<IpPermission> authorize = new ArrayList<>();
+        List<IpPermission> describe = new ArrayList<>();
+        List<IpPermission> described = new ArrayList<>();
         for (IpPermission perm : declared) {
-            if (present.add(permissionKey(perm, peerGroupId))) {
+            String key = permissionKey(perm, peerGroupId);
+            if (present.add(key)) {
                 authorize.add(perm);
+            } else if (carried.containsKey(key) && !Objects.equals(description(perm), description(carried.get(key)))) {
+                describe.add(perm);
+                described.add(carried.get(key));
             }
         }
         Set<String> priorKeys = parseRuleKeys(storedKeys);
@@ -284,12 +332,12 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                 // Ownership recorded before CIDRs were canonicalised keys the spelling the template used.
                 boolean owned = priorKeys.contains(key)
                         || priorKeys.contains(permissionKey(single, peerGroupId, UnaryOperator.identity(), true));
-                if (owned && !declaredKeys.contains(key)) {
+                if ((owned || alsoRevoked.test(single)) && !declaredKeys.contains(key)) {
                     revoke.add(single);
                 }
             }
         }
-        return new RulePlan(authorize, revoke, declaredKeys);
+        return new RulePlan(authorize, revoke, describe, described, declaredKeys);
     }
 
     private static void putRuleKeys(StackResource r, String attrKey, Set<String> keys) {
@@ -343,6 +391,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         plan.authorize().forEach(perm -> authorized.add(MAPPER.valueToTree(perm)));
         ArrayNode revoked = direction.putArray("revoked");
         plan.revoke().forEach(perm -> revoked.add(MAPPER.valueToTree(perm)));
+        ArrayNode described = direction.putArray("described");
+        plan.described().forEach(perm -> described.add(MAPPER.valueToTree(perm)));
     }
 
     /**
@@ -382,6 +432,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                 peerGroupId)) {
             ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
         }
+        describeRules(region, groupId, permissions(ingress.path("described")), permissions(egress.path("described")));
         restoreRuleKeys(r, INGRESS_RULES_ATTR, ingress);
         restoreRuleKeys(r, EGRESS_RULES_ATTR, egress);
         Ec2Tags.restoreOwned(ec2Service, region, groupId, r, TAG_KEYS_ATTR, prior);
