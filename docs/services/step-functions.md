@@ -911,7 +911,7 @@ such a task "may complete properly using events, even when the role lacks the re
 ## Lambda tasks under IAM enforcement
 
 A Lambda task, given a function ARN as its `Resource` or as the `FunctionName` of
-`arn:aws:states:::lambda:invoke`, runs the function in the account and Region the ARN names. With
+`arn:aws:states:::lambda:invoke` or `arn:aws:states:::aws-sdk:lambda:invoke`, runs the function in the account and Region the ARN names. With
 [IAM enforcement](iam.md#resource-based-policies) on, the task invokes the function as the state
 machine's execution role, as on AWS. In the role's own account, the role's policies or the
 function's policy can allow `lambda:InvokeFunction`. For a function in another account, both have
@@ -1342,6 +1342,7 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:ecs:updateService` | `{Service}` | `Ecs.ServiceNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:listServices` | `{ServiceArns, NextToken?}` | `Ecs.ClusterNotFoundException` |
 | `arn:aws:states:::aws-sdk:ecs:describeServices` | `{Services, Failures}` | Missing services appear in `Failures` |
+| `arn:aws:states:::aws-sdk:lambda:invoke` | `{ExecutedVersion, Payload, StatusCode, FunctionError?}`, with `Payload` the function's output as a string; a function that failed is an answer with its `FunctionError`, not a failed task | `Lambda.ResourceNotFoundException` for a missing function |
 | `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `{EventSourceMappings, NextMarker?}`, paged by `MaxItems` and `Marker` | `Lambda.InvalidParameterValueException` |
 | `arn:aws:states:::aws-sdk:lambda:updateEventSourceMapping` | mapping metadata, including `UUID` | `Lambda.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:secretsmanager:describeSecret` | secret metadata, including `VersionIdsToStages` | `SecretsManager.ResourceNotFoundException` |
@@ -1356,6 +1357,12 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:scheduler:updateSchedule` | `{ScheduleArn}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:scheduler:deleteSchedule` | `{}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:sns:publish` | `{MessageId}` | `Sns.NotFoundException` when the topic does not exist |
+
+`aws-sdk:lambda:invoke` takes `FunctionName`, `Qualifier` and `Payload` as the optimized `lambda:invoke` does, and
+invokes the function the same way: as the execution role under IAM enforcement, in the Region of the state machine,
+and in the execution's trace when it is traced. A `Payload` that is a string is sent as it is, anything else as its
+JSON, and a task without one sends `{}`. `InvocationType`, `LogType` and `ClientContext` are not read: the function
+is always invoked and waited for, and the answer has no `LogResult`.
 
 Callback tokens are owned by the execution account and region. Foreign-account callbacks return
 `AccessDeniedException`; callbacks sent to another region and unknown tokens return `InvalidToken`.
@@ -1784,16 +1791,16 @@ header it received. `DescribeExecution` and `StartSyncExecution` answer with the
 `Parent` is the state machine's segment, including with `includedData` set to `METADATA_ONLY`. `StartExecution` answers
 with `executionArn` and `startDate` only, as before.
 
-The Lambda tasks of a traced execution, a function ARN as the `Resource` and the optimized `lambda:invoke`, invoke the
-function in the execution's trace, so an `Active` function's segments are children of the state machine's segment,
-from whichever thread the state runs on.
+The Lambda tasks of a traced execution, a function ARN as the `Resource`, the optimized `lambda:invoke` and
+`aws-sdk:lambda:invoke`, invoke the function in the execution's trace, so an `Active` function's segments are children
+of the state machine's segment, from whichever thread the state runs on.
 
 Known differences from AWS:
 
 - A `StartExecution` made through an API Gateway AWS integration takes its trace from the `traceHeader` field only:
   the HTTP header is read on the JSON and CBOR endpoints.
 - The segment has no subsegments for the states or for the integrations they call.
-- Tasks other than the two Lambda tasks above, including `aws-sdk:lambda:invoke`, do not pass the trace on.
+- Tasks other than the Lambda tasks above do not pass the trace on.
 - An execution a restart left running is aborted by the startup sweep and writes no segment.
 
 ## Partitions

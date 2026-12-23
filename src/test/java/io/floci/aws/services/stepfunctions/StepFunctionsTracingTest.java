@@ -73,6 +73,10 @@ class StepFunctionsTracingTest {
     private static final String CALLING_A_FUNCTION = """
             {"StartAt": "Call", "States": {"Call": {"Type": "Task", "Resource": "%s", "End": true}}}
             """.formatted(FUNCTION_ARN);
+    private static final String CALLING_A_FUNCTION_THROUGH_THE_SDK = """
+            {"StartAt": "Call", "States": {"Call": {"Type": "Task", "Resource": "arn:aws:states:::aws-sdk:lambda:invoke",
+            "Parameters": {"FunctionName": "%s", "Payload": {}}, "End": true}}}
+            """.formatted(FUNCTION_ARN);
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private XrayService xray;
@@ -280,6 +284,29 @@ class StepFunctionsTracingTest {
         assertEquals(described.path("traceHeader").asString(), invoked.getValue());
         assertEquals(ROOT, XRayTraceIds.parse(invoked.getValue()).root());
         assertEquals(XRayTraceIds.parse(invoked.getValue()).parent(), segmentsOf(ROOT).get(0).path("id").asString());
+    }
+
+    @Test
+    void anSdkLambdaInvokeTaskOfATracedExecutionContinuesItsTrace() {
+        String machine = sfn.createStateMachine("calls", CALLING_A_FUNCTION_THROUGH_THE_SDK, false, true);
+
+        JsonNode described = sfn.awaitEnded(sfn.startExecution(machine, "{}", CALLER_HEADER));
+
+        ArgumentCaptor<String> invoked = ArgumentCaptor.forClass(String.class);
+        verify(lambdaExecutor).invokeInTrace(eq(function), any(byte[].class), isNull(), invoked.capture());
+        verify(lambdaExecutor, never()).invoke(eq(function), any(byte[].class), eq(InvocationType.RequestResponse));
+        assertEquals(described.path("traceHeader").asString(), invoked.getValue());
+        assertEquals(XRayTraceIds.parse(invoked.getValue()).parent(), segmentsOf(ROOT).get(0).path("id").asString());
+    }
+
+    @Test
+    void anSdkLambdaInvokeTaskOfAnUntracedExecutionInvokesAsBefore() {
+        String machine = sfn.createStateMachine("calls", CALLING_A_FUNCTION_THROUGH_THE_SDK, false, false);
+
+        sfn.awaitEnded(sfn.startExecution(machine, "{}", CALLER_HEADER));
+
+        verify(lambdaExecutor).invoke(eq(function), any(byte[].class), eq(InvocationType.RequestResponse));
+        verify(lambdaExecutor, never()).invokeInTrace(any(), any(byte[].class), any(), anyString());
     }
 
     @Test

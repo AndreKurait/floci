@@ -1878,16 +1878,18 @@ public class AslExecutor {
         String functionName = null;
         String functionRef = null;
         JsonNode lambdaPayload = input;
-        boolean optimizedLambdaInvoke = false;
+        boolean lambdaInvokeIntegration = false;
+        boolean sdkLambdaInvoke = false;
         StatesIntegration integration = StatesIntegration.parse(resource).orElse(null);
 
         if (resource.contains(":lambda:") && resource.contains(":" + LambdaResourceType.FUNCTION.prefix())) { // partition-literal[arn-contains]: probes the service and resource-type words of a Task Resource, which carry no partition
             // Direct Lambda ARN: arn:<partition>:lambda:region:account:function:name[:qualifier]
             functionRef = resource;
             functionName = extractLambdaFunctionName(resource);
-        } else if (integration != null && integration.is("lambda", "invoke")) {
-            // Optimized Lambda integration — function name and payload come from resolved input
-            optimizedLambdaInvoke = true;
+        } else if (integration != null && (integration.is("lambda", "invoke") || integration.isSdk("lambda", "invoke"))) {
+            // The optimized and the AWS SDK Lambda integrations: function name and payload come from resolved input
+            lambdaInvokeIntegration = true;
+            sdkLambdaInvoke = integration.sdk();
             String fnRef = JsonNodes.asText(input.path("FunctionName"), null);
             if (fnRef != null) {
                 functionRef = fnRef;
@@ -1896,6 +1898,8 @@ public class AslExecutor {
             JsonNode payload = input.path("Payload");
             if (!payload.isMissingNode()) {
                 lambdaPayload = payload;
+            } else if (sdkLambdaInvoke) {
+                lambdaPayload = objectMapper.createObjectNode();
             }
         }
 
@@ -1904,14 +1908,14 @@ public class AslExecutor {
             LambdaArnUtils.ResolvedFunctionRef ref;
             try {
                 ref = LambdaArnUtils.resolveWithQualifier(functionRef,
-                        optimizedLambdaInvoke ? JsonNodes.asText(input.path("Qualifier"), null) : null);
+                        lambdaInvokeIntegration ? JsonNodes.asText(input.path("Qualifier"), null) : null);
             } catch (AwsException e) {
                 throw new FailStateException("Lambda." + e.getErrorCode(), e.getMessage());
             }
-            // The optimized integration calls Lambda's Invoke in the state machine's region, which
+            // The integrations call Lambda's Invoke in the state machine's region, which
             // refuses a function ARN from another region. A function ARN otherwise names its own
             // account and region, never a same-named function of the state machine's.
-            if (optimizedLambdaInvoke && ref.region() != null && !ref.region().equals(stateMachineArn.region())) {
+            if (lambdaInvokeIntegration && ref.region() != null && !ref.region().equals(stateMachineArn.region())) {
                 throw new FailStateException("Lambda.InvalidParameterValueException",
                         "Region '" + ref.region() + "' in ARN does not match request region '"
                                 + stateMachineArn.region() + "'");
@@ -1953,7 +1957,10 @@ public class AslExecutor {
                         "Lambda function not found: " + functionName);
             }
 
-            byte[] payloadBytes = objectMapper.writeValueAsString(lambdaPayload).getBytes();
+            // The SDK integration sends a string Payload as the blob it is, not as a JSON string.
+            byte[] payloadBytes = sdkLambdaInvoke && lambdaPayload.isString()
+                    ? lambdaPayload.asString().getBytes(StandardCharsets.UTF_8)
+                    : objectMapper.writeValueAsString(lambdaPayload).getBytes();
             reportCustomResourceLiveness(payloadBytes);
             InvokeResult result;
             String traceHeader = traceHeader(executionArn);
@@ -1969,18 +1976,33 @@ public class AslExecutor {
                 throw new FailStateException("Lambda." + e.getErrorCode(), e.getMessage());
             }
 
+            byte[] responseBytes = result.getPayload();
+
+            // The SDK integration answers with the Invoke response as the API shapes it: the Payload a
+            // string, and a function that failed is a response with its FunctionError, not a failed task.
+            if (sdkLambdaInvoke) {
+                ObjectNode invokeResponse = objectMapper.createObjectNode();
+                invokeResponse.put("ExecutedVersion", fn.getVersion());
+                if (result.getFunctionError() != null) {
+                    invokeResponse.put("FunctionError", result.getFunctionError());
+                }
+                invokeResponse.put("Payload",
+                        responseBytes == null ? "" : new String(responseBytes, StandardCharsets.UTF_8));
+                invokeResponse.put("StatusCode", result.getStatusCode());
+                return invokeResponse;
+            }
+
             if (result.getFunctionError() != null) {
                 throw lambdaFunctionFailure(functionName, result);
             }
 
-            byte[] responseBytes = result.getPayload();
             JsonNode functionOutput = responseBytes != null && responseBytes.length > 0
                     ? objectMapper.readTree(responseBytes)
                     : NullNode.getInstance();
 
             // A direct function ARN yields only the function output, while the optimized
             // integration nests it in the Invoke response metadata.
-            if (!optimizedLambdaInvoke) {
+            if (!lambdaInvokeIntegration) {
                 return functionOutput;
             }
             ObjectNode invokeResponse = objectMapper.createObjectNode();
