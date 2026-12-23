@@ -3,6 +3,7 @@ package io.floci.aws.services.elb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
@@ -147,7 +148,7 @@ public class ElbClassicDataPlane {
             fail(context, 421);
             return;
         }
-        int port = authority.getPort() > 0 ? authority.getPort() : context.request().isSSL() ? 443 : 80;
+        int port = authority.getPort() > 0 ? authority.getPort() : RequestTransport.isSecure(context.request()) ? 443 : 80;
         ClassicListener listener = lb.getListeners().stream()
                 .filter(candidate -> Objects.equals(candidate.getLoadBalancerPort(), port))
                 .findFirst().orElse(null);

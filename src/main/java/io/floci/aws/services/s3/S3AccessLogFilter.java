@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlParser.XmlElement;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -294,7 +295,7 @@ public class S3AccessLogFilter implements ContainerRequestFilter, ContainerRespo
                 signatureVersion(headerSigned ? authorization : null, querySigned, query),
                 headerSigned ? "AuthHeader" : querySigned ? "QueryString" : null,
                 request.getHeaderString("Host"),
-                vertxRequest != null && vertxRequest.isSSL() && vertxRequest.sslSession() != null
+                vertxRequest != null && vertxRequest.sslSession() != null && RequestTransport.isSecure(vertxRequest)
                         ? vertxRequest.sslSession().getProtocol() : null);
     }
 

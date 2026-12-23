@@ -1,6 +1,7 @@
 package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.core.common.HttpRelay;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -244,7 +245,7 @@ public class MwaaWebProxy {
             }
             Future<Void> signIn = airflow3
                     ? airflowToken(new AirflowCall()).compose(airflowToken -> req.response()
-                            .putHeader("Set-Cookie", tokenCookie(airflowToken, req.isSSL()))
+                            .putHeader("Set-Cookie", tokenCookie(airflowToken, RequestTransport.isSecure(req)))
                             .end())
                     : signInToAirflow(new AirflowCall()).compose(cookies -> {
                         HttpServerResponse response = req.response().setStatusCode(302).putHeader("Location", "/home");

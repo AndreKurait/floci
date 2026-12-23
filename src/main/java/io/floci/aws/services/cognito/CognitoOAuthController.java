@@ -4,11 +4,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -72,17 +75,20 @@ public class CognitoOAuthController {
     private final CognitoFederationService federationService;
     private final CognitoFederationStateStore stateStore;
     private final CognitoManagedLoginService managedLoginService;
+    private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
     public CognitoOAuthController(CognitoService cognitoService, ObjectMapper objectMapper,
                                   CognitoFederationService federationService,
                                   CognitoFederationStateStore stateStore,
-                                  CognitoManagedLoginService managedLoginService) {
+                                  CognitoManagedLoginService managedLoginService,
+                                  CurrentVertxRequest currentVertxRequest) {
         this.cognitoService = cognitoService;
         this.objectMapper = objectMapper;
         this.federationService = federationService;
         this.stateStore = stateStore;
         this.managedLoginService = managedLoginService;
+        this.currentVertxRequest = currentVertxRequest;
     }
 
     /**
@@ -1140,7 +1146,16 @@ public class CognitoOAuthController {
         return cookie.toString();
     }
 
-    private static boolean isHttps(ContainerRequestContext requestContext) {
+    /**
+     * Whether the cookie is for a connection that is TLS, which is what {@code Secure} asks of the browser. An HTTP/2
+     * request names a scheme of its own that says nothing of its connection, so the request's URI is only the answer
+     * where there is no connection to ask.
+     */
+    private boolean isHttps(ContainerRequestContext requestContext) {
+        RoutingContext current = currentVertxRequest.getCurrent();
+        if (current != null) {
+            return RequestTransport.isSecure(current.request());
+        }
         return "https".equalsIgnoreCase(requestContext.getUriInfo().getRequestUri().getScheme());
     }
 

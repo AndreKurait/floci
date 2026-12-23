@@ -11,6 +11,7 @@ import io.vertx.core.AsyncResult;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
+import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
@@ -28,6 +29,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 
+import javax.net.ssl.SSLSession;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -86,6 +88,32 @@ class S3AccessLogBufferedMergeTest {
         assertEquals(1, fixture.handlers.size());
         verify(fixture.response, never()).getEntity();
         verify(fixture.request, never()).getEntityStream();
+    }
+
+    @Test
+    void anHttp2RequestOnATlsConnectionRecordsItsTlsVersionWhateverSchemeItNames() {
+        assertEquals("TLSv1.3", tlsVersionRecordedForHttp2(false, true));
+    }
+
+    @Test
+    void anHttp2RequestOnAPlainConnectionRecordsNoTlsVersionWhateverSchemeItNames() {
+        assertNull(tlsVersionRecordedForHttp2(true, false));
+    }
+
+    private static String tlsVersionRecordedForHttp2(boolean namesHttps, boolean overTls) {
+        Fixture fixture = new Fixture();
+        HttpConnection connection = mock(HttpConnection.class);
+        SSLSession session = mock(SSLSession.class);
+        when(fixture.wire.version()).thenReturn(HttpVersion.HTTP_2);
+        when(fixture.wire.isSSL()).thenReturn(namesHttps);
+        when(fixture.wire.connection()).thenReturn(connection);
+        when(connection.isSsl()).thenReturn(overTls);
+        when(fixture.wire.sslSession()).thenReturn(session);
+        when(session.getProtocol()).thenReturn("TLSv1.3");
+        fixture.filter.filter(fixture.request);
+        fixture.observe("GetObject");
+        fixture.finish(true);
+        return fixture.record().tlsVersion();
     }
 
     @Test

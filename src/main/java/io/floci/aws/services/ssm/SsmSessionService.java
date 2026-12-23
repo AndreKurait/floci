@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
@@ -596,7 +597,7 @@ public class SsmSessionService implements Resettable, AccountPurgeable {
         if (host == null || name.endsWith("." + AwsRegions.dnsSuffixFor(state.region))) {
             return "wss://" + AwsEndpoints.host("ssmmessages", state.region) + path;
         }
-        return (request.isSSL() ? "wss://" : "ws://") + host + path;
+        return (RequestTransport.isSecure(request) ? "wss://" : "ws://") + host + path;
     }
 
     private String callerArn(String account) {

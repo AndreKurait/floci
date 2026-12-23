@@ -18,6 +18,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
@@ -2458,7 +2459,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return;
         }
         RoutedListener listener = null;
-        if (request.localAddress().port() == 80 && !request.isSSL()
+        if (request.localAddress().port() == 80 && !RequestTransport.isSecure(request)
                 && config.services().elbv2().enabled() && !config.services().elbv2().mock()) {
             String aliasHost = publicAliasHost(RequestHost.of(request));
             PortState state = portStates.get(80);
@@ -2492,7 +2493,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             context.next();
             return;
         }
-        int port = authority.getPort() != -1 ? authority.getPort() : context.request().isSSL() ? 443 : 80;
+        int port = authority.getPort() != -1 ? authority.getPort() : RequestTransport.isSecure(context.request()) ? 443 : 80;
         PortState state = portStates.get(port);
         RoutingView routing = state == null ? null : state.routing;
         String host = normalizeHost(authority.getHost());
