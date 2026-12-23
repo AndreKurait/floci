@@ -30,8 +30,10 @@ import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -43,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -183,6 +186,43 @@ class RetryingTarCopierTest {
 
         assertSame(uploads.failure, thrown.getCause());
         assertEquals(1, uploads.commands.size());
+    }
+
+    @Test
+    void aStreamedTarIsSentWhileItIsStillWritten() {
+        int rounds = 40;
+        Semaphore sent = new Semaphore(0);
+        DockerClient docker = mock(DockerClient.class);
+        CopyArchiveToContainerCmd cmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        InputStream[] tar = {null};
+        when(cmd.withTarInputStream(any())).thenAnswer(inv -> {
+            tar[0] = inv.getArgument(0);
+            return cmd;
+        });
+        AtomicInteger received = new AtomicInteger();
+        when(cmd.exec()).thenAnswer(inv -> {
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = tar[0].read(buffer)) >= 0) {
+                if (received.addAndGet(read) % (64 * 1024) == 0) {
+                    sent.release();
+                }
+            }
+            return null;
+        });
+        when(docker.copyArchiveToContainerCmd(any())).thenReturn(cmd);
+
+        // Each round is written only once the one before was read. A reader that is not woken looks again after a
+        // second, so forty rounds would take far longer than this.
+        assertTimeoutPreemptively(Duration.ofSeconds(15), () ->
+                RetryingTarCopier.copyStreamed(docker, "c-1", "/var/task", "code", out -> {
+                    for (int round = 0; round < rounds; round++) {
+                        out.write(new byte[64 * 1024]);
+                        sent.acquireUninterruptibly();
+                    }
+                }));
+
+        assertEquals(rounds * 64 * 1024, received.get());
     }
 
     // copyFile streams tarWriter through a pipe on its own thread; if the writer fails before
