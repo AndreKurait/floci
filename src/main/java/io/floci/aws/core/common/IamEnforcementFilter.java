@@ -985,6 +985,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     companionOn, targetContexts, region, accountId, akid)) {
                 return;
             }
+            if (sets && companion.forwarded() != null && abortIfHeldForwardedDenied(ctx, caller, principal,
+                    callerArns.orElse(null), companion.forwarded(), action, credentialScope, companionOn, region,
+                    accountId, akid)) {
+                return;
+            }
         }
 
         // Tagged group creation requires either tagging permission, using the same resolved
@@ -1443,19 +1448,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                            String credentialScope, List<String> resources, String region,
                                            String accountId, String akid) {
         for (RequestResources.Forwarded forwarded : arnBuilder.forwarded(operation, resources, accountId)) {
-            if (!forwarded.held()) {
-                // The service would ask for what the action's service no longer holds (a deleted key), which that
-                // service refuses, failing the request whatever the policies say.
-                LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}, which its service does "
-                        + "not hold", loggable(akid), loggable(callerArn(callerArns, accountId, akid)),
-                        loggable(forwarded.action()), loggable(forwarded.resource()));
-                ctx.abortWith(accessDeniedForRequest(forwarded.action(), credentialScope, ctx, forwarded.resource()));
-                return true;
-            }
             Map<String, List<String>> context = new HashMap<>();
-            if (callerArns != null) {
-                callerArns.putPrincipalKeys(context);
-            }
             IamConditionContextResolver.putForwardedCallValues(context);
             if (forwarded.viaService() != null) {
                 // The endpoint in the request's partition, which a custom Region of a China or GovCloud deployment keeps.
@@ -1463,8 +1456,82 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
                 context.put(forwarded.viaService(), List.of(partition.regionalHostname(forwarded.endpoint(), region)));
             }
-            if (abortIfDenied(ctx, caller, principal, forwarded.action(), action, credentialScope,
-                    List.of(forwarded.resource()), List.of(context), region, accountId, akid)) {
+            if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, forwarded, context, action,
+                    credentialScope, region, accountId, akid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks one request a service makes to another as the caller, with the keys {@code context} gives it and those
+     * that say who is calling. One naming what the action's service does not hold (a key since deleted) is refused, as
+     * that service refuses it whatever the policies say. Returns true when the request was aborted.
+     */
+    private boolean abortIfForwardedRequestDenied(ContainerRequestContext ctx, CallerContext caller,
+                                                  RequestPrincipal principal, CallerArns callerArns,
+                                                  RequestResources.Forwarded forwarded,
+                                                  Map<String, List<String>> context, String action,
+                                                  String credentialScope, String region, String accountId,
+                                                  String akid) {
+        if (!forwarded.held()) {
+            LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}, which its service does "
+                    + "not hold", loggable(akid), loggable(callerArn(callerArns, accountId, akid)),
+                    loggable(forwarded.action()), loggable(forwarded.resource()));
+            ctx.abortWith(accessDeniedForRequest(forwarded.action(), credentialScope, ctx, forwarded.resource()));
+            return true;
+        }
+        if (callerArns != null) {
+            callerArns.putPrincipalKeys(context);
+        }
+        return abortIfDenied(ctx, caller, principal, forwarded.action(), action, credentialScope,
+                List.of(forwarded.resource()), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * A request whose companion has its own service ask another, as the caller, to act on what each of
+     * {@code resources} holds ({@link Companion#forwarded}) also needs that action there, as
+     * {@link #abortIfForwardedDenied} checks what the request's own service asks for: the key a secret is encrypted
+     * with, on {@code kms:Decrypt}, through Secrets Manager's endpoint in the secret's Region and with the secret's ARN
+     * in the encryption context, whose other pairs the secret's record gives. An AWS managed key is decided by its own
+     * key policy, as any other. A value naming nothing the action's service holds, or something it does not act on (a
+     * deleted or disabled key), is refused. Nothing is checked for a resource its service does not hold, which is its
+     * handler's to answer. Returns true when the request was aborted.
+     */
+    private boolean abortIfHeldForwardedDenied(ContainerRequestContext ctx, CallerContext caller,
+                                               RequestPrincipal principal, CallerArns callerArns,
+                                               IamAuthorizedActions.HeldForwarded forwarded, String action,
+                                               String credentialScope, List<String> resources, String region,
+                                               String accountId, String akid) {
+        IamAuthorizedActions.Forwarded use = forwarded.use();
+        StoredResourceArns service = forwardedService(use);
+        if (service == null) {
+            return false;
+        }
+        for (String arn : resources) {
+            AwsArnUtils.Arn holder = AwsArnUtils.parse(arn);
+            StoredResourceArns stored = arnBuilder.storedResourceArns(holder.service());
+            if (stored == null) {
+                continue;
+            }
+            Optional<String> named = stored.recorded(arn, forwarded.held());
+            if (named.isEmpty()) {
+                continue;
+            }
+            // Read as the holder's account, whose AWS managed keys are there.
+            Optional<String> target = RequestScopes.callAs(holder.accountId(), () -> service.findInAccount(use.type(),
+                    List.of(named.get()), holder.accountId(), holder.region())).filter(service::usable);
+            Map<String, String> given = new HashMap<>();
+            use.given().forEach(pair -> given.put(pair, stored.recorded(arn, pair).orElse("")));
+            String on = target.orElse(named.get());
+            Map<String, List<String>> context = target.isEmpty() ? Map.of()
+                    : new HashMap<>(conditionContextResolver.forwardedConditions(use, on, holder.region(),
+                            requestPartition(), holder.accountId(), use.request(arn, given),
+                            requestContext.getForwardedVia()));
+            if (abortIfForwardedRequestDenied(ctx, caller, principal, callerArns, new RequestResources.Forwarded(
+                    use.action(), on, use.viaService(), use.endpoint(), target.isPresent()), context, action,
+                    credentialScope, region, accountId, akid)) {
                 return true;
             }
         }

@@ -808,20 +808,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     /**
      * The tags of the secret stored under the full ARN {@code arn}, in the account and Region it names; empty when
-     * there is none. The secret is stored by the ARN's name without the hyphen and random characters Secrets Manager
-     * adds, so this reads that one entry and matches it on the whole ARN, never scanning the store; it reads no value
-     * and leaves the secret's last-accessed date as it is.
+     * there is none ({@link #storedByArn}). It reads no value and leaves the secret's last-accessed date as it is.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        AwsArnUtils.Arn parsed = parseOrNull(arn);
-        String name = secretNameOrNull(parsed);
-        int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
-        if (named < 1 || name.charAt(named) != '-') {
-            return Map.of();
-        }
-        Secret secret = stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
-                .filter(candidate -> arn.equals(candidate.getArn())).orElse(null);
+        Secret secret = storedByArn(arn).orElse(null);
         if (secret == null || secret.getTags() == null) {
             return Map.of();
         }
@@ -838,6 +829,34 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
+        return storedByArn(arn).map(Secret::getResourcePolicy);
+    }
+
+    /**
+     * What decrypting the current value of the secret stored under the full ARN {@code arn} takes, read as
+     * {@link #storedTags} reads its tags: for {@code KmsKeyId} the key it is encrypted with ({@link #encryptionKeys},
+     * the newest), whatever an alias naming it points at since, {@code alias/aws/secretsmanager} for the AWS managed
+     * key and the secret's own for a secret without a value; for {@code SecretVersionId} that value's version. Empty
+     * for another member, and when there is no such secret or value.
+     */
+    @Override
+    public Optional<String> recorded(String arn, String member) {
+        Optional<Secret> secret = storedByArn(arn);
+        Optional<SecretVersion> current = secret.map(found -> findVersionByStage(found, AWSCURRENT));
+        return switch (member) {
+            case "KmsKeyId" -> secret.map(found -> current.map(version -> encryptionKeys(found, version).getFirst())
+                    .orElseGet(() -> encryptionKey(found)));
+            case "SecretVersionId" -> current.map(SecretVersion::getVersionId);
+            default -> Optional.empty();
+        };
+    }
+
+    /**
+     * The secret stored under the full ARN {@code arn}, in the account and Region it names. It is stored by the ARN's
+     * name without the hyphen and random characters Secrets Manager adds, so this reads that one entry and matches it
+     * on the whole ARN, never scanning the store.
+     */
+    private Optional<Secret> storedByArn(String arn) {
         AwsArnUtils.Arn parsed = parseOrNull(arn);
         String name = secretNameOrNull(parsed);
         int named = name == null ? -1 : name.length() - RANDOM_SUFFIX_LENGTH - 1;
@@ -845,8 +864,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             return Optional.empty();
         }
         return stored(parsed.accountId(), regionKey(parsed.region(), name.substring(0, named)))
-                .filter(candidate -> arn.equals(candidate.getArn()))
-                .map(Secret::getResourcePolicy);
+                .filter(candidate -> arn.equals(candidate.getArn()));
     }
 
     /** The full ARN of the secret with this name in the given account and region, or empty when there is none. */

@@ -409,6 +409,18 @@ and failed updates retain the full prior definition for rollback. The provider u
 validated same-account Lambda and logical Logs destination admission as the native API.
 Direct role-backed destinations, `RoleArn`, and the three advanced CFN properties remain unsupported.
 
+Floci does not deliver to an OTLP endpoint (`otlpDestination`, or `OtlpDestination` in a subscription filter policy),
+but with IAM enforcement on it checks the caller for the secret such a request names, as AWS does: "You must have
+`secretsmanager:GetSecretValue` permission on the secret and `kms:Decrypt` permission on its key". Both
+`PutSubscriptionFilter` and `PutAccountPolicy` need the read on the secret and the decrypt on its key, made through
+Secrets Manager: `kms:ViaService` is `secretsmanager.<region>.amazonaws.com`, `aws:CalledVia` is
+`secretsmanager.amazonaws.com`, and the encryption context holds the secret's ARN (`SecretARN`) and the version of its
+current value (`SecretVersionId`). The AWS managed key lets the principals of its account use it without a permission of
+their own, as its key policy says, but an explicit `Deny` still refuses. A key that is disabled, deleted or pending
+deletion is refused. The key is the one the secret's current value is encrypted with, whatever an alias naming it points
+at since; once a change of the secret's key had the value encrypted again, it is the new one. Whether CloudWatch Logs
+itself may read the secret is not checked.
+
 ### Metric filters {#metric-filters}
 
 A metric filter turns newly ingested log events into CloudWatch metric samples. Each matching
