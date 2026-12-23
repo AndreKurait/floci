@@ -67,6 +67,39 @@ class CloudFormationIdentityPoolIntegrationTest extends CloudFormationEnforcemen
                 .body("Roles.unauthenticated", equalTo(other));
     }
 
+    /** As above, with the role an output of a nested stack. */
+    @Test
+    void aRoleChangedInANestedStackIsTheOneTheGuestsGet() {
+        String role = guestRole();
+        String other = EnforcementFixtures.createRole(cleanup, port(), account, "/", "other-" + suffix, GUESTS_TRUST,
+                policyOf(allow("s3:ListAllMyBuckets")));
+        String template = template("%s").replace("\"%s\"", "{\"Fn::GetAtt\":[\"Nested\",\"Outputs.Role\"]}")
+                .replace("{\"Resources\":{", "{\"Resources\":{\"Nested\":{\"Type\":"
+                        + "\"AWS::CloudFormation::Stack\",\"Properties\":{\"TemplateURL\":"
+                        + "\"http://localhost/nested-" + suffix + "/role.json\"}},");
+        putInS3("", "").statusCode(200);
+        nestedTemplate(role);
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        String pool = CfnRequests.output(CfnRequests.describe(stack, root.get("Authorization")), "PoolId");
+
+        nestedTemplate(other);
+        deploy("UpdateStack", root, template, "UPDATE_COMPLETE");
+
+        identities("GetIdentityPoolRoles", "{\"IdentityPoolId\":\"" + pool + "\"}").statusCode(200)
+                .body("Roles.unauthenticated", equalTo(other));
+    }
+
+    private void nestedTemplate(String role) {
+        putInS3("/role.json", "{\"Resources\":{\"Kept\":{\"Type\":\"AWS::SSM::Parameter\",\"Properties\":{"
+                + "\"Type\":\"String\",\"Value\":\"x\"}}},\"Outputs\":{\"Role\":{\"Value\":\""
+                + role + "\"}}}").statusCode(200);
+    }
+
+    private ValidatableResponse putInS3(String key, String body) {
+        return given().port(port()).header("Authorization", auth(account, "s3")).body(body)
+                .put("/nested-" + suffix + key).then();
+    }
+
     @Test
     void aCallerWhoMayNotPassTheRoleGivesItToNoGuests() {
         String role = guestRole();
