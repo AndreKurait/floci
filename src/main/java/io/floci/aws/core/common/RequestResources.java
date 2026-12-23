@@ -2677,8 +2677,8 @@ public final class RequestResources {
      * The resources of the types a request names through a member naming another of its service's own, which runs on
      * them, is in them or reaches them ({@code through}), for each value the request gives it: the ARNs
      * {@code stored} gives for the caller's resource of that name, or, where the resource is {@code described}, the
-     * ARN that resource records in that member of its description; none for a value naming no such resource, which
-     * its handler refuses.
+     * ARN of the one that resource records in that member of its description (an SES v2 send naming no configuration
+     * set: its sending identity's default); none for a value naming no such resource, which its handler refuses.
      */
     private static void through(Set<String> arns, RequestResourceMembers.Resource resource,
                                 Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
@@ -2701,8 +2701,8 @@ public final class RequestResources {
         }
         for (String value : values) {
             List<String> found = resource.described() == null ? stored.through(resource.through().path(), value, region)
-                    : stored.described(resource.through().path(), value, resource.described(), region).stream()
-                            .toList();
+                    : stored.described(resource.through().path(), value, resource.described(), body, region)
+                            .stream().toList();
             found.stream()
                     .filter(arn -> resource.types().stream().map(formats::get)
                             .anyMatch(format -> format.pattern().matcher(arn).matches()))
