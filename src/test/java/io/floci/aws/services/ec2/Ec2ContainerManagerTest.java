@@ -267,6 +267,11 @@ class Ec2ContainerManagerTest {
         assertEquals(Set.of("172.17.0.1", "172.18.0.2"), Set.copyOf(manager.flociAddresses(instance)));
         when(firewall.addressesOf("localhost.floci.io", TEST_CONTAINER_ID, null)).thenReturn(List.of());
         assertEquals(Set.of("172.17.0.1", ""), Set.copyOf(manager.flociAddresses(instance)));
+
+        assertEquals("172.17.0.1", manager.addressFor(instance, "host.docker.internal"));
+        assertThrows(IllegalStateException.class, () -> manager.addressFor(instance, "localhost.floci.io"));
+        instance.setDockerContainerId(null);
+        assertEquals("host.docker.internal", manager.addressFor(instance, "host.docker.internal"));
     }
 
     @Test

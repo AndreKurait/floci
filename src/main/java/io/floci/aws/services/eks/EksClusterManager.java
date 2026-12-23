@@ -5724,14 +5724,16 @@ public class EksClusterManager
      * Where {@code worker}'s Pod Identity forward reaches Floci: {@link #workerFlociHost}, or, for a worker off its VPC
      * network, Floci's own address on the network such an instance is launched on ({@code floci.docker.network} or
      * Floci's own) when Floci is on it, since the Docker host it would be told otherwise reaches Floci only through a
-     * published port, which the Pod Identity port never is.
+     * published port, which the Pod Identity port never is. A name is looked up here, not in the worker, whose root
+     * can write its hosts file ({@link Ec2Service#addressFor}).
      */
     private String podIdentityHostFor(WorkerNode worker) {
         String host = workerFlociHost(worker);
-        if (!host.equals(dockerHostResolver.resolve())) {
-            return host;
+        if (host.equals(dockerHostResolver.resolve())) {
+            host = attachedAddressOn(containerBuilder.resolveDockerNetwork(Optional.empty()).orElse(null)).orElse(host);
         }
-        return attachedAddressOn(containerBuilder.resolveDockerNetwork(Optional.empty()).orElse(null)).orElse(host);
+        Ec2Service ec2 = ec2Service();
+        return ec2 == null ? host : ec2.addressFor(worker.instance(), host);
     }
 
 
