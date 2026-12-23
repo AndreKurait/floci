@@ -302,8 +302,6 @@ AWS::ServiceDiscovery::Service	ServiceAttributes	accepted and ignored
 AWS::Transfer::Server	CreateWithHostKey	rejected with a ValidationError: it is the private host key, which Floci does not keep, and the fingerprint it reports is not derived from a key
 AWS::Transfer::User	Policy	rejected with a ValidationError, not supported by Floci (docs/services/cloudformation.md, Transfer Family)
 AWS::Transfer::User	PosixProfile	rejected with a ValidationError, not supported by Floci (docs/services/cloudformation.md, Transfer Family)
-AWS::WAFv2::LoggingConfiguration	LoggingFilter	accepted and ignored
-AWS::WAFv2::LoggingConfiguration	RedactedFields	accepted and ignored
 AWS::WAFv2::WebACL	AnalyticsConfig	accepted and ignored
 AWS::WAFv2::WebACL	ApplicationConfig	accepted and ignored
 AWS::WAFv2::WebACL	MonetizationConfig	accepted and ignored

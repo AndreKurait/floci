@@ -613,6 +613,61 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
+    void loggingConfigurationStoresItsFilterAndRedactedFields() {
+        ObjectNode props = loggingProps(ACL_A, "arn:logs:a");
+        props.set("RedactedFields", mapper.readTree(
+                "[{\"SingleHeader\":{\"Name\":\"authorization\"}},{\"Method\":{}}]"));
+        props.set("LoggingFilter", validLoggingFilter());
+
+        provisioner.provision(loggingResource(), props, context());
+
+        verify(wafV2).putLoggingConfiguration(ACL_A, props.toString());
+    }
+
+    @Test
+    void loggingConfigurationWithAnInvalidLoggingFilterFailsBeforeAnythingIsStored() {
+        ObjectNode props = loggingProps(ACL_A, "arn:logs:a");
+        props.set("LoggingFilter", mapper.readTree(
+                "{\"DefaultBehavior\":\"MAYBE\",\"Filters\":[{\"Behavior\":\"KEEP\",\"Requirement\":\"MEETS_ALL\","
+                        + "\"Conditions\":[{\"ActionCondition\":{\"Action\":\"BLOCK\"}}]}]}"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(loggingResource(), props, context()));
+
+        assertEquals("WAFInvalidParameterException", failure.getErrorCode());
+        verifyNoInteractions(wafV2);
+    }
+
+    @Test
+    void loggingConfigurationWithAFieldWafCannotRedactFailsBeforeAnythingIsStored() {
+        ObjectNode props = loggingProps(ACL_A, "arn:logs:a");
+        props.set("RedactedFields", mapper.readTree(
+                "[{\"JsonBody\":{\"MatchPattern\":{\"All\":{}},\"MatchScope\":\"ALL\"}}]"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(loggingResource(), props, context()));
+
+        assertEquals("WAFInvalidParameterException", failure.getErrorCode());
+        verifyNoInteractions(wafV2);
+    }
+
+    @Test
+    void loggingConfigurationUpdateThatDropsItsFilterStoresNoFilter() {
+        ObjectNode previous = loggingProps(ACL_A, "arn:logs:a");
+        previous.set("LoggingFilter", validLoggingFilter());
+        when(wafV2.getLoggingConfiguration(ACL_A)).thenReturn(previous.toString());
+        StackResource resource = loggingResource();
+        resource.setPhysicalId(ACL_A);
+        ObjectNode without = loggingProps(ACL_A, "arn:logs:a");
+
+        provisioner.provision(resource, without, updateContext(ACL_A, previous));
+
+        ArgumentCaptor<String> stored = ArgumentCaptor.forClass(String.class);
+        verify(wafV2).putLoggingConfiguration(eq(ACL_A), stored.capture());
+        assertFalse(stored.getValue().contains("LoggingFilter"));
+    }
+
+    @Test
     void loggingConfigurationCreateDoesNotOverwriteExistingConfiguration() {
         String existing = loggingProps(ACL_A, "arn:logs:external").toString();
         when(wafV2.getLoggingConfiguration(ACL_A)).thenReturn(existing);
@@ -759,6 +814,13 @@ class WafV2CfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode().put("ResourceArn", resourceArn);
         props.set("LogDestinationConfigs", mapper.createArrayNode().add(destinationArn));
         return props;
+    }
+
+    private JsonNode validLoggingFilter() {
+        return mapper.readTree(
+                "{\"DefaultBehavior\":\"KEEP\",\"Filters\":[{\"Behavior\":\"DROP\",\"Requirement\":\"MEETS_ANY\","
+                        + "\"Conditions\":[{\"ActionCondition\":{\"Action\":\"ALLOW\"}},"
+                        + "{\"LabelNameCondition\":{\"LabelName\":\"awswaf:a:b\"}}]}]}");
     }
 
     private StackResource loggingResource() {

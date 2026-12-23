@@ -31,6 +31,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -53,6 +55,17 @@ public class WafV2Service {
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
     private static final Pattern TAG_PATTERN = Pattern.compile("^[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*$");
+    private static final int MAX_LOGGING_FILTERS = 100;
+    private static final int MAX_FILTER_CONDITIONS = 100;
+    private static final int MAX_REDACTED_FIELDS = 100;
+    private static final int MAX_HEADER_NAME_LENGTH = 40;
+    private static final int MAX_LABEL_NAME_LENGTH = 1024;
+    private static final Pattern LABEL_NAME_PATTERN = Pattern.compile("[0-9A-Za-z_\\-:]+");
+    private static final Set<String> LOG_BEHAVIORS = Set.of("KEEP", "DROP");
+    private static final Set<String> FILTER_REQUIREMENTS = Set.of("MEETS_ALL", "MEETS_ANY");
+    private static final Set<String> CONDITION_ACTIONS =
+            Set.of("ALLOW", "BLOCK", "COUNT", "CAPTCHA", "CHALLENGE", "EXCLUDED_AS_COUNT");
+    private static final Set<String> REDACTABLE_FIELDS = Set.of("UriPath", "QueryString", "SingleHeader", "Method");
 
     /** Separates a key's Region from the {@code Scope:Id} part. */
     private static final String KEY_SEPARATOR = "::";
@@ -361,8 +374,109 @@ public class WafV2Service {
         if (resourceArn == null || scanArn(webAclStore, resourceArn) == null) {
             throw nonexistentItem();
         }
+        JsonNode config = objectMapper.readTree(loggingConfigJson);
+        requireLoggingSettings(config.path("LoggingFilter"), config.path("RedactedFields"));
         loggingStore.put(resourceArn, loggingConfigJson);
         return loggingConfigJson;
+    }
+
+    /**
+     * Refuses a {@code LoggingFilter} or {@code RedactedFields} that {@code PutLoggingConfiguration} would reject,
+     * also called by {@code WafV2CfnProvisioner} so a template fails before it touches the stored configuration.
+     * A member that is absent or null is not set and passes.
+     */
+    public static void requireLoggingSettings(JsonNode loggingFilter, JsonNode redactedFields) {
+        if (isSet(loggingFilter)) {
+            requireLoggingFilter(loggingFilter);
+        }
+        if (isSet(redactedFields)) {
+            requireRedactedFields(redactedFields);
+        }
+    }
+
+    private static void requireLoggingFilter(JsonNode loggingFilter) {
+        if (!loggingFilter.isObject()) {
+            throw invalidParameter("LOGGING_FILTER", "LoggingFilter", "must be an object.");
+        }
+        requireMember("LOGGING_FILTER", "DefaultBehavior", loggingFilter.path("DefaultBehavior"), LOG_BEHAVIORS);
+        JsonNode filters = loggingFilter.path("Filters");
+        requireSized("LOGGING_FILTER", "Filters", filters, MAX_LOGGING_FILTERS);
+        for (JsonNode filter : filters) {
+            requireMember("LOGGING_FILTER", "Behavior", filter.path("Behavior"), LOG_BEHAVIORS);
+            requireMember("LOGGING_FILTER", "Requirement", filter.path("Requirement"), FILTER_REQUIREMENTS);
+            JsonNode conditions = filter.path("Conditions");
+            requireSized("FILTER_CONDITION", "Conditions", conditions, MAX_FILTER_CONDITIONS);
+            for (JsonNode condition : conditions) {
+                requireFilterCondition(condition);
+            }
+        }
+    }
+
+    private static void requireFilterCondition(JsonNode condition) {
+        boolean action = isSet(condition.path("ActionCondition"));
+        boolean label = isSet(condition.path("LabelNameCondition"));
+        if (action == label) {
+            throw invalidParameter("FILTER_CONDITION", condition.toString(),
+                    "must hold exactly one of ActionCondition and LabelNameCondition.");
+        }
+        if (action) {
+            requireMember("FILTER_CONDITION", "Action", condition.path("ActionCondition").path("Action"),
+                    CONDITION_ACTIONS);
+            return;
+        }
+        String labelName = stringOf(condition.path("LabelNameCondition").path("LabelName"));
+        if (labelName == null || labelName.length() > MAX_LABEL_NAME_LENGTH
+                || !LABEL_NAME_PATTERN.matcher(labelName).matches()) {
+            throw invalidParameter("FILTER_CONDITION", String.valueOf(labelName),
+                    "LabelName must be 1 to 1024 letters, digits, underscores, hyphens or colons.");
+        }
+    }
+
+    private static void requireRedactedFields(JsonNode redactedFields) {
+        if (!redactedFields.isArray() || redactedFields.size() > MAX_REDACTED_FIELDS) {
+            throw invalidParameter("FIELD_TO_MATCH", "RedactedFields",
+                    "must be a list of at most " + MAX_REDACTED_FIELDS + " fields.");
+        }
+        for (JsonNode field : redactedFields) {
+            requireRedactableField(field);
+        }
+    }
+
+    private static void requireRedactableField(JsonNode field) {
+        if (!field.isObject() || field.size() != 1
+                || !REDACTABLE_FIELDS.contains(field.propertyNames().iterator().next())) {
+            throw invalidParameter("FIELD_TO_MATCH", field.toString(),
+                    "a redacted field must be exactly one of UriPath, QueryString, SingleHeader and Method.");
+        }
+        JsonNode header = field.path("SingleHeader");
+        if (!header.isMissingNode()) {
+            String name = stringOf(header.path("Name"));
+            if (name == null || name.isBlank() || name.length() > MAX_HEADER_NAME_LENGTH) {
+                throw invalidParameter("SINGLE_HEADER", String.valueOf(name),
+                        "the header name must be 1 to 40 characters.");
+            }
+        }
+    }
+
+    private static boolean isSet(JsonNode node) {
+        return !node.isMissingNode() && !node.isNull();
+    }
+
+    private static String stringOf(JsonNode node) {
+        return node.isString() ? node.asString("") : null;
+    }
+
+    private static void requireMember(String field, String member, JsonNode value, Set<String> allowed) {
+        String text = stringOf(value);
+        if (text == null || !allowed.contains(text)) {
+            throw invalidParameter(field, member + "=" + text, "must be one of " + new TreeSet<>(allowed) + ".");
+        }
+    }
+
+    private static void requireSized(String field, String member, JsonNode list, int max) {
+        if (!list.isArray() || list.isEmpty() || list.size() > max) {
+            throw invalidParameter(field, member, "must be a list of 1 to " + max + " items.");
+        }
     }
 
     public String getLoggingConfiguration(String resourceArn) {

@@ -167,6 +167,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         if (!destinations.isArray() || destinations.isEmpty()) {
             throw new AwsException("ValidationError", LOGGING_CONFIGURATION + " requires LogDestinationConfigs", 400);
         }
+        WafV2Service.requireLoggingSettings(resolved.path("LoggingFilter"), resolved.path("RedactedFields"));
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         NamedChange change = ctx.changes(LOGGING_CONFIGURATION, props, resourceArn, resource.getLogicalId(),
                 0, false, UnaryOperator.identity());

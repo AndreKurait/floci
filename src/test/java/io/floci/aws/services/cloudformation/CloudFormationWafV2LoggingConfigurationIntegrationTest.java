@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import static io.floci.aws.testing.WafV2Requests.waf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -147,6 +148,83 @@ class CloudFormationWafV2LoggingConfigurationIntegrationTest {
         deleteLoggingConfiguration(aclB).statusCode(200);
         cfn("DeleteStack", stackName, null);
         CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
+    }
+
+    @Test
+    void loggingConfigurationWithAFieldWafCannotRedactFailsTheStack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-wafv2-logging-bad-" + suffix;
+
+        cfn("CreateStack", stackName, settingsTemplate(suffix,
+                "[{\"JsonBody\": {\"MatchPattern\": {\"All\": {}}, \"MatchScope\": \"ALL\"}}]"));
+
+        CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stackName, CFN_AUTH);
+        assertEquals("ROLLBACK_COMPLETE", state.status(), state.reason());
+        assertTrue(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH).contains("UriPath"));
+
+        cfn("DeleteStack", stackName, null);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
+    }
+
+    @Test
+    void loggingConfigurationWithAnInvalidFilterIsRefusedByTheApiToo() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-wafv2-logging-api-" + suffix;
+        cfn("CreateStack", stackName, settingsTemplate(suffix, "[{\"Method\": {}}]"));
+        assertStatus(stackName, "CREATE_COMPLETE");
+        String described = describeStack(stackName);
+        String aclArn = output(described, "AclArn");
+        String destinationArn = output(described, "LogGroupArn");
+
+        waf("PutLoggingConfiguration", "{\"LoggingConfiguration\":{\"ResourceArn\":\"" + aclArn
+                + "\",\"LogDestinationConfigs\":[\"" + destinationArn + "\"],"
+                + "\"LoggingFilter\":{\"DefaultBehavior\":\"MAYBE\",\"Filters\":[]}}}")
+            .statusCode(400)
+            .body("__type", equalTo("WAFInvalidParameterException"));
+        loggingConfiguration(aclArn)
+            .statusCode(200)
+            .body("LoggingConfiguration.RedactedFields", hasSize(1));
+
+        cfn("DeleteStack", stackName, null);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
+    }
+
+    private static String settingsTemplate(String suffix, String redactedFields) {
+        return """
+                {
+                  "Resources": {
+                    "Acl": {
+                      "Type": "AWS::WAFv2::WebACL",
+                      "Properties": {
+                        "Name": "cfn-wafv2-settings-%1$s",
+                        "Scope": "REGIONAL",
+                        "DefaultAction": {"Allow": {}},
+                        "VisibilityConfig": {
+                          "SampledRequestsEnabled": false,
+                          "CloudWatchMetricsEnabled": false,
+                          "MetricName": "cfn-wafv2-settings-%1$s"
+                        }
+                      }
+                    },
+                    "LogGroup": {
+                      "Type": "AWS::Logs::LogGroup",
+                      "Properties": {"LogGroupName": "aws-waf-logs-cfn-%1$s-settings"}
+                    },
+                    "Logging": {
+                      "Type": "AWS::WAFv2::LoggingConfiguration",
+                      "Properties": {
+                        "ResourceArn": {"Fn::GetAtt": ["Acl", "Arn"]},
+                        "LogDestinationConfigs": [{"Fn::GetAtt": ["LogGroup", "Arn"]}],
+                        "RedactedFields": %2$s
+                      }
+                    }
+                  },
+                  "Outputs": {
+                    "AclArn": {"Value": {"Fn::GetAtt": ["Acl", "Arn"]}},
+                    "LogGroupArn": {"Value": {"Fn::GetAtt": ["LogGroup", "Arn"]}}
+                  }
+                }
+                """.formatted(suffix, redactedFields);
     }
 
     private static String template(String suffix, String acl, String logGroup, boolean failAfterLogging) {
