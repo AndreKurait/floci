@@ -85,6 +85,28 @@ class CloudFormationWafV2WebAclSettingsIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
     }
 
+    /** "Any attempt to modify existing entries will result in an error", says the reference of UpdateWebACL. */
+    @Test
+    void anUpdateThatChangesTheApplicationEntriesIsRolledBack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-wafv2-acl-application-" + suffix;
+        String name = "cfn-wafv2-application-" + suffix;
+        cfn("CreateStack", stackName, template(name, SETTINGS_ONE));
+        assertStatus(stackName, "CREATE_COMPLETE");
+        String id = output(describeStack(stackName), "AclId");
+
+        cfn("UpdateStack", stackName, template(name, SETTINGS_TWO.replace("[\"one\"]", "[\"two\"]")));
+
+        assertStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        getWebAcl(name, id)
+            .statusCode(200)
+            .body("WebACL.AnalyticsConfig.Mode", equalTo("DISABLED"))
+            .body("WebACL.ApplicationConfig.Attributes[0].Values[0]", equalTo("one"));
+
+        cfn("DeleteStack", stackName, null);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
+    }
+
     @Test
     void webAclWithASettingWafRefusesFailsTheStack() {
         String suffix = Long.toString(System.nanoTime(), 36);
