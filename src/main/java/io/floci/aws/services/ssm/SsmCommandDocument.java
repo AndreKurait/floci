@@ -74,7 +74,8 @@ record SsmCommandDocument(String version, JsonNode content) {
         }
         ObjectNode result = mapper.createObjectNode();
         for (Map.Entry<String, List<String>> entry : values.entrySet()) {
-            String type = definitions.path(entry.getKey()).path("type").asText();
+            JsonNode definition = definitions.path(entry.getKey());
+            String type = definition.path("type").asText();
             if ("String".equals(type) && entry.getValue().size() == 1) {
                 result.put(entry.getKey(), entry.getValue().getFirst());
             } else if ("StringList".equals(type)) {
@@ -82,8 +83,20 @@ record SsmCommandDocument(String version, JsonNode content) {
             } else {
                 throw new AwsException("InvalidParameters", "Invalid document parameter: " + entry.getKey(), 400);
             }
+            SsmDocumentParameters.requireAllowed(entry.getKey(), definition, entry.getValue());
         }
         return result;
+    }
+
+    /** Holds an association's values to the document version the association names. */
+    static void requireAllowedParameters(ObjectMapper mapper, SsmDocument document, String requestedVersion,
+                                         Map<String, List<String>> values) {
+        if (values == null || values.isEmpty()) {
+            return;
+        }
+        String version = SsmService.resolveDocumentVersion(document, requestedVersion);
+        JsonNode definitions = parse(mapper, document.getContentForVersion(version)).path("parameters");
+        values.forEach((name, given) -> SsmDocumentParameters.requireAllowed(name, definitions.path(name), given));
     }
 
     static int executionAllowance(JsonNode document, ObjectNode parameters) {

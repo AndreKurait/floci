@@ -634,6 +634,10 @@ Mixing the two filter shapes, invalid keys or values, and foreign tokens fail.
 Activation, association, IAM role, source and tag filters are not implemented;
 they return `UnsupportedOperation` rather than ignoring the requested selection.
 
+`SendCommand`, `CreateAssociation` and `UpdateAssociation` hold each parameter value to the rules the document
+version sets for it: `allowedValues`, `allowedPattern` (the whole value has to match), `minChars`, `maxChars`,
+`minItems` and `maxItems`. A value outside them is refused with `InvalidParameters`.
+
 By default, `SendCommand` requires a registered managed node. Execution requires
 a running SSM agent; commands wait for delivery while it is stopped. Floci delivers the selected Command document through the agent's `ssmmessages`
 channel. The agent executes its own plugins and reports their output and status.

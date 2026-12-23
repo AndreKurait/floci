@@ -112,6 +112,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final ObjectMapper POLICY_JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
+    private static final ObjectMapper DOCUMENT_JSON = JacksonConfig.jsonMapperBuilder().build();
     /** The tail AWS appends to every rejected parameter name, whichever prefix the operation reserves. */
     private static final String PARAMETER_NAME_FORMAT_RULE = "If formed as a path, it can consist of sub-paths "
             + "divided by slash symbol; each sub-path can be formed as a mix of letters, numbers and the following "
@@ -2061,7 +2062,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     // ──────────────────────── Associations ───────────────────────────────────
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2074,7 +2075,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, null, null, null, region);
     }
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2090,7 +2091,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, Map.of(), region);
     }
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2107,7 +2108,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, false, tags, region);
     }
 
-    public synchronized SsmAssociation createAssociation(
+    public SsmAssociation createAssociation(
             String name,
             String associationName,
             String documentVersion,
@@ -2122,6 +2123,26 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Map<String, String> tags,
             String region) {
         validateTagKeys(tags);
+        requireAllowedParameters(name, documentVersion, parameters, region);
+        return storeAssociation(name, associationName, documentVersion, instanceId, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval, tags,
+                region);
+    }
+
+    private synchronized SsmAssociation storeAssociation(
+            String name,
+            String associationName,
+            String documentVersion,
+            String instanceId,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            boolean applyOnlyAtCronInterval,
+            Map<String, String> tags,
+            String region) {
         SsmDocument document = associatedDocument(name, region);
         validateDocumentVersion(document, documentVersion);
         validateScheduleAndCronFlag(scheduleExpression, applyOnlyAtCronInterval);
@@ -2174,7 +2195,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         return association;
     }
 
-    public synchronized SsmAssociation updateAssociation(
+    public SsmAssociation updateAssociation(
             String associationId,
             String associationName,
             String documentVersion,
@@ -2189,7 +2210,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, null, region);
     }
 
-    public synchronized SsmAssociation updateAssociation(
+    public SsmAssociation updateAssociation(
             String associationId,
             String associationName,
             String documentVersion,
@@ -2206,7 +2227,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                 region);
     }
 
-    public synchronized SsmAssociation updateAssociation(
+    public SsmAssociation updateAssociation(
             String associationId,
             String name,
             String associationName,
@@ -2220,10 +2241,58 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             Boolean applyOnlyAtCronInterval,
             String expectedAssociationVersion,
             String region) {
-        String storageKey = regionKey(region, associationId);
-        SsmAssociation association = associationStore.get(storageKey)
+        String checkedVersion = null;
+        if (parameters != null && !parameters.isEmpty()) {
+            SsmAssociation current = requireAssociation(associationId, region);
+            checkedVersion = current.getAssociationVersion();
+            boolean documentChanged = name != null && !name.equals(current.getName());
+            requireAllowedParameters(name == null ? current.getName() : name,
+                    documentVersion == null && !documentChanged ? current.getDocumentVersion() : documentVersion,
+                    parameters, region);
+        }
+        return storeAssociationUpdate(associationId, name, associationName, documentVersion, targets, parameters,
+                scheduleExpression, maxErrors, maxConcurrency, complianceSeverity, applyOnlyAtCronInterval,
+                expectedAssociationVersion, checkedVersion, region);
+    }
+
+    /** Runs without the lock: a document's pattern may take a second to decide. */
+    private void requireAllowedParameters(String name, String documentVersion, Map<String, List<String>> parameters,
+                                          String region) {
+        if (parameters == null || parameters.isEmpty()) {
+            return;
+        }
+        SsmDocument document = associatedDocument(name, region);
+        validateDocumentVersion(document, documentVersion);
+        SsmCommandDocument.requireAllowedParameters(DOCUMENT_JSON, document, documentVersion, parameters);
+    }
+
+    private SsmAssociation requireAssociation(String associationId, String region) {
+        return associationStore.get(regionKey(region, associationId))
                 .orElseThrow(() -> new AwsException("AssociationDoesNotExist",
                         "The specified association does not exist.", 400));
+    }
+
+    private synchronized SsmAssociation storeAssociationUpdate(
+            String associationId,
+            String name,
+            String associationName,
+            String documentVersion,
+            List<SsmAssociation.Target> targets,
+            Map<String, List<String>> parameters,
+            String scheduleExpression,
+            String maxErrors,
+            String maxConcurrency,
+            String complianceSeverity,
+            Boolean applyOnlyAtCronInterval,
+            String expectedAssociationVersion,
+            String checkedVersion,
+            String region) {
+        String storageKey = regionKey(region, associationId);
+        SsmAssociation association = requireAssociation(associationId, region);
+        if (checkedVersion != null && !checkedVersion.equals(association.getAssociationVersion())) {
+            throw new AwsException("TooManyUpdates",
+                    "There are concurrent updates for a resource that supports one update at a time.", 400);
+        }
 
         long currentVersion = parseAssociationVersion(association.getAssociationVersion());
         if (expectedAssociationVersion != null && !"$LATEST".equals(expectedAssociationVersion)

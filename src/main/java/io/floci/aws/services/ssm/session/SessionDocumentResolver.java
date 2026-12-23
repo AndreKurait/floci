@@ -2,10 +2,10 @@ package io.floci.aws.services.ssm.session;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ssm.SsmDocumentParameters;
 import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.SsmDocument;
@@ -20,9 +20,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 @ApplicationScoped
 public class SessionDocumentResolver {
@@ -33,7 +30,6 @@ public class SessionDocumentResolver {
             """;
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.yamlMapper();
     private static final int MAX_DOCUMENT_BYTES = 65_536;
-    private static final long PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
 
     private final SsmService ssmService;
     private final RegionResolver regionResolver;
@@ -133,11 +129,7 @@ public class SessionDocumentResolver {
             if (scalar && values.size() != 1) {
                 throw invalidParameters("Parameter \"" + name + "\" takes exactly one value, got " + values.size() + ".");
             }
-            if (!scalar) {
-                validateLength(name, definition, values.size(), "minItems", "maxItems");
-            }
-            validateValues(name, definition, values);
-            validatePattern(name, JsonNodes.asText(definition.path("allowedPattern")), values);
+            SsmDocumentParameters.requireAllowed(name, definition, values);
             resolved.put(name, scalar ? values.getFirst() : List.copyOf(values));
         }
         return Map.copyOf(resolved);
@@ -161,48 +153,6 @@ public class SessionDocumentResolver {
             return values;
         }
         throw invalidDocument("Parameter \"" + name + "\" has an invalid default value.");
-    }
-
-    private static void validateValues(String name, JsonNode definition, List<String> values) {
-        JsonNode allowedValues = definition.path("allowedValues");
-        if (!allowedValues.isMissingNode() && !allowedValues.isArray()) {
-            throw invalidDocument("Parameter \"" + name + "\" has invalid allowedValues.");
-        }
-        for (String value : values) {
-            if (allowedValues.isArray()
-                    && allowedValues.valueStream().noneMatch(allowed -> value.equals(allowed.stringValue(null)))) {
-                throw invalidParameters("Parameter \"" + name + "\" has value \"" + value
-                        + "\" outside its allowedValues.");
-            }
-            validateLength(name, definition, value.length(), "minChars", "maxChars");
-        }
-    }
-
-    private static void validateLength(String name, JsonNode definition, int length, String min, String max) {
-        if (length < JsonNodes.asInt(definition.path(min), 0)) {
-            throw invalidParameters("Parameter \"" + name + "\" violates " + min + ".");
-        }
-        if (length > JsonNodes.asInt(definition.path(max), Integer.MAX_VALUE)) {
-            throw invalidParameters("Parameter \"" + name + "\" violates " + max + ".");
-        }
-    }
-
-    private static void validatePattern(String name, String allowedPattern, List<String> values) {
-        if (allowedPattern.isEmpty()) {
-            return;
-        }
-        try {
-            Pattern pattern = Pattern.compile(allowedPattern);
-            long deadline = System.nanoTime() + PATTERN_TIMEOUT_NANOS;
-            for (String value : values) {
-                if (!pattern.matcher(new DeadlineCharSequence(value, deadline, "AllowedPattern timed out")).matches()) {
-                    throw invalidParameters("Parameter \"" + name + "\" has value \"" + value
-                            + "\" not matching \"" + allowedPattern + "\".");
-                }
-            }
-        } catch (PatternSyntaxException | IllegalStateException e) {
-            throw invalidDocument("Parameter \"" + name + "\" has an invalid or overly complex allowedPattern.");
-        }
     }
 
     private static void validateInputs(JsonNode inputs) {

@@ -881,6 +881,7 @@ public class SsmCommandService implements Resettable {
         if ("AWS-RunShellScript".equals(documentName)) {
             effectiveParameters.putIfAbsent("executionTimeout", List.of(Integer.toString(timeoutSeconds)));
         }
+        SsmCommandDocument.parametersForAgent(objectMapper, selected.content(), effectiveParameters);
 
         Command command = new Command();
         command.setCommandId(commandId);

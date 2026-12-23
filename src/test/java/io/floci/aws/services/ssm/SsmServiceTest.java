@@ -1554,6 +1554,32 @@ class SsmServiceTest {
     }
 
     @Test
+    void associationParametersAreCheckedWithoutHoldingTheWriteLock() throws Exception {
+        SsmService service = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(), 50);
+        service.createDocument("Rules", """
+                {"schemaVersion": "2.2", "parameters": {"Name": {"type": "String", "allowedPattern": "[a-z]+"}}}
+                """, "Command", "us-east-1");
+        String association = service.createAssociation("Rules", null, null, "i-0123456789abcdef0", null,
+                Map.of("Name", List.of("abc")), null, "us-east-1").getAssociationId();
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            synchronized (service) {
+                Future<?> created = pool.submit(() -> service.createAssociation("Rules", null, null,
+                        "i-0123456789abcdef1", null, Map.of("Name", List.of("123")), null, "us-east-1"));
+                Future<?> updated = pool.submit(() -> service.updateAssociation(association, null, null, null,
+                        Map.of("Name", List.of("123")), null, null, null, null, "us-east-1"));
+                for (Future<?> refused : List.of(created, updated)) {
+                    ExecutionException e = assertThrows(ExecutionException.class,
+                            () -> refused.get(10, TimeUnit.SECONDS));
+                    assertEquals("InvalidParameters", ((AwsException) e.getCause()).getErrorCode());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void testListDocuments() {
         ssmService.createDocument("Doc1", "{}", "Command", "us-east-1");
         ssmService.createDocument("Doc2", "{}", "Automation", "us-east-1");

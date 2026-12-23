@@ -13,8 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 /**
  * The Session document a session starts with, as the Session document schema describes it: schema version
@@ -158,10 +156,10 @@ record SsmSessionDocument(String name, JsonNode content) {
             String type = definition.path("type").asText("String").toLowerCase(Locale.ROOT);
             List<String> given = entry.getValue();
             if ("stringlist".equals(type)) {
-                given.forEach(value -> check(entry.getKey(), definition, value));
+                check(entry.getKey(), definition, given);
                 result.set(entry.getKey(), mapper.valueToTree(given));
             } else if ("string".equals(type) && given.size() == 1) {
-                check(entry.getKey(), definition, given.getFirst());
+                check(entry.getKey(), definition, given);
                 result.put(entry.getKey(), given.getFirst());
             } else {
                 throw invalidParameters("The parameter " + entry.getKey() + " takes exactly one value.");
@@ -175,29 +173,11 @@ record SsmSessionDocument(String name, JsonNode content) {
         return result;
     }
 
-    private static void check(String name, JsonNode definition, String value) {
-        JsonNode allowed = definition.get("allowedValues");
-        if (allowed != null && allowed.isArray()) {
-            boolean listed = false;
-            for (JsonNode item : allowed) {
-                listed |= value.equals(item.asText());
-            }
-            if (!listed) {
-                throw invalidParameters("The value of " + name + " is not one of its allowed values.");
-            }
-        }
-        String pattern = definition.path("allowedPattern").asText("");
-        if (!pattern.isEmpty()) {
-            boolean matches;
-            try {
-                matches = Pattern.compile(pattern).matcher(value).find();
-            } catch (PatternSyntaxException invalid) {
-                throw new AwsException("InvalidDocument", "The document's allowedPattern is not valid.", 400);
-            }
-            if (!matches) {
-                throw invalidParameters("The value of " + name + " does not match its allowed pattern.");
-            }
-        }
+    /** StartSession answers with another error code than the operations that send a command. */
+    private static void check(String name, JsonNode definition, List<String> given) {
+        SsmDocumentParameters.refusal(name, definition, given).ifPresent(message -> {
+            throw invalidParameters(message);
+        });
     }
 
     private static JsonNode parse(ObjectMapper mapper, String raw) {
