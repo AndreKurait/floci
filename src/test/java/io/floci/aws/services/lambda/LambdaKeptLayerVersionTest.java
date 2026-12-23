@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RequestCallerResolver;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.testing.StorageFactories;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static io.floci.aws.services.lambda.LambdaLayerFixtures.layer;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -59,6 +61,8 @@ class LambdaKeptLayerVersionTest {
     @TempDir
     Path baseDir;
 
+    private final InMemoryStorage<String, LambdaLayerVersion> layerRecords = new InMemoryStorage<>();
+    private final InMemoryStorage<String, Long> deletedNumbers = new InMemoryStorage<>();
     private LambdaFunctionStore functions;
     private LambdaLayerStore ownerStore;
     private LambdaLayerService ownerService;
@@ -68,8 +72,6 @@ class LambdaKeptLayerVersionTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        InMemoryStorage<String, LambdaLayerVersion> layerRecords = new InMemoryStorage<>();
-        InMemoryStorage<String, Long> deletedNumbers = new InMemoryStorage<>();
         ownerStore = storeOf(layerRecords, deletedNumbers, OWNER);
         LambdaLayerStore holderStore = storeOf(layerRecords, deletedNumbers, HOLDER);
         functions = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(HOLDER));
@@ -152,6 +154,36 @@ class LambdaKeptLayerVersionTest {
         assertNull(holderService.resolveLayerByArnForAccount(ARN, HOLDER, REGION));
         assertNull(holderService.resolveLayerByArnForAccount(ARN, OTHER, REGION), "it has no function that has it");
         assertNull(ownerStore.get(REGION, NAME, 1).orElseThrow().getKeptForAccounts());
+    }
+
+    @Test
+    void aNewFunctionCannotAttachAVersionItsOwnerTookBackEvenWhenForeignArnsAreAccepted() {
+        shareWith(HOLDER);
+        hold(HOLDER, "fn");
+        LambdaService holderFunctions = acceptingForeignArns(holderService, HOLDER);
+        assertDoesNotThrow(() -> holderFunctions.validateLayersResolvable(List.of(ARN)), "still shared");
+
+        policies.removeLayerVersionPermission(REGION, NAME, 1, "share", null);
+
+        assertNotNull(holderService.resolveLayerByArnForAccount(ARN, HOLDER, REGION), "the function keeps it");
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> holderFunctions.validateLayersResolvable(List.of(ARN))).getErrorCode());
+        LambdaLayerService otherService = serviceFor(storeOf(layerRecords, deletedNumbers, OTHER), OTHER, functions);
+        assertDoesNotThrow(() -> acceptingForeignArns(otherService, OTHER).validateLayersResolvable(List.of(ARN)),
+                "an account without a function that has it is given what the setting says for any foreign ARN");
+    }
+
+    @Test
+    void aNewFunctionCannotAttachAVersionItsOwnerDeletedEvenWhenForeignArnsAreAccepted() {
+        shareWith(HOLDER);
+        hold(HOLDER, "fn");
+        LambdaService holderFunctions = acceptingForeignArns(holderService, HOLDER);
+
+        ownerService.deleteLayerVersion(REGION, NAME, 1);
+
+        assertNotNull(holderService.resolveLayerByArnForAccount(ARN, HOLDER, REGION), "the function keeps it");
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> holderFunctions.validateLayersResolvable(List.of(ARN))).getErrorCode());
     }
 
     @Test
@@ -290,6 +322,15 @@ class LambdaKeptLayerVersionTest {
                 new RequestCallerResolver(iamService, regions, mock(Instance.class)), iamService, regions,
                 objectMapper);
         return new LambdaLayerService(store, functionStore, null, config, regions, null, null, shared);
+    }
+
+    /** The Lambda service of {@code account} with {@code accept-external-layer-arns} on. */
+    private LambdaService acceptingForeignArns(LambdaLayerService layers, String account) {
+        EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
+        when(config.services().lambda().acceptExternalLayerArns()).thenReturn(true);
+        return new LambdaService(functions, null, new LambdaConcurrencyLimiter(), null,
+                new CodeStore(baseDir.resolve("code")), null, config, new RegionResolver(REGION, account), null, null,
+                null, null, null, null, null, null, null, layers, null, null, null, JacksonConfig.jsonMapper());
     }
 
     private Path publishedContent(String account, String version) throws IOException {

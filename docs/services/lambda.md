@@ -973,7 +973,8 @@ the accounts that had a function with it and that its policy shared it with at t
 those accounts only. A function that merely holds the ARN, as one made with `accept-external-layer-arns` does, is not
 given a layer that was never shared with its account. An account is dropped from the record with its last function
 that has the version, and a deleted version goes with the last function of any account that has it. Nothing new can
-attach the version: the deletion hides it from every request, and a removed permission refuses new attachments.
+attach the version: the deletion hides it from every request, and a removed permission refuses new attachments, also
+from an account whose function has the version while `accept-external-layer-arns` is on.
 
 **Layers under IAM enforcement:** `CreateFunction` and `UpdateFunctionConfiguration` are also
 checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, as the developer
