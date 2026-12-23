@@ -825,6 +825,71 @@ class AutoScalingQueryHandlerTest {
         assertFalse(xml.contains("<DefaultInstanceWarmup>"));
     }
 
+    @Test
+    void createAcceptsTheGroupSettingsAndDescribeReturnsThem() {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+
+        MultivaluedHashMap<String, String> createParams = new MultivaluedHashMap<>();
+        createParams.add("AutoScalingGroupName", "settings-asg");
+        createParams.add("LaunchTemplate.LaunchTemplateId", "lt-1");
+        createParams.add("MinSize", "0");
+        createParams.add("MaxSize", "1");
+        createParams.add("AvailabilityZones.member.1", "us-east-1a");
+        createParams.add("AvailabilityZoneIds.member.1", "use1-az2");
+        createParams.add("PlacementGroup", "spread-1");
+        createParams.add("NewInstancesProtectedFromScaleIn", "true");
+        createParams.add("DeletionProtection", "prevent-force-deletion");
+        createParams.add("Context", "ctx-a");
+        createParams.add("AvailabilityZoneImpairmentPolicy.ZonalShiftEnabled", "true");
+        createParams.add("AvailabilityZoneImpairmentPolicy.ImpairedZoneHealthCheckBehavior", "IgnoreUnhealthy");
+        createParams.add("InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon", "terminate");
+
+        assertEquals(200, handler.handle("CreateAutoScalingGroup", createParams, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> byName = new MultivaluedHashMap<>();
+        byName.add("AutoScalingGroupNames.member.1", "settings-asg");
+        String xml = (String) handler.handle("DescribeAutoScalingGroups", byName, REGION).getEntity();
+        assertTrue(xml.contains("<PlacementGroup>spread-1</PlacementGroup>"));
+        assertTrue(xml.contains("<NewInstancesProtectedFromScaleIn>true</NewInstancesProtectedFromScaleIn>"));
+        assertTrue(xml.contains("<DeletionProtection>prevent-force-deletion</DeletionProtection>"));
+        assertTrue(xml.contains("<Context>ctx-a</Context>"));
+        assertTrue(xml.contains("<AvailabilityZoneIds><member>use1-az2</member></AvailabilityZoneIds>"));
+        assertTrue(xml.contains("<ZonalShiftEnabled>true</ZonalShiftEnabled>"));
+        assertTrue(xml.contains("<ImpairedZoneHealthCheckBehavior>IgnoreUnhealthy</ImpairedZoneHealthCheckBehavior>"));
+        assertTrue(xml.contains("<TerminateHookAbandon>terminate</TerminateHookAbandon>"));
+        assertTrue(xml.contains("<member>us-east-1a</member><member>us-east-1b</member>"));
+    }
+
+    @Test
+    void updateCarriesTheSettings() {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+        MultivaluedHashMap<String, String> createParams = new MultivaluedHashMap<>();
+        createParams.add("AutoScalingGroupName", "update-asg");
+        createParams.add("LaunchTemplate.LaunchTemplateId", "lt-1");
+        createParams.add("MinSize", "0");
+        createParams.add("MaxSize", "1");
+        createParams.add("AvailabilityZones.member.1", "us-east-1a");
+        assertEquals(200, handler.handle("CreateAutoScalingGroup", createParams, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> updateParams = new MultivaluedHashMap<>();
+        updateParams.add("AutoScalingGroupName", "update-asg");
+        updateParams.add("PlacementGroup", "cluster-1");
+        updateParams.add("Context", "ctx-b");
+        assertEquals(200, handler.handle("UpdateAutoScalingGroup", updateParams, REGION).getStatus());
+
+        MultivaluedHashMap<String, String> byName = new MultivaluedHashMap<>();
+        byName.add("AutoScalingGroupNames.member.1", "update-asg");
+        String xml = (String) handler.handle("DescribeAutoScalingGroups", byName, REGION).getEntity();
+        assertTrue(xml.contains("<PlacementGroup>cluster-1</PlacementGroup>"));
+        assertTrue(xml.contains("<Context>ctx-b</Context>"));
+        assertFalse(xml.contains("<DeletionProtection>"));
+        assertFalse(xml.contains("<NewInstancesProtectedFromScaleIn>"));
+    }
+
     private static Element assertModeledNamespace(String xml) throws Exception {
         Element root = XmlParser.parseDocument(xml).getDocumentElement();
         assertEquals(XML_NAMESPACE, root.getNamespaceURI());

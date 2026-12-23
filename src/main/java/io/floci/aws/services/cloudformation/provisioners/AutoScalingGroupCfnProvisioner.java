@@ -9,7 +9,9 @@ import io.floci.aws.services.autoscaling.AutoScalingService.TrafficSourceIdentif
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneImpairmentPolicy;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
@@ -17,6 +19,7 @@ import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,6 +36,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -150,7 +154,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                                     : new InstanceMaintenancePolicy(InstanceMaintenancePolicy.REMOVAL_SENTINEL,
                                             InstanceMaintenancePolicy.REMOVAL_SENTINEL),
                             snapshot.availabilityZoneDistribution(),
-                            snapshot.capacityReservationSpecification()
+                            snapshot.capacityReservationSpecification(),
+                            snapshot.placementGroup(),
+                            snapshot.newInstancesProtectedFromScaleIn(),
+                            snapshot.deletionProtection(),
+                            snapshot.context(),
+                            snapshot.availabilityZoneIds(),
+                            snapshot.availabilityZoneImpairmentPolicy(),
+                            snapshot.instanceLifecyclePolicy()
                     );
                     autoScalingService.updateAutoScalingGroup(
                             snapshot.region(),
@@ -239,7 +250,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             Map<String, Boolean> tagPropagateAtLaunch,
             Map<String, String> trafficSources,
             List<HookSnapshot> lifecycleHooks,
-            List<String> touchedLifecycleHooks
+            List<String> touchedLifecycleHooks,
+            String placementGroup,
+            Boolean newInstancesProtectedFromScaleIn,
+            String deletionProtection,
+            String context,
+            List<String> availabilityZoneIds,
+            AvailabilityZoneImpairmentPolicy availabilityZoneImpairmentPolicy,
+            InstanceLifecyclePolicy instanceLifecyclePolicy
     ) {}
 
     /** A lifecycle hook as it stood before an update, for the update to put it back if it fails. */
@@ -455,8 +473,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new LinkedHashMap<>(r.getAttributes());
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
-        String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "AutoScalingGroupName"),
-                r.getLogicalId(), 255, false);
+        // InstanceId is create-only, as the name is: a change to either replaces the group.
+        NamedChange change = ctx.changes(GROUP, props, ctx.resolveOptional(props, "AutoScalingGroupName"),
+                r.getLogicalId(), 255, false, UnaryOperator.identity());
+        String name = change.name();
         String launchConfigName = ctx.resolveOptional(props, "LaunchConfigurationName");
         String launchTemplateId = null;
         String launchTemplateName = null;
@@ -536,7 +556,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     new LinkedHashMap<>(existing.getTagPropagateAtLaunch()),
                     new LinkedHashMap<>(existing.getTrafficSourceTypeByIdentifier()),
                     hookSnapshots(region, name, touchedHooks),
-                    touchedHooks
+                    touchedHooks,
+                    existing.getPlacementGroup(),
+                    existing.getNewInstancesProtectedFromScaleIn(),
+                    existing.getDeletionProtection(),
+                    existing.getContext(),
+                    existing.getAvailabilityZoneIds() != null ? List.copyOf(existing.getAvailabilityZoneIds()) : null,
+                    existing.getAvailabilityZoneImpairmentPolicy(),
+                    existing.getInstanceLifecyclePolicy()
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
@@ -589,7 +616,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         // read that name, and dropping it would break them for no gain.
         r.getAttributes().put("AutoScalingGroupARN", asg.getAutoScalingGroupArn());
         r.getAttributes().put("Arn", asg.getAutoScalingGroupArn());
-        ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
+        ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && change.replaces());
     }
 
     private static List<String> priorList(JsonNode priorProps, String name, ProvisionContext ctx) {
@@ -802,13 +829,24 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Unsets {@code CapacityRebalance} and {@code MaxInstanceLifetime} when this update drops them, as they are in a
-     * group created without them. The update call would keep a false and a 0.
+     * Unsets the settings this update drops, as they are in a group created without them: the update call would
+     * keep a false, a 0 and the stored text. The zone ids are not here: a group keeps the zones it has.
      */
     private void clearDroppedFields(String region, String name, AsgOptionalFields declared, ProvisionContext ctx) {
         boolean rebalance = declared.capacityRebalance() == null && ctx.previouslyDeclared("CapacityRebalance");
         boolean lifetime = declared.maxInstanceLifetime() == null && ctx.previouslyDeclared("MaxInstanceLifetime");
-        if (!rebalance && !lifetime) {
+        boolean protectedFromScaleIn = declared.newInstancesProtectedFromScaleIn() == null
+                && ctx.previouslyDeclared("NewInstancesProtectedFromScaleIn");
+        boolean placement = declared.placementGroup() == null && ctx.previouslyDeclared("PlacementGroup");
+        boolean deletionProtection = declared.deletionProtection() == null
+                && ctx.previouslyDeclared("DeletionProtection");
+        boolean groupContext = declared.context() == null && ctx.previouslyDeclared("Context");
+        boolean impairment = declared.availabilityZoneImpairmentPolicy() == null
+                && ctx.previouslyDeclared("AvailabilityZoneImpairmentPolicy");
+        boolean lifecyclePolicy = declared.instanceLifecyclePolicy() == null
+                && ctx.previouslyDeclared("InstanceLifecyclePolicy");
+        if (!rebalance && !lifetime && !protectedFromScaleIn && !placement && !deletionProtection && !groupContext
+                && !impairment && !lifecyclePolicy) {
             return;
         }
         AutoScalingGroup group = requireAutoScalingGroup(region, name);
@@ -817,6 +855,24 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         if (lifetime) {
             group.setMaxInstanceLifetime(null);
+        }
+        if (protectedFromScaleIn) {
+            group.setNewInstancesProtectedFromScaleIn(null);
+        }
+        if (placement) {
+            group.setPlacementGroup(null);
+        }
+        if (deletionProtection) {
+            group.setDeletionProtection(null);
+        }
+        if (groupContext) {
+            group.setContext(null);
+        }
+        if (impairment) {
+            group.setAvailabilityZoneImpairmentPolicy(null);
+        }
+        if (lifecyclePolicy) {
+            group.setInstanceLifecyclePolicy(null);
         }
         autoScalingService.saveAutoScalingGroupIfPresent(group);
     }
@@ -839,12 +895,28 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {
-        if (snapshot.serviceLinkedRoleArn() != null
-                && snapshot.availabilityZoneDistribution() != null
-                && snapshot.capacityReservationSpecification() != null) {
-            return;
-        }
         AutoScalingGroup group = requireAutoScalingGroup(snapshot.region(), snapshot.name());
+        if (snapshot.placementGroup() == null) {
+            group.setPlacementGroup(null);
+        }
+        if (snapshot.newInstancesProtectedFromScaleIn() == null) {
+            group.setNewInstancesProtectedFromScaleIn(null);
+        }
+        if (snapshot.deletionProtection() == null) {
+            group.setDeletionProtection(null);
+        }
+        if (snapshot.context() == null) {
+            group.setContext(null);
+        }
+        if (snapshot.availabilityZoneIds() == null) {
+            group.setAvailabilityZoneIds(null);
+        }
+        if (snapshot.availabilityZoneImpairmentPolicy() == null) {
+            group.setAvailabilityZoneImpairmentPolicy(null);
+        }
+        if (snapshot.instanceLifecyclePolicy() == null) {
+            group.setInstanceLifecyclePolicy(null);
+        }
         if (snapshot.serviceLinkedRoleArn() == null) {
             group.setServiceLinkedRoleArn(null);
         }
@@ -883,7 +955,35 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "ServiceLinkedRoleARN"),
                 resolveInstanceMaintenancePolicy(props, ctx),
                 resolveAvailabilityZoneDistribution(props, ctx),
-                resolveCapacityReservationSpecification(props, ctx));
+                resolveCapacityReservationSpecification(props, ctx),
+                blankToNull(ctx.resolveOptional(props, "PlacementGroup")),
+                ctx.resolveOptionalBoolean(props, "NewInstancesProtectedFromScaleIn"),
+                blankToNull(ctx.resolveOptional(props, "DeletionProtection")),
+                blankToNull(ctx.resolveOptional(props, "Context")),
+                props != null && props.hasNonNull("AvailabilityZoneIds")
+                        ? ctx.resolveStringList(props, "AvailabilityZoneIds") : null,
+                resolveAvailabilityZoneImpairmentPolicy(props, ctx),
+                resolveInstanceLifecyclePolicy(props, ctx));
+    }
+
+    private AvailabilityZoneImpairmentPolicy resolveAvailabilityZoneImpairmentPolicy(JsonNode props,
+                                                                                    ProvisionContext ctx) {
+        JsonNode node = objectProperty(props, "AvailabilityZoneImpairmentPolicy", ctx);
+        if (node == null) {
+            return null;
+        }
+        return new AvailabilityZoneImpairmentPolicy(ctx.resolveOptionalBoolean(node, "ZonalShiftEnabled"),
+                blankToNull(ctx.resolveOptional(node, "ImpairedZoneHealthCheckBehavior")));
+    }
+
+    private InstanceLifecyclePolicy resolveInstanceLifecyclePolicy(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = objectProperty(props, "InstanceLifecyclePolicy", ctx);
+        if (node == null) {
+            return null;
+        }
+        JsonNode triggers = objectProperty(node, "RetentionTriggers", ctx);
+        return new InstanceLifecyclePolicy(triggers != null
+                ? blankToNull(ctx.resolveOptional(triggers, "TerminateHookAbandon")) : null);
     }
 
     private InstanceMaintenancePolicy resolveInstanceMaintenancePolicy(JsonNode props, ProvisionContext ctx) {

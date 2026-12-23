@@ -38,7 +38,7 @@ AWS::AppSync::GraphQLSchema	unchecked:not read yet
 AWS::AppSync::Resolver	unchecked:not read yet
 AWS::ApplicationAutoScaling::ScalableTarget	engine
 AWS::ApplicationAutoScaling::ScalingPolicy	engine
-AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced on rename.
+AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced, on a changed name or InstanceId.
 AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns before recording, even if it has the same name as a prior dispatcher stub.
 AWS::AutoScaling::LifecycleHook	unchecked:not read yet
 AWS::AutoScaling::ScalingPolicy	unchecked:not read yet

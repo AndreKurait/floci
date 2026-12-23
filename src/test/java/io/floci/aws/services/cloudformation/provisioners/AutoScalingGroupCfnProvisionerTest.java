@@ -8,7 +8,9 @@ import io.floci.aws.services.autoscaling.AutoScalingService.TrafficSourceIdentif
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneImpairmentPolicy;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
@@ -184,6 +186,169 @@ class AutoScalingGroupCfnProvisionerTest {
         assertNull(optional.capacityRebalance());
         assertNull(optional.maxInstanceLifetime());
         assertNull(optional.defaultInstanceWarmup());
+    }
+
+    @Test
+    void groupCreateCarriesTheSettingsTheTemplateSet() {
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
+                .thenReturn(group("my-asg"));
+        StackResource r = resource(GROUP, "Asg", null);
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("InstanceId", "i-0123456789abcdef0")
+                .put("MinSize", "1")
+                .put("MaxSize", "3")
+                .put("PlacementGroup", "spread-1")
+                .put("NewInstancesProtectedFromScaleIn", "true")
+                .put("DeletionProtection", "prevent-force-deletion")
+                .put("Context", "ctx-a");
+        props.putArray("AvailabilityZoneIds").add("use1-az1").add("use1-az2");
+        props.putObject("AvailabilityZoneImpairmentPolicy")
+                .put("ZonalShiftEnabled", true)
+                .put("ImpairedZoneHealthCheckBehavior", "IgnoreUnhealthy");
+        props.putObject("InstanceLifecyclePolicy").putObject("RetentionTriggers")
+                .put("TerminateHookAbandon", "retain");
+
+        provisioner.provision(r, props, ctx());
+
+        ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), eq("i-0123456789abcdef0"),
+                any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(),
+                anyList(), anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), captor.capture());
+        AsgOptionalFields optional = captor.getValue();
+        assertEquals("spread-1", optional.placementGroup());
+        assertEquals(Boolean.TRUE, optional.newInstancesProtectedFromScaleIn());
+        assertEquals("prevent-force-deletion", optional.deletionProtection());
+        assertEquals("ctx-a", optional.context());
+        assertEquals(List.of("use1-az1", "use1-az2"), optional.availabilityZoneIds());
+        assertEquals(Boolean.TRUE, optional.availabilityZoneImpairmentPolicy().getZonalShiftEnabled());
+        assertEquals("IgnoreUnhealthy",
+                optional.availabilityZoneImpairmentPolicy().getImpairedZoneHealthCheckBehavior());
+        assertEquals("retain", optional.instanceLifecyclePolicy().getTerminateHookAbandon());
+    }
+
+    @Test
+    void groupCreateLeavesTheNewSettingsUnsetWhenTheTemplateOmitsThem() {
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
+                .thenReturn(group("my-asg"));
+        StackResource r = resource(GROUP, "Asg", null);
+
+        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx());
+
+        ArgumentCaptor<AsgOptionalFields> captor = ArgumentCaptor.forClass(AsgOptionalFields.class);
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), isNull(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), captor.capture());
+        AsgOptionalFields optional = captor.getValue();
+        assertNull(optional.placementGroup());
+        assertNull(optional.newInstancesProtectedFromScaleIn());
+        assertNull(optional.deletionProtection());
+        assertNull(optional.context());
+        assertNull(optional.availabilityZoneIds());
+        assertNull(optional.availabilityZoneImpairmentPolicy());
+        assertNull(optional.instanceLifecyclePolicy());
+    }
+
+    @Test
+    void groupUpdateClearsTheNewSettingsTheStackDroppedAndLeavesTheOthers() throws Exception {
+        AutoScalingGroup existing = group("my-asg");
+        existing.setPlacementGroup("spread-1");
+        existing.setNewInstancesProtectedFromScaleIn(true);
+        existing.setDeletionProtection("prevent-force-deletion");
+        existing.setContext("ctx-a");
+        existing.setAvailabilityZoneImpairmentPolicy(new AvailabilityZoneImpairmentPolicy(true, "ReplaceUnhealthy"));
+        existing.setInstanceLifecyclePolicy(new InstanceLifecyclePolicy("retain"));
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(existing));
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        String before = """
+                {"AutoScalingGroupName": "my-asg", "PlacementGroup": "spread-1", "Context": "ctx-a",
+                 "NewInstancesProtectedFromScaleIn": true}
+                """;
+
+        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"),
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before));
+
+        assertNull(existing.getPlacementGroup());
+        assertNull(existing.getContext());
+        assertNull(existing.getNewInstancesProtectedFromScaleIn());
+        assertEquals("prevent-force-deletion", existing.getDeletionProtection());
+        assertEquals("ReplaceUnhealthy", existing.getAvailabilityZoneImpairmentPolicy().getImpairedZoneHealthCheckBehavior());
+        assertEquals("retain", existing.getInstanceLifecyclePolicy().getTerminateHookAbandon());
+        verify(autoScaling).saveAutoScalingGroupIfPresent(existing);
+    }
+
+    @Test
+    void groupInstanceIdChangeUnderAnUnchangedExplicitNameIsRefusedBeforeAnyChange() throws Exception {
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        String before = """
+                {"AutoScalingGroupName": "my-asg", "InstanceId": "i-0123456789abcdef0"}
+                """;
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("InstanceId", "i-0fedcba9876543210");
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props,
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before)));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        verify(autoScaling, never()).createAutoScalingGroup(any(), any(), any(), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any());
+    }
+
+    @Test
+    void groupInstanceIdChangeWithANewNameCreatesTheReplacementFromTheInstance() throws Exception {
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg-2"), any(), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
+                .thenReturn(group("my-asg-2"));
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg")))
+                .thenReturn(List.of(group("my-asg")));
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        String before = """
+                {"AutoScalingGroupName": "my-asg", "InstanceId": "i-0123456789abcdef0"}
+                """;
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg-2")
+                .put("InstanceId", "i-0fedcba9876543210");
+
+        provisioner.provision(r, props, ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before));
+
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg-2"), any(), eq("i-0fedcba9876543210"),
+                any(), any(), any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(),
+                anyList(), anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), any());
+        assertEquals("my-asg-2", r.getPhysicalId());
+    }
+
+    @Test
+    void rollbackUpdateRestoresTheNewSettings() throws Exception {
+        AutoScalingGroup existing = group("my-asg");
+        existing.setPlacementGroup("spread-1");
+        existing.setDeletionProtection("none");
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(existing));
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        String before = """
+                {"AutoScalingGroupName": "my-asg"}
+                """;
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("PlacementGroup", "spread-2");
+
+        provisioner.provision(r, props, ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before));
+        clearInvocations(autoScaling);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<AsgOptionalFields> restored = ArgumentCaptor.forClass(AsgOptionalFields.class);
+        verify(autoScaling).updateAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), anyList(), anyList(), any(), any(), anyList(),
+                restored.capture());
+        assertEquals("spread-1", restored.getValue().placementGroup());
+        assertEquals("none", restored.getValue().deletionProtection());
     }
 
     @Test

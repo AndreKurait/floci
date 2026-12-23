@@ -23,6 +23,7 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -680,6 +681,28 @@ class AutoScalingReconcilerTest {
 
         verify(asgService, times(2)).saveAutoScalingGroupIfPresent(asg);
         verify(ec2Service, never()).terminateInstances("us-east-1", List.of("i-owned"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "false,false", "null,false"})
+    void scaleOutProtectsNewInstancesFromScaleInOnlyWhenTheGroupAsksFor(String setting, boolean expected) {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
+        AutoScalingGroup asg = launchTemplateAsg();
+        asg.setNewInstancesProtectedFromScaleIn("null".equals(setting) ? null : Boolean.valueOf(setting));
+        stubLaunchTemplate(ec2Service, "ami-version-1", "t3.micro");
+        when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
+        when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                .thenReturn(reservation(ec2Instance("i-new", InstanceState.pending())));
+
+        reconciler.reconcile(asg);
+
+        assertEquals(1, asg.getInstances().size());
+        assertEquals(expected, asg.getInstances().getFirst().isProtectedFromScaleIn());
     }
 
     @Test

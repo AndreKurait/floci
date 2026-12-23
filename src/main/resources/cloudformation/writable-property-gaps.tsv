@@ -5,14 +5,7 @@ AWS::ApiGateway::RestApi	EndpointAccessMode	accepted and ignored
 AWS::ApiGateway::RestApi	Parameters	accepted and ignored
 AWS::ApiGateway::RestApi	SecurityPolicy	accepted and ignored
 AWS::ApplicationAutoScaling::ScalingPolicy	PredictiveScalingPolicyConfiguration	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneIds	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneImpairmentPolicy	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	Context	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	DeletionProtection	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	InstanceLifecyclePolicy	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	NewInstancesProtectedFromScaleIn	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	PlacementGroup	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::AutoScaling::LaunchConfiguration	ClassicLinkVPCId	accepted and ignored
 AWS::AutoScaling::LaunchConfiguration	ClassicLinkVPCSecurityGroups	accepted and ignored

@@ -58,6 +58,13 @@ public class AutoScalingGroup {
     private InstanceMaintenancePolicy instanceMaintenancePolicy;
     private AvailabilityZoneDistribution availabilityZoneDistribution;
     private CapacityReservationSpecification capacityReservationSpecification;
+    private String placementGroup;
+    private Boolean newInstancesProtectedFromScaleIn;
+    private String deletionProtection;
+    private String context;
+    private List<String> availabilityZoneIds;
+    private AvailabilityZoneImpairmentPolicy availabilityZoneImpairmentPolicy;
+    private InstanceLifecyclePolicy instanceLifecyclePolicy;
     // Set only by EnableMetricsCollection/DisableMetricsCollection. 1Minute is the only granularity
     // the model allows, so the metric names are all that needs storing.
     private List<String> enabledMetrics = new ArrayList<>();
@@ -191,6 +198,27 @@ public class AutoScalingGroup {
 
     public CapacityReservationSpecification getCapacityReservationSpecification() { return capacityReservationSpecification; }
     public void setCapacityReservationSpecification(CapacityReservationSpecification v) { this.capacityReservationSpecification = v; }
+
+    public String getPlacementGroup() { return placementGroup; }
+    public void setPlacementGroup(String v) { this.placementGroup = v; }
+
+    public Boolean getNewInstancesProtectedFromScaleIn() { return newInstancesProtectedFromScaleIn; }
+    public void setNewInstancesProtectedFromScaleIn(Boolean v) { this.newInstancesProtectedFromScaleIn = v; }
+
+    public String getDeletionProtection() { return deletionProtection; }
+    public void setDeletionProtection(String v) { this.deletionProtection = v; }
+
+    public String getContext() { return context; }
+    public void setContext(String v) { this.context = v; }
+
+    public List<String> getAvailabilityZoneIds() { return availabilityZoneIds; }
+    public void setAvailabilityZoneIds(List<String> v) { this.availabilityZoneIds = v; }
+
+    public AvailabilityZoneImpairmentPolicy getAvailabilityZoneImpairmentPolicy() { return availabilityZoneImpairmentPolicy; }
+    public void setAvailabilityZoneImpairmentPolicy(AvailabilityZoneImpairmentPolicy v) { this.availabilityZoneImpairmentPolicy = v; }
+
+    public InstanceLifecyclePolicy getInstanceLifecyclePolicy() { return instanceLifecyclePolicy; }
+    public void setInstanceLifecyclePolicy(InstanceLifecyclePolicy v) { this.instanceLifecyclePolicy = v; }
 
     public List<String> getEnabledMetrics() { return enabledMetrics; }
     public void setEnabledMetrics(List<String> v) { this.enabledMetrics = v != null ? new ArrayList<>(v) : new ArrayList<>(); }

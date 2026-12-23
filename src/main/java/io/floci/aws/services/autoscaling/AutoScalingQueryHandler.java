@@ -14,7 +14,9 @@ import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneImpairmentPolicy;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
@@ -368,6 +370,20 @@ public class AutoScalingQueryHandler {
         appendInstanceMaintenancePolicyXml(xml, asg.getInstanceMaintenancePolicy());
         appendAvailabilityZoneDistributionXml(xml, asg.getAvailabilityZoneDistribution());
         appendCapacityReservationSpecificationXml(xml, asg.getCapacityReservationSpecification());
+        if (asg.getPlacementGroup() != null) {
+            xml.elem("PlacementGroup", asg.getPlacementGroup());
+        }
+        if (asg.getNewInstancesProtectedFromScaleIn() != null) {
+            xml.elem("NewInstancesProtectedFromScaleIn", String.valueOf(asg.getNewInstancesProtectedFromScaleIn()));
+        }
+        if (asg.getDeletionProtection() != null) {
+            xml.elem("DeletionProtection", asg.getDeletionProtection());
+        }
+        if (asg.getContext() != null) {
+            xml.elem("Context", asg.getContext());
+        }
+        appendAvailabilityZoneImpairmentPolicyXml(xml, asg.getAvailabilityZoneImpairmentPolicy());
+        appendInstanceLifecyclePolicyXml(xml, asg.getInstanceLifecyclePolicy());
         appendEnabledMetricsXml(xml, asg.getEnabledMetrics());
         if (asg.getLaunchConfigurationName() != null) {
             xml.elem("LaunchConfigurationName", asg.getLaunchConfigurationName());
@@ -395,6 +411,11 @@ public class AutoScalingQueryHandler {
         xml.start("AvailabilityZones");
         for (String az : asg.getAvailabilityZones()) { xml.elem("member", az); }
         xml.end("AvailabilityZones");
+        if (asg.getAvailabilityZoneIds() != null) {
+            xml.start("AvailabilityZoneIds");
+            for (String zoneId : asg.getAvailabilityZoneIds()) { xml.elem("member", zoneId); }
+            xml.end("AvailabilityZoneIds");
+        }
 
         if (!asg.getSubnetIds().isEmpty()) {
             xml.elem("VPCZoneIdentifier", String.join(",", asg.getSubnetIds()));
@@ -739,6 +760,34 @@ public class AutoScalingQueryHandler {
             xml.elem("MaxHealthyPercentage", String.valueOf(policy.getMaxHealthyPercentage()));
         }
         xml.end("InstanceMaintenancePolicy");
+    }
+
+    private static void appendAvailabilityZoneImpairmentPolicyXml(XmlBuilder xml,
+                                                                  AvailabilityZoneImpairmentPolicy policy) {
+        if (policy == null) {
+            return;
+        }
+        xml.start("AvailabilityZoneImpairmentPolicy");
+        if (policy.getZonalShiftEnabled() != null) {
+            xml.elem("ZonalShiftEnabled", String.valueOf(policy.getZonalShiftEnabled()));
+        }
+        if (policy.getImpairedZoneHealthCheckBehavior() != null) {
+            xml.elem("ImpairedZoneHealthCheckBehavior", policy.getImpairedZoneHealthCheckBehavior());
+        }
+        xml.end("AvailabilityZoneImpairmentPolicy");
+    }
+
+    private static void appendInstanceLifecyclePolicyXml(XmlBuilder xml, InstanceLifecyclePolicy policy) {
+        if (policy == null) {
+            return;
+        }
+        xml.start("InstanceLifecyclePolicy");
+        if (policy.getTerminateHookAbandon() != null) {
+            xml.start("RetentionTriggers")
+               .elem("TerminateHookAbandon", policy.getTerminateHookAbandon())
+               .end("RetentionTriggers");
+        }
+        xml.end("InstanceLifecyclePolicy");
     }
 
     private static void appendAvailabilityZoneDistributionXml(XmlBuilder xml,
@@ -1757,7 +1806,31 @@ public class AutoScalingQueryHandler {
                 p.getFirst("ServiceLinkedRoleARN"),
                 parseInstanceMaintenancePolicy(p),
                 parseAvailabilityZoneDistribution(p),
-                parseCapacityReservationSpecification(p));
+                parseCapacityReservationSpecification(p),
+                p.getFirst("PlacementGroup"),
+                nullableBoolParam(p, "NewInstancesProtectedFromScaleIn"),
+                p.getFirst("DeletionProtection"),
+                p.getFirst("Context"),
+                hasAnyPrefix(p, "AvailabilityZoneIds.") ? memberList(p, "AvailabilityZoneIds") : null,
+                parseAvailabilityZoneImpairmentPolicy(p),
+                parseInstanceLifecyclePolicy(p));
+    }
+
+    private AvailabilityZoneImpairmentPolicy parseAvailabilityZoneImpairmentPolicy(MultivaluedMap<String, String> p) {
+        if (!hasAnyPrefix(p, "AvailabilityZoneImpairmentPolicy.")) {
+            return null;
+        }
+        return new AvailabilityZoneImpairmentPolicy(
+                nullableBoolParam(p, "AvailabilityZoneImpairmentPolicy.ZonalShiftEnabled"),
+                p.getFirst("AvailabilityZoneImpairmentPolicy.ImpairedZoneHealthCheckBehavior"));
+    }
+
+    private InstanceLifecyclePolicy parseInstanceLifecyclePolicy(MultivaluedMap<String, String> p) {
+        if (!hasAnyPrefix(p, "InstanceLifecyclePolicy.")) {
+            return null;
+        }
+        return new InstanceLifecyclePolicy(
+                p.getFirst("InstanceLifecyclePolicy.RetentionTriggers.TerminateHookAbandon"));
     }
 
     private InstanceMaintenancePolicy parseInstanceMaintenancePolicy(MultivaluedMap<String, String> p) {

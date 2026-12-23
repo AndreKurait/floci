@@ -1039,6 +1039,7 @@ public class AutoScalingReconciler {
             asgInst.setInstanceId(ec2Inst.getInstanceId());
             asgInst.setLifecycleState("Pending");
             asgInst.setHealthStatus("Healthy");
+            asgInst.setProtectedFromScaleIn(Boolean.TRUE.equals(asg.getNewInstancesProtectedFromScaleIn()));
             if (metadata != null) {
                 asgInst.setAvailabilityZone(metadata.availabilityZone() != null ? metadata.availabilityZone()
                         : ec2Inst.getPlacement() != null ? ec2Inst.getPlacement().getAvailabilityZone() : null);

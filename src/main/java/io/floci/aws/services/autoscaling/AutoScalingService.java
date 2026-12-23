@@ -1,6 +1,8 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -14,7 +16,9 @@ import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneImpairmentPolicy;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.InstanceRefreshReplacement;
@@ -228,6 +232,18 @@ public class AutoScalingService implements PassedRoleLookup {
     static final String INVALID_CAPACITY_DISTRIBUTION_STRATEGY_MESSAGE =
             "The specified value for CapacityDistributionStrategy is not valid. Valid values are: "
                     + "balanced-only, balanced-best-effort, reservations-then-balanced.";
+    static final Set<String> DELETION_PROTECTION_VALUES =
+            Set.of("none", "prevent-force-deletion", "prevent-all-deletion");
+    static final String INVALID_DELETION_PROTECTION_MESSAGE =
+            "The specified value for DeletionProtection is not valid. Valid values are: "
+                    + "none, prevent-force-deletion, prevent-all-deletion.";
+    static final Set<String> IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIORS = Set.of("ReplaceUnhealthy", "IgnoreUnhealthy");
+    static final String INVALID_IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIOR_MESSAGE =
+            "The specified value for ImpairedZoneHealthCheckBehavior is not valid. Valid values are: "
+                    + "ReplaceUnhealthy, IgnoreUnhealthy.";
+    static final Set<String> TERMINATE_HOOK_ABANDON_VALUES = Set.of("retain", "terminate");
+    static final String INVALID_TERMINATE_HOOK_ABANDON_MESSAGE =
+            "The specified value for TerminateHookAbandon is not valid. Valid values are: retain, terminate.";
     static final Set<String> CAPACITY_RESERVATION_PREFERENCES =
             Set.of("capacity-reservations-only", "capacity-reservations-first", "none", "default");
     static final String INVALID_CAPACITY_RESERVATION_PREFERENCE_MESSAGE =
@@ -633,8 +649,10 @@ public class AutoScalingService implements PassedRoleLookup {
                         mixedInstancesPolicy);
                 Instance source = instanceId != null && ec2Service != null
                         ? requireEligibleSourceInstance(region, instanceId) : null;
-                boolean namesPlacement = !isEmptyList(availabilityZones) || !isEmptyList(subnetIds);
-                List<String> groupZones = source != null && !namesPlacement ? zoneOf(source) : availabilityZones;
+                List<String> namedZones = withZoneIds(region, availabilityZones,
+                        optionalFields != null ? optionalFields.availabilityZoneIds() : null);
+                boolean namesPlacement = !isEmptyList(namedZones) || !isEmptyList(subnetIds);
+                List<String> groupZones = source != null && !namesPlacement ? zoneOf(source) : namedZones;
                 List<String> groupSubnets = source != null && !namesPlacement ? subnetOf(source) : subnetIds;
                 List<String> zones = resolveAvailabilityZones(region, groupZones, groupSubnets);
 
@@ -694,6 +712,28 @@ public class AutoScalingService implements PassedRoleLookup {
         return asg;
     }
 
+    /**
+     * {@code availabilityZones} and the zones {@code zoneIds} name, which only this region's modelled zones do. A
+     * request that names no zone ids keeps its zones as they are.
+     */
+    private static List<String> withZoneIds(String region, List<String> availabilityZones, List<String> zoneIds) {
+        if (isEmptyList(zoneIds)) {
+            return availabilityZones;
+        }
+        List<String> zones = new ArrayList<>(availabilityZones != null ? availabilityZones : List.of());
+        for (String zoneId : zoneIds) {
+            int index = AvailabilityZoneIds.indexOf(region, zoneId);
+            if (index < 1 || index > Ec2Service.MODELLED_ZONE_COUNT) {
+                throw new AwsException("ValidationError", "Invalid availability zone ID: '" + zoneId + "'.", 400);
+            }
+            String zone = AvailabilityZones.name(region, index);
+            if (!zones.contains(zone)) {
+                zones.add(zone);
+            }
+        }
+        return zones;
+    }
+
     public void updateAutoScalingGroup(String region, String name,
                                         String launchConfigName,
                                         String launchTemplateId, String launchTemplateName,
@@ -730,9 +770,10 @@ public class AutoScalingService implements PassedRoleLookup {
                 validateDesiredCapacityType(
                         effectiveDesiredCapacityType(asg, optionalFields),
                         effectiveIdentity.mixedInstancesPolicy());
-                List<String> updatedZones = availabilityZones;
+                List<String> updatedZones = withZoneIds(region, availabilityZones,
+                        optionalFields != null ? optionalFields.availabilityZoneIds() : null);
                 if (subnetIds != null && !subnetIds.isEmpty()) {
-                    updatedZones = resolveAvailabilityZones(region, availabilityZones, subnetIds);
+                    updatedZones = resolveAvailabilityZones(region, updatedZones, subnetIds);
                 }
                 if (launchConfigName != null) {
                     asg.setLaunchConfigurationName(launchConfigName);
@@ -861,11 +902,25 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
+    /**
+     * DeletionProtection {@code prevent-all-deletion} refuses every delete, and {@code prevent-force-deletion}
+     * refuses one with ForceDelete, until the group is updated to {@code none}.
+     */
+    private static void rejectProtectedDeletion(AutoScalingGroup asg, boolean forceDelete) {
+        String protection = asg.getDeletionProtection();
+        if ("prevent-all-deletion".equals(protection) || (forceDelete && "prevent-force-deletion".equals(protection))) {
+            throw new AwsException("ValidationError", "Auto Scaling group '" + asg.getAutoScalingGroupName()
+                    + "' cannot be deleted: its DeletionProtection is " + protection
+                    + ". Update DeletionProtection to none first.", 400);
+        }
+    }
+
     /** Adds the instances whose termination it starts to {@code terminating}. */
     private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating) {
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
+            rejectProtectedDeletion(asg, forceDelete);
             List<AsgInstance> active = asg.getInstances().stream()
                     .filter(i -> !"Terminated".equals(i.getLifecycleState()))
                     .collect(Collectors.toList());
@@ -3133,6 +3188,20 @@ public class AutoScalingService implements PassedRoleLookup {
             throw new AwsException("ValidationError", INVALID_CAPACITY_DISTRIBUTION_STRATEGY_MESSAGE, 400);
         }
         validateCapacityReservationSpecification(optionalFields.capacityReservationSpecification(), region);
+        String deletionProtection = optionalFields.deletionProtection();
+        if (deletionProtection != null && !DELETION_PROTECTION_VALUES.contains(deletionProtection)) {
+            throw new AwsException("ValidationError", INVALID_DELETION_PROTECTION_MESSAGE, 400);
+        }
+        AvailabilityZoneImpairmentPolicy impairmentPolicy = optionalFields.availabilityZoneImpairmentPolicy();
+        if (impairmentPolicy != null && impairmentPolicy.getImpairedZoneHealthCheckBehavior() != null
+                && !IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIORS.contains(impairmentPolicy.getImpairedZoneHealthCheckBehavior())) {
+            throw new AwsException("ValidationError", INVALID_IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIOR_MESSAGE, 400);
+        }
+        InstanceLifecyclePolicy lifecyclePolicy = optionalFields.instanceLifecyclePolicy();
+        if (lifecyclePolicy != null && lifecyclePolicy.getTerminateHookAbandon() != null
+                && !TERMINATE_HOOK_ABANDON_VALUES.contains(lifecyclePolicy.getTerminateHookAbandon())) {
+            throw new AwsException("ValidationError", INVALID_TERMINATE_HOOK_ABANDON_MESSAGE, 400);
+        }
     }
 
     /**

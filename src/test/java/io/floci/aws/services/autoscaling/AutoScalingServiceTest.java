@@ -7,7 +7,9 @@ import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneImpairmentPolicy;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
@@ -2997,6 +2999,129 @@ class AutoScalingServiceTest {
                 () -> service.enableMetricsCollection(REGION, "test-asg", List.of("CPUUtilization"), "1Minute"));
         assertEquals("ValidationError", unknown.getErrorCode());
         assertEquals(List.of(), enabledMetrics());
+    }
+
+    @Test
+    void createStoresTheSettingsADescribeReturns() {
+        createWithStructures("settings-asg", settings("spread-1", true, "none", "ctx-a",
+                new AvailabilityZoneImpairmentPolicy(true, "IgnoreUnhealthy"),
+                new InstanceLifecyclePolicy("terminate"), null));
+
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("settings-asg")).getFirst();
+        assertEquals("spread-1", group.getPlacementGroup());
+        assertEquals(Boolean.TRUE, group.getNewInstancesProtectedFromScaleIn());
+        assertEquals("none", group.getDeletionProtection());
+        assertEquals("ctx-a", group.getContext());
+        assertEquals(Boolean.TRUE, group.getAvailabilityZoneImpairmentPolicy().getZonalShiftEnabled());
+        assertEquals("IgnoreUnhealthy",
+                group.getAvailabilityZoneImpairmentPolicy().getImpairedZoneHealthCheckBehavior());
+        assertEquals("terminate", group.getInstanceLifecyclePolicy().getTerminateHookAbandon());
+    }
+
+    @Test
+    void createWithoutTheSettingsLeavesThemUnset() {
+        createWithStructures("plain-asg", AsgOptionalFields.none());
+
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("plain-asg")).getFirst();
+        assertNull(group.getPlacementGroup());
+        assertNull(group.getNewInstancesProtectedFromScaleIn());
+        assertNull(group.getDeletionProtection());
+        assertNull(group.getContext());
+        assertNull(group.getAvailabilityZoneIds());
+        assertNull(group.getAvailabilityZoneImpairmentPolicy());
+        assertNull(group.getInstanceLifecyclePolicy());
+    }
+
+    @Test
+    void availabilityZoneIdsJoinTheZonesTheirIdsNameAndAnUnmodelledIdIsRejected() {
+        createWithStructures("zone-id-asg", settings(null, null, null, null, null, null, List.of("use1-az2")));
+
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("zone-id-asg")).getFirst();
+        assertEquals(List.of("us-east-1a", "us-east-1b"), group.getAvailabilityZones());
+        assertEquals(List.of("use1-az2"), group.getAvailabilityZoneIds());
+
+        for (String zoneId : List.of("euw1-az1", "use1-az99", "not-a-zone-id")) {
+            AwsException error = assertThrows(AwsException.class, () -> createWithStructures("bad-zone-id-asg",
+                    settings(null, null, null, null, null, null, List.of(zoneId))));
+            assertEquals("ValidationError", error.getErrorCode());
+            assertEquals("Invalid availability zone ID: '" + zoneId + "'.", error.getMessage());
+        }
+        assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of("bad-zone-id-asg")));
+    }
+
+    @Test
+    void createRejectsAnUnknownDeletionProtectionImpairmentBehaviorOrHookAbandon() {
+        AwsException protection = assertThrows(AwsException.class, () -> createWithStructures("bad-protection-asg",
+                settings(null, null, "always", null, null, null, null)));
+        assertEquals(AutoScalingService.INVALID_DELETION_PROTECTION_MESSAGE, protection.getMessage());
+
+        AwsException behavior = assertThrows(AwsException.class, () -> createWithStructures("bad-behavior-asg",
+                settings(null, null, null, null, new AvailabilityZoneImpairmentPolicy(true, "Ignore"), null, null)));
+        assertEquals(AutoScalingService.INVALID_IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIOR_MESSAGE, behavior.getMessage());
+
+        AwsException abandon = assertThrows(AwsException.class, () -> createWithStructures("bad-abandon-asg",
+                settings(null, null, null, null, null, new InstanceLifecyclePolicy("keep"), null)));
+        assertEquals(AutoScalingService.INVALID_TERMINATE_HOOK_ABANDON_MESSAGE, abandon.getMessage());
+
+        assertEquals(List.of(), service.describeAutoScalingGroups(REGION,
+                List.of("bad-protection-asg", "bad-behavior-asg", "bad-abandon-asg")));
+    }
+
+    @Test
+    void updateChangesTheSettingsItCarriesAndLeavesTheOthersAlone() {
+        createWithStructures("update-settings-asg", settings("spread-1", true, "none", "ctx-a", null, null, null));
+
+        service.updateAutoScalingGroup(REGION, "update-settings-asg", null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null,
+                settings(null, false, "prevent-force-deletion", "ctx-b", null, null, null));
+
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("update-settings-asg")).getFirst();
+        assertEquals("spread-1", group.getPlacementGroup());
+        assertEquals(Boolean.FALSE, group.getNewInstancesProtectedFromScaleIn());
+        assertEquals("prevent-force-deletion", group.getDeletionProtection());
+        assertEquals("ctx-b", group.getContext());
+    }
+
+    @Test
+    void preventAllDeletionRefusesEveryDeleteUntilTheGroupIsUpdatedToNone() {
+        createWithStructures("protected-asg", settings(null, null, "prevent-all-deletion", null, null, null, null));
+
+        for (boolean force : List.of(false, true)) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.deleteAutoScalingGroup(REGION, "protected-asg", force));
+            assertEquals("ValidationError", refused.getErrorCode());
+        }
+        assertEquals(1, service.describeAutoScalingGroups(REGION, List.of("protected-asg")).size());
+
+        service.updateAutoScalingGroup(REGION, "protected-asg", null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null,
+                settings(null, null, "none", null, null, null, null));
+        service.deleteAutoScalingGroup(REGION, "protected-asg", true);
+
+        assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of("protected-asg")));
+    }
+
+    @Test
+    void preventForceDeletionRefusesOnlyAForcedDelete() {
+        createWithStructures("force-protected-asg",
+                settings(null, null, "prevent-force-deletion", null, null, null, null));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.deleteAutoScalingGroup(REGION, "force-protected-asg", true));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals(1, service.describeAutoScalingGroups(REGION, List.of("force-protected-asg")).size());
+
+        service.deleteAutoScalingGroup(REGION, "force-protected-asg", false);
+
+        assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of("force-protected-asg")));
+    }
+
+    private static AsgOptionalFields settings(String placementGroup, Boolean newInstancesProtected,
+                                              String deletionProtection, String context,
+                                              AvailabilityZoneImpairmentPolicy impairmentPolicy,
+                                              InstanceLifecyclePolicy lifecyclePolicy, List<String> zoneIds) {
+        return new AsgOptionalFields(null, null, null, null, null, null, null, null, placementGroup,
+                newInstancesProtected, deletionProtection, context, zoneIds, impairmentPolicy, lifecyclePolicy);
     }
 
     private List<String> enabledMetrics() {

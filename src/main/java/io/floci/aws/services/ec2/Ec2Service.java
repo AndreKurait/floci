@@ -237,6 +237,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * outside them, so they cannot drift apart.
      */
     private static final String[] MODELLED_ZONE_SUFFIXES = {"a", "b", "c"};
+    /** How many zones a region is modelled with: its zone ids run from 1 to this. */
+    public static final int MODELLED_ZONE_COUNT = MODELLED_ZONE_SUFFIXES.length;
     static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
     private static final int DEFAULT_ROOT_VOLUME_SIZE_GIB = 8;
