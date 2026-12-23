@@ -32,6 +32,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -91,6 +92,46 @@ class WafV2CfnProvisionerTest {
 
         verify(wafV2).updateWebAcl(any(), eq("REGIONAL"), eq("acl-123"), eq("portal"), eq("lock-1"));
         assertEquals("portal|acl-123|REGIONAL", resource.getPhysicalId());
+    }
+
+    @Test
+    void webAclCreateHandsItsAnalyticsApplicationMonetizationAndDdosSettingsToTheService() {
+        WebAcl created = acl("portal", "acl-1", "REGIONAL", "lock-1");
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal"), eq("us-east-1"))).thenReturn(created);
+
+        provisioner.provision(resource(), webAclSettingsProps("portal", "DISABLED", "one"), context());
+
+        ArgumentCaptor<WebAcl> desired = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).createWebAcl(desired.capture(), eq("REGIONAL"), eq("portal"), eq("us-east-1"));
+        assertEquals("{\"Mode\":\"DISABLED\"}", desired.getValue().getAnalyticsConfig());
+        assertEquals("{\"Attributes\":[{\"Name\":\"app\",\"Values\":[\"one\"]}]}",
+                desired.getValue().getApplicationConfig());
+        assertEquals("{\"CurrencyMode\":\"TEST\"}", desired.getValue().getMonetizationConfig());
+        assertEquals("{\"ALBLowReputationMode\":\"ALWAYS_ON\"}", desired.getValue().getOnSourceDDoSProtectionConfig());
+    }
+
+    @Test
+    void webAclUpdateHandsTheChangedSettingsToTheServiceAndADroppedOneAsNone() {
+        WebAcl existing = acl("portal", "acl-1", "REGIONAL", "lock-1");
+        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(existing));
+        when(wafV2.getWebAcl("REGIONAL", "acl-1", "portal")).thenReturn(existing);
+        StackResource resource = resource();
+        resource.setPhysicalId("portal|acl-1|REGIONAL");
+
+        provisioner.provision(resource, webAclSettingsProps("portal", "CROSS_REGION", "two"), context());
+        provisioner.provision(resource, requiredProps("portal"), context());
+
+        ArgumentCaptor<WebAcl> desired = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2, times(2))
+                .updateWebAcl(desired.capture(), eq("REGIONAL"), eq("acl-1"), eq("portal"), eq("lock-1"));
+        WebAcl changed = desired.getAllValues().get(0);
+        assertEquals("{\"Mode\":\"CROSS_REGION\"}", changed.getAnalyticsConfig());
+        assertEquals("{\"Attributes\":[{\"Name\":\"app\",\"Values\":[\"two\"]}]}", changed.getApplicationConfig());
+        WebAcl dropped = desired.getAllValues().get(1);
+        assertNull(dropped.getAnalyticsConfig());
+        assertNull(dropped.getApplicationConfig());
+        assertNull(dropped.getMonetizationConfig());
+        assertNull(dropped.getOnSourceDDoSProtectionConfig());
     }
 
     @Test
@@ -910,6 +951,17 @@ class WafV2CfnProvisionerTest {
         assertEquals("ValidationError", failure.getErrorCode());
         assertEquals("AWS::WAFv2::WebACL requires " + property, failure.getMessage());
         verifyNoInteractions(wafV2);
+    }
+
+    private ObjectNode webAclSettingsProps(String name, String analyticsMode, String attributeValue) {
+        ObjectNode props = requiredProps(name);
+        props.set("AnalyticsConfig", mapper.createObjectNode().put("Mode", analyticsMode));
+        props.set("ApplicationConfig", mapper.createObjectNode().set("Attributes", mapper.createArrayNode()
+                .add(mapper.createObjectNode().put("Name", "app")
+                        .set("Values", mapper.createArrayNode().add(attributeValue)))));
+        props.set("MonetizationConfig", mapper.createObjectNode().put("CurrencyMode", "TEST"));
+        props.set("OnSourceDDoSProtectionConfig", mapper.createObjectNode().put("ALBLowReputationMode", "ALWAYS_ON"));
+        return props;
     }
 
     private ObjectNode requiredProps(String name) {

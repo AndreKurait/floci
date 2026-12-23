@@ -10,7 +10,8 @@ import java.util.Map;
 
 /**
  * WAF v2 Web ACL. Recursive sub-structures (DefaultAction, Rules, VisibilityConfig,
- * CaptchaConfig, ChallengeConfig, AssociationConfig, CustomResponseBodies) are stored
+ * CaptchaConfig, ChallengeConfig, AssociationConfig, AnalyticsConfig, ApplicationConfig,
+ * MonetizationConfig, OnSourceDDoSProtectionConfig, CustomResponseBodies) are stored
  * as raw JSON strings and re-emitted verbatim — Phase 1 does not parse rule logic.
  * {@code lockToken} backs the optimistic-concurrency contract; it is returned beside
  * the resource on Get and rotated on Update, never embedded in the wire WebACL shape.
@@ -33,6 +34,10 @@ public class WebAcl implements WafV2Resource {
     private List<String> tokenDomains = new ArrayList<>();
     private String associationConfig;
     private String dataProtectionConfig;
+    private String analyticsConfig;
+    private String applicationConfig;
+    private String monetizationConfig;
+    private String onSourceDDoSProtectionConfig;
     private String labelNamespace;
     private String lockToken;
     private String region;
@@ -85,6 +90,20 @@ public class WebAcl implements WafV2Resource {
 
     public String getDataProtectionConfig() { return dataProtectionConfig; }
     public void setDataProtectionConfig(String dataProtectionConfig) { this.dataProtectionConfig = dataProtectionConfig; }
+
+    public String getAnalyticsConfig() { return analyticsConfig; }
+    public void setAnalyticsConfig(String analyticsConfig) { this.analyticsConfig = analyticsConfig; }
+
+    public String getApplicationConfig() { return applicationConfig; }
+    public void setApplicationConfig(String applicationConfig) { this.applicationConfig = applicationConfig; }
+
+    public String getMonetizationConfig() { return monetizationConfig; }
+    public void setMonetizationConfig(String monetizationConfig) { this.monetizationConfig = monetizationConfig; }
+
+    public String getOnSourceDDoSProtectionConfig() { return onSourceDDoSProtectionConfig; }
+    public void setOnSourceDDoSProtectionConfig(String onSourceDDoSProtectionConfig) {
+        this.onSourceDDoSProtectionConfig = onSourceDDoSProtectionConfig;
+    }
 
     public String getLabelNamespace() { return labelNamespace; }
     public void setLabelNamespace(String labelNamespace) { this.labelNamespace = labelNamespace; }

@@ -19,6 +19,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -66,6 +67,12 @@ public class WafV2Service {
     private static final Set<String> CONDITION_ACTIONS =
             Set.of("ALLOW", "BLOCK", "COUNT", "CAPTCHA", "CHALLENGE", "EXCLUDED_AS_COUNT");
     private static final Set<String> REDACTABLE_FIELDS = Set.of("UriPath", "QueryString", "SingleHeader", "Method");
+    private static final Set<String> ANALYTICS_MODES = Set.of("CROSS_REGION", "DISABLED");
+    private static final Set<String> ALB_LOW_REPUTATION_MODES = Set.of("ACTIVE_UNDER_DDOS", "ALWAYS_ON");
+    private static final Set<String> CURRENCY_MODES = Set.of("REAL", "TEST");
+    private static final int MAX_APPLICATION_ATTRIBUTES = 10;
+    private static final int MAX_ATTRIBUTE_VALUES = 10;
+    private static final Pattern ATTRIBUTE_PATTERN = Pattern.compile("[\\w\\-]{1,64}");
 
     /** Separates a key's Region from the {@code Scope:Id} part. */
     private static final String KEY_SEPARATOR = "::";
@@ -127,6 +134,7 @@ public class WafV2Service {
                             + "in your request is a duplicate of an existing one.", 400);
         }
         validateTags(acl.getTags());
+        requireWebAclSettings(acl);
         acl.setId(UUID.randomUUID().toString());
         acl.setName(name);
         acl.setScope(scope);
@@ -147,6 +155,7 @@ public class WafV2Service {
     public synchronized String updateWebAcl(WebAcl changes, String scope, String id, String name, String lockToken) {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
+        requireWebAclSettings(changes);
         existing.setDescription(changes.getDescription());
         existing.setDefaultAction(changes.getDefaultAction());
         existing.setRules(changes.getRules());
@@ -157,8 +166,70 @@ public class WafV2Service {
         existing.setTokenDomains(changes.getTokenDomains());
         existing.setAssociationConfig(changes.getAssociationConfig());
         existing.setDataProtectionConfig(changes.getDataProtectionConfig());
+        existing.setAnalyticsConfig(changes.getAnalyticsConfig());
+        existing.setApplicationConfig(changes.getApplicationConfig());
+        existing.setMonetizationConfig(changes.getMonetizationConfig());
+        existing.setOnSourceDDoSProtectionConfig(changes.getOnSourceDDoSProtectionConfig());
         existing.setCapacity(computeCapacity(changes.getRules()));
         return rotate(existing, webAclStore);
+    }
+
+    /**
+     * Refuses an {@code AnalyticsConfig}, {@code ApplicationConfig}, {@code MonetizationConfig} or
+     * {@code OnSourceDDoSProtectionConfig} that names a value outside the documented ones, before a web ACL is
+     * created or changed, so the API and a stack refuse the same input. A member that is not set passes.
+     */
+    private void requireWebAclSettings(WebAcl acl) {
+        JsonNode analytics = parseConfig(acl.getAnalyticsConfig());
+        if (isSet(analytics)) {
+            requireMember("ANALYTICS_CONFIG", "Mode", analytics.path("Mode"), ANALYTICS_MODES);
+        }
+        JsonNode onSource = parseConfig(acl.getOnSourceDDoSProtectionConfig());
+        if (isSet(onSource)) {
+            requireMember("ON_SOURCE_DDOS_PROTECTION_CONFIG", "ALBLowReputationMode",
+                    onSource.path("ALBLowReputationMode"), ALB_LOW_REPUTATION_MODES);
+        }
+        JsonNode monetization = parseConfig(acl.getMonetizationConfig());
+        if (monetization.has("CurrencyMode")) {
+            requireMember("MONETIZATION_CONFIG", "CurrencyMode", monetization.path("CurrencyMode"), CURRENCY_MODES);
+        }
+        JsonNode application = parseConfig(acl.getApplicationConfig());
+        if (isSet(application)) {
+            requireApplicationAttributes(application.path("Attributes"));
+        }
+    }
+
+    /** The stored JSON of a setting, a missing node when it is not set and an empty object when it is not JSON. */
+    private JsonNode parseConfig(String rawJson) {
+        if (rawJson == null) {
+            return objectMapper.missingNode();
+        }
+        try {
+            return objectMapper.readTree(rawJson);
+        } catch (JacksonException ignored) {
+            // a template can hand a plain string where an object belongs: the checks then find no member
+            return objectMapper.createObjectNode();
+        }
+    }
+
+    private static void requireApplicationAttributes(JsonNode attributes) {
+        requireSized("APPLICATION_CONFIG", "Attributes", attributes, MAX_APPLICATION_ATTRIBUTES);
+        for (JsonNode attribute : attributes) {
+            requireAttributeText(attribute.path("Name"), "Name");
+            JsonNode values = attribute.path("Values");
+            requireSized("APPLICATION_CONFIG", "Values", values, MAX_ATTRIBUTE_VALUES);
+            for (JsonNode value : values) {
+                requireAttributeText(value, "Values");
+            }
+        }
+    }
+
+    private static void requireAttributeText(JsonNode node, String member) {
+        String text = stringOf(node);
+        if (text == null || !ATTRIBUTE_PATTERN.matcher(text).matches()) {
+            throw invalidParameter("APPLICATION_CONFIG", member + "=" + text,
+                    "must be 1 to 64 letters, digits, underscores or hyphens.");
+        }
     }
 
     public synchronized void deleteWebAcl(String scope, String id, String name, String lockToken) {
