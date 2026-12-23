@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -242,6 +243,27 @@ class CloudFormationInPlaceUpdateIntegrationTest {
     private GetAuthorizerResponse authorizer() {
         return stack.client(ApiGatewayClient.builder()).getAuthorizer(request -> request.restApiId(id("Api"))
                 .authorizerId(id("Authorizer")));
+    }
+
+    @Test
+    void aRestApiLosesThePolicyTheTemplateDropsAndAFailedUpdateKeepsIt() {
+        String api = "'Api':{'Type':'AWS::ApiGateway::RestApi','Properties':{'Name':'in-place'%s}}";
+        create(api.formatted("""
+                ,'Policy':{'Version':'2012-10-17','Statement':[{'Effect':'Allow','Principal':'*',
+                  'Action':'execute-api:Invoke','Resource':'execute-api:/*'}]}"""));
+        String declared = resourcePolicy();
+        assertTrue(declared.contains("execute-api:Invoke"), declared);
+
+        String dropped = api.formatted("");
+        stack.update(template(dropped + CfnStackWaits.failingResourceAfter("Api")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(declared, resourcePolicy());
+
+        update(dropped);
+        assertNull(resourcePolicy());
+    }
+
+    private String resourcePolicy() {
+        return stack.client(ApiGatewayClient.builder()).getRestApi(request -> request.restApiId(id("Api"))).policy();
     }
 
     /** A network with two subnets, for resources that need two zones. */

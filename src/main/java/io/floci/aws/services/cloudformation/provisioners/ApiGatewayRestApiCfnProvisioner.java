@@ -543,8 +543,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                         // declared ones are applied again.
                         apiGatewayService.updateRestApi(region, api.getId(), nameAndDescription);
                     }
-                    if (policy != null) {
-                        apiGatewayService.updateRestApi(region, api.getId(), List.of(replacePatchOp("/policy", policy)));
+                    // A policy that the template drops goes, unless the document brings one of its own.
+                    boolean dropsPolicy = policy == null && !created && ctx.previouslyDeclared("Policy")
+                            && (openApiDocument == null || !openApiDocument.hasNonNull("x-amazon-apigateway-policy"));
+                    if (policy != null || dropsPolicy) {
+                        apiGatewayService.updateRestApi(region, api.getId(),
+                                List.of(replacePatchOp("/policy", dropsPolicy ? "" : policy)));
                         markPolicyApplied(r);
                     }
                 });
@@ -609,7 +613,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
-    /** Records on an in-place update's snapshot that the update wrote its declared resource policy. */
+    /** Records on an in-place update's snapshot that the update wrote or removed the resource policy. */
     private void markPolicyApplied(StackResource r) {
         if (!r.getAttributes().containsKey(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR)) {
             return;
