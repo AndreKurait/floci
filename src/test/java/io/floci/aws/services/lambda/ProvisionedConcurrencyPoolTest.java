@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
+import io.floci.aws.core.common.docker.LaunchActivity;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
@@ -471,7 +472,83 @@ class ProvisionedConcurrencyPoolTest {
     private void limitEnvironments(int maxEnvironments, LambdaConcurrencyLimiter limiter) {
         pool.shutdown();
         pool = new ProvisionedConcurrencyPool(launcher, functions, aliases, storage, Clock.systemUTC(), 4, 0, false, 15,
-                limiter, Executors.newSingleThreadScheduledExecutor(), DeadlineWaits.SYSTEM, maxEnvironments);
+                limiter, Executors.newSingleThreadScheduledExecutor(), DeadlineWaits.SYSTEM, maxEnvironments, null);
+    }
+
+    /** A pool whose environments start in the background, once a launch of another service, which is going on, is over. */
+    private CountDownLatch startInBackground(int maxEnvironments) throws InterruptedException {
+        AtomicLong now = new AtomicLong();
+        LaunchActivity activity = new LaunchActivity(now::get);
+        pool.shutdown();
+        pool = new ProvisionedConcurrencyPool(launcher, functions, aliases, storage, Clock.systemUTC(), 4, 0, false, 15,
+                new LambdaConcurrencyLimiter(), Executors.newSingleThreadScheduledExecutor(), DeadlineWaits.SYSTEM,
+                maxEnvironments, new BackgroundLaunches(activity, DeadlineWaits.SYSTEM, 8));
+        CountDownLatch launching = new CountDownLatch(1);
+        CountDownLatch over = new CountDownLatch(1);
+        Thread.ofVirtual().start(() -> {
+            activity.track(() -> {
+                launching.countDown();
+                return assertDoesNotThrow(() -> over.await(30, TimeUnit.SECONDS));
+            });
+            now.addAndGet(BackgroundLaunches.QUIET_NANOS);
+        });
+        assertTrue(launching.await(5, TimeUnit.SECONDS));
+        return over;
+    }
+
+    @Test
+    void inTheBackgroundAConfigurationIsReadyAtOnceAndItsEnvironmentsStartAfterOtherLaunches() throws Exception {
+        CountDownLatch otherLaunch = startInBackground(Integer.MAX_VALUE);
+
+        assertCapacity("READY", 20, 20, put(20));
+        assertCapacity("READY", 20, 20, get());
+        assertNull(pool.acquire(version, "live"), "a call starts an environment of its own meanwhile");
+        assertNull(launcher.launched.poll(300, TimeUnit.MILLISECONDS), "the other launch goes first");
+
+        otherLaunch.countDown();
+        List<Environment> started = List.of(launched(), launched(), launched(), launched());
+        assertCapacity("READY", 20, 20, get());
+        started.forEach(environment -> environment.initialized.complete(null));
+        await().atMost(Duration.ofSeconds(5)).until(() -> pool.acquire(version, "live") != null);
+        assertCapacity("READY", 20, 19, get());
+        assertEquals(4, launcher.starts.get(), "as many as a function has room for");
+    }
+
+    @Test
+    void oneThatFailsInTheBackgroundIsNotStartedAgain() throws Exception {
+        CountDownLatch otherLaunch = startInBackground(1);
+        put(20);
+        otherLaunch.countDown();
+        launched().initialized.completeExceptionally(new IllegalStateException("broken"));
+        await().atMost(Duration.ofSeconds(5)).until(() -> !pool.hasEnvironments(version));
+
+        assertCapacity("READY", 20, 20, get());
+        assertNull(launcher.launched.poll(300, TimeUnit.MILLISECONDS));
+        assertNull(pool.acquire(version, "live"));
+
+        pool.delete(REGION, "example", "live", ACCOUNT);
+        put(20);
+        launched().initialized.complete(null);
+        await().atMost(Duration.ofSeconds(5)).until(() -> pool.acquire(version, "live") != null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeletionOrAStopEndsTheWaitInTheBackground(boolean stop) throws Exception {
+        CountDownLatch otherLaunch = startInBackground(2);
+        put(20);
+        assertTrue(pool.hasEnvironments(version));
+
+        if (stop) {
+            pool.stopManagedContainers();
+        } else {
+            pool.delete(REGION, "example", "live", ACCOUNT);
+        }
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> !pool.hasEnvironments(version));
+        otherLaunch.countDown();
+        assertNull(launcher.launched.poll(300, TimeUnit.MILLISECONDS));
+        assertEquals(0, launcher.starts.get());
     }
 
     private static void assertCapacity(String status, int allocated, int available,
@@ -1850,7 +1927,8 @@ class ProvisionedConcurrencyPoolTest {
         when(factory.<ProvisionedConcurrencyPool.Configuration>create(
                 eq("lambda"), eq("lambda-provisioned-concurrency.json"), any())).thenReturn(storage);
         pool = new ProvisionedConcurrencyPool(launcher, functions, aliases, factory,
-                drainConfig((int) budget.toSeconds()), Clock.systemUTC(), new LambdaConcurrencyLimiter());
+                drainConfig((int) budget.toSeconds()), Clock.systemUTC(), new LambdaConcurrencyLimiter(),
+                BackgroundLaunches.besideNoOther());
         put(1);
         Environment first = launched();
         first.initialized.complete(null);

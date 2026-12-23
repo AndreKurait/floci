@@ -34,7 +34,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
@@ -75,9 +74,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
     private final long drainTimeoutNanos;
     private final DeadlineWaits waits;
     private final PreInitializedFunctions preInitialized;
-    /** Few environments initialize ahead of calls at once, so that they leave the machine to the calls. */
-    private final Semaphore initializingAhead =
-            new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 8));
+    private final BackgroundLaunches backgroundLaunches;
     /** The environments in the pool that no call has used yet. */
     private final Set<ContainerHandle> awaitingFirstCall = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, PoolState> poolStates = new ConcurrentHashMap<>();
@@ -123,8 +120,18 @@ public class WarmPool implements ContainerTeardown, Resettable {
 
     @Inject
     public WarmPool(LambdaRuntimeLauncher lambdaRuntimeLauncher, EmulatorConfig config, Clock clock,
-                    ProvisionedConcurrencyPool provisioned) {
+                    ProvisionedConcurrencyPool provisioned, BackgroundLaunches backgroundLaunches) {
+        this(lambdaRuntimeLauncher, config, clock, provisioned, DeadlineWaits.SYSTEM, backgroundLaunches);
+    }
+
+    WarmPool(LambdaRuntimeLauncher lambdaRuntimeLauncher, EmulatorConfig config, Clock clock,
+             ProvisionedConcurrencyPool provisioned) {
         this(lambdaRuntimeLauncher, config, clock, provisioned, DeadlineWaits.SYSTEM);
+    }
+
+    WarmPool(LambdaRuntimeLauncher lambdaRuntimeLauncher, EmulatorConfig config, Clock clock,
+             ProvisionedConcurrencyPool provisioned, DeadlineWaits waits) {
+        this(lambdaRuntimeLauncher, config, clock, provisioned, waits, BackgroundLaunches.besideNoOther());
     }
 
     /**
@@ -132,7 +139,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
      *              {@code provisioned} pool must measure the deadline it is handed on the same one
      */
     WarmPool(LambdaRuntimeLauncher lambdaRuntimeLauncher, EmulatorConfig config, Clock clock,
-             ProvisionedConcurrencyPool provisioned, DeadlineWaits waits) {
+             ProvisionedConcurrencyPool provisioned, DeadlineWaits waits, BackgroundLaunches backgroundLaunches) {
         this.lambdaRuntimeLauncher = lambdaRuntimeLauncher;
         this.provisioned = provisioned;
         this.config = config;
@@ -141,6 +148,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
         this.maxIdleTotal = resolveMaxTotal(config);
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(resolveDrainTimeout(config));
         this.waits = waits;
+        this.backgroundLaunches = backgroundLaunches;
         this.preInitialized = config.services().lambda().preInitializedFunctions()
                 .map(PreInitializedFunctions::of).orElse(PreInitializedFunctions.NONE);
     }
@@ -159,6 +167,7 @@ public class WarmPool implements ContainerTeardown, Resettable {
         this.maxIdleTotal = 0;
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(15);
         this.waits = DeadlineWaits.SYSTEM;
+        this.backgroundLaunches = null;
         this.preInitialized = PreInitializedFunctions.NONE;
     }
 
@@ -508,8 +517,10 @@ public class WarmPool implements ContainerTeardown, Resettable {
      * a deletion overtakes, never gets there, so a call at worst finds what it would have found without it.
      */
     private void initializeAhead(LambdaFunction fn, Lease lease, LifecycleState admission) {
-        initializingAhead.acquireUninterruptibly();
-        try {
+        try (BackgroundLaunches.Turn turn = backgroundLaunches.await(() -> isStale(lease) || isClosing(admission))) {
+            if (turn == null) {
+                return;
+            }
             yieldToCalls(admission);
             try {
                 initializeAheadOnce(fn, lease, admission);
@@ -520,8 +531,12 @@ public class WarmPool implements ContainerTeardown, Resettable {
         } catch (Exception failure) {
             LOG.infov("No environment of function {0} could start ahead of its calls: {1}", fn.getFunctionName(),
                     failure.getMessage() == null ? failure.toString() : failure.getMessage());
-        } finally {
-            initializingAhead.release();
+        }
+    }
+
+    private boolean isClosing(LifecycleState admission) {
+        synchronized (capLock) {
+            return admission.draining || admission.stopped;
         }
     }
 

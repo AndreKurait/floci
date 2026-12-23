@@ -1,6 +1,8 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.concurrent.DeadlineWaits;
+import io.floci.aws.core.common.docker.LaunchActivity;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -17,6 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,6 +44,7 @@ class PreInitializedEnvironmentsTest {
 
     private final LambdaRuntimeLauncher launcher = mock(LambdaRuntimeLauncher.class);
     private final MutableClock clock = new MutableClock();
+    private BackgroundLaunches backgroundLaunches = BackgroundLaunches.besideNoOther();
     private WarmPool pool;
 
     @AfterEach
@@ -64,7 +68,7 @@ class PreInitializedEnvironmentsTest {
         when(lambda.containerDrainTimeoutSeconds()).thenReturn(15);
         when(lambda.preInitializedFunctions()).thenReturn(Optional.of(List.of(functions)));
         when(launcher.isAlive(any())).thenReturn(true);
-        pool = new WarmPool(launcher, config, clock);
+        pool = new WarmPool(launcher, config, clock, null, DeadlineWaits.SYSTEM, backgroundLaunches);
     }
 
     private static LambdaFunction function(String name) {
@@ -106,6 +110,25 @@ class PreInitializedEnvironmentsTest {
         assertEquals(Set.of(first, second), Set.of(pool.acquire(orders), pool.acquire(orders)));
         verify(launcher, times(2)).launch(orders);
         assertSame(third, pool.acquire(orders));
+    }
+
+    @Test
+    void anEnvironmentLetsTheLaunchesOfOtherServicesGoFirst() throws Exception {
+        AtomicLong now = new AtomicLong();
+        LaunchActivity activity = new LaunchActivity(now::get);
+        backgroundLaunches = new BackgroundLaunches(activity, DeadlineWaits.SYSTEM, 1);
+        start("orders");
+        LambdaFunction orders = function("orders");
+        ContainerHandle environment = environment("first");
+        when(launcher.launch(orders)).thenReturn(environment);
+        activity.track(() -> null);
+
+        pool.deployed(orders, null);
+        verify(launcher, after(300).never()).launch(any());
+        now.addAndGet(BackgroundLaunches.QUIET_NANOS);
+
+        awaitWaiting(environment);
+        assertSame(environment, pool.acquire(orders));
     }
 
     @Test
