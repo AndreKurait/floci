@@ -176,7 +176,7 @@ final class VpcRoutingCommands {
                                         List<String> localIpv6Routes) {
         return endpointWithFrontends(privateAddress, privateDevice, localRoutes, hops, deniedDestinations, resolvers,
                 controls, instanceMetadataAllowed, publicDevice, inboundPublicSources, listeners, nativeApi,
-                frontends, instanceIngress, localIpv6Routes, List.of());
+                frontends, instanceIngress, localIpv6Routes, List.of(), ClosedDevices.NONE);
     }
 
     /**
@@ -185,14 +185,15 @@ final class VpcRoutingCommands {
      */
     record AttachedInterface(String device, List<LocalRoute> routes) {}
 
-    /** As above, with the interfaces that were attached to the running instance. */
+    /** As above, with the interfaces that were attached to the running instance, and the devices that carry none. */
     static String endpointWithFrontends(String privateAddress, String privateDevice, List<LocalRoute> localRoutes,
                                         List<Hop> hops, List<String> deniedDestinations, List<String> resolvers,
                                         List<ControlConnection> controls, boolean instanceMetadataAllowed,
                                         String publicDevice, List<String> inboundPublicSources,
                                         List<ControlListener> listeners, NativeApi nativeApi,
                                         List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress,
-                                        List<String> localIpv6Routes, List<AttachedInterface> attached) {
+                                        List<String> localIpv6Routes, List<AttachedInterface> attached,
+                                        ClosedDevices closed) {
         String source = VpcRouteSelection.ipv4(privateAddress);
         StringBuilder script = new StringBuilder("set -eu\n");
         pruneManagedRoutes(script, hops, deniedDestinations);
@@ -224,6 +225,9 @@ final class VpcRoutingCommands {
                         .append(route.allowed() ? " counter accept\n" : " counter drop\n");
             }
             rules.append(leaving).append("counter drop\n");
+        }
+        for (String match : closed.matches("oifname", attached.stream().map(AttachedInterface::device).toList())) {
+            rules.append("add rule inet floci_vpc_routes egress ").append(match).append(" counter drop\n");
         }
         if (frontends.size() > 1) {
             appendFrontendControls(rules, resolvers, controls, listeners);

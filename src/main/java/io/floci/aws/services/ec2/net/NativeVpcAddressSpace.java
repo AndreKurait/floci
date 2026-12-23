@@ -67,7 +67,7 @@ final class NativeVpcAddressSpace {
             }
             ContainerNetwork attached = nativeAttachment(docker.inspectContainerCmd(helper).exec(), network);
             rejectTransportOverlap(vpc, attached);
-            JsonNode links = parse(run(docker, helper, "ip", "-j", "link"));
+            JsonNode links = links(docker, helper);
             String device = deviceFor(links, attached.getMacAddress());
             run(docker, helper, "sh", "-c", commands(device, address, subnet, vpc, ipv6));
             JsonNode actual = parse(run(docker, helper, "ip", "-j", "address", "show", "dev", device));
@@ -118,20 +118,20 @@ final class NativeVpcAddressSpace {
         try {
             ContainerNetwork attached = nativeAttachment(docker.inspectContainerCmd(helper).exec(), network);
             rejectTransportOverlap(vpc, attached);
-            JsonNode links = parse(run(docker, helper, "ip", "-j", "link"));
+            JsonNode links = links(docker, helper);
             String device = deviceFor(links, attached.getMacAddress());
             if (!macAddress.equalsIgnoreCase(attached.getMacAddress())) {
                 // Docker 25 applies an endpoint MAC only when it creates the container, not on connect:
                 // the protected helper gives the device the interface's own MAC before anything uses it.
                 run(docker, helper, "sh", "-c", macCommands(device, macAddress));
-                links = parse(run(docker, helper, "ip", "-j", "link"));
+                links = links(docker, helper);
                 if (!device.equals(deviceFor(links, macAddress))) {
                     throw new IllegalStateException("The attached interface's device did not take its MAC");
                 }
             }
             boolean mainRoute = mainRouteFree(
                     parse(run(docker, helper, "ip", "-j", "-4", "route", "show", "table", "main")), vpc, device);
-            configureAttached(docker, helper, device, address, subnet, vpc, mainRoute);
+            configureAttached(docker, helper, device, trackingZone(links, device), address, subnet, vpc, mainRoute);
             verifyAddress(parse(run(docker, helper, "ip", "-j", "address", "show", "dev", device)),
                     address, subnet.prefix());
             return device;
@@ -157,11 +157,11 @@ final class NativeVpcAddressSpace {
         if (networks == null || !networks.containsKey(network)) {
             return Optional.empty();
         }
-        JsonNode links = parse(run(docker, helper, "ip", "-j", "link"));
+        JsonNode links = links(docker, helper);
         String device = deviceFor(links, macAddress);
         boolean mainRoute = mainRouteFree(
                 parse(run(docker, helper, "ip", "-j", "-4", "route", "show", "table", "main")), vpc, device);
-        configureAttached(docker, helper, device, address, subnet, vpc, mainRoute);
+        configureAttached(docker, helper, device, trackingZone(links, device), address, subnet, vpc, mainRoute);
         verifyAddress(parse(run(docker, helper, "ip", "-j", "address", "show", "dev", device)), address, subnet.prefix());
         return Optional.of(device);
     }
@@ -175,7 +175,7 @@ final class NativeVpcAddressSpace {
         if (networks == null || !networks.containsKey(network)) {
             return;
         }
-        JsonNode links = parse(run(docker, helper, "ip", "-j", "link"));
+        JsonNode links = links(docker, helper);
         String device = deviceFor(links, macAddress);
         synchronized (NAMESPACES.lockFor(helper)) {
             OptionalInt table = heldRouteTable(parse(run(docker, helper, "ip", "-j", "-4", "rule", "show")), address);
@@ -189,11 +189,11 @@ final class NativeVpcAddressSpace {
     /** Serializes choosing and claiming a route table, so two devices of one namespace never share one. */
     private static final StripedLocks NAMESPACES = new StripedLocks(64);
 
-    private static void configureAttached(DockerClient docker, String helper, String device, String address,
+    private static void configureAttached(DockerClient docker, String helper, String device, int zone, String address,
                                           Cidr4 subnet, Cidr4 vpc, boolean mainRoute) {
         synchronized (NAMESPACES.lockFor(helper)) {
             int table = routeTable(parse(run(docker, helper, "ip", "-j", "-4", "rule", "show")), address);
-            run(docker, helper, "sh", "-c", attachedCommands(device, address, subnet, vpc, table, mainRoute));
+            run(docker, helper, "sh", "-c", attachedCommands(device, zone, address, subnet, vpc, table, mainRoute));
         }
     }
 
@@ -233,6 +233,22 @@ final class NativeVpcAddressSpace {
         return OptionalInt.empty();
     }
 
+    /**
+     * The conntrack zone of what crosses an attached device. The kernel gives no two devices of a namespace one index
+     * until it has counted through all of them, so a device finds no connection there that another one opened, and
+     * finds its own again when Floci restores it.
+     */
+    static int trackingZone(JsonNode links, String device) {
+        for (JsonNode link : links) {
+            int index = link.path("ifindex").asInt();
+            if (device.equals(link.path("ifname").asString()) && index > 0) {
+                return index % LAST_ZONE + 1;
+            }
+        }
+        throw new IllegalStateException("The attached interface's device has no index");
+    }
+
+    private static final int LAST_ZONE = 65_535;
     private static final Pattern MAC = Pattern.compile("(?:[0-9a-f]{2}:){5}[0-9a-f]{2}");
 
     static String macCommands(String device, String macAddress) {
@@ -271,7 +287,7 @@ final class NativeVpcAddressSpace {
         return true;
     }
 
-    static String attachedCommands(String device, String address, Cidr4 subnet, Cidr4 vpc, int table,
+    static String attachedCommands(String device, int zone, String address, Cidr4 subnet, Cidr4 vpc, int table,
                                    boolean mainRoute) {
         device = VpcRoutingCommands.device(device);
         address = VpcRouteSelection.ipv4(address);
@@ -293,6 +309,12 @@ final class NativeVpcAddressSpace {
                 add chain inet floci_vpc_attached_%6$d ingress { type filter hook input priority -20; policy accept; }
                 add chain inet floci_vpc_attached_%6$d egress { type filter hook output priority -20; policy accept; }
                 add chain inet floci_vpc_attached_%6$d forwarding { type filter hook forward priority -20; policy accept; }
+                add chain inet floci_vpc_attached_%6$d arriving { type filter hook prerouting priority raw; policy accept; }
+                add chain inet floci_vpc_attached_%6$d leaving { type filter hook output priority raw; policy accept; }
+                flush chain inet floci_vpc_attached_%6$d arriving
+                flush chain inet floci_vpc_attached_%6$d leaving
+                add rule inet floci_vpc_attached_%6$d arriving iifname "%1$s" ct zone set %7$d
+                add rule inet floci_vpc_attached_%6$d leaving oifname "%1$s" ct zone set %7$d
                 flush chain inet floci_vpc_attached_%6$d ingress
                 flush chain inet floci_vpc_attached_%6$d egress
                 flush chain inet floci_vpc_attached_%6$d forwarding
@@ -305,7 +327,7 @@ final class NativeVpcAddressSpace {
                 ip -4 route replace %4$s dev %1$s src %2$s proto 185 table %5$d
                 while ip -4 rule del priority %5$d 2>/dev/null; do :; done
                 ip -4 rule add priority %5$d from %2$s/32 lookup %5$d
-                """.formatted(device, address, subnet.prefix(), vpc, table, table - ATTACHED_TABLE_BASE)
+                """.formatted(device, address, subnet.prefix(), vpc, table, table - ATTACHED_TABLE_BASE, zone)
                 + (mainRoute ? "ip -4 route replace %s dev %s src %s proto 185%n".formatted(vpc, device, address) : "");
     }
 
@@ -335,7 +357,7 @@ final class NativeVpcAddressSpace {
         String guard = guardTable(inspection, ContainerStorageHelper.ownerIdentity(config), account, region);
         run(docker, helper, "nft", "list", "table", "inet", guard);
         ContainerNetwork attached = nativeAttachment(inspection, network);
-        String device = deviceFor(parse(run(docker, helper, "ip", "-j", "link")), attached.getMacAddress());
+        String device = deviceFor(links(docker, helper), attached.getMacAddress());
         verifyAddress(parse(run(docker, helper, "ip", "-j", "address", "show", "dev", device)), address, prefix,
                 ipv6Address);
     }
@@ -466,6 +488,11 @@ final class NativeVpcAddressSpace {
         } catch (IllegalArgumentException notAnAddress) {
             return false;
         }
+    }
+
+    /** Every device of the namespace. */
+    static JsonNode links(DockerClient docker, String helper) {
+        return parse(run(docker, helper, "ip", "-j", "link"));
     }
 
     private static JsonNode parse(String value) {

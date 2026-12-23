@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.ClosedDevices;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 
 import java.net.InetAddress;
@@ -455,7 +456,18 @@ public final class SecurityGroupNftCompiler {
                                   Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                                   Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices) {
         return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, attachedDevices, false);
+                emulatorAddresses, routedPublicAddresses, attachedDevices, ClosedDevices.NONE);
+    }
+
+    /** As above, and nothing passes by the {@code closed} devices, established connections included. */
+    public static String compile(Endpoint target, Collection<Endpoint> peers,
+                                  Map<String, List<String>> prefixLists, List<String> vpcResolvers,
+                                  boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
+                                  Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
+                                  Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices,
+                                  ClosedDevices closed) {
+        return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
+                emulatorAddresses, routedPublicAddresses, attachedDevices, closed, false);
     }
 
     /**
@@ -469,8 +481,18 @@ public final class SecurityGroupNftCompiler {
                             boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
                             Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                             Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices) {
+        return decisions(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
+                emulatorAddresses, routedPublicAddresses, attachedDevices, ClosedDevices.NONE);
+    }
+
+    static String decisions(Endpoint target, Collection<Endpoint> peers,
+                            Map<String, List<String>> prefixLists, List<String> vpcResolvers,
+                            boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
+                            Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
+                            Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices,
+                            ClosedDevices closed) {
         return compile(target, peers, prefixLists, vpcResolvers, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, attachedDevices, true);
+                emulatorAddresses, routedPublicAddresses, attachedDevices, closed, true);
     }
 
     private static String compile(Endpoint target, Collection<Endpoint> peers,
@@ -478,7 +500,7 @@ public final class SecurityGroupNftCompiler {
                                   boolean isolatedAddressSpaces, Predicate<Endpoint> admitted,
                                   Collection<EmulatorOrigin> emulatorOrigins, List<String> emulatorAddresses,
                                   Set<String> routedPublicAddresses, List<AttachedDevice> attachedDevices,
-                                  boolean decisionsOnly) {
+                                  ClosedDevices closed, boolean decisionsOnly) {
         if (target == null || target.groups() == null || target.groups().isEmpty()) {
             throw new IllegalArgumentException("Protected endpoint needs at least one security group");
         }
@@ -489,6 +511,7 @@ public final class SecurityGroupNftCompiler {
         if (devices.stream().map(AttachedDevice::device).distinct().count() != devices.size()) {
             throw new IllegalArgumentException("Two attached interfaces cannot share one device");
         }
+        appendClosed(rules, "ingress", "egress", closed, devices);
         for (AttachedDevice device : devices) {
             rules.append("add chain inet floci_sg ").append(device.ingressChain()).append('\n')
                     .append("add chain inet floci_sg ").append(device.egressChain()).append('\n')
@@ -591,8 +614,20 @@ public final class SecurityGroupNftCompiler {
             }
         }
         appendForwardPolicy(rules, target, managed, prefixLists, isolatedAddressSpaces, admitted, emulatorOrigins,
-                emulatorAddresses, routedPublicAddresses, devices, settled);
+                emulatorAddresses, routedPublicAddresses, devices, closed, settled);
         return rules.toString();
+    }
+
+    /** Before any other rule of the two chains: a connection opened while a device is closed would stay accepted. */
+    private static void appendClosed(StringBuilder rules, String arriving, String leaving, ClosedDevices closed,
+                                     List<AttachedDevice> attached) {
+        List<String> named = attached.stream().map(AttachedDevice::device).toList();
+        for (String match : closed.matches("iifname", named)) {
+            rules.append("add rule inet floci_sg ").append(arriving).append(' ').append(match).append(" drop\n");
+        }
+        for (String match : closed.matches("oifname", named)) {
+            rules.append("add rule inet floci_sg ").append(leaving).append(' ').append(match).append(" drop\n");
+        }
     }
 
     /**
@@ -618,13 +653,14 @@ public final class SecurityGroupNftCompiler {
                                             Map<String, List<String>> prefixLists, boolean isolatedAddressSpaces,
                                             Predicate<Endpoint> admitted, Collection<EmulatorOrigin> emulatorOrigins,
                                             List<String> emulatorAddresses, Set<String> routedPublicAddresses,
-                                            List<AttachedDevice> devices, Settled settled) {
+                                            List<AttachedDevice> devices, ClosedDevices closed, Settled settled) {
         rules.append(FORWARD_CHAINS)
                 .append("flush chain inet floci_sg forward_in\n")
                 .append("flush chain inet floci_sg forward_out\n")
                 .append("flush chain inet floci_sg fwd_ingress\n")
-                .append("flush chain inet floci_sg fwd_egress\n")
-                .append("add rule inet floci_sg forward_in ct state established,related accept\n")
+                .append("flush chain inet floci_sg fwd_egress\n");
+        appendClosed(rules, "forward_in", "forward_out", closed, devices);
+        rules.append("add rule inet floci_sg forward_in ct state established,related accept\n")
                 .append("add rule inet floci_sg forward_out ct state established,related accept\n")
                 // Floci's own rewrite of the Pod Identity address, which the forward chain accepts ahead of
                 // its drops: an accept ends only its own base chain, so these two say it again. The address
@@ -860,7 +896,7 @@ public final class SecurityGroupNftCompiler {
             throw new IllegalArgumentException("An attached interface's policy carries no namespace admissions");
         }
         String compiled = compile(attached, peers, prefixLists, List.of(), true, admitted, List.of(), List.of(),
-                Set.of(), List.of(), decisionsOnly);
+                Set.of(), List.of(), ClosedDevices.NONE, decisionsOnly);
         StringBuilder rules = new StringBuilder()
                 .append("add chain inet floci_sg ").append(device.ingressChain()).append('\n')
                 .append("add chain inet floci_sg ").append(device.egressChain()).append('\n')

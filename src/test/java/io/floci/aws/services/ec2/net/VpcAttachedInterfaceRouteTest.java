@@ -15,7 +15,8 @@ class VpcAttachedInterfaceRouteTest {
                 new VpcRoutingCommands.LocalRoute(VpcRouteSelection.cidr("10.212.0.0/16"), true),
                 new VpcRoutingCommands.LocalRoute(VpcRouteSelection.cidr("0.0.0.0/0"), false));
         return VpcRoutingCommands.endpointWithFrontends("10.212.1.10", "eth1", routes, List.of(), List.of(), List.of(),
-                List.of(), false, null, List.of(), List.of(), null, List.of(), null, List.of(), attached);
+                List.of(), false, null, List.of(), List.of(), null, List.of(), null, List.of(), attached,
+                ClosedDevices.NONE);
     }
 
     @Test

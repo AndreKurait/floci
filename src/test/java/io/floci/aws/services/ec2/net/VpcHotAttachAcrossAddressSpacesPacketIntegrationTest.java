@@ -362,9 +362,90 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
         assertEquals("ok", request(instance.helper(), "10.86.2.10", "10.86.2.20", 9090).stdout());
     }
 
+    /**
+     * The device while Docker has added it and no policy names it yet, and again once its policy is withdrawn. All that
+     * the primary interface's rules know lets it out: its group sends anywhere, and its VPC has the same range.
+     */
+    @Test
+    void nothingPassesByADeviceThatNoPolicyNames() {
+        Vpc home = vpc(ACCOUNT, "10.85.0.0/16", "10.85.1.0/24");
+        Vpc customer = vpc("222222222222", "10.85.0.0/16", "10.85.2.0/24");
+        String customerGroup = group(customer, "customer");
+        customer.client().authorizeSecurityGroupIngress(request -> request.groupId(customerGroup)
+                .ipPermissions(anyAddress()));
+        Member instance = member(home, group(home, "home"), "10.85.1.10");
+        Member neighbor = member(customer, customerGroup, "10.85.2.20");
+        NetworkInterface attached = describe(customer, eni(customer, customerGroup, "10.85.2.10"));
+        listen(neighbor.helper(), "10.85.2.20", 9090);
+
+        String device = connect(instance, customer, attached, "10.85.2.10");
+        assertNotEquals(0, request(instance.helper(), "10.85.2.10", "10.85.2.20", 9090).exitCode());
+
+        protect(instance, customer, customerGroup, attached, "10.85.2.10", device);
+        assertEquals("ok", request(instance.helper(), "10.85.2.10", "10.85.2.20", 9090).stdout());
+
+        RequestScopes.runAs(ACCOUNT, REGION,
+                () -> firewall.detachDevice(instance.eni(), attached.getNetworkInterfaceId()));
+        assertNotEquals(0, request(instance.helper(), "10.85.2.10", "10.85.2.20", 9090).exitCode());
+    }
+
+    /**
+     * A connection open since the groups of an attached interface accepted it, once the address is attached again with a
+     * group that lets nothing out. It carries nothing more, though both of its ends keep it open.
+     */
+    @Test
+    void aConnectionDoesNotOutliveTheAttachmentThatOpenedIt() {
+        Vpc home = vpc(ACCOUNT, "10.84.0.0/16", "10.84.1.0/24");
+        Vpc customer = vpc("222222222222", "10.84.0.0/16", "10.84.2.0/24");
+        String customerGroup = group(customer, "customer");
+        customer.client().authorizeSecurityGroupIngress(request -> request.groupId(customerGroup)
+                .ipPermissions(anyAddress()));
+        String silent = group(customer, "silent");
+        customer.client().revokeSecurityGroupEgress(request -> request.groupId(silent).ipPermissions(anyAddress()));
+        Member instance = member(home, group(home, "home"), "10.84.1.10");
+        Member neighbor = member(customer, customerGroup, "10.84.2.20");
+        NetworkInterface attached = describe(customer, eni(customer, customerGroup, "10.84.2.10"));
+        attach(instance, customer, customerGroup, attached, "10.84.2.10");
+        assertEquals(0, execute(neighbor.helper(), "sh", "-c",
+                "socat TCP4-LISTEN:9091,bind=10.84.2.20,reuseaddr,fork EXEC:cat >/dev/null 2>&1 &").exitCode());
+        await().atMost(Duration.ofSeconds(5)).until(() ->
+                execute(neighbor.helper(), "ss", "-H", "-lnt").stdout().contains("10.84.2.20:9091 "));
+        // The sleep holds the pipe open, and with it the connection, from one line to the next.
+        assertEquals(0, execute(instance.helper(), "sh", "-c", "mkfifo /tmp/sent; sleep 240 >/tmp/sent 2>/dev/null &"
+                + " socat - TCP4:10.84.2.20:9091,bind=10.84.2.10 </tmp/sent >/tmp/echoed 2>/dev/null &").exitCode());
+        send(instance, "before");
+        await().atMost(Duration.ofSeconds(10)).until(() -> echoed(instance).contains("before"));
+
+        detach();
+        attach(instance, customer, silent, attached, "10.84.2.10");
+        send(instance, "after");
+
+        await().during(Duration.ofSeconds(5)).atMost(Duration.ofSeconds(15))
+                .until(() -> !echoed(instance).contains("after"));
+    }
+
+    private void send(Member member, String line) {
+        assertEquals(0, execute(member.helper(), "sh", "-c", "echo " + line + " >/tmp/sent").exitCode());
+    }
+
+    private String echoed(Member member) {
+        return execute(member.helper(), "cat", "/tmp/echoed").stdout();
+    }
+
+    private static IpPermission anyAddress() {
+        return IpPermission.builder().ipProtocol("-1").ipRanges(range -> range.cidrIp("0.0.0.0/0")).build();
+    }
+
     /** Attaches the interface of {@code customer} to {@code instance} and returns its device; {@link #detach} ends it. */
     private String attach(Member instance, Vpc customer, String group, NetworkInterface attached, String address) {
+        String device = connect(instance, customer, attached, address);
+        protect(instance, customer, group, attached, address, device);
+        return device;
+    }
+
+    private String connect(Member instance, Vpc customer, NetworkInterface attached, String address) {
         String eni = attached.getNetworkInterfaceId();
+        RequestScopes.runAs(ACCOUNT, REGION, () -> firewall.expectDevice(instance.eni(), eni));
         String device = RequestScopes.callAs(ACCOUNT, REGION, () -> networks.attachInterfaceAcrossAddressSpaces(REGION,
                 customer.vpcId(), customer.subnetId(), instance.helper(), ACCOUNT, address,
                 attached.getMacAddress(), customer.account()).orElseThrow());
@@ -372,12 +453,17 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
             firewall.detachDevice(instance.eni(), eni);
             networks.detachInterfaceAcrossAddressSpaces(REGION, customer.vpcId(), instance.helper(), address,
                     attached.getMacAddress(), customer.account());
+            firewall.settleDevices(instance.eni(), eni);
         }));
-        RequestScopes.runAs(ACCOUNT, REGION, () -> firewall.attachDevice(instance.eni(),
-                new SecurityGroupNftCompiler.Endpoint(customer.account(), REGION, customer.vpcId(), eni, address, address,
-                        Set.of(group), groups(customer, group), List.of(), false, Set.of(address), List.of(), Map.of()),
-                device, Map.of()));
         return device;
+    }
+
+    private void protect(Member instance, Vpc customer, String group, NetworkInterface attached, String address,
+                         String device) {
+        RequestScopes.runAs(ACCOUNT, REGION, () -> firewall.attachDevice(instance.eni(),
+                new SecurityGroupNftCompiler.Endpoint(customer.account(), REGION, customer.vpcId(),
+                        attached.getNetworkInterfaceId(), address, address, Set.of(group), groups(customer, group),
+                        List.of(), false, Set.of(address), List.of(), Map.of()), device, Map.of()));
     }
 
     /** Runs what {@link #attach} left last for the clean-up. */

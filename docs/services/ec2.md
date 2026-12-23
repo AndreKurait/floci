@@ -3160,7 +3160,12 @@ reachable from the device. The
 interface's own security groups are enforced on the device alone: the namespace's base chains send its
 traffic into a chain pair of its own and drop it if that pair returns, while the primary interface's
 rules are unchanged. Peers in the interface's VPC see it as one more interface of that VPC, by its
-address. The device carries IPv4 only and forwards nothing. Instance metadata, the VPC resolver and
+address. The device carries IPv4 only and forwards nothing. Until its own policy is installed nothing
+passes by the device: neither while the interface is attached or detached, nor after an emulator restart
+before it is restored. The primary interface's security groups and routes never apply to it. The
+kernel tracks the device's connections in a conntrack zone of its own, so none that was open before the
+attachment is taken for an accepted one; a restored device keeps its own. On a kernel without
+`CONFIG_NF_CONNTRACK_ZONES` the interface stays record-only. Instance metadata, the VPC resolver and
 Floci's control connections stay on the primary interface. `DetachNetworkInterface` removes the device,
 its route table and its rules.
 
