@@ -604,6 +604,7 @@ Target tracking policies preserve `TargetTrackingConfiguration` for predefined m
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once the group's instances are terminated. See [deleting a group with its instances](#deleting-a-group-with-its-instances) |
 
 ## Usage Example
 
@@ -643,6 +644,17 @@ Launch configurations accept an IAM instance profile name or ARN. Unknown and fo
 Launch-configuration metadata options (`HttpTokens`, `HttpEndpoint`, and `HttpPutResponseHopLimit`) round-trip through Query and CloudFormation and reach EC2 launches. CloudFormation resolves intrinsics inside the block, so `Fn::If` and `AWS::NoValue` can select or omit the block or any of its members. When the structure is omitted it stays absent from `DescribeLaunchConfigurations`; a supplied partial structure reports defaults for unspecified fields. Launch templates, mixed-instance templates and EC2 Fleet launches likewise forward their existing metadata options.
 
 For scale-in and instance refresh, Classic load balancer deregistration starts before EC2 termination. Instances remain in the group while any Classic frontend reports active draining; a later reconciliation pass terminates them after draining completes. Failed drain lookups retain the instances for retry.
+
+### Deleting a group with its instances
+
+`DeleteAutoScalingGroup` with `ForceDelete=true` answers as soon as the termination of the group's instances has
+begun, as on AWS. The network interfaces of the instances are `in-use` until their guests have stopped. That takes
+seconds on EC2 and usually less than one here. A client that looks for them right after the answer therefore still
+finds them, and one that then waits a fixed time before it looks again loses that time.
+
+`FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES=true` spares it the wait: the request answers once the
+instances are terminated and their interfaces are gone, after 25 seconds at the latest. This is not what AWS does, so
+it is off by default.
 
 ### Reconciliation scheduling
 
