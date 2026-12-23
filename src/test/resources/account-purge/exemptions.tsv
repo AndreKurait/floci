@@ -138,7 +138,6 @@ services.rds.integration.RdsIntegrationReplicator	to do: running integration rep
 services.rds.integration.RdsIntegrationService	storage only
 services.rds.telemetry.PostgresTelemetryCollector	to do: the telemetry history index
 services.rdsdata.RdsDataService	to do: open transactions
-services.redshift.RedshiftCredentialBroker	to do: temporary database credentials
 services.redshift.RedshiftDynamoDbZeroEtlConsumer	to do: integration timers and stream positions
 services.redshift.RedshiftS3AutoCopyConsumer	to do: queued COPY jobs
 services.redshift.RedshiftScheduledActionScheduler	no account state: a sweep over stored records
@@ -146,8 +145,6 @@ services.redshift.RedshiftScheduledActionService	storage only
 services.redshift.RedshiftSnapshotCopyScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftSnapshotScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftTableRestoreService	storage only
-services.redshift.TempGroupGrantTracker	to do: temporary group grants
-services.redshift.TempRolePasswordTracker	to do: temporary role passwords
 services.redshift.spectrum.ExternalCatalogRegistry	storage only
 services.redshift.spectrum.ExternalFunctionRegistry	storage only
 services.redshift.spectrum.FederatedSchemaRegistry	storage only

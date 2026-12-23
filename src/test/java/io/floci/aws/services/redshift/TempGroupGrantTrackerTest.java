@@ -161,4 +161,26 @@ class TempGroupGrantTrackerTest {
 
         assertEquals(List.of("GRANT1:g1", "REVOKE2:g1"), events);
     }
+
+    @Test
+    void purgeAccountForgetsTheGrantsOnTheAccountsBackendsAndNotAnotherAccounts() throws SQLException {
+        List<String> events = new ArrayList<>();
+        tracker.acquire("111111111111:clus", "analyst", List.of("g1"), group -> events.add("GRANT:" + group));
+        tracker.acquire("arn:aws:redshift:us-east-1:111111111111:cluster:other", "analyst", List.of("g1"),
+                group -> events.add("GRANT:" + group));
+        TempGroupGrantTracker.Lease kept = tracker.acquire("222222222222:clus", "analyst", List.of("g1"),
+                group -> events.add("GRANT:" + group));
+        events.clear();
+
+        tracker.purgeAccount("111111111111");
+
+        tracker.acquire("111111111111:clus", "analyst", List.of("g1"), group -> events.add("GRANT:" + group));
+        tracker.acquire("arn:aws:redshift:us-east-1:111111111111:cluster:other", "analyst", List.of("g1"),
+                group -> events.add("GRANT:" + group));
+        tracker.acquire("222222222222:clus", "analyst", List.of("g1"), group -> events.add("GRANT:" + group));
+        assertEquals(List.of("GRANT:g1", "GRANT:g1"), events);
+
+        kept.release(group -> events.add("REVOKE:" + group));
+        assertEquals(List.of("GRANT:g1", "GRANT:g1"), events);
+    }
 }

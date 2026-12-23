@@ -150,4 +150,27 @@ class RedshiftCredentialBrokerTest {
         assertTrue(broker.authenticate("acc", "clus", "IAM:analyst", "wrong").isEmpty());
         assertTrue(broker.authenticate("acc", "clus", "unknown", "whatever").isEmpty());
     }
+
+    @Test
+    void purgeAccountDropsEveryCredentialOfTheAccountAndNoneOfAnotherAccount() {
+        TempCredential closed = broker.issue("111111111111", "clus", "analyst", List.of(), 900);
+        broker.issue("111111111111", "other", "analyst", List.of(), 900);
+        TempCredential kept = broker.issue("222222222222", "clus", "analyst", List.of(), 900);
+
+        broker.purgeAccount("111111111111");
+
+        assertTrue(broker.authenticate("111111111111", "clus", "analyst", closed.password()).isEmpty());
+        assertEquals(RedshiftCredentialBroker.Match.PASSTHROUGH,
+                broker.classify("111111111111", "other", "analyst", "whatever"));
+        assertTrue(broker.authenticate("222222222222", "clus", "analyst", kept.password()).isPresent());
+    }
+
+    @Test
+    void purgeAccountDoesNotTakeAnAccountWhoseIdOnlyStartsTheSame() {
+        broker.issue("1111111111111", "clus", "analyst", List.of(), 900);
+
+        broker.purgeAccount("111111111111");
+
+        assertTrue(broker.resolve("1111111111111", "clus", "analyst").isPresent());
+    }
 }

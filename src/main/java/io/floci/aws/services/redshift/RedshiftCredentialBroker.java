@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 
@@ -21,7 +22,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * of unexpired credentials.
  */
 @ApplicationScoped
-public class RedshiftCredentialBroker implements Resettable {
+public class RedshiftCredentialBroker implements Resettable, AccountPurgeable {
 
     public enum Match { MASTER_EQUIVALENT, REJECT, PASSTHROUGH }
 
@@ -87,6 +88,16 @@ public class RedshiftCredentialBroker implements Resettable {
      */
     public void revokeCluster(String accountId, String clusterId) {
         String prefix = accountId + ":" + clusterId + ":";
+        store.keySet().removeIf(k -> k.startsWith(prefix));
+    }
+
+    /**
+     * Drops every credential minted in the account, so a cluster of a new account with the same id and a
+     * cluster identifier of the closed one does not accept a closed account's passwords.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        String prefix = accountId + ":";
         store.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
