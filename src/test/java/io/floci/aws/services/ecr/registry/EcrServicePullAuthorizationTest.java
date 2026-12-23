@@ -67,7 +67,9 @@ class EcrServicePullAuthorizationTest {
                 assertDoesNotThrow(() -> authorization.requirePermission(identity, action, REPOSITORY, POLICY));
             }
             assertTrue(storage.isEmpty());
-            verifyNoInteractions(iam, request);
+            verify(iam).accountClosed(ACCOUNT);
+            verifyNoMoreInteractions(iam);
+            verifyNoInteractions(request);
         }
     }
 
