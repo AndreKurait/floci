@@ -87,7 +87,7 @@ public class MskIamAccess {
                 }
                 Optional<IamEnforcementFilter.CallerRefusal> refusal = iamEnforcement.signedCallerRefusal(
                         authorization, permission.action(), resource, CONDITIONS);
-                refusal.ifPresent(refused -> LOG.infov("MSK refused an IAM client: {0}",
+                refusal.ifPresent(refused -> LOG.debugv("MSK refused an IAM client: {0}",
                         SigV4RequestValidator.sanitizeForLog(refused.message())));
                 return refusal.isEmpty();
             });
