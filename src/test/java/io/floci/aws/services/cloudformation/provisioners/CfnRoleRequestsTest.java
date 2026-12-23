@@ -50,6 +50,7 @@ class CfnRoleRequestsTest {
             Set.of("AWS::ApiGateway::RestApi", "AWS::EC2::Instance", "AWS::Lambda::Function");
 
     private static final Map<String, String> ASKED_NOWHERE = Map.of(
+            "AWS::Cognito::IdentityPool", "PushSync and CognitoStreams are ignored, as Floci has no Cognito Sync",
             "AWS::Cognito::UserPoolUser", "no property of the type and no member of AdminCreateUser names a role",
             "AWS::IAM::InstanceProfile", "CfnIam asks for it with iam:AddRoleToInstanceProfile");
 
@@ -81,6 +82,8 @@ class CfnRoleRequestsTest {
             a>codebuild b>codebuild c>codebuild
             AWS::CodeDeploy::DeploymentGroup | {"ServiceRoleArn":"@a"} | a>codedeploy
             AWS::CodePipeline::Pipeline | {"RoleArn":"@a","Stages":[{"OnSuccess":{"Conditions":[{"Rules":[{"RoleArn":"@b"}]}]}}]} | a>codepipeline b>codepipeline
+            AWS::Cognito::IdentityPoolRoleAttachment | {"Roles":{"authenticated":"@a","unauthenticated":"@b"},"RoleMappings":{"graph.facebook.com":{"Type":"Rules","RulesConfiguration":{"Rules":[{"Claim":"sub","RoleARN":"@c"}]}}}} | \
+            a>cognito-identity b>cognito-identity c>cognito-identity
             AWS::Cognito::UserPool | {"SmsConfiguration":{"SnsCallerArn":"@a"}} | a
             AWS::Cognito::UserPoolClient | {"AnalyticsConfiguration":{"RoleArn":"@a"}} | a
             AWS::Cognito::UserPoolGroup | {"RoleArn":"@a"} | a

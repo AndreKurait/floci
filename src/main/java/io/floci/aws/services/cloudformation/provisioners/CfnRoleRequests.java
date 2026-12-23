@@ -80,6 +80,8 @@ final class CfnRoleRequests {
                             CfnRoleRequests::project)),
             entry("AWS::CodeDeploy::DeploymentGroup", lower("codedeploy:CreateDeploymentGroup", "ServiceRoleArn")),
             entry("AWS::CodePipeline::Pipeline", new Roles(List.of("RoleArn", "Stages"), CfnRoleRequests::pipeline)),
+            entry("AWS::Cognito::IdentityPoolRoleAttachment",
+                    same("cognito-identity:SetIdentityPoolRoles", "Roles", "RoleMappings")),
             entry("AWS::Cognito::UserPool", same("cognito-idp:CreateUserPool", "SmsConfiguration")),
             entry("AWS::Cognito::UserPoolClient", same("cognito-idp:CreateUserPoolClient", "AnalyticsConfiguration")),
             entry("AWS::Cognito::UserPoolGroup", same("cognito-idp:CreateGroup", "RoleArn")),

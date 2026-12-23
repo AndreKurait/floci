@@ -289,6 +289,19 @@ where the secret rotates already, again except for a managed one.
 Floci creates no rotation function for `HostedRotationLambda`: the resource completes, a warning is logged and the
 secret does not rotate. `ExternalSecretRotationMetadata` and `ExternalSecretRotationRoleArn` are ignored.
 
+## Cognito identity pools
+
+An [`AWS::Cognito::IdentityPool`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cognito-identitypool.html)
+updates in place. A property the template no longer has goes back to its default, as in
+[`UpdateIdentityPool`](https://docs.aws.amazon.com/cognitoidentity/latest/APIReference/API_UpdateIdentityPool.html).
+The pool keeps its name and `DeveloperProviderName`, which can't be changed once it is set, so a rollback leaves one
+that the update added. `CognitoEvents`, `CognitoStreams` and `PushSync` are ignored, as Floci has no Cognito Sync.
+
+An [`AWS::Cognito::IdentityPoolRoleAttachment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cognito-identitypoolroleattachment.html)
+sets the roles of a pool, whose ID is its `Ref`, and its delete takes them off. It fails with `AlreadyExists` for a
+pool that has roles already. Floci keeps `RoleMappings` but gives no credentials for a pool that has some
+([Cognito Identity](cognitoidentity.md)).
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -379,8 +392,8 @@ CloudFormation acts on a stack's resources with the stack's
 one, with the permissions of the operation's caller, session policies and permissions boundary included, and so
 [needs permission for the services the template describes](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html).
 With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types, `AWS::EKS::AccessEntry`, which says who may
-use a cluster, the [resource policy types](#resource-policy-types) and [rotation schedules](#secret-rotation-schedules).
-Each write of such a resource needs what the
+use a cluster, the [resource policy types](#resource-policy-types), [rotation schedules](#secret-rotation-schedules)
+and [identity pools](#cognito-identity-pools). Each write of such a resource needs what the
 same request to its service needs, on the ARN of the role, user, group, policy, instance profile, OIDC provider,
 cluster, access entry, secret, queue, topic, stream or layer version and with the condition keys of the request
 (`iam:PermissionsBoundary`, `iam:PolicyARN`, `eks:policyArn`, `aws:RequestTag/<key>`):
@@ -406,6 +419,8 @@ cluster, access entry, secret, queue, topic, stream or layer version and with th
 | `AWS::Kinesis::ResourcePolicy` | `kinesis:PutResourcePolicy` | the same | `kinesis:DeleteResourcePolicy` |
 | `AWS::Logs::ResourcePolicy` | `logs:PutResourcePolicy` | the same | `logs:DeleteResourcePolicy` |
 | `AWS::Lambda::LayerVersionPermission` | `lambda:AddLayerVersionPermission` | that and the one for a delete | `lambda:RemoveLayerVersionPermission` |
+| `AWS::Cognito::IdentityPool` | `cognito-identity:CreateIdentityPool` | `cognito-identity:UpdateIdentityPool` | `cognito-identity:DeleteIdentityPool` |
+| `AWS::Cognito::IdentityPoolRoleAttachment` | `cognito-identity:SetIdentityPoolRoles`, with `iam:PassRole` for each role | the same | `cognito-identity:SetIdentityPoolRoles` |
 
 - A refusal fails the resource with `AccessDenied` and the reason the direct request is given, and the stack rolls
   back. A refused delete ends in `DELETE_FAILED`, with the resource kept.
@@ -734,7 +749,7 @@ cross-resource references.
 | CodeBuild | `Project` |
 | CodeDeploy | `Application`, `DeploymentConfig`, `DeploymentGroup` |
 | Batch | `ComputeEnvironment`, `JobQueue`, `JobDefinition` |
-| Cognito | `UserPool` (`ProviderURL` is the local issuer of the tokens Floci mints, `<base-url>/<pool id>`; `EnabledMfas` is applied with `SetUserPoolMfaConfig`, as on AWS, and once `SMS_MFA` is on only `MfaConfiguration: OFF` turns it off; an update that drops `AdminCreateUserConfig`, `AutoVerifiedAttributes`, `LambdaConfig`, `Policies` or `UserPoolTags` sets it back to its default, as [UpdateUserPool](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_UpdateUserPool.html) does), `UserPoolClient` (an update that drops `SupportedIdentityProviders` sets it back to `COGNITO`, as [UpdateUserPoolClient](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_UpdateUserPoolClient.html) sets a value it is not given to its default), `UserPoolDomain`, `UserPoolGroup`, `UserPoolIdentityProvider` (Ref returns the ProviderName; changing only `ProviderType` is refused, as on AWS, because the name is always the template's and the replacement would need the same address), `UserPoolResourceServer`, `UserPoolUser`, `UserPoolUserToGroupAttachment` |
+| Cognito | `UserPool` (`ProviderURL` is the local issuer of the tokens Floci mints, `<base-url>/<pool id>`; `EnabledMfas` is applied with `SetUserPoolMfaConfig`, as on AWS, and once `SMS_MFA` is on only `MfaConfiguration: OFF` turns it off; an update that drops `AdminCreateUserConfig`, `AutoVerifiedAttributes`, `LambdaConfig`, `Policies` or `UserPoolTags` sets it back to its default, as [UpdateUserPool](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_UpdateUserPool.html) does), `UserPoolClient` (an update that drops `SupportedIdentityProviders` sets it back to `COGNITO`, as [UpdateUserPoolClient](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_UpdateUserPoolClient.html) sets a value it is not given to its default), `IdentityPool`, `IdentityPoolRoleAttachment`, `UserPoolDomain`, `UserPoolGroup`, `UserPoolIdentityProvider` (Ref returns the ProviderName; changing only `ProviderType` is refused, as on AWS, because the name is always the template's and the replacement would need the same address), `UserPoolResourceServer`, `UserPoolUser`, `UserPoolUserToGroupAttachment` |
 | Verified Permissions | `PolicyStore`, `PolicyTemplate`, `Policy` |
 | ACM | `Certificate` |
 | AWS Private CA | `CertificateAuthority`, `Permission` |

@@ -61,6 +61,8 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetri
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolRolesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolGroupCfnProvisioner;
@@ -200,6 +202,7 @@ import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
@@ -562,6 +565,10 @@ final class CfnProvisionerFixture {
             }
             if (cognitoService != null) {
                 discovered.add(new CognitoCfnProvisioner(cognitoService));
+                discovered.add(new CognitoIdentityPoolCfnProvisioner(mock(CognitoIdentityService.class),
+                        CfnResourceAccesses.unchecked()));
+                discovered.add(new CognitoIdentityPoolRolesCfnProvisioner(mock(CognitoIdentityService.class),
+                        CfnResourceAccesses.unchecked()));
                 discovered.add(new CognitoIdentityProviderCfnProvisioner(cognitoService));
                 discovered.add(new CognitoResourceServerCfnProvisioner(cognitoService));
                 discovered.add(new CognitoUserPoolGroupCfnProvisioner(cognitoService));
