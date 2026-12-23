@@ -284,7 +284,7 @@ final class MapRunChildren {
         }
 
         /** The thread that runs the child, which StopExecution interrupts. */
-        synchronized void bind(Thread thread) {
+        synchronized void runsOn(Thread thread) {
             worker = thread;
         }
 
