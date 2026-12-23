@@ -1101,7 +1101,8 @@ agent does, so tasks find what the scripts set up:
 - The agent acts with the role of the instance profile. With IAM enforcement on, that role needs
   `ecs:RegisterContainerInstance` on the cluster. Until it has it, the instance does not join and the log says why.
 - `ECS_INSTANCE_ATTRIBUTES` adds attributes to `ecs.ami-id`, `ecs.availability-zone`, `ecs.cpu-architecture`,
-  `ecs.instance-type`, `ecs.os-type`, `ecs.subnet-id` and `ecs.vpc-id`. The other variables have no effect.
+  `ecs.instance-type`, `ecs.os-type`, `ecs.subnet-id` and `ecs.vpc-id`. It cannot set `floci.iam-instance-profile`,
+  as the instance has a profile of its own. The other variables have no effect.
 - The registered CPU and memory are those of the instance type.
 - `/etc/ecs/ecs.config` exists in the instance before its scripts run. Floci does not run a cloud config, so it writes
   the variables into the file itself.

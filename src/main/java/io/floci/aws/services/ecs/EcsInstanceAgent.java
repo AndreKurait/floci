@@ -145,6 +145,8 @@ public class EcsInstanceAgent implements Ec2InstanceLaunchListener, Ec2InstanceN
 
     private static List<Attribute> attributes(Instance instance, EcsAgentConfig agent) {
         List<Attribute> attributes = new ArrayList<>(agent.attributes());
+        // The tasks get the profile the instance was launched with. Whoever wrote the user data may not pass another.
+        attributes.removeIf(attribute -> EcsService.IAM_INSTANCE_PROFILE_ATTRIBUTE.equals(attribute.name()));
         attributes.add(new Attribute("ecs.os-type", "linux", null, null));
         attributes.add(new Attribute("ecs.cpu-architecture",
                 instance.getArchitecture() == null ? "x86_64" : instance.getArchitecture(), null, null));

@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -107,6 +109,20 @@ class EcsInstanceAgentTest {
         assertEquals(List.of(Map.of("name", "CPU", "type", "INTEGER", "integerValue", 2048),
                         Map.of("name", "MEMORY", "type", "INTEGER", "integerValue", 8192)),
                 registration.getTotalResources().subList(0, 2));
+    }
+
+    /** Its author needs iam:PassRole for the profile of the instance, and would not have been asked about this one. */
+    @Test
+    void userDataCannotGiveTheTasksAnotherInstanceProfile() {
+        Instance instance = instance(CLOUD_CONFIG + "- echo 'ECS_INSTANCE_ATTRIBUTES={\"stack\":\"blue\","
+                + "\"floci.iam-instance-profile\":\"arn:aws:iam::" + ACCOUNT + ":instance-profile/admin\"}'"
+                + " >> /etc/ecs/ecs.config\n");
+
+        agent.instanceNetworkReady(instance, null);
+
+        List<String> names = registrationOf(instance).getAttributes().stream().map(Attribute::name).toList();
+        assertTrue(names.contains("stack"), names.toString());
+        assertFalse(names.contains(EcsService.IAM_INSTANCE_PROFILE_ATTRIBUTE), names.toString());
     }
 
     @Test
