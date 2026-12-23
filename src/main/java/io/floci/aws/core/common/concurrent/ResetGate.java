@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsException;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -26,6 +28,8 @@ public final class ResetGate {
     /** How many pieces of work each account has inside. Its monitor guards {@link #closed} too. */
     private final Map<String, Integer> working = new HashMap<>();
     private final ThreadLocal<Integer> depth = ThreadLocal.withInitial(() -> 0);
+    /** The accounts closed since the last reset, guarded as {@link #closed} is. */
+    private final Set<String> closedAccounts = new HashSet<>();
     private boolean closed;
 
     /** @param service names the service in the refusals, as in "Redshift" */
@@ -40,7 +44,8 @@ public final class ResetGate {
 
     /**
      * Does {@code work} on a resource of the account, or refuses it with {@code ServiceUnavailable} (503) while the
-     * gate is closed. What the work calls in turn is part of it and goes on after the gate has closed.
+     * gate is closed, and for good with {@code AccessDeniedException} (403) once the account is. What the work calls
+     * in turn is part of it and goes on after the gate has closed.
      */
     public <T> T call(String accountId, Supplier<T> work) {
         try (Pass pass = enter(accountId)) {
@@ -56,6 +61,9 @@ public final class ResetGate {
         synchronized (working) {
             if (closed && depth.get() == 0) {
                 throw new AwsException("ServiceUnavailable", "Floci's state is being reset. Try again.", 503);
+            }
+            if (depth.get() == 0 && closedAccounts.contains(accountId)) {
+                throw new AwsException("AccessDeniedException", "The account " + accountId + " is closed.", 403);
             }
             working.merge(accountId, 1, Integer::sum);
         }
@@ -127,6 +135,27 @@ public final class ResetGate {
     public void open() {
         synchronized (working) {
             closed = false;
+        }
+    }
+
+    /**
+     * Refuses the work of an account that is purged and waits for the work inside, which began before. Throws when
+     * that is not over in time, so that the purge is tried again; the account stays closed all the same.
+     */
+    public void closeAccount(String accountId) {
+        synchronized (working) {
+            closedAccounts.add(accountId);
+        }
+        if (!awaitWork(accountId::equals)) {
+            throw new IllegalStateException("Work on " + service + " resources of account " + accountId
+                    + " is still in progress");
+        }
+    }
+
+    /** Lets in the accounts that were closed: a reset forgets that they were. */
+    public void openAccounts() {
+        synchronized (working) {
+            closedAccounts.clear();
         }
     }
 

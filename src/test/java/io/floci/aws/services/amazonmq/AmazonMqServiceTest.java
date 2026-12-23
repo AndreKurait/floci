@@ -3,6 +3,7 @@ package io.floci.aws.services.amazonmq;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amazonmq.container.RabbitMqManager;
@@ -11,17 +12,22 @@ import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.BrokerState;
 import io.floci.aws.services.amazonmq.model.MqUser;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.StateResets;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
@@ -656,6 +662,126 @@ class AmazonMqServiceTest {
 
         assertEquals(BrokerState.RUNNING, brokers.getForAccount(ACCOUNT, key).orElseThrow().getBrokerState());
         Mockito.verifyNoInteractions(manager);
+    }
+
+    // Catches: a reset that forgets the brokers and leaves their containers and volumes behind.
+    @Test
+    void aResetRemovesEveryAccountsBrokersBeforeTheWipe() {
+        RabbitMqManager manager = Mockito.mock(RabbitMqManager.class);
+        service = newService(false, manager);
+        String created = service.createBroker(rabbitParams("orders")).getBrokerId();
+        storedBroker("111111111111", "eu-west-1", "b-other", BrokerState.CREATION_FAILED, false);
+
+        reset(() -> {
+            Mockito.verify(manager).removeBrokerForReset(broker(created));
+            Mockito.verify(manager).removeBrokerForReset(broker("b-other"));
+            Mockito.verify(manager).removeContainersForReset();
+            for (Executable change : List.<Executable>of(() -> service.createBroker(rabbitParams("late")),
+                    () -> service.deleteBroker(created))) {
+                assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
+            }
+        });
+
+        assertEquals(List.of(), brokers.scanAllAccounts());
+        assertEquals("orders", service.createBroker(rabbitParams("orders")).getBrokerName());
+    }
+
+    // Catches: a broker forgotten although its container or its volume is still there.
+    @Test
+    void aBrokerThatCannotBeRemovedFailsTheResetAndStaysForTheNextOne() {
+        RabbitMqManager manager = Mockito.mock(RabbitMqManager.class);
+        service = newService(false, manager);
+        storedBroker(ACCOUNT, "us-east-1", "b-gone", BrokerState.RUNNING, true);
+        storedBroker("111111111111", "us-east-1", "b-stuck", BrokerState.RUNNING, true);
+        Mockito.doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(manager).removeBrokerForReset(broker("b-stuck"));
+
+        assertThrows(IllegalStateException.class, () -> reset(() -> fail("the storage is kept")));
+
+        assertEquals(List.of("b-stuck"), brokers.scanAllAccounts().stream().map(Broker::getBrokerId).toList());
+        reset(() -> { });
+        Mockito.verify(manager, Mockito.times(1)).removeBrokerForReset(broker("b-gone"));
+        Mockito.verify(manager, Mockito.times(2)).removeBrokerForReset(broker("b-stuck"));
+        assertEquals(List.of(), brokers.scanAllAccounts());
+    }
+
+    // Catches: a broker the restore brings up after the reset has looked for what there is to remove.
+    @Test
+    void aResetIsRefusedWhileBrokersAreStillRestored() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        RabbitMqManager manager = Mockito.mock(RabbitMqManager.class);
+        Mockito.doAnswer(start -> {
+            starting.countDown();
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(manager).restoreContainer(Mockito.any());
+        service = newService(false, manager);
+        service.gate = new ResetGate("Amazon MQ", Duration.ofMillis(50));
+        storedBroker(ACCOUNT, "us-east-1", "b-restoring", BrokerState.RUNNING, true);
+        CompletableFuture<Void> restore = service.restorePersistedRuntime();
+        assertTrue(starting.await(10, TimeUnit.SECONDS));
+
+        assertEquals("ServiceUnavailable", assertThrows(AwsException.class,
+                () -> reset(() -> fail("the storage is kept"))).getErrorCode());
+        Mockito.verify(manager, Mockito.never()).removeBrokerForReset(Mockito.any());
+        started.countDown();
+        restore.join();
+        reset(() -> { });
+
+        Mockito.verify(manager).removeBrokerForReset(broker("b-restoring"));
+        assertEquals(List.of(), brokers.scanAllAccounts());
+    }
+
+    @Test
+    void aResetLooksForNoContainersOfMockBrokers() {
+        RabbitMqManager manager = Mockito.mock(RabbitMqManager.class);
+        service = newService(true, manager);
+        service.createBroker(rabbitParams("orders"));
+
+        reset(() -> { });
+
+        Mockito.verifyNoInteractions(manager);
+        assertEquals(List.of(), brokers.scanAllAccounts());
+    }
+
+    // Catches: a purge that takes another account's brokers, or a create of the closed account that comes after it.
+    @Test
+    void aPurgeRemovesTheAccountsBrokersAndRefusesNewOnesUntilAReset() {
+        RabbitMqManager manager = Mockito.mock(RabbitMqManager.class);
+        service = newService(false, manager);
+        String first = storedBroker(ACCOUNT, "us-east-1", "b-first", BrokerState.RUNNING, true);
+        storedBroker(ACCOUNT, "eu-west-1", "b-second", BrokerState.CREATION_IN_PROGRESS, true);
+        storedBroker("111111111111", "us-east-1", "b-other", BrokerState.RUNNING, true);
+        Mockito.doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(manager).removeBroker(broker("b-first"));
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        assertTrue(brokers.getForAccount(ACCOUNT, first).isPresent(), "the next purge finds it by its record");
+        service.purgeAccount(ACCOUNT);
+
+        Mockito.verify(manager, Mockito.times(2)).removeBroker(broker("b-first"));
+        Mockito.verify(manager, Mockito.times(2)).removeBroker(broker("b-second"));
+        Mockito.verify(manager, Mockito.never()).removeBroker(broker("b-other"));
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> service.createBroker(rabbitParams("late"))).getErrorCode());
+        reset(() -> { });
+        assertEquals("late", service.createBroker(rabbitParams("late")).getBrokerName());
+    }
+
+    private static Broker broker(String brokerId) {
+        return Mockito.argThat(broker -> broker != null && brokerId.equals(broker.getBrokerId()));
+    }
+
+    /** Resets the state, with {@code atTheWipe} run before the storage goes. */
+    private void reset(Runnable atTheWipe) {
+        StorageFactory factory = Mockito.mock(StorageFactory.class);
+        Mockito.doAnswer(wipe -> {
+            atTheWipe.run();
+            brokers.clear();
+            return null;
+        }).when(factory).clearAll();
+        StateResets.reset(factory, service);
     }
 
     /** Stores a broker in {@code account} and {@code region}, with a fixed node name or without one. */

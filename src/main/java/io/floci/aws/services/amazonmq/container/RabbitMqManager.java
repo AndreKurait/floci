@@ -342,6 +342,45 @@ public class RabbitMqManager implements ShutdownHook {
         }
     }
 
+    /**
+     * Removes a broker's container, and its volume as a delete does, or throws when one of them may still be there.
+     * What is known of the container, and its ports, is then kept for the next try.
+     */
+    public void removeBroker(Broker broker) {
+        removeContainerStrict(broker.getBrokerId());
+        ContainerStorageHelper.removeOwnedNamedVolumeStrict(config, lifecycleManager, resolveVolumeName(broker));
+    }
+
+    /** As {@link #removeBroker}, unless a reset gives up the container of an earlier run of Floci. */
+    public void removeBrokerForReset(Broker broker) {
+        String brokerId = broker.getBrokerId();
+        if (!lifecycleManager.givesUpForReset(containerName(brokerId), containerIds.containsKey(brokerId))) {
+            removeBroker(broker);
+        }
+    }
+
+    /** Removes the containers this process still runs, for a reset, once those of the stored brokers are gone. */
+    public void removeContainersForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(containerIds.keySet()), this::removeContainerStrict);
+    }
+
+    private void removeContainerStrict(String brokerId) {
+        String containerId = containerIds.get(brokerId);
+        if (containerId != null) {
+            lifecycleManager.stopAndRemoveStrict(containerId, logStreams.get(brokerId));
+        } else {
+            String name = containerName(brokerId);
+            lifecycleManager.removeIfExistsStrict(name);
+            String legacyName = ContainerStorageHelper.legacyDockerName(config, name);
+            if (!legacyName.equals(name)) {
+                lifecycleManager.removeIfExistsStrict(legacyName);
+            }
+        }
+        containerIds.remove(brokerId);
+        logStreams.remove(brokerId);
+        releaseHostPorts(brokerId);
+    }
+
     @Override
     public String shutdownHookName() {
         return "RabbitMQ";

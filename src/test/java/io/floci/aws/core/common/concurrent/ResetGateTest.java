@@ -103,6 +103,27 @@ class ResetGateTest {
         gate.close();
     }
 
+    // Catches: a request let in before the account was closed that starts a container after its purge.
+    @Test
+    void aClosedAccountsWorkEndsFirstAndNoneBeginsUntilAResetForgetsIt() {
+        ResetGate gate = new ResetGate("Example", Duration.ofMillis(50));
+        ResetGate.Pass pass = gate.enter(ACCOUNT);
+
+        assertThrows(IllegalStateException.class, () -> gate.closeAccount(ACCOUNT));
+        assertEquals(1, pass.call(() -> gate.call(ACCOUNT, () -> 1)));
+        pass.close();
+        gate.closeAccount(ACCOUNT);
+
+        assertEquals("AccessDeniedException",
+                assertThrows(AwsException.class, () -> gate.enter(ACCOUNT)).getErrorCode());
+        assertEquals(1, gate.call(OTHER, () -> 1));
+        gate.close();
+        gate.open();
+        assertThrows(AwsException.class, () -> gate.enter(ACCOUNT));
+        gate.openAccounts();
+        assertEquals(1, gate.call(ACCOUNT, () -> 1));
+    }
+
     @Test
     void workThatFailsIsOver() {
         ResetGate gate = new ResetGate("Example", Duration.ofMillis(50));

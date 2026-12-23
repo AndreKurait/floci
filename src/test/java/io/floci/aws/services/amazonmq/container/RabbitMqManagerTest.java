@@ -258,6 +258,89 @@ class RabbitMqManagerTest {
         verify(lifecycleManager, Mockito.times(1)).stopAndRemove(anyString(), any());
     }
 
+    // Catches: a broker taken for removed, and its ports given away, while its container still runs on them.
+    @Test
+    void removingABrokerThrowsWhileItsContainerStaysAndTakesItsVolumeOnceItIsGone() {
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        PortAllocator portAllocator = Mockito.mock(PortAllocator.class);
+        RabbitMqManager manager = managerWithARunningBroker(lifecycleManager, portAllocator);
+        Broker broker = broker("b-1");
+        broker.setDockerVolumeName("volume-1");
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("container-id", null);
+
+        assertThrows(IllegalStateException.class, () -> manager.removeBroker(broker));
+        verify(portAllocator, never()).release(5680);
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+        manager.removeBroker(broker);
+
+        verify(portAllocator).release(5680);
+        verify(portAllocator).release(15680);
+        verify(lifecycleManager).removeOwnedVolumeStrict("volume-1");
+        doThrow(new IllegalStateException("volume in use")).when(lifecycleManager).removeOwnedVolumeStrict("volume-1");
+        assertThrows(IllegalStateException.class, () -> manager.removeBroker(broker));
+    }
+
+    @Test
+    void aBrokerOfAnEarlierRunIsRemovedByItsContainersNames() {
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        RabbitMqManager manager = managerWithARunningBroker(lifecycleManager, Mockito.mock(PortAllocator.class));
+
+        manager.removeBrokerForReset(broker("b-2"));
+
+        verify(lifecycleManager).removeIfExistsStrict("floci-aws-amazonmq-b-2");
+        verify(lifecycleManager).removeIfExistsStrict("floci-amazonmq-b-2");
+        verify(lifecycleManager, never()).stopAndRemoveStrict(anyString(), any());
+    }
+
+    // Catches: a container of this process given up for want of Docker, or a reset that fails for one that is not.
+    @Test
+    void aResetGivesUpOnlyWhatThisProcessDoesNotRun() {
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        RabbitMqManager manager = managerWithARunningBroker(lifecycleManager, Mockito.mock(PortAllocator.class));
+        when(lifecycleManager.givesUpForReset(anyString(), eq(false))).thenReturn(true);
+
+        manager.removeBrokerForReset(broker("b-2"));
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
+        verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+
+        manager.removeBrokerForReset(broker("b-1"));
+        verify(lifecycleManager).stopAndRemoveStrict("container-id", null);
+    }
+
+    @Test
+    void aResetRemovesTheContainersNoBrokerIsStoredFor() {
+        ContainerLifecycleManager lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        RabbitMqManager manager = managerWithARunningBroker(lifecycleManager, Mockito.mock(PortAllocator.class));
+        doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(lifecycleManager).stopAndRemoveStrict("container-id", null);
+
+        assertThrows(IllegalStateException.class, manager::removeContainersForReset);
+        manager.removeContainersForReset();
+        manager.removeContainersForReset();
+
+        verify(lifecycleManager, Mockito.times(2)).stopAndRemoveStrict("container-id", null);
+    }
+
+    /** A manager in memory mode running the container {@code container-id} of the broker {@code b-1}. */
+    private RabbitMqManager managerWithARunningBroker(ContainerLifecycleManager lifecycleManager,
+                                                      PortAllocator portAllocator) {
+        ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);
+        selfReturningBuilder(containerBuilder);
+        when(portAllocator.allocate(5672, 5699)).thenReturn(5680);
+        when(portAllocator.allocate(15672, 15699)).thenReturn(15680);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(5672, new ContainerLifecycleManager.EndpointInfo("localhost", 5680),
+                        15672, new ContainerLifecycleManager.EndpointInfo("localhost", 15680))));
+        EmulatorConfig config = configWithDefaultPortRanges();
+        when(config.storage().mode()).thenReturn("memory");
+        RabbitMqManager running = new RabbitMqManager(containerBuilder, lifecycleManager,
+                Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class), portAllocator, config,
+                regionResolver());
+        running.startContainer(broker("b-1"));
+        return running;
+    }
+
     @Test
     void shutdownStopsTheBrokersSideBySide() {
         ContainerBuilder containerBuilder = Mockito.mock(ContainerBuilder.class);

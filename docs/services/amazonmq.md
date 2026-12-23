@@ -127,6 +127,14 @@ authentication, and other Docker settings see [Docker Configuration](../configur
   can find, so with no surviving container it is reported `CREATION_FAILED`; delete and
   create it again. A broker `CreateBroker` failed for stays as it is, and one a crash left
   `DELETION_IN_PROGRESS` is deleted with its container and volume.
+- **State reset**: `POST /_floci/state/reset` removes the containers of every account's brokers,
+  and their volumes as a delete does, before the brokers go. While it runs, `CreateBroker` and
+  `DeleteBroker` answer `ServiceUnavailable` (503). It waits up to 15 seconds for containers
+  still starting or being removed and answers 503 when they take longer. When a container or
+  volume cannot be removed the reset fails, keeps that broker and the rest of the state, and can
+  be sent again. The container and volume of an earlier run of Floci are left behind, with a
+  warning in the log, when no Docker daemon answers. Closing an account with Organizations
+  removes its brokers' containers and volumes the same way.
 
 ## Examples
 
