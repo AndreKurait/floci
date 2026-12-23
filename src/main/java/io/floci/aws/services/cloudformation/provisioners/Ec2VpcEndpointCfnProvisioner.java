@@ -51,8 +51,8 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         String serviceName = ctx.resolveOptional(props, "ServiceName");
         String endpointType = ctx.resolveOptional(props, "VpcEndpointType");
         // Resolve through the engine so Refs/parameters work, not just literal booleans. When the
-        // property is absent, pass null and let Ec2Service apply its own default (true for
-        // Interface endpoints, false otherwise), matching the AWS default.
+        // property is absent, pass null and let Ec2Service apply its own default (true for an
+        // Interface endpoint of a service with a private DNS name), matching the AWS default.
         String privateDns = ctx.resolveOptional(props, "PrivateDnsEnabled");
         Boolean privateDnsEnabled = privateDns != null && !privateDns.isBlank()
                 ? Boolean.parseBoolean(privateDns)

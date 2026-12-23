@@ -12305,10 +12305,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setVpcEndpointType(effectiveType);
         connectionState.ifPresent(endpoint::setState);
         endpoint.setIpAddressType(ipAddressType != null ? ipAddressType : "ipv4");
-        boolean isInterface = "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType());
-        endpoint.setPrivateDnsEnabled(privateDnsEnabled != null ? privateDnsEnabled : isInterface);
-        endpoint.setCreationTimestamp(clock.instant());
         endpoint.setRegion(region);
+        endpoint.setPrivateDnsEnabled(privateDnsFor(endpoint, privateDnsEnabled));
+        endpoint.setCreationTimestamp(clock.instant());
         endpoint.setRouteTableIds(new ArrayList<>(routeTableIds));
         endpoint.setSubnetIds(effectiveSubnetIds);
         endpoint.setSecurityGroupIds(new ArrayList<>(securityGroupIds));
@@ -12490,6 +12489,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (dryRun) {
             throw dryRunOperation();
         }
+        boolean privateDns = privateDnsFor(endpoint, privateDnsEnabled);
 
         applyIdChanges(endpoint.getRouteTableIds(), addRouteTableIds, removeRouteTableIds);
         applyIdChanges(endpoint.getSubnetIds(), addSubnetIds, removeSubnetIds);
@@ -12505,11 +12505,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             endpoint.setPolicyDocument(policyDocument);
         }
         if (privateDnsEnabled != null) {
-            endpoint.setPrivateDnsEnabled(privateDnsEnabled);
+            endpoint.setPrivateDnsEnabled(privateDns);
         }
 
         vpcEndpoints.put(key(region, endpointId), endpoint);
         return endpoint;
+    }
+
+    /**
+     * Whether an endpoint gets private DNS when a request asks for {@code requested}, null when it does not say. It is
+     * on by default where the service publishes a private DNS name. At one that publishes none there is nothing to turn
+     * on, so asking for it is refused.
+     */
+    private static boolean privateDnsFor(VpcEndpoint endpoint, Boolean requested) {
+        boolean published = endpointPrivateDnsName(endpoint) != null;
+        if (Boolean.TRUE.equals(requested) && !published
+                && "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
+            throw new AwsException("InvalidParameter", "Private DNS can't be enabled because the service "
+                    + endpoint.getServiceName() + " does not provide a private DNS name.", 400);
+        }
+        return published && !Boolean.FALSE.equals(requested);
     }
 
     /**
