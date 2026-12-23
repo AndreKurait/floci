@@ -47,7 +47,6 @@ services.codebuild.CodeBuildRunner	to do: build containers
 services.controlcatalog.ControlCatalogService	no account state: the control catalog, the same for every account
 services.detective.DetectiveService	storage only
 services.dlm.DlmService	storage only
-services.dms.DmsService	to do: running replication tasks
 services.dsql.DsqlService	to do: the databases and roles of its clusters
 services.dynamodb.DynamoDbBulkOperationService	to do: running imports and exports
 services.dynamodb.DynamoDbCapacityMetrics	to do: capacity samples waiting to be published

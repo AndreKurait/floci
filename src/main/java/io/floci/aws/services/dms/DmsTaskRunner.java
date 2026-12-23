@@ -261,6 +261,18 @@ public class DmsTaskRunner {
         active.clear();
     }
 
+    /** Cancels the runs of the account's tasks, as {@link #cancelAll} cancels every run and under the same lock. */
+    void cancelAccount(String accountId) {
+        active.values().removeIf(run -> {
+            if (!accountId.equals(run.accountId())) {
+                return false;
+            }
+            run.cancelled = true;
+            run.stopRequested = true;
+            return true;
+        });
+    }
+
     /** The statistics DMS reports for a table no run has loaded yet. */
     static ObjectNode newTableStatistics(DmsMigrationRun.TableName table) {
         ObjectNode node = JsonNodeFactory.instance.objectNode();
@@ -303,6 +315,8 @@ public class DmsTaskRunner {
         private final Object reloadLock = new Object();
         private boolean acceptsReloads = true;
         private volatile boolean stopRequested;
+        /** Set with the account's other runs, after which this one records nothing more. */
+        private volatile boolean cancelled;
         private TableMappings mappings;
         private volatile TableMappings passMappings;
         private volatile Set<TableName> passCompleted;
@@ -548,7 +562,7 @@ public class DmsTaskRunner {
         }
 
         private boolean current() {
-            return generation.get() == startedIn;
+            return !cancelled && generation.get() == startedIn;
         }
 
         @Override
