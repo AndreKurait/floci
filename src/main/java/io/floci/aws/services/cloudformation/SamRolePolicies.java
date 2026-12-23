@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AwsManagedPolicies;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -46,6 +47,15 @@ final class SamRolePolicies {
         policy.putObject("PolicyDocument").putArray("Statement").addAll(statements);
         policy.put("PolicyName", name);
         return policy;
+    }
+
+    /** The trust policy of a role that {@code service} assumes. */
+    ObjectNode trust(String service) {
+        ObjectNode trust = mapper.createObjectNode().put("Version", "2012-10-17");
+        ObjectNode statement = trust.putArray("Statement").addObject().put("Effect", "Allow");
+        statement.putObject("Principal").put("Service", ServicePrincipals.of(service));
+        statement.put("Action", "sts:AssumeRole");
+        return trust;
     }
 
     /** What delivering to a destination of {@code type} takes, one of SQS, SNS, EventBridge, Lambda and S3. */

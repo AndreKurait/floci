@@ -10,10 +10,24 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * One of the {@code Events} of an {@code AWS::Serverless::Function}. What SAM does not know is refused, as it does:
- * an event or a property left out in silence would leave the route it describes without its authorizer.
+ * One of the {@code Events} of an {@code AWS::Serverless::Function} or {@code AWS::Serverless::StateMachine}. What SAM
+ * does not know is refused, as it does: an event or a property left out in silence would leave the route it describes
+ * without its authorizer.
  */
-record SamFunctionEvent(String functionId, String id, String type, JsonNode properties) {
+record SamEvent(Owner owner, String ownerId, String id, String type, JsonNode properties) {
+
+    enum Owner {
+        FUNCTION, STATE_MACHINE;
+
+        /** What {@code resource} is, or {@code null} for one that has no events. */
+        static Owner of(JsonNode resource) {
+            return switch (JsonNodes.asText(resource.path("Type"), "")) {
+                case "AWS::Serverless::Function" -> FUNCTION;
+                case "AWS::Serverless::StateMachine" -> STATE_MACHINE;
+                default -> null;
+            };
+        }
+    }
 
     private static final Set<String> TYPES = Set.of("AlexaSkill", "Api", "CloudWatchEvent", "CloudWatchLogs",
             "Cognito", "DocumentDB", "DynamoDB", "EventBridgeRule", "HttpApi", "IoTRule", "Kinesis", "MQ", "MSK", "S3",
@@ -31,6 +45,10 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
             "DeadLetterConfig", "RetryPolicy", "Input", "InputPath", "Target", "Enabled", "State",
             "InputTransformer");
 
+    private static final Set<String> SCHEDULE_PROPERTIES = Set.of("PermissionsBoundary", "FlexibleTimeWindow", "Name",
+            "State", "Description", "StartDate", "EndDate", "ScheduleExpressionTimezone", "GroupName", "KmsKeyArn",
+            "Input", "RoleArn", "DeadLetterConfig", "RetryPolicy", "OmitName");
+
     /** What an event may have besides {@link #MAPPING_PROPERTIES} and {@link #REQUIRED_PROPERTIES}. */
     private static final Map<String, Set<String>> PROPERTIES = Map.ofEntries(
             Map.entry("AlexaSkill", Set.of("SkillId")),
@@ -42,9 +60,7 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
             Map.entry("S3", Set.of("Filter")),
             Map.entry("Schedule", Set.of("RuleName", "Input", "Enabled", "State", "Name", "Description",
                     "DeadLetterConfig", "RetryPolicy")),
-            Map.entry("ScheduleV2", Set.of("PermissionsBoundary", "FlexibleTimeWindow", "Name", "State",
-                    "Description", "StartDate", "EndDate", "ScheduleExpressionTimezone", "GroupName", "KmsKeyArn",
-                    "Input", "RoleArn", "DeadLetterConfig", "RetryPolicy", "OmitName")),
+            Map.entry("ScheduleV2", SCHEDULE_PROPERTIES),
             Map.entry("SNS", Set.of("Region", "FilterPolicy", "FilterPolicyScope", "SqsSubscription",
                     "RedrivePolicy")));
 
@@ -72,19 +88,32 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
             "HttpApi", Set.of("Path", "Method", "ApiId", "Stage", "Auth", "TimeoutInMillis", "RouteSettings",
                     "PayloadFormatVersion"));
 
-    /** The events of {@code function}, whose logical ID is {@code functionId}. */
-    static List<SamFunctionEvent> of(String functionId, JsonNode function) {
-        JsonNode declared = function.path("Properties").path("Events");
-        if (declared.isMissingNode() || declared.isNull()) {
+    private static final Set<String> STATE_MACHINE_RULE_PROPERTIES = Set.of("EventBusName", "RuleName", "Pattern",
+            "DeadLetterConfig", "RetryPolicy", "Input", "InputPath", "Target", "State", "InputTransformer");
+
+    /** What an event of a state machine may have besides {@link #REQUIRED_PROPERTIES}. */
+    private static final Map<String, Set<String>> STATE_MACHINE_PROPERTIES = Map.of(
+            "Api", Set.of("Path", "Method", "RestApiId", "Stage", "Auth", "UnescapeMappingTemplate"),
+            "CloudWatchEvent", STATE_MACHINE_RULE_PROPERTIES,
+            "EventBridgeRule", STATE_MACHINE_RULE_PROPERTIES,
+            "Schedule", Set.of("Input", "Enabled", "State", "Name", "Description", "DeadLetterConfig", "RetryPolicy",
+                    "Target", "RoleArn"),
+            "ScheduleV2", SCHEDULE_PROPERTIES);
+
+    /** The events of {@code resource}, whose logical ID is {@code ownerId}. */
+    static List<SamEvent> of(String ownerId, JsonNode resource) {
+        Owner owner = Owner.of(resource);
+        JsonNode declared = resource.path("Properties").path("Events");
+        if (owner == null || declared.isMissingNode() || declared.isNull()) {
             return List.of();
         }
         if (!declared.isObject()) {
-            throw SamTransformProcessor.invalidResource(functionId, "Type of property 'Events' is invalid.");
+            throw SamTransformProcessor.invalidResource(ownerId, "Type of property 'Events' is invalid.");
         }
-        List<SamFunctionEvent> events = new ArrayList<>();
+        List<SamEvent> events = new ArrayList<>();
         for (Map.Entry<String, JsonNode> entry : declared.properties()) {
             JsonNode event = entry.getValue();
-            SamFunctionEvent read = new SamFunctionEvent(functionId, entry.getKey(),
+            SamEvent read = new SamEvent(owner, ownerId, entry.getKey(),
                     event.path("Type").isString() ? JsonNodes.asText(event.path("Type")) : null,
                     event.path("Properties"));
             read.requireKnown();
@@ -94,7 +123,7 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
     }
 
     private void requireKnown() {
-        if (type == null || !TYPES.contains(type)) {
+        if (type == null || !(owner == Owner.FUNCTION ? TYPES : STATE_MACHINE_PROPERTIES.keySet()).contains(type)) {
             throw invalid("Resource dict has missing or invalid value for key Type. Event Type is: "
                     + (type == null ? "None" : type) + ".");
         }
@@ -102,7 +131,8 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
         if (!properties.isObject() && !properties.isMissingNode()) {
             throw invalid("Properties should be a map.");
         }
-        Set<String> known = ROUTE_PROPERTIES.getOrDefault(type, PROPERTIES.getOrDefault(type, Set.of()));
+        Set<String> known = owner == Owner.STATE_MACHINE ? STATE_MACHINE_PROPERTIES.get(type)
+                : ROUTE_PROPERTIES.getOrDefault(type, PROPERTIES.getOrDefault(type, Set.of()));
         for (String property : properties.propertyNames()) {
             if (!known.contains(property) && !required.contains(property)
                     && !(MAPPED_TYPES.contains(type) && MAPPING_PROPERTIES.contains(property))) {
@@ -120,7 +150,7 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
 
     /** The logical ID of the resource the event becomes, unless it is a route. */
     String resourceId() {
-        return functionId + id;
+        return ownerId + id;
     }
 
     /** The text of a property SAM requires, from {@code value}, in which parameters are resolved. */
@@ -135,7 +165,7 @@ record SamFunctionEvent(String functionId, String id, String type, JsonNode prop
     }
 
     AwsException invalid(String reason) {
-        return SamTransformProcessor.invalidResource(functionId,
+        return SamTransformProcessor.invalidResource(ownerId,
                 "Event with id [" + id + "] is invalid. " + reason);
     }
 }

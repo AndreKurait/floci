@@ -22,12 +22,12 @@ final class SamFunctionUrl {
 
     private final ObjectMapper mapper;
     private final ObjectNode resources;
-    private final SamFunctionTargets targets;
+    private final SamEventTargets targets;
     private final String functionId;
     private final JsonNode function;
 
     /** @param function the function as the template declares it */
-    SamFunctionUrl(ObjectMapper mapper, ObjectNode resources, SamFunctionTargets targets, String functionId,
+    SamFunctionUrl(ObjectMapper mapper, ObjectNode resources, SamEventTargets targets, String functionId,
                    JsonNode function) {
         this.mapper = mapper;
         this.resources = resources;
@@ -51,7 +51,7 @@ final class SamFunctionUrl {
 
         ObjectNode url = addResource("Url", "AWS::Lambda::Url");
         url.set("AuthType", authType.deepCopy());
-        url.set("TargetFunctionArn", targets.name(functionId));
+        url.set("TargetFunctionArn", targets.ref(functionId));
         for (String property : List.of("Cors", "InvokeMode")) {
             if (SamTransformProcessor.isTruthy(config.path(property))) {
                 url.set(property, config.get(property).deepCopy());
@@ -91,7 +91,7 @@ final class SamFunctionUrl {
     private ObjectNode allowEveryone(String suffix, String action) {
         ObjectNode permission = addResource(suffix, PERMISSION);
         permission.put("Action", action);
-        permission.set("FunctionName", targets.name(functionId));
+        permission.set("FunctionName", targets.ref(functionId));
         permission.put("Principal", "*");
         return permission;
     }

@@ -132,7 +132,7 @@ final class SamRestApiAuth {
      * Has {@code operation} ask for what the event's own {@code Auth} asks for, besides what it asks for already. The
      * defaults of the API are added later, except for those the event leaves out.
      */
-    void guard(SamFunctionEvent event, JsonNode eventAuth, ObjectNode document, ObjectNode operation) {
+    void guard(SamEvent event, JsonNode eventAuth, ObjectNode document, ObjectNode operation) {
         for (String property : eventAuth.propertyNames()) {
             if (!EVENT_PROPERTIES.contains(property)) {
                 throw event.invalid("Unsupported Auth property: " + property + ".");
@@ -172,7 +172,7 @@ final class SamRestApiAuth {
     }
 
     /** The scopes of an event replace those of the authorizer, also when it lists none. */
-    private ArrayNode scopes(SamFunctionEvent event, JsonNode declared, String authorizer) {
+    private ArrayNode scopes(SamEvent event, JsonNode declared, String authorizer) {
         if (!authorizers.contains(authorizer) || declared.isMissingNode() || declared.isNull()) {
             return authorizers.scopes(authorizer);
         }

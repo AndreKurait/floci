@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ServicePrincipals;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -81,7 +80,8 @@ final class SamFunctionRole {
         ObjectNode role = mapper.createObjectNode().put("Type", "AWS::IAM::Role");
         ObjectNode roleProperties = role.putObject("Properties");
         JsonNode trust = properties.path("AssumeRolePolicyDocument");
-        roleProperties.set("AssumeRolePolicyDocument", absent(trust) ? lambdaTrust() : trust.deepCopy());
+        roleProperties.set("AssumeRolePolicyDocument", absent(trust) ? policies.trust("lambda")
+                : trust.deepCopy());
         SamRolePolicies.addManaged(role, SamTransformProcessor.isTruthy(properties.path("DurableConfig"))
                 ? "AWSLambdaBasicDurableExecutionRolePolicy" : "AWSLambdaBasicExecutionRole");
         if (traces(properties, parameters)) {
@@ -131,14 +131,6 @@ final class SamFunctionRole {
 
     private String deadLetterType() {
         return JsonNodes.asText(parameters.apply(properties.path("DeadLetterQueue").path("Type")), "");
-    }
-
-    private ObjectNode lambdaTrust() {
-        ObjectNode trust = mapper.createObjectNode().put("Version", "2012-10-17");
-        ObjectNode statement = trust.putArray("Statement").addObject().put("Effect", "Allow");
-        statement.putObject("Principal").put("Service", ServicePrincipals.of("lambda"));
-        statement.put("Action", "sts:AssumeRole");
-        return trust;
     }
 
     private void copy(String property, ObjectNode target, String name) {

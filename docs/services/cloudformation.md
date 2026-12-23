@@ -1184,7 +1184,7 @@ from the function, and AWS managed policies for its logs, a `Tracing` other than
 
 Anything else fails the template, as in SAM. `DeadLetterQueue` sets the function's `DeadLetterConfig` and lets the
 generated role send to it. The function and the role have the tag `lambda:createdBy: SAM`, and with
-`PropagateTags: true` the queues and topics that the function generates have the function's `Tags`.
+`PropagateTags: true` the queues, topics and roles that the function generates have the function's `Tags`.
 
 `FunctionUrlConfig` creates `<Function>Url`, for the alias of an `AutoPublishAlias` if there is one. An `AuthType` of
 `NONE` also adds the two permissions with which everyone can call the URL. As in SAM, one given by an intrinsic
@@ -1220,6 +1220,28 @@ A service that calls the function gets an `AWS::Lambda::Permission`. The resourc
 `DestinationConfig.OnFailure` gives the generated role the policy to deliver there. Where the function has a
 `Condition`, everything its events add has it too. An unknown property, a missing required one, and an `S3` or
 `Cognito` event whose bucket or user pool is not in the template fail the template.
+
+## SAM state machines
+
+An [`AWS::Serverless::StateMachine`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-statemachine.html)
+without a `Role` gets one with the logical ID `<StateMachine>Role`. It takes `Policies` in every form a function
+does, `RolePath`, `PermissionsBoundary` and `Tags`, and with `Tracing` enabled the policy for X-Ray. `Role` and
+`Policies` together fail the template, as in SAM.
+
+`AutoPublishAlias` adds the version `<StateMachine>Version`, retained unless the state machine has a `DeletionPolicy`
+or `UpdateReplacePolicy`, and the alias `<StateMachine>Alias<Name>` with the `DeploymentPreference`. The events start
+the state machine, or with `UseAliasAsEventTarget: true` the alias:
+
+| Type | Added |
+|------|-------|
+| `Schedule`, `EventBridgeRule`, `CloudWatchEvent` | an EventBridge rule |
+| `ScheduleV2` | an EventBridge Scheduler schedule |
+| `Api` | an operation of the API that calls `StartExecution` with the request's body as input |
+
+Each event also adds the role `<StateMachine><Event>Role`, which may only start this target, unless the `RoleArn` of a
+`Schedule` or `ScheduleV2` names one. It has the `PermissionsBoundary` of the state machine, and for a `ScheduleV2`
+that of the event. An unknown property and a missing required one fail the template. With `PropagateTags: true`, also
+in `Globals`, the roles and queues that the events add have the state machine's `Tags`.
 
 ## SAM published aliases
 

@@ -153,10 +153,9 @@ class SamTransformProcessor {
         expandServerlessLayers(expanded, expandedResources, globals, parameterValues);
         samLogicalIds.removeIf(id -> !expandedResources.has(id));
 
-        // Read before the functions are expanded.
-        List<SamFunctionEvent> events = samLogicalIds.stream()
-                .filter(id -> "AWS::Serverless::Function".equals(JsonNodes.asText(resources.path(id).path("Type"))))
-                .flatMap(id -> SamFunctionEvent.of(id, resources.get(id)).stream()).toList();
+        // Read before the functions and state machines are expanded.
+        List<SamEvent> events = samLogicalIds.stream()
+                .flatMap(id -> SamEvent.of(id, resources.get(id)).stream()).toList();
 
         // Collect HttpApi routes (Function Events of Type HttpApi) before either side is expanded,
         // so expansion order between the Function and the HttpApi resource doesn't matter.
@@ -167,20 +166,19 @@ class SamTransformProcessor {
         String implicitRestApi = uniqueId(SamImplicitApi.REST, expandedResources);
         List<SamRestApiEvents.Route> restApiRoutes = SamRestApiEvents.collect(events, resources, implicitRestApi,
                 parameters);
-        SamFunctionTargets targets = new SamFunctionTargets(objectMapper);
+        SamEventTargets targets = new SamEventTargets(objectMapper);
         SamRestApiEvents restApiEvents = new SamRestApiEvents(objectMapper, parameters, conditions, targets);
-        Map<String, Set<JsonNode>> sharingFunctions = new LinkedHashMap<>();
+        Map<String, Set<JsonNode>> sharing = new LinkedHashMap<>();
         httpApiRoutes.stream().filter(route -> SamImplicitApi.HTTP.equals(route.apiLogicalId()))
-                .forEach(route -> sharingFunctions.computeIfAbsent(SamImplicitApi.HTTP, id -> new LinkedHashSet<>())
+                .forEach(route -> sharing.computeIfAbsent(SamImplicitApi.HTTP, id -> new LinkedHashSet<>())
                         .add(resources.get(route.functionLogicalId())));
         restApiRoutes.stream().filter(route -> implicitRestApi.equals(route.apiId()))
-                .forEach(route -> sharingFunctions.computeIfAbsent(implicitRestApi, id -> new LinkedHashSet<>())
-                        .add(resources.get(route.event().functionId())));
-        sharingFunctions.keySet().removeIf(resources::has);
-        sharingFunctions.forEach((id, functions) -> {
+                .forEach(route -> sharing.computeIfAbsent(implicitRestApi, id -> new LinkedHashSet<>())
+                        .add(resources.get(route.event().ownerId())));
+        sharing.keySet().removeIf(resources::has);
+        sharing.forEach((id, owners) -> {
             expandedResources.set(id, SamImplicitApi.resource(objectMapper,
-                    SamImplicitApi.HTTP.equals(id) ? id : SamImplicitApi.REST, functions, globals.path("Function"),
-                    conditions));
+                    SamImplicitApi.HTTP.equals(id) ? id : SamImplicitApi.REST, owners, globals, conditions));
             samLogicalIds.add(id);
         });
         Map<String, String> generatedReferences = new LinkedHashMap<>();
@@ -193,9 +191,8 @@ class SamTransformProcessor {
         SamRestApiUsagePlans usagePlans = new SamRestApiUsagePlans(objectMapper, expandedResources, parameters,
                 conditions, generatedReferences);
 
-        // Functions first, as the routes of an API lead to the aliases of its functions.
-        samLogicalIds.sort(Comparator.comparing(
-                id -> !"AWS::Serverless::Function".equals(JsonNodes.asText(resources.path(id).path("Type")))));
+        // Functions and state machines first, as the routes of an API lead to their aliases.
+        samLogicalIds.sort(Comparator.comparing(id -> SamEvent.Owner.of(resources.path(id)) == null));
         for (String logicalId : samLogicalIds) {
             JsonNode resDef = resources.get(logicalId);
             String type = JsonNodes.asText(resDef.path("Type"));
@@ -226,7 +223,7 @@ class SamTransformProcessor {
                             .add(functionProperties.path("FunctionUrlConfig"));
                     SamFunctionEvents added = new SamFunctionEvents(objectMapper, expandedResources, targets,
                             conditions, parameters, logicalId, resDef, function.role());
-                    events.stream().filter(event -> logicalId.equals(event.functionId())).forEach(added::add);
+                    events.stream().filter(event -> logicalId.equals(event.ownerId())).forEach(added::add);
                     if (JsonNodes.asBoolean(parameters.apply(functionProperties.path("PropagateTags")), false)) {
                         propagateTags(functionProperties.path("Tags"), others, expandedResources);
                     }
@@ -263,14 +260,24 @@ class SamTransformProcessor {
                             .ifPresent(domainId -> generatedReferences.put(logicalId + ".DomainName", domainId));
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
-                case "AWS::Serverless::StateMachine" ->
-                        // Globals.StateMachine is intentionally not merged in: SAM's schema accepts
-                        // exactly one key there (PropagateTags), unimplemented here, and
-                        // mergeGlobals deep-merges any key it is given, which would make floci
-                        // honour a Globals.StateMachine.Role that AWS itself rejects.
-                        // copyResourceLevelAttributes runs inside expandServerlessStateMachine
-                        // itself (its one caller already owning the source resDef).
-                        expandServerlessStateMachine(logicalId, resDef, expandedResources);
+                case "AWS::Serverless::StateMachine" -> {
+                    Set<String> others = new HashSet<>(expandedResources.propertyNames());
+                    SamStateMachine machine = new SamStateMachine(objectMapper, expandedResources, parameters,
+                            logicalId, resDef);
+                    // copyResourceLevelAttributes runs inside expandServerlessStateMachine
+                    // itself (its one caller already owning the source resDef).
+                    expandServerlessStateMachine(logicalId, resDef, expandedResources, machine);
+                    machine.publish(targets);
+                    events.stream().filter(event -> logicalId.equals(event.ownerId()))
+                            .forEach(event -> machine.add(event, targets));
+                    // The only key SAM accepts in Globals.StateMachine. Merging the others in would
+                    // honour a Globals.StateMachine.Role that AWS itself rejects.
+                    JsonNode propagate = properties.hasNonNull("PropagateTags") ? properties.path("PropagateTags")
+                            : globals.path("StateMachine").path("PropagateTags");
+                    if (JsonNodes.asBoolean(parameters.apply(propagate), false)) {
+                        propagateTags(properties.path("Tags"), others, expandedResources);
+                    }
+                }
                 // Warn: the type stays in the template and the provisioner stubs it, so at debug
                 // this is the first of two silences on one path and the stack still reports green.
                 default -> LOG.warnv("Unsupported SAM resource type {0} ({1}): left in the "
@@ -279,9 +286,13 @@ class SamTransformProcessor {
         }
 
         for (SamRestApiEvents.Route route : restApiRoutes) {
+            // The API starts a state machine with a role.
+            if (route.event().owner() == SamEvent.Owner.STATE_MACHINE) {
+                continue;
+            }
             setCondition(conditions.both(route.condition(), SamConditions.of(expandedResources.path(route.apiId()))),
-                    addInvokePermission(route.event().functionId() + "ApiPermission" + sanitize(route.apiId()),
-                            targets.name(route.event().functionId()), route.apiId(),
+                    addInvokePermission(route.event().ownerId() + "ApiPermission" + sanitize(route.apiId()),
+                            targets.ref(route.event().ownerId()), route.apiId(),
                             invokedRoute(route.method(), route.path()), expandedResources));
         }
 
@@ -546,10 +557,10 @@ class SamTransformProcessor {
      * Collects the HttpApi-typed Function events with the {@code AWS::Serverless::HttpApi} each is bound to: the one
      * its {@code ApiId} refers to, or for an event without one the API that all of these share.
      */
-    private List<HttpApiRoute> collectHttpApiRoutes(List<SamFunctionEvent> events, JsonNode resources,
+    private List<HttpApiRoute> collectHttpApiRoutes(List<SamEvent> events, JsonNode resources,
                                                     UnaryOperator<JsonNode> parameters) {
         List<HttpApiRoute> routes = new ArrayList<>();
-        for (SamFunctionEvent event : events) {
+        for (SamEvent event : events) {
             if (!"HttpApi".equals(event.type())) {
                 continue;
             }
@@ -567,7 +578,7 @@ class SamTransformProcessor {
             }
             String routePath = event.requiredText("Path", path);
             String httpMethod = event.requiredText("Method", method);
-            routes.add(new HttpApiRoute(event.functionId(), SamConditions.of(resources.get(event.functionId())),
+            routes.add(new HttpApiRoute(event.ownerId(), SamConditions.of(resources.get(event.ownerId())),
                     event.id(), apiLogicalId, routePath,
                     ANY_METHOD.equalsIgnoreCase(httpMethod) ? "ANY" : httpMethod, p));
         }
@@ -586,7 +597,7 @@ class SamTransformProcessor {
     }
 
     private String expandServerlessHttpApi(String logicalId, JsonNode source, JsonNode properties,
-                                           List<HttpApiRoute> allRoutes, SamFunctionTargets targets,
+                                           List<HttpApiRoute> allRoutes, SamEventTargets targets,
                                            ObjectNode resources,
                                            UnaryOperator<JsonNode> parameters,
                                            Map<String, List<String>> stageDependencies, SamConditions conditions) {
@@ -683,7 +694,7 @@ class SamTransformProcessor {
             }
             setCondition(condition, addInvokePermission(
                     route.functionLogicalId() + "HttpApiPermission" + sanitize(logicalId),
-                    targets.name(route.functionLogicalId()), logicalId, invokedRoute(route), resources));
+                    targets.ref(route.functionLogicalId()), logicalId, invokedRoute(route), resources));
         }
         auth.guardOthers(body, opened);
         for (String generated : resources.propertyNames()) {
@@ -843,7 +854,7 @@ class SamTransformProcessor {
      * function sets holds only where the function exists. Elsewhere the operation keeps what it had, unless the
      * event {@code opens} it: the operation is public in both cases, and its own integration was not meant to be.
      */
-    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route, SamFunctionTargets targets,
+    private void mergeHttpApiRoute(ObjectNode operation, HttpApiRoute route, SamEventTargets targets,
                                    boolean opens, SamConditions conditions) {
         JsonNode existing = operation.path("x-amazon-apigateway-integration");
         boolean chosen = CloudFormationTemplateEngine.callsIntrinsic(existing);
@@ -884,7 +895,7 @@ class SamTransformProcessor {
     }
 
     /** Adds the route of an event with its integration, and returns the route's properties. */
-    private ObjectNode expandHttpApiRoute(String apiLogicalId, HttpApiRoute route, SamFunctionTargets targets,
+    private ObjectNode expandHttpApiRoute(String apiLogicalId, HttpApiRoute route, SamEventTargets targets,
                                           String condition, ObjectNode resources) {
         String integrationLogicalId = uniqueId(
                 apiLogicalId + "Integration" + sanitize(route.functionLogicalId()), resources);
@@ -2157,12 +2168,9 @@ class SamTransformProcessor {
      * example {@code Metadata}, {@code DependsOn}, {@code Condition}, {@code DeletionPolicy},
      * {@code UpdateReplacePolicy}) is carried onto the emitted native resource, the way
      * CloudFormation itself carries a transformed resource's own attributes through.
-     *
-     * <p>Does not handle {@code Events}, {@code Policies}, {@code PermissionsBoundary},
-     * {@code AutoPublishAlias} or {@code UseAliasAsEventTarget}: none appeared in the
-     * {@code AWS::Serverless::StateMachine} declarations measured against real AWS.
      */
-    private void expandServerlessStateMachine(String logicalId, JsonNode samResource, ObjectNode resources) {
+    private void expandServerlessStateMachine(String logicalId, JsonNode samResource, ObjectNode resources,
+                                              SamStateMachine machine) {
         resources.remove(logicalId);
         JsonNode properties = samResource.path("Properties");
 
@@ -2184,7 +2192,6 @@ class SamTransformProcessor {
 
         copyRenamed(properties, "Name", smProps, "StateMachineName");
         copyRenamed(properties, "Type", smProps, "StateMachineType");
-        copyRenamed(properties, "Role", smProps, "RoleArn");
         copyRenamed(properties, "Logging", smProps, "LoggingConfiguration");
         copyRenamed(properties, "Tracing", smProps, "TracingConfiguration");
         copyIfPresent(properties, "DefinitionSubstitutions", smProps);
@@ -2194,7 +2201,9 @@ class SamTransformProcessor {
             resolveDefinitionUriOrThrow(definitionUri, "DefinitionS3Location", logicalId, smProps);
         }
 
-        smProps.set("Tags", samTagsToCfnTags(properties.path("Tags")));
+        ArrayNode tags = samTagsToCfnTags(properties.path("Tags"));
+        smProps.set("Tags", tags);
+        smProps.set("RoleArn", machine.role(tags));
 
         stateMachineDef.set("Properties", smProps);
         resources.set(logicalId, stateMachineDef);
@@ -2258,14 +2267,14 @@ class SamTransformProcessor {
         return tags.addAll(tagList(mapper, declared));
     }
 
-    /** Gives the queues and topics that a function generated its tags. The function and its role have them. */
+    /** Gives the roles, queues and topics that a function or state machine generated its tags where they have none. */
     private void propagateTags(JsonNode tags, Set<String> others, ObjectNode resources) {
         resources.properties().forEach(resource -> {
             String type = JsonNodes.asText(resource.getValue().path("Type"), "");
             if (!others.contains(resource.getKey()) && isTruthy(tags)
-                    && ("AWS::SQS::Queue".equals(type) || "AWS::SNS::Topic".equals(type))) {
+                    && Set.of("AWS::IAM::Role", "AWS::SQS::Queue", "AWS::SNS::Topic").contains(type)) {
                 ((ObjectNode) resource.getValue()).withObjectProperty("Properties")
-                        .set("Tags", isIntrinsicObject(tags) ? tags.deepCopy() : tagList(objectMapper, tags));
+                        .putIfAbsent("Tags", isIntrinsicObject(tags) ? tags.deepCopy() : tagList(objectMapper, tags));
             }
         });
     }
