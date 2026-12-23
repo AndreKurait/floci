@@ -37,6 +37,8 @@ class BatchCfnProvisionerTest {
             "arn:aws:batch:us-east-1:000000000000:compute-environment/my-stack-Compute-ab12cd";
     private static final String JQ_ARN =
             "arn:aws:batch:us-east-1:000000000000:job-queue/my-stack-Queue-ab12cd";
+    private static final String SP_ARN =
+            "arn:aws:batch:us-east-1:000000000000:scheduling-policy/fair";
     private static final String JD_ARN =
             "arn:aws:batch:us-east-1:000000000000:job-definition/my-stack-Definition-ab12cd:1";
 
@@ -221,6 +223,105 @@ class BatchCfnProvisionerTest {
         verify(batch, never()).createJobQueue(any(), anyString());
         assertEquals(9, update.getValue().path("priority").asInt());
         assertEquals(JQ_ARN, r.getPhysicalId());
+    }
+
+    private ObjectNode queueSettingsProps() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobQueueName", "queue");
+        props.put("Priority", "7");
+        props.put("SchedulingPolicyArn", SP_ARN);
+        ObjectNode action = props.putArray("JobStateTimeLimitActions").addObject();
+        action.put("Action", "CANCEL").put("MaxTimeSeconds", 900).put("Reason", "waited too long");
+        action.put("State", "RUNNABLE");
+        props.putArray("ServiceEnvironmentOrder").addObject().put("Order", 2).put("ServiceEnvironment", "se-1");
+        return props;
+    }
+
+    private void assertQueueSettings(JsonNode request) {
+        assertEquals(SP_ARN, request.path("schedulingPolicyArn").asString());
+        JsonNode action = request.path("jobStateTimeLimitActions").get(0);
+        assertEquals("CANCEL", action.path("action").asString());
+        assertEquals(900, action.path("maxTimeSeconds").asInt());
+        assertEquals("waited too long", action.path("reason").asString());
+        assertEquals("RUNNABLE", action.path("state").asString());
+        JsonNode order = request.path("serviceEnvironmentOrder").get(0);
+        assertEquals(2, order.path("order").asInt());
+        assertEquals("se-1", order.path("serviceEnvironment").asString());
+    }
+
+    @Test
+    void jobQueueCreateCarriesItsSchedulingPolicyTimeLimitActionsAndServiceEnvironmentOrder() {
+        when(batch.createJobQueue(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobQueueArn", JQ_ARN));
+
+        provisioner.provision(resource("AWS::Batch::JobQueue", "Queue"), queueSettingsProps(), ctx());
+
+        ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).createJobQueue(req.capture(), anyString());
+        assertQueueSettings(req.getValue());
+    }
+
+    @Test
+    void jobQueueCreateSendsNoneOfThemWhenTheTemplateDeclaresNone() {
+        when(batch.createJobQueue(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("jobQueueArn", JQ_ARN));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobQueueName", "queue");
+        props.put("Priority", "7");
+
+        provisioner.provision(resource("AWS::Batch::JobQueue", "Queue"), props, ctx());
+
+        ArgumentCaptor<JsonNode> req = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).createJobQueue(req.capture(), anyString());
+        assertFalse(req.getValue().has("schedulingPolicyArn"));
+        assertFalse(req.getValue().has("jobStateTimeLimitActions"));
+        assertFalse(req.getValue().has("serviceEnvironmentOrder"));
+    }
+
+    @Test
+    void updatingAJobQueueSendsTheDeclaredSchedulingPolicyTimeLimitActionsAndServiceEnvironmentOrder() {
+        StackResource r = resource("AWS::Batch::JobQueue", "Queue");
+        r.getAttributes().put("JobQueueName", "queue");
+
+        provisioner.provision(r, queueSettingsProps(), updateCtx(JQ_ARN));
+
+        ArgumentCaptor<JsonNode> update = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).updateJobQueue(update.capture());
+        assertQueueSettings(update.getValue());
+    }
+
+    @Test
+    void updatingAJobQueueLeavesWhatTheTemplateNoLongerDeclaresAsItIs() {
+        StackResource r = resource("AWS::Batch::JobQueue", "Queue");
+        r.getAttributes().put("JobQueueName", "queue");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobQueueName", "queue");
+        props.put("Priority", "7");
+
+        provisioner.provision(r, props, updateCtx(JQ_ARN));
+
+        ArgumentCaptor<JsonNode> update = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).updateJobQueue(update.capture());
+        assertFalse(update.getValue().has("schedulingPolicyArn"));
+        assertFalse(update.getValue().has("jobStateTimeLimitActions"));
+        assertFalse(update.getValue().has("serviceEnvironmentOrder"));
+    }
+
+    @Test
+    void anExplicitlyEmptyListIsSentSoItClearsTheStoredOne() {
+        StackResource r = resource("AWS::Batch::JobQueue", "Queue");
+        r.getAttributes().put("JobQueueName", "queue");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("JobQueueName", "queue");
+        props.put("Priority", "7");
+        props.putArray("JobStateTimeLimitActions");
+
+        provisioner.provision(r, props, updateCtx(JQ_ARN));
+
+        ArgumentCaptor<JsonNode> update = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).updateJobQueue(update.capture());
+        assertTrue(update.getValue().path("jobStateTimeLimitActions").isArray());
+        assertEquals(0, update.getValue().path("jobStateTimeLimitActions").size());
     }
 
     @Test
@@ -575,6 +676,31 @@ class BatchCfnProvisionerTest {
         JsonNode restore = calls.getAllValues().get(1);
         assertEquals(3, restore.path("priority").asInt(), "the priority it was found with");
         assertEquals("ENABLED", restore.path("state").asString());
+    }
+
+    @Test
+    void rollingBackAJobQueueUpdateRestoresTheSettingsItFoundAndClearsWhatItAdded() {
+        // The queue had a scheduling policy and a service environment order but no time limit
+        // actions: describe leaves the empty list out, and the failed update added one.
+        ObjectNode described = detail("jobQueues", JQ_ARN,
+                Map.of("state", "ENABLED", "priority", 3, "schedulingPolicyArn", SP_ARN));
+        ((ObjectNode) described.path("jobQueues").get(0)).putArray("serviceEnvironmentOrder").addObject()
+                .put("order", 1).put("serviceEnvironment", "se-before");
+        when(batch.describeJobQueues(any())).thenReturn(described);
+        StackResource r = resource("AWS::Batch::JobQueue", "Queue");
+        r.getAttributes().put("JobQueueName", "queue");
+        provisioner.provision(r, queueSettingsProps(), updateCtx(JQ_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<JsonNode> calls = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch, Mockito.times(2)).updateJobQueue(calls.capture());
+        JsonNode restore = calls.getAllValues().get(1);
+        assertEquals(SP_ARN, restore.path("schedulingPolicyArn").asString());
+        assertEquals("se-before",
+                restore.path("serviceEnvironmentOrder").get(0).path("serviceEnvironment").asString());
+        assertTrue(restore.path("jobStateTimeLimitActions").isArray(), "the added list is replaced");
+        assertEquals(0, restore.path("jobStateTimeLimitActions").size());
     }
 
     @Test

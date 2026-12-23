@@ -328,6 +328,11 @@ public class BatchService {
             throw client("Quota Management feature is only supported for SageMaker Training job queues.");
         }
 
+        List<Map<String, Object>> timeLimitActions =
+                BatchJobQueueSettings.jobStateTimeLimitActions(request.path("jobStateTimeLimitActions"));
+        List<Map<String, Object>> serviceEnvironmentOrder =
+                BatchJobQueueSettings.serviceEnvironmentOrder(request.path("serviceEnvironmentOrder"));
+
         BatchJobQueue queue = new BatchJobQueue();
         queue.setJobQueueName(name);
         queue.setJobQueueArn(arn(region, BatchResourceType.JOB_QUEUE.resource(name)));
@@ -338,6 +343,8 @@ public class BatchService {
         queue.setJobQueueType(text(request, "jobQueueType", "ECS"));
         queue.setComputeEnvironmentOrder(orders);
         queue.setSchedulingPolicyArn(schedulingPolicyArn);
+        queue.setJobStateTimeLimitActions(timeLimitActions);
+        queue.setServiceEnvironmentOrder(serviceEnvironmentOrder);
         queue.setTags(stringMap(request.path("tags")));
         validateTags(queue.getTags());
         queue.setCreatedAt(now());
@@ -374,6 +381,10 @@ public class BatchService {
                 }
             }
         }
+        List<Map<String, Object>> timeLimitActions = request.hasNonNull("jobStateTimeLimitActions")
+                ? BatchJobQueueSettings.jobStateTimeLimitActions(request.path("jobStateTimeLimitActions")) : null;
+        List<Map<String, Object>> serviceEnvironmentOrder = request.hasNonNull("serviceEnvironmentOrder")
+                ? BatchJobQueueSettings.serviceEnvironmentOrder(request.path("serviceEnvironmentOrder")) : null;
         if (request.hasNonNull("state")) {
             queue.setState(JsonNodes.asText(request.path("state")));
         }
@@ -385,6 +396,12 @@ public class BatchService {
         }
         if (schedulingPolicyArn != null) {
             queue.setSchedulingPolicyArn(schedulingPolicyArn);
+        }
+        if (timeLimitActions != null) {
+            queue.setJobStateTimeLimitActions(timeLimitActions);
+        }
+        if (serviceEnvironmentOrder != null) {
+            queue.setServiceEnvironmentOrder(serviceEnvironmentOrder);
         }
         jobQueueStore.put(queue.getJobQueueArn(), queue);
 
@@ -2405,6 +2422,12 @@ public class BatchService {
         detail.set("computeEnvironmentOrder", objectMapper.valueToTree(queue.getComputeEnvironmentOrder()));
         if (queue.getSchedulingPolicyArn() != null) {
             detail.put("schedulingPolicyArn", queue.getSchedulingPolicyArn());
+        }
+        if (!queue.getJobStateTimeLimitActions().isEmpty()) {
+            detail.set("jobStateTimeLimitActions", objectMapper.valueToTree(queue.getJobStateTimeLimitActions()));
+        }
+        if (!queue.getServiceEnvironmentOrder().isEmpty()) {
+            detail.set("serviceEnvironmentOrder", objectMapper.valueToTree(queue.getServiceEnvironmentOrder()));
         }
         if (queue.getTags() != null && !queue.getTags().isEmpty()) {
             detail.set("tags", objectMapper.valueToTree(queue.getTags()));

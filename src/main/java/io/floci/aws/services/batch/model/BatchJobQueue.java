@@ -23,6 +23,8 @@ public class BatchJobQueue {
     private List<BatchComputeEnvironmentOrder> computeEnvironmentOrder = new ArrayList<>();
     private volatile Map<String, String> tags = new HashMap<>();
     private String schedulingPolicyArn;
+    private List<Map<String, Object>> jobStateTimeLimitActions = new ArrayList<>();
+    private List<Map<String, Object>> serviceEnvironmentOrder = new ArrayList<>();
     private long createdAt;
     private String region;
     private String accountId;
@@ -105,6 +107,22 @@ public class BatchJobQueue {
 
     public void setSchedulingPolicyArn(String schedulingPolicyArn) {
         this.schedulingPolicyArn = schedulingPolicyArn;
+    }
+
+    public List<Map<String, Object>> getJobStateTimeLimitActions() {
+        return jobStateTimeLimitActions;
+    }
+
+    public void setJobStateTimeLimitActions(List<Map<String, Object>> jobStateTimeLimitActions) {
+        this.jobStateTimeLimitActions = jobStateTimeLimitActions != null ? jobStateTimeLimitActions : new ArrayList<>();
+    }
+
+    public List<Map<String, Object>> getServiceEnvironmentOrder() {
+        return serviceEnvironmentOrder;
+    }
+
+    public void setServiceEnvironmentOrder(List<Map<String, Object>> serviceEnvironmentOrder) {
+        this.serviceEnvironmentOrder = serviceEnvironmentOrder != null ? serviceEnvironmentOrder : new ArrayList<>();
     }
 
     public long getCreatedAt() {

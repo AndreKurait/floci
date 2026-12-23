@@ -18,9 +18,6 @@ AWS::Batch::JobDefinition	NodeProperties	accepted and ignored
 AWS::Batch::JobDefinition	PropagateTags	accepted and ignored
 AWS::Batch::JobDefinition	ResourceRetentionPolicy	accepted and ignored
 AWS::Batch::JobDefinition	SchedulingPriority	accepted and ignored
-AWS::Batch::JobQueue	JobStateTimeLimitActions	accepted and ignored
-AWS::Batch::JobQueue	SchedulingPolicyArn	accepted and ignored
-AWS::Batch::JobQueue	ServiceEnvironmentOrder	accepted and ignored
 AWS::BedrockAgentCore::Memory	IndexedKeys	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Memory	NamespaceKeys	accepted and not stored, a warning is logged

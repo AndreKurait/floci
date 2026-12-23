@@ -123,8 +123,10 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
      * {@code BatchCfnProvisionerTest.aRollbackCannotRemoveAValueTheFailedUpdateAdded}.
      *
      * <p>Job queues are not affected: {@code updateJobQueue} assigns
-     * {@code computeEnvironmentOrder} wholesale rather than merging it, and {@code state} and
-     * {@code priority} are always present, so that restore is exact.
+     * {@code computeEnvironmentOrder}, {@code jobStateTimeLimitActions} and
+     * {@code serviceEnvironmentOrder} wholesale rather than merging them, and {@code state} and
+     * {@code priority} are always present, so that restore is exact. A scheduling policy cannot
+     * be added to a queue that had none, so an update never changes it from absent.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -159,7 +161,13 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             case "AWS::Batch::JobQueue" -> {
                 ObjectNode update = JsonNodeFactory.instance.objectNode();
                 update.put("jobQueue", priorId);
-                copySnapshotted(update, snapshot, "state", "priority", "computeEnvironmentOrder");
+                copySnapshotted(update, snapshot, "state", "priority", "computeEnvironmentOrder",
+                        "schedulingPolicyArn");
+                // describe leaves an empty list out, so an absent one is restored as empty: the failed
+                // update may have added entries, and the service replaces a list it is sent wholesale.
+                for (String list : new String[] {"jobStateTimeLimitActions", "serviceEnvironmentOrder"}) {
+                    update.set(list, snapshot.has(list) ? snapshot.get(list) : JsonNodeFactory.instance.arrayNode());
+                }
                 batchService.updateJobQueue(update);
             }
             case "AWS::Batch::JobDefinition" -> {
@@ -309,15 +317,18 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         String arn;
         if (reusesPriorEntity(r, ctx, name, "JobQueueName")) {
             // UpdateJobQueue is the schema's update handler; JobQueueName and JobQueueType are
-            // createOnly, so only these three are pushed through.
+            // createOnly, so only the rest are pushed through. The scheduling policy and the two
+            // lists are sent when the template declares them: a dropped one is left as it is.
             snapshotBeforeUpdate(r, "AWS::Batch::JobQueue", ctx.priorPhysicalId(),
                     "jobQueues", req -> batchService.describeJobQueues(req),
-                    "state", "priority", "computeEnvironmentOrder");
+                    "state", "priority", "computeEnvironmentOrder", "schedulingPolicyArn",
+                    "jobStateTimeLimitActions", "serviceEnvironmentOrder");
             ObjectNode update = JsonNodeFactory.instance.objectNode();
             update.put("jobQueue", ctx.priorPhysicalId());
             putResolvedText(update, "state", props, "State", ctx);
             update.put("priority", priorityValue);
             update.set("computeEnvironmentOrder", computeEnvironmentOrder(props, ctx));
+            putJobQueueSettings(update, props, ctx);
             batchService.updateJobQueue(update);
             arn = ctx.priorPhysicalId();
             // Tags are tag-updatable on a job queue (unlike a compute environment, where they are
@@ -332,6 +343,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             putResolvedText(req, "state", props, "State", ctx);
             putResolvedText(req, "jobQueueType", props, "JobQueueType", ctx);
             req.set("computeEnvironmentOrder", computeEnvironmentOrder(props, ctx));
+            putJobQueueSettings(req, props, ctx);
             putTags(req, props, ctx);
             arn = JsonNodes.asText(batchService.createJobQueue(req, ctx.region()).path("jobQueueArn"));
         }
@@ -502,6 +514,46 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             order.put("computeEnvironment", JsonNodes.asText(item.path("ComputeEnvironment"), null));
         }
         return out;
+    }
+
+    /** The scheduling policy and the two record lists of a job queue, each only when the template declares it. */
+    private void putJobQueueSettings(ObjectNode req, JsonNode props, ProvisionContext ctx) {
+        putResolvedText(req, "schedulingPolicyArn", props, "SchedulingPolicyArn", ctx);
+        ArrayNode actions = declaredList(props, "JobStateTimeLimitActions", ctx);
+        if (actions != null) {
+            ArrayNode out = req.putArray("jobStateTimeLimitActions");
+            for (JsonNode item : actions) {
+                ObjectNode action = out.addObject();
+                putIfPresent(action, "action", item.path("Action"));
+                putIfPresent(action, "state", item.path("State"));
+                putIfPresent(action, "reason", item.path("Reason"));
+                putIfPresent(action, "maxTimeSeconds", item.path("MaxTimeSeconds"));
+            }
+        }
+        ArrayNode services = declaredList(props, "ServiceEnvironmentOrder", ctx);
+        if (services != null) {
+            ArrayNode out = req.putArray("serviceEnvironmentOrder");
+            for (JsonNode item : services) {
+                ObjectNode order = out.addObject();
+                putIfPresent(order, "serviceEnvironment", item.path("ServiceEnvironment"));
+                putIfPresent(order, "order", item.path("Order"));
+            }
+        }
+    }
+
+    /** The resolved list a template declares for a property, or null when it declares none. */
+    private ArrayNode declaredList(JsonNode props, String property, ProvisionContext ctx) {
+        if (props == null || !props.has(property) || props.get(property).isNull()) {
+            return null;
+        }
+        JsonNode resolved = ctx.engine().resolveNode(props.get(property));
+        return resolved instanceof ArrayNode list ? list : null;
+    }
+
+    private static void putIfPresent(ObjectNode into, String name, JsonNode value) {
+        if (!value.isMissingNode() && !value.isNull()) {
+            into.set(name, value);
+        }
     }
 
     private ObjectNode containerProperties(JsonNode resolved) {
