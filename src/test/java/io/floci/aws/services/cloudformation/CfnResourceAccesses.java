@@ -15,6 +15,7 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.inject.Instance;
 
 import java.util.Collections;
@@ -68,6 +69,11 @@ public final class CfnResourceAccesses {
         return new CfnResourceAccess(enforcement, callers, new RoleResourceAccessAuthorizer(iam,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, new ResourceArnBuilder(), conditions,
                 new PassedRoleLookups(iam, lookups)), regions);
+    }
+
+    /** What {@code s3} holds as the provisioners read it, with nothing checked. */
+    public static CfnS3Documents uncheckedDocuments(S3Service s3) {
+        return new CfnS3Documents(unchecked(), mock(IamConditionContextResolver.class), s3);
     }
 
     /** {@code iam} as the provisioners use it, with nothing checked. */

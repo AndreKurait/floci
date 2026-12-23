@@ -1,14 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
+import io.floci.aws.services.cloudformation.CfnS3Documents.Location;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CloudFormationYamlParser;
-import io.floci.aws.services.s3.S3Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-
-import java.nio.charset.StandardCharsets;
 
 /**
  * Resolves the OpenAPI document a CloudFormation API Gateway resource declares through its
@@ -27,7 +25,7 @@ public final class OpenApiDocuments {
      * fetched and parsed; a malformed one raises a {@code ValidationException}.
      */
     public static JsonNode resolve(JsonNode props, CloudFormationTemplateEngine engine,
-                                   S3Service s3Service, ObjectMapper objectMapper) {
+                                   CfnS3Documents documents, String region, ObjectMapper objectMapper) {
         if (props == null) {
             return null;
         }
@@ -38,13 +36,11 @@ public final class OpenApiDocuments {
             return null;
         }
 
-        JsonNode location = engine.resolveNode(props.get("BodyS3Location"));
-        S3Location bodyS3Location = parseLocation(location);
-
+        Location location = Location.of(engine.resolveNode(props.get("BodyS3Location")))
+                .orElseThrow(() -> new AwsException("ValidationException",
+                        "BodyS3Location must resolve to a non-empty S3 location", 400));
         try {
-            byte[] document = s3Service.getObject(bodyS3Location.bucket(), bodyS3Location.key(),
-                    bodyS3Location.version()).getData();
-            String content = new String(document, StandardCharsets.UTF_8).trim();
+            String content = documents.read(location, region).trim();
             if (content.startsWith("{") || content.startsWith("[")) {
                 return objectMapper.readTree(content);
             }
@@ -52,38 +48,8 @@ public final class OpenApiDocuments {
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
-            throw new AwsException("ValidationException",
-                    "Unable to parse OpenAPI document from s3://" + bodyS3Location.bucket() + "/"
-                            + bodyS3Location.key(), 400);
+            throw new AwsException("ValidationException", "Unable to parse OpenAPI document from s3://"
+                    + location.bucket() + "/" + location.key(), 400);
         }
-    }
-
-    private static S3Location parseLocation(JsonNode location) {
-        if (location != null && location.isString()) {
-            String uri = JsonNodes.asText(location);
-            if (uri.startsWith("s3://")) {
-                String withoutScheme = uri.substring("s3://".length());
-                int slash = withoutScheme.indexOf('/');
-                if (slash > 0 && slash < withoutScheme.length() - 1) {
-                    return new S3Location(withoutScheme.substring(0, slash),
-                            withoutScheme.substring(slash + 1), null);
-                }
-            }
-        } else if (location != null && location.isObject()) {
-            String bucket = textOrNull(location, "Bucket");
-            String key = textOrNull(location, "Key");
-            if (bucket != null && !bucket.isBlank() && key != null && !key.isBlank()) {
-                return new S3Location(bucket, key, textOrNull(location, "Version"));
-            }
-        }
-        throw new AwsException("ValidationException",
-                "BodyS3Location must resolve to a non-empty S3 location", 400);
-    }
-
-    private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.hasNonNull(field) ? JsonNodes.asText(node.path(field)) : null;
-    }
-
-    private record S3Location(String bucket, String key, String version) {
     }
 }

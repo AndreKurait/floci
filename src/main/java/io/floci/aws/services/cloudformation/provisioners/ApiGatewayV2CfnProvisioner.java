@@ -13,9 +13,9 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.apigatewayv2.model.VpcLink;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.s3.S3Service;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -76,14 +76,14 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String API_REPLACEMENT_BODY_IDS_ATTR = "__FlociApiGatewayV2ReplacementBodyIds";
 
     private final ApiGatewayV2Service apiGatewayV2Service;
-    private final S3Service s3Service;
+    private final CfnS3Documents documents;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public ApiGatewayV2CfnProvisioner(ApiGatewayV2Service apiGatewayV2Service, S3Service s3Service,
+    public ApiGatewayV2CfnProvisioner(ApiGatewayV2Service apiGatewayV2Service, CfnS3Documents documents,
                                       ObjectMapper objectMapper) {
         this.apiGatewayV2Service = apiGatewayV2Service;
-        this.s3Service = s3Service;
+        this.documents = documents;
         this.objectMapper = objectMapper;
     }
 
@@ -386,7 +386,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             req.put("tags", tags);
         }
         // Read before anything changes, so a document that cannot be read leaves the API as it was.
-        JsonNode body = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        JsonNode body = OpenApiDocuments.resolve(props, engine, documents, ctx.region(), objectMapper);
         Map<String, Object> cors = parseCors(props != null ? props.get("CorsConfiguration") : null, ctx);
         if (cors == null && body != null) {
             cors = corsSettings(body.path(ApiGatewayV2OpenApiImporter.EXT_CORS));

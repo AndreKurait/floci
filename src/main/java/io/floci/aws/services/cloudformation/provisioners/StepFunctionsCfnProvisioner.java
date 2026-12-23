@@ -4,11 +4,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
+import io.floci.aws.services.cloudformation.CfnS3Documents.Location;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CloudFormationYamlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -20,11 +20,11 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -62,14 +62,14 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
     private static final Pattern STUB_PHYSICAL_ID = Pattern.compile("^[A-Za-z0-9]+-[0-9a-f]{8}$");
 
     private final StepFunctionsService stepFunctionsService;
-    private final S3Service s3Service;
+    private final CfnS3Documents documents;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public StepFunctionsCfnProvisioner(StepFunctionsService stepFunctionsService, S3Service s3Service,
+    public StepFunctionsCfnProvisioner(StepFunctionsService stepFunctionsService, CfnS3Documents documents,
                                        ObjectMapper objectMapper) {
         this.stepFunctionsService = stepFunctionsService;
-        this.s3Service = s3Service;
+        this.documents = documents;
         this.objectMapper = objectMapper;
     }
 
@@ -507,18 +507,13 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         } else if (hasDefinition) {
             definition = engine.resolveJsonAttribute(props.get("Definition"));
         } else {
-            JsonNode location = engine.resolveNode(props.get("DefinitionS3Location"));
-            String bucket = JsonNodes.asText(location.path("Bucket"), null);
-            String key = JsonNodes.asText(location.path("Key"), null);
-            String version = JsonNodes.asText(location.path("Version"), null);
-            if (bucket == null || bucket.isBlank() || key == null || key.isBlank()) {
-                throw new AwsException(
-                        "ValidationError",
-                        "DefinitionS3Location requires Bucket and Key",
-                        400);
-            }
-            S3Object object = s3Service.getObject(bucket, key, version);
-            definition = new String(object.getData(), StandardCharsets.UTF_8);
+            JsonNode written = engine.resolveNode(props.get("DefinitionS3Location"));
+            Location location = Optional.of(written).filter(JsonNode::isObject).flatMap(Location::of)
+                    .orElseThrow(() -> new AwsException(
+                            "ValidationError",
+                            "DefinitionS3Location requires Bucket and Key",
+                            400));
+            definition = documents.read(location, ctx.region());
             definitionFromS3 = true;
         }
 
