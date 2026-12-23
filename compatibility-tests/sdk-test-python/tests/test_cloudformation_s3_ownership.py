@@ -2,9 +2,6 @@
 
 import json
 
-import pytest
-from botocore.exceptions import ClientError
-
 
 def test_ownership_controls_create_update_remove(
     cloudformation_client, s3_client, unique_name
@@ -52,9 +49,8 @@ def test_ownership_controls_create_update_remove(
         wait("update")
         assert ownership(buckets["Bucket0"]) == "ObjectWriter"
         assert ownership(buckets["Bucket1"]) == "BucketOwnerEnforced"
-        with pytest.raises(ClientError) as removed:
-            ownership(buckets["Bucket2"])
-        assert removed.value.response["Error"]["Code"] == "OwnershipControlsNotFoundError"
+        # The template dropped them, so the bucket is back at S3's default.
+        assert ownership(buckets["Bucket2"]) == "BucketOwnerEnforced"
 
         s3_client.put_bucket_ownership_controls(
             Bucket=buckets["Bucket2"],
