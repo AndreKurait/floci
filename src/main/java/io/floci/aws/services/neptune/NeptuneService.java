@@ -96,6 +96,17 @@ public class NeptuneService {
                 new TypeReference<Map<String, NeptuneInstance>>() {});
         this.snapshots = storageFactory.create("neptune", "neptune-cluster-snapshots.json",
                 new TypeReference<Map<String, NeptuneClusterSnapshot>>() {});
+        registerLegacyOwners();
+    }
+
+    /** A record saved before accounts kept their own, under a key with no account prefix, is its ARN's account's. */
+    private void registerLegacyOwners() {
+        AccountAwareStorageBackend.registerLegacyOwner(clusters,
+                cluster -> AwsArnUtils.accountOrDefault(cluster.getDbClusterArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(instances,
+                instance -> AwsArnUtils.accountOrDefault(instance.getDbInstanceArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(snapshots,
+                snapshot -> AwsArnUtils.accountOrDefault(snapshot.dbClusterSnapshotArn(), null));
     }
 
     // ── Clusters ──────────────────────────────────────────────────────────────
