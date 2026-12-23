@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.lambda.LambdaService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
@@ -70,6 +71,20 @@ class CfnLambdaFunctionsTest {
         assertSame(refused, assertThrows(AwsException.class,
                 () -> functions.run("DeleteAlias", REGION, THEIRS, Map.of("Name", "live"), () -> fail("called"))));
         verifyNoInteractions(lambda);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "shared, " + OWN + ", true",
+            OWN + ", 111111111111:function:shared, true",
+            THEIRS + ", 222222222222:function:shared, true",
+            "shared, " + THEIRS + ", false",
+            OWN + ", " + THEIRS + ", false",
+            "shared, other, false",
+            OWN + ", arn:aws:lambda:us-west-2:111111111111:function:shared, false"})
+    void aFunctionIsTheSameInItsAccountAndRegionOnly(String one, String other, boolean same) {
+        assertEquals(same, functions.areTheSame(one, other));
+        assertEquals(same, functions.areTheSame(other, one));
     }
 
     /** An alias ARN can be longer than the 140 characters a {@code FunctionName} can have. */

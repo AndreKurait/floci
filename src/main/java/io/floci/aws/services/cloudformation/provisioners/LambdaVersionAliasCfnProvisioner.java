@@ -179,7 +179,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             return;
         }
         CfnDeletes.safeDelete("Lambda version", physicalId,
-                () -> lambdaService.deleteFunction(region, physicalId, version), "ResourceNotFoundException");
+                () -> functions.run("DeleteFunction", region, physicalId, Map.of(),
+                        () -> lambdaService.deleteFunction(region, physicalId, version)),
+                "ResourceNotFoundException");
     }
 
     private void provisionVersion(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -192,6 +194,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         // Both settings are create-only, so they are read and checked before anything is published.
         Integer provisionedCount = provisionedCount(props, ctx);
         RuntimePolicy runtimePolicy = runtimePolicy(props, ctx);
+        if (runtimePolicy != null && functions.isAnotherAccounts(functionName)) {
+            // PutRuntimeManagementConfig is none of the operations a function's policy can grant another account.
+            throw new AwsException("ValidationError",
+                    "RuntimePolicy cannot be set on a version of another account's function.", 400);
+        }
 
         // Version resources are immutable in CloudFormation. An update re-invokes provision with
         // the prior physical id, and publishing again would mint a new version and repoint every
@@ -207,7 +214,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         String codeSha256 = ctx.resolveOptional(props, "CodeSha256");
         boolean hasSettings = provisionedCount != null || runtimePolicy != null;
         Set<String> versionsBefore = hasSettings ? publishedVersions(ctx.region(), functionName) : Set.of();
-        LambdaFunction version = lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256);
+        LambdaFunction version = functions.call("PublishVersion", ctx.region(), functionName, Map.of(),
+                () -> lambdaService.publishVersion(ctx.region(), functionName, description, codeSha256));
 
         // Matches real CloudFormation: Ref returns the qualified ARN, GetAtt Version the version
         // number (what the Alias resource references), GetAtt FunctionArn the qualified ARN.
@@ -215,7 +223,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         r.getAttributes().put("Version", version.getVersion());
         r.getAttributes().put("FunctionArn", version.getFunctionArn());
         if (hasSettings) {
-            applyVersionSettings(version, provisionedCount, runtimePolicy,
+            applyVersionSettings(r, version, provisionedCount, runtimePolicy,
                     !versionsBefore.contains(version.getVersion()), ctx);
         }
     }
@@ -225,9 +233,9 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
      * back what this run made, the version only when it did not exist before, so a stack that fails to create
      * leaves no allocation behind; a stack that keeps its failed resources keeps them.
      */
-    private void applyVersionSettings(LambdaFunction version, Integer provisionedCount, RuntimePolicy runtimePolicy,
-                                      boolean publishedHere, ProvisionContext ctx) {
-        String functionName = version.getFunctionName();
+    private void applyVersionSettings(StackResource r, LambdaFunction version, Integer provisionedCount,
+                                      RuntimePolicy runtimePolicy, boolean publishedHere, ProvisionContext ctx) {
+        String functionName = functions.functionOf(version.getFunctionArn());
         String qualifier = version.getVersion();
         try {
             if (runtimePolicy != null) {
@@ -242,13 +250,19 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             }
         } catch (RuntimeException failure) {
             if (publishedHere && !ctx.retainFailedResources()) {
-                deletePublishedVersion(version, failure, ctx);
+                deletePublishedVersion(r, version, failure, ctx);
             }
             throw failure;
         }
     }
 
-    private void deletePublishedVersion(LambdaFunction version, RuntimeException cause, ProvisionContext ctx) {
+    private void deletePublishedVersion(StackResource r, LambdaFunction version, RuntimeException cause,
+                                        ProvisionContext ctx) {
+        if (functions.isAnotherAccounts(version.getFunctionArn())) {
+            // Left to the stack's rollback, which says so when that function's policy does not allow it.
+            r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+            return;
+        }
         try {
             provisionedConcurrency.delete(ctx.region(), version.getFunctionName(), version.getVersion(),
                     ctx.accountId());
@@ -262,7 +276,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
     private Set<String> publishedVersions(String region, String functionName) {
         Set<String> versions = new HashSet<>();
-        for (LambdaFunction published : lambdaService.listVersionsByFunction(region, functionName)) {
+        for (LambdaFunction published : functions.call("ListVersionsByFunction", region, functionName, Map.of(),
+                () -> lambdaService.listVersionsByFunction(region, functionName))) {
             versions.add(published.getVersion());
         }
         return versions;
@@ -297,6 +312,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         }
         String version = physicalId.substring(sep + 1);
         String baseArn = physicalId.substring(0, sep);
+        if (functions.isAnotherAccounts(functionName)) {
+            // A refusal to list fails the update: read as "not published" it would publish another version.
+            return functions.areTheSame(baseArn, functionName)
+                    && publishedVersions(region, functionName).contains(version);
+        }
         try {
             LambdaFunction fn = lambdaService.getFunction(region, functionName);
             if (!baseArn.equals(fn.getFunctionArn().replace(":$LATEST", ""))) {

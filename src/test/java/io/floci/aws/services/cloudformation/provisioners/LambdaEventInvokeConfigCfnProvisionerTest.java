@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.CfnResourceAccesses.uncheckedFunctions;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -54,7 +55,7 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
     @BeforeEach
     void setUp() {
         lambda = mock(LambdaService.class);
-        provisioner = new LambdaEventInvokeConfigCfnProvisioner(lambda);
+        provisioner = new LambdaEventInvokeConfigCfnProvisioner(lambda, uncheckedFunctions(lambda));
         engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);

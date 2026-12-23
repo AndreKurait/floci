@@ -1602,6 +1602,19 @@ grants with the alias as `Qualifier`, once it exists. A refusal fails the resour
 `CodeDeployLambdaAliasUpdate` policy on such an alias fails with `ValidationError`, as Floci's CodeDeploy deploys to
 functions of its own account.
 
+The same holds for the `FunctionName` of an `AWS::Lambda::Version` and an `AWS::Lambda::EventInvokeConfig`: the stack
+acts on the function the ARN names, and that function's policy has to allow each request too.
+
+- A version needs `lambda:PublishVersion` for a create, `lambda:ListVersionsByFunction` for an update that keeps it and
+  for a create with a `ProvisionedConcurrencyConfig`, and `lambda:DeleteFunction` for a delete and the rollback of a
+  create. Its deletion and its provisioned concurrency are checked on the version, so the function's owner adds those
+  grants with the version as `Qualifier`, once it is published; until then a delete ends in `DELETE_FAILED`, and a
+  rollback in `ROLLBACK_FAILED`, with the version kept. A `RuntimePolicy` fails with `ValidationError` before anything is
+  published, as `PutRuntimeManagementConfig` is none of the operations such a policy can grant.
+- An event invoke configuration needs `lambda:PutFunctionEventInvokeConfig` for a create,
+  `lambda:GetFunctionEventInvokeConfig` and `lambda:UpdateFunctionEventInvokeConfig` for an update,
+  `lambda:PutFunctionEventInvokeConfig` again for undoing one, and `lambda:DeleteFunctionEventInvokeConfig` for a delete.
+
 SAM `DeploymentPreference` generates a shared CodeDeploy application, a deployment
 group per enabled function and the alias update policy above. The generated groups
 preserve deployment types, hooks, alarms and trigger configurations. A custom

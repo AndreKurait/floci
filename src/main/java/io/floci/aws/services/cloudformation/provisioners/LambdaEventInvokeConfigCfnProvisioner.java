@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -35,6 +34,9 @@ import java.util.Set;
  * configuration for the new target and leaves the displaced one to the {@link ReplacementCleanup}
  * record, which deletes it once the stack update commits or puts it back on rollback.
  *
+ * <p>A {@code FunctionName} that is the ARN of another account's function gives that function's configuration, which
+ * its policy decides on ({@link CfnLambdaFunctions}).
+ *
  * <p>The schema declares no read-only properties, so there is nothing for {@code Fn::GetAtt}.
  */
 @ApplicationScoped
@@ -48,10 +50,12 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
     private static final int MAX_EVENT_AGE_SECONDS = 21600;
 
     private final LambdaService lambdaService;
+    private final CfnLambdaFunctions functions;
 
     @Inject
-    public LambdaEventInvokeConfigCfnProvisioner(LambdaService lambdaService) {
+    public LambdaEventInvokeConfigCfnProvisioner(LambdaService lambdaService, CfnLambdaFunctions functions) {
         this.lambdaService = lambdaService;
+        this.functions = functions;
     }
 
     @Override
@@ -69,12 +73,14 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
 
         if (ctx.isUpdate() && namesTheSameTarget(ctx.priorPhysicalId(), functionName, qualifier)) {
             snapshotBeforeUpdate(r, functionName, qualifier, ctx.region());
-            lambdaService.updateEventInvokeConfig(ctx.region(), functionName, qualifier, settings);
+            functions.call("UpdateFunctionEventInvokeConfig", ctx.region(), functionName,
+                    Map.of("Qualifier", qualifier),
+                    () -> lambdaService.updateEventInvokeConfig(ctx.region(), functionName, qualifier, settings));
             // The prior id stays, so a function renamed to another form of the same name is not
             // recorded as a replacement whose cleanup would delete the one configuration.
             r.setPhysicalId(ctx.priorPhysicalId());
         } else {
-            lambdaService.putEventInvokeConfig(ctx.region(), functionName, qualifier, settings);
+            put(ctx.region(), functionName, qualifier, settings);
             r.setPhysicalId(functionName + "|" + qualifier);
         }
     }
@@ -82,10 +88,10 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
     /**
      * Whether the prior physical id addresses the configuration the template now names. The
      * service keys a configuration by the function's ARN and the qualifier, so a short name and the
-     * function's ARN are the same target, and treating them as a replacement would delete that one
-     * configuration through the old name once the update committed.
+     * ARN of that function in the stack's account are the same target, and treating them as a
+     * replacement would delete that one configuration through the old name once the update committed.
      */
-    private static boolean namesTheSameTarget(String priorPhysicalId, String functionName, String qualifier) {
+    private boolean namesTheSameTarget(String priorPhysicalId, String functionName, String qualifier) {
         int separator = priorPhysicalId.lastIndexOf('|');
         if (separator <= 0 || !qualifier.equals(priorPhysicalId.substring(separator + 1))) {
             return false;
@@ -95,11 +101,7 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
             return true;
         }
         try {
-            LambdaArnUtils.ResolvedFunctionRef prior = LambdaArnUtils.resolve(priorFunction);
-            LambdaArnUtils.ResolvedFunctionRef current = LambdaArnUtils.resolve(functionName);
-            return prior.name().equals(current.name())
-                    && (prior.region() == null || current.region() == null
-                        || prior.region().equals(current.region()));
+            return functions.areTheSame(priorFunction, functionName);
         } catch (AwsException malformed) {
             return false;
         }
@@ -189,20 +191,37 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
      * same absence and changes nothing.
      */
     private void snapshotBeforeUpdate(StackResource r, String functionName, String qualifier, String region) {
-        FunctionEventInvokeConfig current;
-        try {
-            current = lambdaService.getEventInvokeConfig(region, functionName, qualifier);
-        } catch (AwsException e) {
-            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
-                return;
-            }
-            throw e;
+        ObjectNode settings = storedSettings(functionName, qualifier, region);
+        if (settings == null) {
+            return;
         }
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("functionName", functionName);
         snapshot.put("qualifier", qualifier);
-        ObjectNode settings = snapshot.putObject("settings");
+        snapshot.set("settings", settings);
+        r.getAttributes().put(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    private void put(String region, String functionName, String qualifier, Map<String, Object> settings) {
+        functions.call("PutFunctionEventInvokeConfig", region, functionName, Map.of("Qualifier", qualifier),
+                () -> lambdaService.putEventInvokeConfig(region, functionName, qualifier, settings));
+    }
+
+    /** The settings the configuration has, in the request shape a put takes; null when there is none. */
+    private ObjectNode storedSettings(String functionName, String qualifier, String region) {
+        FunctionEventInvokeConfig current;
+        try {
+            current = functions.call("GetFunctionEventInvokeConfig", region, functionName,
+                    Map.of("Qualifier", qualifier),
+                    () -> lambdaService.getEventInvokeConfig(region, functionName, qualifier));
+        } catch (AwsException e) {
+            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw e;
+        }
+        ObjectNode settings = MAPPER.createObjectNode();
         if (current.getMaximumRetryAttempts() != null) {
             settings.put("MaximumRetryAttempts", current.getMaximumRetryAttempts());
         }
@@ -219,7 +238,7 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
                 config.putObject("OnFailure").put("Destination", destinations.getOnFailure().getDestination());
             }
         }
-        r.getAttributes().put(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR, snapshot.toString());
+        return settings;
     }
 
     @Override
@@ -236,7 +255,9 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
         // The service answers ResourceNotFoundException both for a missing configuration and
         // for a function that is already gone; either way there is nothing left to delete.
         CfnDeletes.safeDelete("Lambda event invoke config", physicalId,
-                () -> lambdaService.deleteEventInvokeConfig(region, functionName, qualifier),
+                () -> functions.run("DeleteFunctionEventInvokeConfig", region, functionName,
+                        Map.of("Qualifier", qualifier),
+                        () -> lambdaService.deleteEventInvokeConfig(region, functionName, qualifier)),
                 "ResourceNotFoundException");
     }
 
@@ -285,9 +306,15 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
             throw new IllegalStateException("Could not read the event invoke config snapshot for "
                     + resource.getLogicalId(), e);
         }
-        lambdaService.putEventInvokeConfig(JsonNodes.asText(snapshot.path("region")),
-                JsonNodes.asText(snapshot.path("functionName")), JsonNodes.asText(snapshot.path("qualifier")),
-                settingsFrom(snapshot.path("settings")));
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String functionName = JsonNodes.asText(snapshot.path("functionName"));
+        String qualifier = JsonNodes.asText(snapshot.path("qualifier"));
+        JsonNode settings = snapshot.path("settings");
+        // A refused update of another account's configuration changed nothing, so its undo asks for no right to put.
+        if (!functions.isAnotherAccounts(functionName)
+                || !settings.equals(storedSettings(functionName, qualifier, region))) {
+            put(region, functionName, qualifier, settingsFrom(settings));
+        }
         resource.getAttributes().remove(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR);
         return true;
     }

@@ -741,7 +741,8 @@ final class CfnProvisionerFixture {
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));
-                discovered.add(new LambdaEventInvokeConfigCfnProvisioner(lambdaService));
+                discovered.add(new LambdaEventInvokeConfigCfnProvisioner(lambdaService,
+                        CfnResourceAccesses.uncheckedFunctions(lambdaService)));
                 discovered.add(new LambdaResourcePolicyCfnProvisioner(lambdaService));
                 discovered.add(new LambdaLayerVersionPermissionCfnProvisioner(
                         mock(LambdaLayerPolicyService.class), CfnResourceAccesses.unchecked()));

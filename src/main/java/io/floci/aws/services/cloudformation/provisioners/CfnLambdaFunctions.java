@@ -17,10 +17,10 @@ import java.util.function.Supplier;
 /**
  * The calls a stack makes on a Lambda function that is another account's. A template can name one by its ARN, and a
  * function's policy can grant other accounts the operations "Supported API actions" lists
- * (https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html), those on aliases and provisioned
- * concurrency among them. So each such call first asks whether the stack's service role, or the caller of the
- * operation, may make it ({@link CfnResourceAccess}), which that function's policy has to allow too, and then acts in
- * that function's account, as the same direct call does.
+ * (https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html), those on versions, aliases,
+ * provisioned concurrency and event invoke configurations among them. So each such call first asks whether the stack's
+ * service role, or the caller of the operation, may make it ({@link CfnResourceAccess}), which that function's policy
+ * has to allow too, and then acts in that function's account, as the same direct call does.
  */
 @ApplicationScoped
 public class CfnLambdaFunctions {
@@ -40,13 +40,31 @@ public class CfnLambdaFunctions {
 
     /** Whether {@code reference}, the name or ARN of a function, names another account's. */
     boolean isAnotherAccounts(String reference) {
-        String account = LambdaArnUtils.resolve(reference).account();
-        return account != null && !account.equals(regionResolver.getAccountId());
+        return !accountOf(LambdaArnUtils.resolve(reference)).equals(regionResolver.getAccountId());
     }
 
-    /** How a call names the function of {@code aliasArn}: by its name, or by its ARN when another account has it. */
-    String functionOf(String aliasArn) {
-        String functionArn = LambdaArnUtils.unqualifiedArn(aliasArn);
+    /**
+     * Whether two names or ARNs give one function. A name is of the stack's account; without a Region it is the same as
+     * an ARN of any, since Lambda refuses an ARN of another Region than the request's.
+     */
+    boolean areTheSame(String one, String other) {
+        LambdaArnUtils.ResolvedFunctionRef first = LambdaArnUtils.resolve(one);
+        LambdaArnUtils.ResolvedFunctionRef second = LambdaArnUtils.resolve(other);
+        return first.name().equals(second.name())
+                && (first.region() == null || second.region() == null || first.region().equals(second.region()))
+                && accountOf(first).equals(accountOf(second));
+    }
+
+    private String accountOf(LambdaArnUtils.ResolvedFunctionRef function) {
+        return function.account() != null ? function.account() : regionResolver.getAccountId();
+    }
+
+    /**
+     * How a call names the function of {@code qualifiedArn}, a version's or an alias's: by its name, or by its ARN
+     * when another account has it.
+     */
+    String functionOf(String qualifiedArn) {
+        String functionArn = LambdaArnUtils.unqualifiedArn(qualifiedArn);
         return isAnotherAccounts(functionArn) ? functionArn : AwsArnUtils.parse(functionArn).resourceAfterType();
     }
 

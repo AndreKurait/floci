@@ -1,37 +1,20 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.services.lambda.launcher.ContainerHandle;
-import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
-import io.floci.aws.services.lambda.model.ContainerState;
-import io.floci.aws.services.lambda.model.LambdaFunction;
-import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.CfnStackWaits;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.LambdaCodeFixtures;
-import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
  * An {@code AWS::Lambda::Alias} whose {@code FunctionName} gives another account's function: that function's policy
@@ -40,44 +23,19 @@ import static org.mockito.Mockito.when;
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-class CloudFormationAliasOfAnotherAccountIntegrationTest extends CloudFormationEnforcementFixture {
+class CloudFormationAliasOfAnotherAccountIntegrationTest extends AnotherAccountsFunctionFixture {
 
-    private static final String EVERYTHING = allow("cloudformation:*", "lambda:*");
     private static final String PUT = "lambda:PutProvisionedConcurrencyConfig";
     private static final String GET = "lambda:GetProvisionedConcurrencyConfig";
     private static final String DELETE = "lambda:DeleteProvisionedConcurrencyConfig";
 
-    @InjectMock
-    LambdaRuntimeLauncher launcher;
-
-    private final String owner = "97" + account.substring(2);
-    private final String name = "shared-" + suffix;
-    private final String function = "arn:aws:lambda:us-east-1:" + owner + ":function:" + name;
-    private LambdaClient theirs;
-    private LambdaClient own;
     private String ownBefore;
 
     @BeforeEach
-    void bothAccountsHaveAFunctionOfThatName() {
-        when(launcher.supportsProvisionedConcurrency()).thenReturn(true);
-        when(launcher.launchProvisioned(any())).thenAnswer(call -> {
-            RuntimeApiServer runtime = mock(RuntimeApiServer.class);
-            when(runtime.isInitialized()).thenReturn(true);
-            LambdaFunction launched = call.getArgument(0);
-            return new ContainerHandle(UUID.randomUUID().toString(), launched.getFunctionName(), runtime,
-                    ContainerState.WARM);
-        });
-        theirs = functionOf(owner);
-        own = functionOf(account);
+    void theOwnFunctionHasAnAliasOfThatName() {
         own.createAlias(request -> request.functionName(name).name("live").functionVersion("1"));
         capacity(own, 1);
         ownBefore = state(own);
-    }
-
-    @AfterEach
-    void closeClients() {
-        theirs.close();
-        own.close();
     }
 
     @ParameterizedTest
@@ -185,35 +143,8 @@ class CloudFormationAliasOfAnotherAccountIntegrationTest extends CloudFormationE
         assertEquals(ownBefore, state(own));
     }
 
-    private LambdaClient functionOf(String holder) {
-        LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), holder, Region.US_EAST_1, baseUri);
-        String role = EnforcementFixtures.createLambdaRole(cleanup, port(), holder);
-        lambda.createFunction(request -> request.functionName(name).runtime("nodejs22.x").handler("index.handler")
-                .role(role).publish(true).code(code -> code.zipFile(SdkBytes.fromByteArray(
-                        LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 1;")))));
-        cleanup.register(() -> {
-            try (LambdaClient deleting =
-                         AwsTestClients.create(LambdaClient.builder(), holder, Region.US_EAST_1, baseUri)) {
-                deleting.deleteFunction(request -> request.functionName(name));
-            }
-        });
-        return lambda;
-    }
-
     private void grantAliases() {
         grant(null, "lambda:CreateAlias", "lambda:GetAlias", "lambda:UpdateAlias", "lambda:DeleteAlias");
-    }
-
-    private void grant(String qualifier, String... actions) {
-        for (String action : actions) {
-            theirs.addPermission(request -> request.functionName(name).qualifier(qualifier).principal(account)
-                    .statementId(action.substring("lambda:".length())).action(action));
-        }
-    }
-
-    private void revoke(String qualifier, String action) {
-        theirs.removePermission(request -> request.functionName(name).qualifier(qualifier)
-                .statementId(action.substring("lambda:".length())));
     }
 
     private void capacity(LambdaClient lambda, int count) {
@@ -233,10 +164,6 @@ class CloudFormationAliasOfAnotherAccountIntegrationTest extends CloudFormationE
 
     private String description() {
         return theirs.getAlias(request -> request.functionName(name).name("live")).description();
-    }
-
-    private String failure() {
-        return CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
     }
 
     private static String template(String function, String description, int capacity) {
