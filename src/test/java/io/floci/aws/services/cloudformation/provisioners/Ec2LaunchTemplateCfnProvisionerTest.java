@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,6 +18,7 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.zip.GZIPOutputStream;
 
@@ -83,7 +86,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
 
     @Test
     void retainsCapacityReservationPreferenceAndTarget() throws Exception {
-        when(ec2.createLaunchTemplate(eq("us-east-1"), eq("my-lt"), any(), any()))
+        when(ec2.createLaunchTemplate(eq("us-east-1"), eq("my-lt"), any(), any(), any()))
                 .thenReturn(template("lt-capacity"));
         JsonNode props = mapper.readTree("""
                 {"LaunchTemplateName":"my-lt","LaunchTemplateData":{
@@ -95,7 +98,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(resource("Template"), props, ctx());
 
         ArgumentCaptor<LaunchTemplateData> data = ArgumentCaptor.forClass(LaunchTemplateData.class);
-        verify(ec2).createLaunchTemplate(eq("us-east-1"), eq("my-lt"), data.capture(), any());
+        verify(ec2).createLaunchTemplate(eq("us-east-1"), eq("my-lt"), data.capture(), any(), any());
         assertEquals("open", data.getValue().getCapacityReservationSpecification().getCapacityReservationPreference());
         assertEquals("cr-0123456789abcdef0", data.getValue().getCapacityReservationSpecification()
                 .getCapacityReservationTarget().getCapacityReservationId());
@@ -110,12 +113,12 @@ class Ec2LaunchTemplateCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(resource("Template"), props, ctx()));
 
-        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any());
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any(), any());
     }
 
     @Test
     void setsPhysicalIdAndGetAttAttributes() {
-        when(ec2.createLaunchTemplate(eq("us-east-1"), eq("my-lt"), any(), any()))
+        when(ec2.createLaunchTemplate(eq("us-east-1"), eq("my-lt"), any(), any(), any()))
                 .thenReturn(template("lt-abc123"));
         ObjectNode data = mapper.createObjectNode()
                 .put("ImageId", "ami-12345678")
@@ -134,14 +137,14 @@ class Ec2LaunchTemplateCfnProvisionerTest {
 
     @Test
     void withoutNameGeneratesPhysicalName() {
-        when(ec2.createLaunchTemplate(eq("us-east-1"), anyString(), any(), any()))
+        when(ec2.createLaunchTemplate(eq("us-east-1"), anyString(), any(), any(), any()))
                 .thenReturn(template("lt-gen"));
         StackResource r = resource("Lt");
 
         provisioner.provision(r, mapper.createObjectNode(), ctx());
 
         verify(ec2).createLaunchTemplate(eq("us-east-1"),
-                ArgumentMatchers.matches("my-stack-Lt-[0-9a-f]{12}"), any(), isNull());
+                ArgumentMatchers.matches("my-stack-Lt-[0-9a-f]{12}"), any(), eq(List.of()), isNull());
     }
 
     @Test
@@ -153,7 +156,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         when(ec2.describeLaunchTemplates(eq("us-east-1"), eq(List.of("lt-abc123")), eq(List.of()), any()))
                 .thenReturn(List.of(existing));
         when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(),
-                argThat(d -> d != null && "ami-updated".equals(d.getImageId()))))
+                argThat(d -> d != null && "ami-updated".equals(d.getImageId())), isNull()))
                 .thenReturn(template("lt-abc123"));
 
         ObjectNode props = mapper.createObjectNode().put("LaunchTemplateName", "my-lt");
@@ -164,7 +167,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals("lt-abc123", r.getPhysicalId());
-        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any());
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any(), any());
         verify(ec2, never()).deleteLaunchTemplate(any(), any(), any());
     }
 
@@ -175,7 +178,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         existing.setLaunchTemplateName("my-stack-Lt-0123456789ab");
         when(ec2.describeLaunchTemplates(eq("us-east-1"), eq(List.of("lt-gen")), eq(List.of()), any()))
                 .thenReturn(List.of(existing));
-        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-gen"), isNull(), isNull(), any()))
+        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-gen"), isNull(), isNull(), any(), any()))
                 .thenReturn(template("lt-gen"));
 
         StackResource r = resource("Lt");
@@ -184,7 +187,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(r, mapper.createObjectNode(), ctx());
 
         assertEquals("lt-gen", r.getPhysicalId());
-        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any());
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -193,7 +196,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         existing.setLaunchTemplateName("old-name");
         when(ec2.describeLaunchTemplates(eq("us-east-1"), eq(List.of("lt-old")), eq(List.of()), any()))
                 .thenReturn(List.of(existing));
-        when(ec2.createLaunchTemplate(eq("us-east-1"), eq("new-name"), any(), any()))
+        when(ec2.createLaunchTemplate(eq("us-east-1"), eq("new-name"), any(), any(), any()))
                 .thenReturn(template("lt-new"));
 
         StackResource r = resource("Lt");
@@ -204,7 +207,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         assertEquals("lt-new", r.getPhysicalId());
         // Created before the old one is dropped, so a failed create leaves the original intact.
         InOrder order = inOrder(ec2);
-        order.verify(ec2).createLaunchTemplate(eq("us-east-1"), eq("new-name"), any(), any());
+        order.verify(ec2).createLaunchTemplate(eq("us-east-1"), eq("new-name"), any(), any(), any());
         order.verify(ec2).deleteLaunchTemplate("us-east-1", "lt-old", null);
     }
 
@@ -213,7 +216,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         // Normalizing Name into an Arn here is what made
         // aws_launch_template.iam_instance_profile.name never converge: Terraform sets .name and
         // read back .arn. EC2 derives the ARN at launch time instead.
-        when(ec2.createLaunchTemplate(any(), any(), any(), any())).thenReturn(template("lt-prof"));
+        when(ec2.createLaunchTemplate(any(), any(), any(), any(), any())).thenReturn(template("lt-prof"));
         ObjectNode data = mapper.createObjectNode();
         data.putObject("IamInstanceProfile").put("Name", "my-profile");
         ObjectNode props = mapper.createObjectNode();
@@ -222,14 +225,14 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(resource("Lt"), props, ctx());
 
         ArgumentCaptor<LaunchTemplateData> captor = ArgumentCaptor.forClass(LaunchTemplateData.class);
-        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), isNull());
+        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), eq(List.of()), isNull());
         assertEquals("my-profile", captor.getValue().getIamInstanceProfile().getName());
         assertNull(captor.getValue().getIamInstanceProfile().getArn());
     }
 
     @Test
     void profileArnIsPassedThrough() {
-        when(ec2.createLaunchTemplate(any(), any(), any(), any())).thenReturn(template("lt-prof"));
+        when(ec2.createLaunchTemplate(any(), any(), any(), any(), any())).thenReturn(template("lt-prof"));
         ObjectNode data = mapper.createObjectNode();
         data.putObject("IamInstanceProfile")
                 .put("Arn", "arn:aws:iam::000000000000:instance-profile/explicit");
@@ -240,7 +243,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(resource("Lt"), props, ctx());
 
         ArgumentCaptor<LaunchTemplateData> captor = ArgumentCaptor.forClass(LaunchTemplateData.class);
-        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), isNull());
+        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), eq(List.of()), isNull());
         assertEquals("arn:aws:iam::000000000000:instance-profile/explicit",
                 captor.getValue().getIamInstanceProfile().getArn());
         assertNull(captor.getValue().getIamInstanceProfile().getName());
@@ -249,7 +252,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
 
     @Test
     void nestedLaunchFieldsPreserveFalseAndOmittedInterfaceOptions() throws Exception {
-        when(ec2.createLaunchTemplate(any(), any(), any(), any())).thenReturn(template("lt-nested"));
+        when(ec2.createLaunchTemplate(any(), any(), any(), any(), any())).thenReturn(template("lt-nested"));
         JsonNode props = mapper.readTree("""
                 {
                   "LaunchTemplateData": {
@@ -276,7 +279,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(resource("Lt"), props, ctx());
 
         ArgumentCaptor<LaunchTemplateData> captor = ArgumentCaptor.forClass(LaunchTemplateData.class);
-        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), isNull());
+        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), eq(List.of()), isNull());
         LaunchTemplateData data = captor.getValue();
         assertEquals(2, data.getNetworkInterfaces().size());
         LaunchTemplateData.NetworkInterface primary = data.primaryNetworkInterface();
@@ -314,7 +317,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         updated.setLaunchTemplateName("my-lt");
         updated.setLatestVersionNumber("2");
         updated.setDefaultVersionNumber("1");
-        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any()))
+        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any(), any()))
                 .thenReturn(updated);
 
         ObjectNode props = mapper.createObjectNode().put("LaunchTemplateName", "my-lt");
@@ -347,7 +350,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         updated.setLaunchTemplateName("my-lt");
         updated.setLatestVersionNumber("2");
         updated.setDefaultVersionNumber("1");
-        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any()))
+        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any(), any()))
                 .thenReturn(updated);
         ObjectNode props = mapper.createObjectNode().put("LaunchTemplateName", "my-lt");
         props.set("LaunchTemplateData", mapper.createObjectNode().put("ImageId", "ami-v2"));
@@ -381,7 +384,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
 
     @Test
     void provisionedUserDataIsDecodedForInstanceLaunch() {
-        when(ec2.createLaunchTemplate(any(), any(), any(), any())).thenReturn(template("lt-userdata"));
+        when(ec2.createLaunchTemplate(any(), any(), any(), any(), any())).thenReturn(template("lt-userdata"));
         String script = "#!/bin/bash\necho from-cfn\n";
         String encoded = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_8));
         ObjectNode data = mapper.createObjectNode().put("UserData", encoded);
@@ -391,7 +394,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         provisioner.provision(resource("Lt"), props, ctx());
 
         ArgumentCaptor<LaunchTemplateData> captor = ArgumentCaptor.forClass(LaunchTemplateData.class);
-        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), isNull());
+        verify(ec2).createLaunchTemplate(eq("us-east-1"), anyString(), captor.capture(), eq(List.of()), isNull());
         assertEquals(encoded, captor.getValue().getEncodedUserData());
         assertEquals(script, captor.getValue().getUserData());
     }
@@ -410,6 +413,137 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         AwsException error = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource("Lt"), props, ctx()));
         assertEquals("InvalidParameterValue", error.getErrorCode());
-        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any());
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any(), any());
+    }
+
+    /** Tag has no equals, so a tag list is matched on its one key and value. */
+    private static List<Tag> tags(String key, String value) {
+        return argThat(tags -> tags.size() == 1 && key.equals(tags.get(0).getKey())
+                && value.equals(tags.get(0).getValue()));
+    }
+
+    /** A named template with its data, tagged {@code team=core} for the template and {@code stage=dev} for instances. */
+    private ObjectNode taggedProps(String versionDescription) {
+        ObjectNode props = mapper.createObjectNode().put("LaunchTemplateName", "my-lt");
+        props.set("LaunchTemplateData", mapper.createObjectNode().put("ImageId", "ami-v2"));
+        if (versionDescription != null) {
+            props.put("VersionDescription", versionDescription);
+        }
+        ArrayNode specs = props.putArray("TagSpecifications");
+        specs.addObject().put("ResourceType", "launch-template")
+                .putArray("Tags").addObject().put("Key", "team").put("Value", "core");
+        specs.addObject().put("ResourceType", "instance")
+                .putArray("Tags").addObject().put("Key", "stage").put("Value", "dev");
+        return props;
+    }
+
+    /** A stored template at version 1 that an update to version 2 replaces, EC2 holding {@code old} and {@code outside}. */
+    private StackResource templateAtVersionOne() {
+        LaunchTemplate existing = template("lt-abc123");
+        existing.setLaunchTemplateName("my-lt");
+        existing.setLatestVersionNumber("1");
+        existing.setDefaultVersionNumber("1");
+        when(ec2.describeLaunchTemplates(eq("us-east-1"), eq(List.of("lt-abc123")), eq(List.of()), any()))
+                .thenReturn(List.of(existing));
+        LaunchTemplate updated = template("lt-abc123");
+        updated.setLaunchTemplateName("my-lt");
+        updated.setLatestVersionNumber("2");
+        updated.setDefaultVersionNumber("1");
+        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any(), any()))
+                .thenReturn(updated);
+        when(ec2.describeTags("us-east-1", Map.of("resource-id", List.of("lt-abc123"))))
+                .thenReturn(List.of(Map.of("key", "old", "value", "gone"),
+                        Map.of("key", "outside", "value", "kept")));
+        StackResource r = resource("Lt");
+        r.setPhysicalId("lt-abc123");
+        r.getAttributes().put(Ec2LaunchTemplateCfnProvisioner.TAG_KEYS_ATTR, "[\"old\"]");
+        return r;
+    }
+
+    @Test
+    void createTagsTheTemplateAndDescribesItsFirstVersion() {
+        when(ec2.createLaunchTemplate(any(), any(), any(), any(), any())).thenReturn(template("lt-tagged"));
+        StackResource r = resource("Lt");
+
+        provisioner.provision(r, taggedProps("first"), ctx());
+
+        // Only the launch-template entry tags the template; the instance entry is not its tag.
+        verify(ec2).createLaunchTemplate(eq("us-east-1"), eq("my-lt"), any(), tags("team", "core"), eq("first"));
+        assertEquals("[\"team\"]", r.getAttributes().get(Ec2LaunchTemplateCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void aTemplateWithoutTagSpecificationsOwnsNoKeysAndTouchesNoTags() {
+        StackResource r = templateAtVersionOne();
+        r.getAttributes().put(Ec2LaunchTemplateCfnProvisioner.TAG_KEYS_ATTR, "[]");
+
+        provisioner.provision(r, mapper.createObjectNode().put("LaunchTemplateName", "my-lt"), ctx());
+
+        verify(ec2, never()).createTags(anyString(), any(), any());
+        verify(ec2, never()).deleteTags(anyString(), any(), any());
+        assertEquals("[]", r.getAttributes().get(Ec2LaunchTemplateCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void aReservedTagKeyCreatesNoTemplate() {
+        ObjectNode props = mapper.createObjectNode();
+        props.putArray("TagSpecifications").addObject().put("ResourceType", "launch-template")
+                .putArray("Tags").addObject().put("Key", "aws:team").put("Value", "core");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("Lt"), props, ctx()));
+
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void updatePublishesTheVersionDescriptionAndKeepsATagAddedOutsideTheStack() {
+        StackResource r = templateAtVersionOne();
+
+        provisioner.provision(r, taggedProps("second"), ctx());
+
+        verify(ec2).createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any(),
+                eq("second"));
+        verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("lt-abc123")), tags("old", "gone"));
+        verify(ec2).createTags(eq("us-east-1"), eq(List.of("lt-abc123")), tags("team", "core"));
+        assertEquals("[\"team\"]", r.getAttributes().get(Ec2LaunchTemplateCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void aFailedTagWriteDeletesTheVersionTheUpdatePublished() {
+        StackResource r = templateAtVersionOne();
+        doThrow(new AwsException("InvalidParameterValue", "tag write failed", 400))
+                .when(ec2).createTags(eq("us-east-1"), any(), tags("team", "core"));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, taggedProps(null), ctx()));
+
+        verify(ec2).deleteLaunchTemplateVersion("us-east-1", "lt-abc123", "2");
+        assertEquals("1", r.getAttributes().get("LatestVersionNumber"));
+        assertEquals("[\"old\"]", r.getAttributes().get(Ec2LaunchTemplateCfnProvisioner.TAG_KEYS_ATTR));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollbackPutsBackTheTagsAnUpdateChanged() {
+        StackResource r = templateAtVersionOne();
+        provisioner.provision(r, taggedProps(null), ctx());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).deleteLaunchTemplateVersion("us-east-1", "lt-abc123", "2");
+        verify(ec2).createTags(eq("us-east-1"), eq(List.of("lt-abc123")), tags("old", "gone"));
+        assertEquals("[\"old\"]", r.getAttributes().get(Ec2LaunchTemplateCfnProvisioner.TAG_KEYS_ATTR));
+        assertEquals("1", r.getAttributes().get("LatestVersionNumber"));
+    }
+
+    @Test
+    void aFailedRollbackKeepsTheSnapshotForARetry() {
+        StackResource r = templateAtVersionOne();
+        provisioner.provision(r, taggedProps(null), ctx());
+        doThrow(new AwsException("InternalError", "delete failed", 500)).when(ec2)
+                .deleteLaunchTemplateVersion("us-east-1", "lt-abc123", "2");
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        assertTrue(r.getAttributes().containsKey(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR));
     }
 }

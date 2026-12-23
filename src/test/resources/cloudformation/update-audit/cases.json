@@ -595,8 +595,8 @@
   },
   "LaunchTemplate": {
     "type": "AWS::EC2::LaunchTemplate",
-    "a": {"LaunchTemplateData": {"InstanceType": "t3.micro"}},
-    "b": {"LaunchTemplateData": {"InstanceType": "t3.small", "ImageId": "ami-0abcdef1234567890"}, "VersionDescription": "changed"}
+    "a": {"LaunchTemplateData": {"InstanceType": "t3.micro"}, "TagSpecifications": [{"ResourceType": "launch-template", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]}]},
+    "b": {"LaunchTemplateData": {"InstanceType": "t3.small", "ImageId": "ami-0abcdef1234567890"}, "VersionDescription": "changed", "TagSpecifications": [{"ResourceType": "launch-template", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}]}
   },
   "MachineAlias": {
     "type": "AWS::StepFunctions::StateMachineAlias",

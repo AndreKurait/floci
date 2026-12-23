@@ -7,6 +7,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -22,6 +23,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -154,6 +156,87 @@ class CloudFormationLaunchTemplateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
+    }
+
+    private void applyTaggedTemplate(String stack, String name, String team, String description, boolean update) {
+        String template = """
+                {"Resources": {"Lt": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {
+                    "LaunchTemplateName": "%s",
+                    "VersionDescription": "%s",
+                    "TagSpecifications": [
+                        {"ResourceType": "launch-template", "Tags": [{"Key": "team", "Value": "%s"}]}],
+                    "LaunchTemplateData": {"ImageId": "ami-12345678", "InstanceType": "t3.micro"}}}}}
+                """.formatted(name, description, team);
+        given()
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", update ? "UpdateStack" : "CreateStack")
+            .formParam("StackName", stack)
+            .formParam("TemplateBody", template)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+    }
+
+    @Test
+    void tagSpecificationsAndVersionDescriptionFollowTheStack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-lt-tags-" + suffix;
+        String templateName = "cfn-lt-tags-template-" + suffix;
+        try {
+            applyTaggedTemplate(stackName, templateName, "core", "first", false);
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+            given()
+                .header("Authorization", EC2_AUTH)
+                .formParam("Action", "DescribeLaunchTemplates")
+                .formParam("LaunchTemplateName.1", templateName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DescribeLaunchTemplatesResponse.launchTemplates.item.tagSet.item.key", equalTo("team"))
+                .body("DescribeLaunchTemplatesResponse.launchTemplates.item.tagSet.item.value", equalTo("core"));
+
+            // A tag added outside the stack survives an update that changes the stack's own tag.
+            String id = ec2Service.describeLaunchTemplates("us-east-1", List.of(), List.of(templateName), Map.of())
+                    .getFirst().getLaunchTemplateId();
+            ec2Service.createTags("us-east-1", List.of(id), List.of(new Tag("outside", "kept")));
+            applyTaggedTemplate(stackName, templateName, "edge", "second", true);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+
+            given()
+                .header("Authorization", EC2_AUTH)
+                .formParam("Action", "DescribeLaunchTemplates")
+                .formParam("LaunchTemplateName.1", templateName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DescribeLaunchTemplatesResponse.launchTemplates.item.tagSet.item.key",
+                        hasItems("team", "outside"))
+                .body("DescribeLaunchTemplatesResponse.launchTemplates.item.tagSet.item.value",
+                        hasItems("edge", "kept"));
+            given()
+                .header("Authorization", EC2_AUTH)
+                .formParam("Action", "DescribeLaunchTemplateVersions")
+                .formParam("LaunchTemplateName", templateName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body("DescribeLaunchTemplateVersionsResponse.launchTemplateVersionSet.item.versionDescription",
+                        contains("first", "second"));
+        } finally {
+            given()
+                .header("Authorization", CFN_AUTH)
+                .formParam("Action", "DeleteStack")
+                .formParam("StackName", stackName)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
     }
 
     @Test

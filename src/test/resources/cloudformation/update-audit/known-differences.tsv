@@ -34,6 +34,7 @@ Hook	ba	autoscaling-lifecycle-hooks.notificationMetadata	open: no AWS page says 
 Hook	ba	autoscaling-lifecycle-hooks.notificationTargetArn	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping it does
 LaunchTemplate	both	ec2-launch-templates.versions	an update makes a new version
+LaunchTemplate	both	ec2-launch-templates.versionDescriptions	an update makes a new version
 LoadBalancer	ba	elbv2-load-balancers.<R>.attributes	open: no AWS page says what dropping it does
 ManagedPolicy	both	iam-policies.versions	an update makes a new version
 Pipe	ba	pipes	open: no AWS page says what dropping it does
