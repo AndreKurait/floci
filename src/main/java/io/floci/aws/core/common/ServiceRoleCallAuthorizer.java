@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -286,6 +287,18 @@ public class ServiceRoleCallAuthorizer {
             return true;
         }
         return roleId.accountId().equals(account) && findRole(roleArn, roleId) == null;
+    }
+
+    /**
+     * The ARN IAM holds the role {@code roleName} names in {@code account} under, which a request may give by its
+     * short name without the path the role was created under. A name prefixed with a path names the role of that name
+     * and path alone, as a role's own name holds no slash. None when IAM holds no such role.
+     */
+    public Optional<String> heldRoleArn(String account, String roleName) {
+        int name = roleName.lastIndexOf('/');
+        return iam.findRole(account, roleName.substring(name + 1))
+                .filter(role -> name < 0 || roleName.substring(0, name + 1).equals(role.getPath()))
+                .map(IamRole::getArn);
     }
 
     private Decision authorizeRole(String service, String roleArn, String action, String resourceArn,

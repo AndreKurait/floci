@@ -2741,12 +2741,16 @@ public class CodeDeployService {
         return taskDefinition;
     }
 
-    /** {@code iam:PassRole} of a task role or execution role, which a task definition may name by its short name. */
+    /**
+     * {@code iam:PassRole} of a task role or execution role, which a task definition may name by its short name: the
+     * role IAM holds under it, whatever its path, or else the one the name gives.
+     */
     private void requirePassRole(String region, GroupRole serviceRole, String passedRole) {
         String passedRoleArn = AwsArnUtils.looksLikeArn(passedRole) ? passedRole
-                : AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", regionResolver.getAccountId(),
-                        IamResourceType.ROLE.prefix()
-                                + (passedRole.startsWith("/") ? passedRole.substring(1) : passedRole)).toString();
+                : roleAuthorizer.heldRoleArn(regionResolver.getAccountId(), passedRole).orElseGet(() ->
+                        AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", regionResolver.getAccountId(),
+                                IamResourceType.ROLE.prefix() + (passedRole.startsWith("/")
+                                        ? passedRole.substring(1) : passedRole)).toString());
         if (roleAuthorizer.authorizePassRole("codedeploy", serviceRole.roleArn(), passedRoleArn,
                 ServicePrincipals.of("ecs-tasks"), serviceRole.groupArn(), serviceRole.account()) != Decision.ALLOW) {
             throw rolePermissionRefused(serviceRole.roleArn(), serviceRole.account(), "iam:PassRole", passedRoleArn,

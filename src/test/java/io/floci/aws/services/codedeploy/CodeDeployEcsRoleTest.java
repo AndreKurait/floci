@@ -297,6 +297,24 @@ class CodeDeployEcsRoleTest {
     }
 
     @Test
+    void aTaskRoleNamedByItsShortNameIsCheckedAsTheArnIamHoldsItUnder() {
+        String held = "arn:aws:iam::" + ACCOUNT + ":role/team/web-task";
+        IamRole taskRole = new IamRole();
+        taskRole.setArn(held);
+        taskRole.setRoleName("web-task");
+        taskRole.setPath("/team/");
+        when(iam.findRole(ACCOUNT, "web-task")).thenReturn(Optional.of(taskRole));
+        when(ecs.taskDefinitionRoles(TASK_DEFINITION, REGION)).thenReturn(List.of("web-task", "web-execution"));
+        grant(managedPolicy(), denyResource("iam:PassRole", held));
+
+        assertRefusedBeforeAnyTaskStarts(deploy(null), ROLE_ARN, "AmazonECS");
+
+        grant(allowActions(), allowPassRole(ECS_TASKS, held, EXECUTION_ROLE));
+
+        assertEquals("Succeeded", deploy(null).getStatus());
+    }
+
+    @Test
     void withoutDescribeServicesTheDeploymentFailsBeforeItReadsTheService() {
         grant(managedPolicy(DESCRIBE_SERVICES));
 

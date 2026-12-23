@@ -114,6 +114,17 @@ class ServiceRoleCallAuthorizerTest {
                 conditions, clock);
     }
 
+    @Test
+    void aRoleNamedWithoutItsPathIsTheArnIamHoldsItUnder() {
+        role.setPath("/service-role/");
+
+        assertEquals(Optional.of(ROLE), authorizer.heldRoleArn(ACCOUNT, "events"));
+        assertEquals(Optional.of(ROLE), authorizer.heldRoleArn(ACCOUNT, "/service-role/events"));
+        assertEquals(Optional.empty(), authorizer.heldRoleArn(ACCOUNT, "/other/events"));
+        assertEquals(Optional.empty(), authorizer.heldRoleArn(ACCOUNT, "missing"));
+        assertEquals(Optional.empty(), authorizer.heldRoleArn(OTHER, "events"));
+    }
+
     /**
      * A trust policy conditioned on {@code sts:ExternalId}, as the Firehose developer guide's is, trusts the service
      * only when its assume request carries that id.
