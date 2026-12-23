@@ -398,6 +398,27 @@ os.execv(REAL_GIT, [REAL_GIT, *args])
         self.write_event(base_ref="main", head_ref="feature")
         self.assert_failure(self.emdashes())
 
+    def test_vendored_aws_source_json_is_outside_the_policy(self):
+        self.head = self.commit("fix: vendored sentence", self.head,
+                                files={"tools/aws/sources/topic.json": '{"text": "reuses' + EM_DASH + 'key"}\n'})
+        self.write_event()
+        self.assert_success(self.emdashes())
+
+    def test_ordinary_vendored_aws_source_json_is_outside_the_policy(self):
+        self.head = self.commit("fix: vendored sentence", self.base,
+                                files={"tools/aws/sources/topic.json": '{"text": "reuses' + EM_DASH + 'key"}\n'})
+        self.write_event(base_ref="main", head_ref="feature")
+        self.assert_success(self.emdashes())
+
+    def test_vendored_aws_source_exemption_stops_at_json_directly_under_sources(self):
+        accepted_head = self.head
+        for path in ("tools/aws/fetch_topic.py", "tools/aws/sources/topic.md",
+                     "tools/aws/sources/nested/topic.json", "tools/other/sources/topic.json"):
+            with self.subTest(path=path):
+                self.head = self.commit("fix: other path", accepted_head, files={path: "text " + EM_DASH + "\n"})
+                self.write_event()
+                self.assert_failure(self.emdashes())
+
     def test_merge_resolution_new_glyph_fails_without_new_ordinary_glyph(self):
         self.head = self.commit("Merge resolution", self.head, self.main,
                                 files={"resolution.txt": "new" + EM_DASH})

@@ -12,6 +12,10 @@ import sys
 
 
 EM_DASH = b"\xe2\x80\x94"
+# Sentences fetched verbatim from AWS documentation are vendored as data and
+# cannot be reworded here, so JSON files directly under tools/aws/sources are
+# outside the em-dash policy. Generators and every other path stay checked.
+EXEMPT_PATHSPEC = ":(exclude,glob)tools/aws/sources/*.json"
 OLD_PACKAGE = b"io/github/hectorvent/floci"
 NEW_PACKAGE = b"io/floci/aws"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -185,7 +189,7 @@ def canonical_line(path, line):
 def emdash_lines(ref):
     # One git process per tree; NUL separates paths and line numbers, even for
     # filenames containing newlines. Git -I keeps the existing text-file scope.
-    data = git("grep", "-I", "-n", "-z", "-F", EM_DASH, ref, "--", allowed=(0, 1))
+    data = git("grep", "-I", "-n", "-z", "-F", EM_DASH, ref, "--", EXEMPT_PATHSPEC, allowed=(0, 1))
     result = {}
     original_paths = {}
     position = 0
@@ -215,7 +219,7 @@ def report(message):
 def check_emdashes(scope):
     if not scope["sync"] and not scope["acceptedHistory"]:
         added = set(git("diff", "-z", "--diff-filter=A", "--name-only",
-                        scope["base"], scope["head"]).split(b"\0"))
+                        scope["base"], scope["head"], "--", EXEMPT_PATHSPEC).split(b"\0"))
         failed = False
         for path in added - {b""}:
             content = git("show", scope["head"] + ":" + os.fsdecode(path))
@@ -243,7 +247,7 @@ def check_emdashes(scope):
             continue
         in_hunk = False
         patch = git("show", "--format=", "--unified=0", "--no-renames",
-                    "--no-ext-diff", "--no-textconv", sha)
+                    "--no-ext-diff", "--no-textconv", sha, "--", EXEMPT_PATHSPEC)
         for line in patch.split(b"\n"):
             if line.startswith(b"diff --git "):
                 in_hunk = False
