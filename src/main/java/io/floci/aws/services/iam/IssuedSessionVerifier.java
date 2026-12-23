@@ -56,27 +56,37 @@ public class IssuedSessionVerifier {
 
     /**
      * Safe response only. Lookup does not authenticate; Verify authenticates the supplied proof only.
-     * {@code ecsServiceArn} is present only for the role session of a task an ECS service launched.
+     * {@code ecsServiceArn} is present only for the role session of a task an ECS service launched, and
+     * {@code sessionPolicy} and {@code sessionPolicyArns} only in Verify, for a session issued with them.
      */
     @RegisterForReflection
     public record Identity(String correlationId, String operation, String kind, String accountId,
                            String originAccountId, String roleArn, String roleId, String roleSessionName,
                            String principalArn, String principalId, String expiresAt, boolean sessionPolicyPresent,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String accessKeyId,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) String ecsServiceArn) {}
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String ecsServiceArn,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String sessionPolicy,
+                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> sessionPolicyArns) {}
 
     record Snapshot(String kind, String accessKey, String secret, String token, String account, String origin,
                             String roleArn, String roleId, String sessionName, String principalArn,
-                            String principalId, Instant expiry, boolean policyPresent, String ecsServiceArn) {
+                            String principalId, Instant expiry, boolean policyPresent, String ecsServiceArn,
+                            String sessionPolicy, List<String> sessionPolicyArns) {
         @Override
         public String toString() {
             return "IssuedSessionSnapshot[redacted]";
         }
 
-        Identity identity(String correlation, String operation, Instant expiration, boolean includeAccessKey) {
-            return new Identity(correlation, operation, kind, account, origin, roleArn, roleId,
+        Identity verified(String correlation) {
+            return new Identity(correlation, "Verify", kind, account, origin, roleArn, roleId,
+                    sessionName, principalArn, principalId, expiry.toString(), policyPresent, null, ecsServiceArn,
+                    sessionPolicy, sessionPolicyArns);
+        }
+
+        Identity lookedUp(String correlation, Instant expiration, boolean includeAccessKey) {
+            return new Identity(correlation, "Lookup", kind, account, origin, roleArn, roleId,
                     sessionName, principalArn, principalId, expiration.toString(), policyPresent,
-                    includeAccessKey ? accessKey : null, ecsServiceArn);
+                    includeAccessKey ? accessKey : null, ecsServiceArn, null, List.of());
         }
     }
 
@@ -86,7 +96,7 @@ public class IssuedSessionVerifier {
         Snapshot session = initial.getFirst();
         verifyProof(session, request, clock, 900, 300, true);
         require(initial.equals(snapshots("accessKeyId", request.get("accessKeyId"))));
-        return session.identity(request.get("correlationId"), "Verify", session.expiry(), false);
+        return session.verified(request.get("correlationId"));
     }
 
     static Instant verifyProof(Snapshot session, Map<String, String> request, Clock clock,
@@ -142,13 +152,13 @@ public class IssuedSessionVerifier {
         List<Snapshot> initial = snapshots(selector, request.get(selector), accountId);
         require(!initial.isEmpty() && initial.size() <= 128);
         Snapshot first = initial.getFirst();
-        Identity reference = first.identity("", "Lookup", Instant.EPOCH, false);
+        Identity reference = first.lookedUp("", Instant.EPOCH, false);
         for (Snapshot candidate : initial) {
-            require(reference.equals(candidate.identity("", "Lookup", Instant.EPOCH, false)));
+            require(reference.equals(candidate.lookedUp("", Instant.EPOCH, false)));
         }
         Instant expiry = initial.stream().map(Snapshot::expiry).min(Comparator.naturalOrder()).orElseThrow();
         require(initial.equals(snapshots(selector, request.get(selector), accountId)));
-        return first.identity(request.get("correlationId"), "Lookup", expiry, selector.equals("accessKeyId"));
+        return first.lookedUp(request.get("correlationId"), expiry, selector.equals("accessKeyId"));
     }
 
     static boolean validSelector(String selector, String value) {
@@ -275,7 +285,8 @@ public class IssuedSessionVerifier {
                 sessionName, principalArn, session.getAssumedRoleId(),
                 session.getExpiration() == null ? Instant.MAX : session.getExpiration(),
                 session.getSessionPolicyDocument() != null || session.isManagedSessionPolicyPresent(),
-                task == null ? null : task.serviceArn());
+                task == null ? null : task.serviceArn(), session.getSessionPolicyDocument(),
+                session.getManagedSessionPolicyArns());
     }
 
     private static String[] validateStringToSign(String value, Clock clock, long maxAgeSeconds,

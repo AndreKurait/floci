@@ -6681,7 +6681,10 @@ boolean `sessionPolicyPresent`. Only `Lookup` selected by `accessKeyId` also ret
 lookups omit `accessKeyId`. Only the session of a task that an ECS service launched also
 returns `ecsServiceArn`, that service's ARN; every other response omits it. Tokens, secrets and
 signing keys are never returned. Inline `Policy` or any supplied managed `PolicyArns` marks restrictions
-present; this flag does not claim those policies were evaluated. Consumers must
+present; this flag does not claim those policies were evaluated. `Verify` also returns them, to whoever proves the
+session: `sessionPolicy` is the inline policy document as a string, just as the AssumeRole request gave it, and
+`sessionPolicyArns` the list of managed policy ARNs, whose documents IAM's own API returns. Each is omitted when the
+session has none, and `Lookup` never returns them. Consumers must
 apply their own authorization and inspect current public IAM policies and
 permissions boundaries.
 
