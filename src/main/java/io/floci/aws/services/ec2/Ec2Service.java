@@ -7597,7 +7597,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return policyPrefixLists(callerAccountId(), region, groups);
     }
 
-    private Map<String, List<String>> policyPrefixLists(String accountId, String region, List<SecurityGroup> groups) {
+    /** The ranges of every prefix list that a rule of {@code groups} names, none for a list that is gone. */
+    public Map<String, List<String>> policyPrefixLists(String accountId, String region, List<SecurityGroup> groups) {
         Map<String, ManagedPrefixList> awsLists = awsManagedPrefixLists(region).stream()
                 .collect(Collectors.toMap(ManagedPrefixList::getPrefixListId, Function.identity()));
         Map<String, List<String>> resolved = new LinkedHashMap<>();
