@@ -3119,6 +3119,9 @@ public class ApiGatewayController {
         if (s.getDescription() != null) {
             node.put("description", s.getDescription());
         }
+        if (s.getClientCertificateId() != null) {
+            node.put("clientCertificateId", s.getClientCertificateId());
+        }
         if (s.getAccessLogSettings() != null) {
             ObjectNode logs = node.putObject("accessLogSettings");
             if (s.getAccessLogSettings().destinationArn() != null) {

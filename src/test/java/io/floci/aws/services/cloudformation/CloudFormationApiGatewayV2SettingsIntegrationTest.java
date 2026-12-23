@@ -1,0 +1,101 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
+
+/**
+ * The settings of the AWS::ApiGatewayV2 resources a real stack creates, updates and rolls back, as
+ * the API Gateway v2 API reads them back.
+ */
+@QuarkusTest
+class CloudFormationApiGatewayV2SettingsIntegrationTest {
+
+    private static final String LOG_GROUP = "arn:aws:logs:us-east-1:000000000000:log-group:access";
+
+    @Inject
+    CloudFormationService cloudFormationService;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @Test
+    void stageSettingsFollowTheTemplateAndComeBackAfterAFailedUpdate() {
+        String stackName = "v2-stage-settings-stack";
+        String settings = """
+                ,"Description":"%s","ClientCertificateId":"cert-1","DeploymentId":{"Ref":"Deployment"},
+                "AccessLogSettings":{"DestinationArn":"%s","Format":"$context.requestId"},
+                "DefaultRouteSettings":{"DetailedMetricsEnabled":true,"ThrottlingBurstLimit":%d,
+                  "ThrottlingRateLimit":12.5},
+                "RouteSettings":{"$connect":{"LoggingLevel":"INFO","DataTraceEnabled":"false"}},
+                "Tags":{"team":"%s"}
+                """;
+        stackAction("CreateStack", stackName, stageTemplate(settings.formatted("first", LOG_GROUP, 10, "one"), ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        Stack created = stack(cloudFormationService, stackName);
+        assertFirstStage(created);
+
+        stackAction("UpdateStack", stackName, stageTemplate(settings.formatted("second", LOG_GROUP, 20, "two"),
+                failingResourceAfter("Stage")));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertFirstStage(created);
+
+        stackAction("UpdateStack", stackName, stageTemplate(
+                ",\"DefaultRouteSettings\":{\"ThrottlingBurstLimit\":20},\"Tags\":{\"owner\":\"two\"}", ""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        get(created, "/stages/prod")
+                .body("defaultRouteSettings", equalTo(Map.of("throttlingBurstLimit", 20)))
+                .body("tags", equalTo(Map.of("owner", "two")))
+                .body("accessLogSettings.destinationArn", equalTo(LOG_GROUP));
+    }
+
+    private void assertFirstStage(Stack stack) {
+        get(stack, "/stages/prod")
+                .body("description", equalTo("first"))
+                .body("clientCertificateId", equalTo("cert-1"))
+                .body("deploymentId", equalTo(stack.getResources().get("Deployment").getPhysicalId()))
+                .body("accessLogSettings.destinationArn", equalTo(LOG_GROUP))
+                .body("accessLogSettings.format", equalTo("$context.requestId"))
+                .body("defaultRouteSettings.detailedMetricsEnabled", equalTo(true))
+                .body("defaultRouteSettings.throttlingBurstLimit", equalTo(10))
+                .body("defaultRouteSettings.throttlingRateLimit", equalTo(12.5f))
+                .body("defaultRouteSettings.loggingLevel", nullValue())
+                .body("routeSettings.'$connect'.loggingLevel", equalTo("INFO"))
+                .body("routeSettings.'$connect'.dataTraceEnabled", equalTo(false))
+                .body("tags", equalTo(Map.of("team", "one")));
+    }
+
+    private static ValidatableResponse get(Stack stack, String path) {
+        return given().when().get("/v2/apis/" + stack.getResources().get("Api").getPhysicalId() + path)
+                .then().statusCode(200);
+    }
+
+    /** A WebSocket API with a deployment and a stage; {@code settings} adds stage properties, starting with a comma. */
+    private static String stageTemplate(String settings, String extraResources) {
+        return """
+                {"Resources":{
+                  "Api":{"Type":"AWS::ApiGatewayV2::Api","Properties":{"Name":"stage-settings-api",
+                    "ProtocolType":"WEBSOCKET","RouteSelectionExpression":"$request.body.action"}},
+                  "Deployment":{"Type":"AWS::ApiGatewayV2::Deployment","Properties":{"ApiId":{"Ref":"Api"}}},
+                  "Stage":{"Type":"AWS::ApiGatewayV2::Stage","Properties":{
+                    "ApiId":{"Ref":"Api"},"StageName":"prod"%s}}%s}}
+                """.formatted(settings, extraResources);
+    }
+}

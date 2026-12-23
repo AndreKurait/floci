@@ -744,6 +744,9 @@ public class ApiGatewayV2JsonHandler {
         if (s.getDescription() != null) {
             node.put("Description", s.getDescription());
         }
+        if (s.getClientCertificateId() != null) {
+            node.put("ClientCertificateId", s.getClientCertificateId());
+        }
         if (s.getAccessLogSettings() != null) {
             ObjectNode logs = node.putObject("AccessLogSettings");
             if (s.getAccessLogSettings().destinationArn() != null) {

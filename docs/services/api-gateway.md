@@ -1982,6 +1982,13 @@ restoration keeps the snapshot for rollback retry; successful stack updates clea
 it. Deployment activation, concurrent transaction isolation and process-crash
 recovery remain outside this rollback support.
 
+### CloudFormation V2 settings
+
+An `AWS::ApiGatewayV2::Stage` takes every property of the resource. A failed stack update puts the stage back
+as it was, its tags included. `AccessLogSettings`, `DefaultRouteSettings`, `RouteSettings` and
+`ClientCertificateId` are stored and returned, but a v2 stage writes no access or execution log, throttles no
+request and sends no client certificate.
+
 ### CloudFormation V2 child replacement
 
 CloudFormation replaces standalone V2 authorizers, integrations, routes, stages and

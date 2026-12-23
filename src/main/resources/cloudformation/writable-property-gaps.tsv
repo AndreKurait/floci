@@ -46,13 +46,6 @@ AWS::ApiGatewayV2::Route	OperationName	accepted and ignored
 AWS::ApiGatewayV2::Route	RequestModels	accepted and ignored
 AWS::ApiGatewayV2::Route	RequestParameters	accepted and ignored
 AWS::ApiGatewayV2::Route	RouteResponseSelectionExpression	accepted and ignored
-AWS::ApiGatewayV2::Stage	AccessLogSettings	accepted and ignored
-AWS::ApiGatewayV2::Stage	ClientCertificateId	accepted and ignored
-AWS::ApiGatewayV2::Stage	DefaultRouteSettings	accepted and ignored
-AWS::ApiGatewayV2::Stage	DeploymentId	accepted and ignored
-AWS::ApiGatewayV2::Stage	Description	accepted and ignored
-AWS::ApiGatewayV2::Stage	RouteSettings	accepted and ignored
-AWS::ApiGatewayV2::Stage	Tags	accepted and ignored
 AWS::AppConfig::ConfigurationProfile	KmsKeyIdentifier	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::ApplicationAutoScaling::ScalingPolicy	PredictiveScalingPolicyConfiguration	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneIds	accepted and ignored

@@ -46,10 +46,17 @@ AWS::ApiGatewayV2::Route	AuthorizationType	default:NONE
 AWS::ApiGatewayV2::Route	AuthorizerId	clear	the field reads back absent, except that a route that stays JWT or CUSTOM keeps it
 AWS::ApiGatewayV2::Route	RouteKey	keep:required by AWS
 AWS::ApiGatewayV2::Route	Target	clear	the field reads back absent
+AWS::ApiGatewayV2::Stage	AccessLogSettings	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Stage	ApiId	create-only	a drop fails: the stage is not found
 AWS::ApiGatewayV2::Stage	AutoDeploy	default:false
+AWS::ApiGatewayV2::Stage	ClientCertificateId	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	DefaultRouteSettings	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	DeploymentId	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	Description	keep:the update skips a null, so the stored value stays
+AWS::ApiGatewayV2::Stage	RouteSettings	keep:the update skips a null, so the stored value stays
 AWS::ApiGatewayV2::Stage	StageName	keep:the stage is found by its physical id
 AWS::ApiGatewayV2::Stage	StageVariables	clear	an empty map replaces them
+AWS::ApiGatewayV2::Stage	Tags	clear
 AWS::AppSync::ApiKey	ApiId	create-only
 AWS::AppSync::ApiKey	Description	clear
 AWS::AppSync::ApiKey	Expires	keep:the update parses a date, null is refused

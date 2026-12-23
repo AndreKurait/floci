@@ -11,6 +11,7 @@ import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Deployment;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.apigatewayv2.model.VpcLink;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -22,8 +23,10 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -58,6 +61,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String VPC_LINK = "AWS::ApiGatewayV2::VpcLink";
 
     private static final String AUTHORIZER_SNAPSHOT = CfnRollback.API_GATEWAY_V2_AUTHORIZER_UPDATE_SNAPSHOT_ATTR;
+    private static final String STAGE_SNAPSHOT = CfnRollback.API_GATEWAY_V2_STAGE_UPDATE_SNAPSHOT_ATTR;
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
     private static final String BODY_INTEGRATION_IDS_ATTR = "__FlociApiGatewayV2BodyIntegrationIds";
     private static final String BODY_AUTHORIZER_IDS_ATTR = "__FlociApiGatewayV2BodyAuthorizerIds";
@@ -250,7 +254,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         if (!result.applicable()
                 && (resource.getAttributes().containsKey(AUTHORIZER_SNAPSHOT)
-                        || resource.getAttributes().containsKey(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR))) {
+                        || resource.getAttributes().containsKey(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR)
+                        || resource.getAttributes().containsKey(STAGE_SNAPSHOT))) {
             return new UpdateCleanupResult(true, true, null, 0, null);
         }
         return result;
@@ -261,6 +266,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(API_REPLACEMENT_BODY_IDS_ATTR);
         resource.getAttributes().remove(CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(AUTHORIZER_SNAPSHOT);
+        resource.getAttributes().remove(STAGE_SNAPSHOT);
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.INTEGRATION_CONNECTION_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
@@ -288,6 +294,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (INTEGRATION.equals(resource.getResourceType())) {
             return rollbackIntegrationConnection(resource);
         }
+        if (STAGE.equals(resource.getResourceType())) {
+            return rollbackStageUpdate(resource);
+        }
         return false;
     }
 
@@ -296,6 +305,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (AUTHORIZER.equals(previous.getResourceType())) {
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, AUTHORIZER_SNAPSHOT);
             CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.API_AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+            return;
+        }
+        if (STAGE.equals(previous.getResourceType())) {
+            CfnRollback.carryFailedUndoSnapshot(previous, attempted, STAGE_SNAPSHOT);
             return;
         }
         // Only the Api carries body-generated sub-resource ids; keep any the failed attempt created
@@ -1379,15 +1392,113 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (stageVariables != null) {
             req.put("stageVariables", stageVariables);
         }
+        // The service keeps a field it is given no value for, so an update that drops one of these leaves it.
+        req.put("deploymentId", ctx.resolveOptionalWritten(props, "DeploymentId"));
+        req.put("description", ctx.resolveOptionalWritten(props, "Description"));
+        req.put("clientCertificateId", ctx.resolveOptionalWritten(props, "ClientCertificateId"));
+        req.put("accessLogSettings", accessLogSettings(objectOrNull(props, "AccessLogSettings", engine), ctx));
+        req.put("defaultRouteSettings", routeSettings(objectOrNull(props, "DefaultRouteSettings", engine), ctx));
+        req.put("routeSettings", routeSettingsByKey(objectOrNull(props, "RouteSettings", engine), ctx));
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(STAGE_SNAPSHOT);
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)
                 || stageName != null && !stageName.equals(ctx.priorPhysicalId())) {
+            req.put("tags", tags);
             apiGatewayV2Service.createStage(region, apiId, req);
             r.setPhysicalId(stageName);
         } else {
-            apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
+            String stage = r.getPhysicalId();
+            boolean reconcilesTags = !tags.isEmpty() || ctx.changes(STAGE, props).dropped().contains("Tags");
+            rememberStage(r, region, apiId, stage);
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackStageUpdate(r), () -> {
+                if (reconcilesTags) {
+                    reconcileTags(ApiGatewayResourceType.API.resource(apiId)
+                            + ApiGatewayResourceType.STAGE.resource(stage), region, tags);
+                }
+                apiGatewayV2Service.updateStage(region, apiId, stage, req);
+            });
         }
         r.getAttributes().put("ApiId", apiId);
+    }
+
+    private static Map<String, Object> accessLogSettings(JsonNode settings, ProvisionContext ctx) {
+        if (settings == null) {
+            return null;
+        }
+        Map<String, Object> out = new HashMap<>();
+        out.put("destinationArn", ctx.resolveOptionalWritten(settings, "DestinationArn"));
+        out.put("format", ctx.resolveOptionalWritten(settings, "Format"));
+        return out;
+    }
+
+    private static Map<String, Object> routeSettings(JsonNode settings, ProvisionContext ctx) {
+        if (settings == null) {
+            return null;
+        }
+        Map<String, Object> out = new HashMap<>();
+        out.put("detailedMetricsEnabled", ctx.resolveOptionalBoolean(settings, "DetailedMetricsEnabled"));
+        out.put("dataTraceEnabled", ctx.resolveOptionalBoolean(settings, "DataTraceEnabled"));
+        out.put("loggingLevel", ctx.resolveOptionalWritten(settings, "LoggingLevel"));
+        out.put("throttlingBurstLimit", ctx.resolveOptionalInt(settings, "ThrottlingBurstLimit"));
+        String rateLimit = ctx.resolveOptionalWritten(settings, "ThrottlingRateLimit");
+        if (rateLimit != null) {
+            try {
+                out.put("throttlingRateLimit", new BigDecimal(rateLimit.trim()));
+            } catch (NumberFormatException e) {
+                throw new AwsException("ValidationError",
+                        "Value of property ThrottlingRateLimit must be a number.", 400);
+            }
+        }
+        return out;
+    }
+
+    /** The settings of each route the stage overrides, by route key. */
+    private static Map<String, Object> routeSettingsByKey(JsonNode settings, ProvisionContext ctx) {
+        if (settings == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String routeKey : settings.propertyNames()) {
+            Map<String, Object> route = routeSettings(objectOrNull(settings, routeKey, ctx.engine()), ctx);
+            if (route != null) {
+                out.put(routeKey, route);
+            }
+        }
+        return out;
+    }
+
+    /** The object a property holds once resolved, or null when it is absent or {@code AWS::NoValue}. */
+    private static JsonNode objectOrNull(JsonNode props, String name, CloudFormationTemplateEngine engine) {
+        JsonNode resolved = props == null ? null : engine.resolveNodeOmittingNoValue(props.get(name));
+        if (resolved == null || resolved.isNull() || resolved.isMissingNode()) {
+            return null;
+        }
+        CfnPropertyTypes.requireType(name, resolved, JsonNodeType.OBJECT);
+        return resolved;
+    }
+
+    private void rememberStage(StackResource resource, String region, String apiId, String stageName) {
+        ObjectNode snapshot = objectMapper.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("apiId", apiId);
+        snapshot.set("stage", objectMapper.valueToTree(apiGatewayV2Service.getStage(region, apiId, stageName)));
+        resource.getAttributes().put(STAGE_SNAPSHOT, snapshot.toString());
+    }
+
+    /** Puts the stage back from the snapshot taken before an in-place update. */
+    private boolean rollbackStageUpdate(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, STAGE_SNAPSHOT);
+        if (snapshot == null) {
+            return false;
+        }
+        apiGatewayV2Service.restoreStage(JsonNodes.asText(snapshot.required("region")),
+                JsonNodes.asText(snapshot.required("apiId")),
+                objectMapper.convertValue(snapshot.required("stage"), Stage.class));
+        // Spent only once the restore succeeded, so a restore that throws can be tried again.
+        resource.getAttributes().remove(STAGE_SNAPSHOT);
+        return true;
     }
 
     // ── Deployment ───────────────────────────────────────────────────────────
@@ -1441,7 +1552,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             // Tags go first: the service refuses a reserved tag key, and refusing it before the
             // rename leaves the name as the stack last committed it.
             try {
-                reconcileVpcLinkTags(region, vpcLinkId, tags);
+                reconcileTags(ApiGatewayResourceType.VPC_LINK.resource(vpcLinkId), region, tags);
                 apiGatewayV2Service.updateVpcLink(region, vpcLinkId, Map.of("name", name));
             } catch (RuntimeException failure) {
                 // The stack skips rollbackUpdate for a resource whose own update failed, so undo it here.
@@ -1484,11 +1595,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileVpcLinkTags(String region, String vpcLinkId, Map<String, String> desired) {
-        String arn = AwsArnUtils.Arn.of("apigateway", region, "",
-                ApiGatewayResourceType.VPC_LINK.resource(vpcLinkId)).toString();
+    private void reconcileTags(String arnResource, String region, Map<String, String> desired) {
+        String arn = AwsArnUtils.Arn.of("apigateway", region, "", arnResource).toString();
         Map<String, String> current = apiGatewayV2Service.getTags(arn);
-        // Only new or changed tags are sent: TagResource refuses a reserved key, even one the link
+        // Only new or changed tags are sent: TagResource refuses a reserved key, even one the resource
         // already carries from its creation.
         Map<String, String> changed = new LinkedHashMap<>();
         desired.forEach((key, value) -> {
@@ -1540,7 +1650,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             apiGatewayV2Service.updateVpcLink(region, resource.getPhysicalId(),
                     Map.of("name", JsonNodes.asText(snapshot.path("name"))));
         }
-        reconcileVpcLinkTags(region, resource.getPhysicalId(), tags);
+        reconcileTags(ApiGatewayResourceType.VPC_LINK.resource(resource.getPhysicalId()), region, tags);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
         return true;

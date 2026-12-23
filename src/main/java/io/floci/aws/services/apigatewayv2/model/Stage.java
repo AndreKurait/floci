@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.HashMap;
@@ -17,6 +18,8 @@ public class Stage {
     private Map<String, String> stageVariables;
     private Map<String, String> tags = new HashMap<>();
     private String description;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clientCertificateId;
     private AccessLogSettings accessLogSettings;
     private RouteSettings defaultRouteSettings;
     /** Per-route overrides, keyed by route key (e.g. "POST /orders"). */
@@ -48,6 +51,8 @@ public class Stage {
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
 
+    public String getClientCertificateId() { return clientCertificateId; }
+    public void setClientCertificateId(String clientCertificateId) { this.clientCertificateId = clientCertificateId; }
 
     public AccessLogSettings getAccessLogSettings() { return accessLogSettings; }
     public void setAccessLogSettings(AccessLogSettings accessLogSettings) { this.accessLogSettings = accessLogSettings; }

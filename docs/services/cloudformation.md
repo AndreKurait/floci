@@ -1581,7 +1581,9 @@ their defaults, and the instance profile it supplied is disassociated. A service
 so the stored count stays, while a new service without one starts at 1. A service's dropped
 `DeploymentConfiguration` is cleared. An empty `CapacityProviderStrategy` or `ServiceRegistries` in the
 template clears it; a failed stabilisation puts the prior values back, and a deployment configuration
-the service did not have goes back to none. A `Stage`'s dropped `StageVariables` become empty. A `Route`'s
+the service did not have goes back to none. A `Stage`'s dropped `StageVariables` become empty and
+its dropped `Tags` are removed. Its dropped `AccessLogSettings`, `ClientCertificateId`, `DefaultRouteSettings`,
+`DeploymentId`, `Description` and `RouteSettings` are kept: AWS does not document what a drop does. A `Route`'s
 dropped `Target` and `AuthorizerId`, and an `Authorizer`'s dropped `AuthorizerUri`,
 `AuthorizerPayloadFormatVersion`, `JwtConfiguration`, `AuthorizerResultTtlInSeconds` and
 `EnableSimpleResponses`, read back absent, as on a create without them. A dropped `AuthorizerId` is kept

@@ -1270,6 +1270,7 @@ public class ApiGatewayV2Service {
         }
 
         stage.setDescription((String) request.get("description"));
+        stage.setClientCertificateId((String) request.get("clientCertificateId"));
         stage.setAccessLogSettings(toAccessLogSettings(request.get("accessLogSettings")));
         stage.setDefaultRouteSettings(toRouteSettings(request.get("defaultRouteSettings")));
         stage.setRouteSettings(toRouteSettingsMap(request.get("routeSettings")));
@@ -1319,6 +1320,9 @@ public class ApiGatewayV2Service {
         if (request.containsKey("description") && request.get("description") != null) {
             stage.setDescription((String) request.get("description"));
         }
+        if (request.get("clientCertificateId") != null) {
+            stage.setClientCertificateId((String) request.get("clientCertificateId"));
+        }
         if (request.containsKey("accessLogSettings") && request.get("accessLogSettings") != null) {
             stage.setAccessLogSettings(toAccessLogSettings(request.get("accessLogSettings")));
         }
@@ -1332,6 +1336,12 @@ public class ApiGatewayV2Service {
         stage.setLastUpdatedDate(System.currentTimeMillis());
         stageStore.put(stageKey(region, apiId, stageName), stage);
         return stage;
+    }
+
+    /** Puts a stage back as it was, for a higher-level transactional rollback. */
+    public void restoreStage(String region, String apiId, Stage stage) {
+        getStage(region, apiId, stage.getStageName());
+        stageStore.put(stageKey(region, apiId, stage.getStageName()), stage);
     }
 
     // ──────────────────────────── Deployment CRUD ────────────────────────────
