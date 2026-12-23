@@ -1,6 +1,8 @@
 package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.Container;
@@ -14,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -418,6 +421,28 @@ class SageMakerTrainingRunnerTest {
         fixture.runner.stopManagedContainers();
     }
 
+    // Catches: the container logs of a training job are written to the default account's log group, not the job's.
+    @Test
+    void theLogsOfATrainingJobGoToTheLogGroupOfItsAccount() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenReturn("container-id");
+        new DockerArchiveUploadFixture(fixture.docker, "container-id");
+        InspectContainerResponse exited = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(exited.getState().getRunning()).thenReturn(false);
+        when(exited.getState().getExitCodeLong()).thenReturn(1L);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(exited);
+        when(fixture.docker.inspectContainerCmd("container-id")).thenReturn(inspect);
+        TrainingJobResource job = fixture.job("111111111111");
+
+        fixture.run(job);
+
+        verify(fixture.logStreamer).attachForAccount(eq("111111111111"), eq("container-id"),
+                eq("/aws/sagemaker/TrainingJobs"), eq("purged/algo-1"), eq("us-east-1"), anyString());
+        assertEquals("Failed", job.trainingJobStatus);
+        fixture.runner.stopManagedContainers();
+    }
+
     private static final String ACCOUNT = "000000000000";
 
     private static Container container(String id, String accountId, String owner, String component) {
@@ -435,6 +460,7 @@ class SageMakerTrainingRunnerTest {
     private static final class PurgeFixture {
         private final DockerClient docker = mock(DockerClient.class);
         private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
         private final ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         private final SageMakerService service = mock(SageMakerService.class);
@@ -444,7 +470,7 @@ class SageMakerTrainingRunnerTest {
             ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
             when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
             when(lifecycle.getDockerClient()).thenReturn(docker);
-            runner = new SageMakerTrainingRunner(containerBuilder, lifecycle, mock(ContainerLogStreamer.class), config,
+            runner = new SageMakerTrainingRunner(containerBuilder, lifecycle, logStreamer, config,
                     mock(ContainerDetector.class), mock(S3Service.class), JacksonConfig.jsonMapper(),
                     mock(SageMakerGpuResolver.class));
         }

@@ -160,8 +160,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             job.trainingStartTime = System.currentTimeMillis();
             job.secondaryStatus = "Training";
             service.updateTrainingJob(job);
-            logs = logStreamer.attach(containerId, LOG_GROUP, job.trainingJobName + "/algo-1", job.region,
-                    "sagemaker:" + job.trainingJobName);
+            logs = logStreamer.attachForAccount(job.accountId, containerId, LOG_GROUP,
+                    job.trainingJobName + "/algo-1", job.region, "sagemaker:" + job.trainingJobName);
             Integer exit = waitForExit(containerId, timeout(job));
             if (stopRequested.remove(identity(job))) {
                 // stop() already persisted Stopped and is tearing the container down itself;
