@@ -236,7 +236,7 @@ public class SqsKeyAuthorizer {
         }
         return switch (caller) {
             case Caller.Role role -> role.roleArn() == null || role.roleArn().isBlank() ? null
-                    : "role:" + role.roleArn();
+                    : SqsKeyUseCache.ROLE_REQUESTER + role.roleArn();
             case Caller.Signer signer -> signer.authorization() == null || signer.authorization().isBlank() ? null
                     : signerKey(signer.authorization());
             case Caller.Session session -> null;

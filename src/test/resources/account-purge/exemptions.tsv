@@ -183,7 +183,6 @@ services.ses.SesExportJobService	to do: running export jobs
 services.ses.SesImportJobService	to do: running import jobs
 services.signer.SignerService	storage only
 services.sns.SnsMessageSigner	no account state: the key Floci signs every account's notifications with
-services.sqs.SqsKeyUseCache	to do: which requesters may use a queue's key
 services.ssm.SsmCommandService	to do: messages queued for the SSM agent
 services.ssm.SsmInventoryService	storage only
 services.ssm.SsmMessagesService	to do: open agent channels and their tokens
