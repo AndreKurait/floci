@@ -123,7 +123,7 @@ class LambdaCfnProvisionerTest {
         LambdaFunction existing = lambdaFunction(name);
         when(lambda.getFunction(REGION, name)).thenReturn(existing);
         when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
-        when(lambda.updateFunctionCode(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
+        when(lambda.updateFunctionCode(anyString(), anyString(), anyMap())).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN + name)).thenReturn(new HashMap<>(currentTags));
         return existing;
     }
@@ -152,7 +152,7 @@ class LambdaCfnProvisionerTest {
         assertEquals("Allow", existing.getRecursiveLoop());
         verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
         verify(lambda, never()).deleteFunction(anyString(), anyString());
-        verify(lambda, never()).updateFunctionCode(anyString(), anyString(), anyMap(), eq(CALLER));
+        verify(lambda, never()).updateFunctionCode(anyString(), anyString(), anyMap());
         verify(lambda, never()).updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER));
         verify(lambda, never()).tagResource(anyString(), anyMap());
         verify(lambda, never()).untagResource(anyString(), any());
@@ -362,7 +362,7 @@ class LambdaCfnProvisionerTest {
         existing.setDurableKmsKeyArn("arn:aws:kms:us-east-1:000000000000:key/k1");
         when(lambda.getFunction(REGION, "my-fn")).thenReturn(existing);
         when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
-        when(lambda.updateFunctionCode(anyString(), anyString(), anyMap(), eq(CALLER))).thenReturn(existing);
+        when(lambda.updateFunctionCode(anyString(), anyString(), anyMap())).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN + "my-fn")).thenReturn(new HashMap<>());
         ObjectNode props = props("my-fn");
         props.putObject("DurableConfig").put("ExecutionTimeout", 60);

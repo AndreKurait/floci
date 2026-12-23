@@ -898,7 +898,6 @@ Creating a function under a name that already exists fails the resource. Rollbac
 - A changed `DurableConfig` updates the function in place. A `RetentionPeriodInDays` the template leaves out goes back to 14, and a `KMSKeyArn` it leaves out is cleared. Adding or removing `DurableConfig` replaces the function, since Lambda cannot do either in place. A durable function created without `Timeout` gets `min(ExecutionTimeout, 900)`, while an update without it sets 3, as on AWS.
 - `LoggingConfig` reaches the function on create and on update, in place. Removing it from the template puts the function back on its defaults: `Text` (`JSON` for a durable function) and `/aws/lambda/<name>`.
 - S3-backed code stays linked through `S3Bucket` / `S3Key`, so Lambda's reactive S3 sync continues to work for functions created by CloudFormation or CDK.
-- `S3ObjectVersion` is the version of the object that is deployed, and a template that changes it updates the code.
 - Hot-reload code (`S3Bucket: hot-reload`) is compared by host path: the same path is a no-op, a different path updates the bind mount in place.
 - `Tags` are applied when the function is created, including a replacement function. On `UpdateStack` the template's tags are applied and only the keys the previous template set and the new one drops are removed, so a tag added outside the template is kept, as in AWS.
 
@@ -1406,9 +1405,8 @@ resource provisioners do not yet evaluate every downstream AWS action against th
 execution role. It is not full CloudFormation service-role IAM enforcement.
 
 The reads a template names and [managed passwords](#managed-passwords-under-iam-enforcement) are the exceptions, and
-so is the S3 object an `AWS::Lambda::LayerVersion` is published from or an `AWS::Lambda::Function` takes new
-code from, which needs what [`PublishLayerVersion`](lambda.md) and `CreateFunction` need, `kms:Decrypt` on the
-key of an encrypted object included. With IAM enforcement enabled, a dynamic reference
+so is the S3 object an `AWS::Lambda::LayerVersion` is published from, which needs what
+[`PublishLayerVersion`](lambda.md) needs, `kms:Decrypt` on the key of an encrypted object included. With IAM enforcement enabled, a dynamic reference
 (`{{resolve:secretsmanager:...}}`, `{{resolve:ssm:...}}` or `{{resolve:ssm-secure:...}}`) and the value
 of a parameter of an SSM type (`AWS::SSM::Parameter::Value<...>`) are read as the stack's execution role,
 or as the identity of the operation's caller when the stack has none, and a refusal fails the operation:

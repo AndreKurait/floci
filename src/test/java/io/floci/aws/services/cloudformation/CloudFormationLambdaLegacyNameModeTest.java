@@ -52,7 +52,7 @@ class CloudFormationLambdaLegacyNameModeTest {
         lambdaService = mock(LambdaService.class);
         when(lambdaService.updateFunctionConfiguration(anyString(), anyString(), anyMap(), nullable(Caller.class)))
                 .thenAnswer(inv -> lambdaFunction(inv.getArgument(1)));
-        when(lambdaService.updateFunctionCode(anyString(), anyString(), anyMap(), nullable(Caller.class)))
+        when(lambdaService.updateFunctionCode(anyString(), anyString(), anyMap()))
                 .thenAnswer(inv -> lambdaFunction(inv.getArgument(1)));
         provisioner = CfnProvisionerFixture.builder()
                 .lambda(lambdaService)

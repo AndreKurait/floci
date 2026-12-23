@@ -150,7 +150,7 @@ class LambdaCfnProvisionerEnvironmentKeyTest {
         when(lambda.getFunction(REGION, "my-fn")).thenReturn(existing);
         when(lambda.updateFunctionConfiguration(anyString(), anyString(), anyMap(), any(Caller.class)))
                 .thenReturn(existing);
-        when(lambda.updateFunctionCode(anyString(), anyString(), anyMap(), any(Caller.class))).thenReturn(existing);
+        when(lambda.updateFunctionCode(anyString(), anyString(), anyMap())).thenReturn(existing);
         when(lambda.listTags(FUNCTION_ARN)).thenReturn(new HashMap<>());
     }
 

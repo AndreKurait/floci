@@ -68,7 +68,6 @@ class AuthorizerNullGuardTest {
             entry("AthenaService.enforcement", "marks credentials that are no forward access session"),
             entry("Ec2Service.ebsKeys", "fails under IAM enforcement, and checks no key with it off"),
             entry("LambdaService.environmentKeys", "the injected constructor passes it; one built in a test checks no key"),
-            entry("LambdaService.packageAccess", "refuses code in S3"),
             entry("EventBridgeV2DeliveryRole.queueKeys", REFUSES),
             entry("EventBridgeV2DeliveryRole.topicKeys", REFUSES),
             entry("NeptuneConnectionGate.dataAccess", "refuses the connection"),

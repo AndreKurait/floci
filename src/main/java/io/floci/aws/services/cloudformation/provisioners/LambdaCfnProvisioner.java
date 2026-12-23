@@ -327,7 +327,6 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
             String s3Bucket = JsonNodes.asText(codeNode.path("S3Bucket"), null);
             String s3Key = JsonNodes.asText(codeNode.path("S3Key"), null);
-            String s3ObjectVersion = JsonNodes.asText(codeNode.path("S3ObjectVersion"), null);
             if (HOT_RELOAD_BUCKET.equals(s3Bucket) && s3Key != null) {
                 // Lambda's bind-mount hot-reload convention: the bucket is a marker and the key
                 // is a directory on the Docker host, so there is no S3 object to probe. Hand the
@@ -356,17 +355,10 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                 // question a metadata lookup answers (issue #2675). Both resolve the object
                 // through the same getObjectMetadata call, so a missing key or bucket still
                 // fails here exactly as before.
-                //
-                // Whether the stack's caller may read it is for Lambda to decide when it does, outside this
-                // try, so a refusal fails the resource and never falls back to the stub.
                 try {
-                    s3Service.headObject(s3Bucket, s3Key, s3ObjectVersion);
-                    return s3ObjectVersion == null
-                            ? new LambdaCodeSpec(Map.of("S3Bucket", s3Bucket, "S3Key", s3Key),
-                                    "s3:" + s3Bucket + "\n" + s3Key)
-                            : new LambdaCodeSpec(Map.of("S3Bucket", s3Bucket, "S3Key", s3Key,
-                                    "S3ObjectVersion", s3ObjectVersion),
-                                    "s3:" + s3Bucket + "\n" + s3Key + "\n" + s3ObjectVersion);
+                    s3Service.headObject(s3Bucket, s3Key);
+                    return new LambdaCodeSpec(Map.of("S3Bucket", s3Bucket, "S3Key", s3Key),
+                            "s3:" + s3Bucket + "\n" + s3Key);
                 } catch (Exception e) {
                     if (!stubLambdaCodeAllowed()) {
                         throw new AwsException("ValidationError",
@@ -423,9 +415,9 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Creates the function as who runs the stack operation ({@link CfnOperationCaller#caller}), which the customer
-     * managed key of its environment variables, and the S3 object of its code, must allow: the stack's execution role
-     * or the caller of the operation, a user, a federated user or a role, with the session policies it signed with. An
-     * operation that names no caller is refused where a key or an object is involved.
+     * managed key of its environment variables must allow: the stack's execution role or the caller of the operation,
+     * a user, a federated user or a role, with the session policies it signed with. An operation that names no caller
+     * is refused where a key is involved.
      */
     private LambdaFunction createFunction(String region, Map<String, Object> request) {
         return lambdaService.createFunction(region, request, operationCaller.caller(region));
@@ -445,8 +437,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                     operationCaller.caller(region));
         }
         if (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))) {
-            current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request(),
-                    operationCaller.caller(region));
+            current = lambdaService.updateFunctionCode(region, current.getFunctionName(), desired.code().request());
         }
         return current;
     }
@@ -556,9 +547,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                     canonicalHotReloadPath((String) request.get("S3Key")));
         }
         if (request.containsKey("S3Bucket") && request.containsKey("S3Key")) {
-            // The function does not say which version of the object it has.
-            return request.containsKey("S3ObjectVersion")
-                    || !Objects.equals(fn.getS3Bucket(), request.get("S3Bucket"))
+            return !Objects.equals(fn.getS3Bucket(), request.get("S3Bucket"))
                     || !Objects.equals(fn.getS3Key(), request.get("S3Key"));
         }
         if (request.containsKey("ZipFile")) {

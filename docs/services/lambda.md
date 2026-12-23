@@ -570,10 +570,6 @@ When a Lambda function is created using an S3 bucket and key, Floci maintains a 
 
 This allows you to update your Lambda code by simply re-uploading your ZIP to S3, without having to manually call `UpdateFunctionCode` or restart any containers.
 
-The sync reads the object as it is after the upload, also for a function that was given an `S3ObjectVersion`, and
-asks no caller for permission: who linked the function to the object was checked then. A function that a caller of
-another account updated is linked only when the bucket name is the same bucket in the function's account.
-
 Published versions retain their own code snapshots. Reactive sync updates only `$LATEST`;
 publication and extraction share the per-function lock so a version cannot capture a partial update.
 
@@ -893,13 +889,6 @@ The caller's own policies, its session's and the bucket's decide as they do for 
 a KMS key needs `kms:Decrypt` on the key. A CloudFormation stack reads the object as its role or, without
 one, as whoever runs the stack operation. A caller refused the read gets an `AccessDeniedException` and
 no layer version; its message is the refusal of S3 or KMS, as AWS documents none.
-
-**Function code in S3 under IAM enforcement:** `CreateFunction` and `UpdateFunctionCode` with `S3Bucket`
-and `S3Key` read the object as their caller too, with the same permissions and the same refusal, and so
-does an `UpdateFunctionCode` with `DryRun`, which changes nothing. AWS documents no principal for a
-function's code, so Floci holds it to the rule for layers. `S3ObjectVersion` is the version that is read.
-A caller that updates another account's function needs the permissions of its own account on the object,
-whatever the function's owner may read.
 
 **GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
 `lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you

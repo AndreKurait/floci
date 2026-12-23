@@ -3,8 +3,6 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -16,16 +14,15 @@ import jakarta.inject.Inject;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 /**
  * Reads a package from S3 for a caller of Lambda that has the permissions the read needs: "To publish a layer version
  * from an object in Amazon S3, Lambda reads the object with the principal's credentials. The principal needs permission
  * for the {@code s3:GetObject} action on the object. If you specify an object version, the principal also needs
  * permission for the {@code s3:GetObjectVersion} action" (Lambda Developer Guide, "Controlling access to Lambda
- * layers"). The guide names no principal for a function's code, which is held to the same. The principal is the signer
- * of the request, or the identity a CloudFormation stack acts as. Its own policies, those of its session and the
- * bucket's decide together, as they do for its own GetObject. With IAM enforcement off, nothing is checked.
+ * layers"). The principal is the signer of the request, or the identity a CloudFormation stack acts as. Its own
+ * policies, those of its session and the bucket's decide together, as they do for its own GetObject. With IAM
+ * enforcement off, nothing is checked.
  */
 @ApplicationScoped
 public class LambdaPackageAccess {
@@ -38,53 +35,19 @@ public class LambdaPackageAccess {
     private final RoleResourceAccessAuthorizer roleAccess;
     private final IamConditionContextResolver conditions;
     private final S3Service s3Service;
-    private final RegionResolver regionResolver;
 
     @Inject
     public LambdaPackageAccess(IamEnforcementFilter enforcement, RoleResourceAccessAuthorizer roleAccess,
-                               IamConditionContextResolver conditions, S3Service s3Service,
-                               RegionResolver regionResolver) {
+                               IamConditionContextResolver conditions, S3Service s3Service) {
         this.enforcement = enforcement;
         this.roleAccess = roleAccess;
         this.conditions = conditions;
         this.s3Service = s3Service;
-        this.regionResolver = regionResolver;
     }
 
     /** What is done with an open object. It closes it. */
     interface Reader<T> {
         T read(S3Service.ObjectRead object) throws IOException;
-    }
-
-    /**
-     * Reads for {@code caller} from the account the request is in now, that of its credentials, also once Lambda acts
-     * in another: an UpdateFunctionCode on another account's function runs in that account, while the caller's
-     * permissions, and its buckets where names are per account, are those of its own.
-     */
-    Reads as(Caller caller) {
-        return new Reads(caller, regionResolver.getAccountId());
-    }
-
-    /** What is read for one caller ({@link LambdaPackageAccess#as}). */
-    final class Reads {
-
-        private final Caller caller;
-        private final String account;
-
-        private Reads(Caller caller, String account) {
-            this.caller = caller;
-            this.account = account;
-        }
-
-        /** {@link LambdaPackageAccess#read}, in the caller's account. */
-        <T> T read(String what, String bucket, String key, String versionId, String region, Reader<T> reader) {
-            return inCallersAccount(() ->
-                    LambdaPackageAccess.this.read(caller, what, bucket, key, versionId, region, reader));
-        }
-
-        <T> T inCallersAccount(Supplier<T> call) {
-            return RequestScopes.callInAccount(account, null, call);
-        }
     }
 
     /**

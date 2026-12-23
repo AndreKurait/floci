@@ -205,9 +205,9 @@ class LambdaLayerCodePathIsolationTest {
         when(config.services().lambda().codePath()).thenReturn(baseDir.toString());
         when(config.services().lambda().zipMaxEntries()).thenReturn(100_000);
         when(config.services().lambda().executor()).thenReturn("docker");
-        RegionResolver regions = new RegionResolver("us-east-1", account);
-        return new LambdaLayerService(store, new ZipExtractor(), config, regions, s3Service,
-                new LambdaPackageAccess(enforcement, null, mock(IamConditionContextResolver.class), s3Service, regions));
+        return new LambdaLayerService(store, new ZipExtractor(), config,
+                new RegionResolver("us-east-1", account), s3Service,
+                new LambdaPackageAccess(enforcement, null, mock(IamConditionContextResolver.class), s3Service));
     }
 
     private static S3Object inMemoryObject(byte[] data) {

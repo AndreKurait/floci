@@ -2,7 +2,6 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -2799,13 +2798,11 @@ class LambdaServiceTest {
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
         LambdaFunctionStore functionStore = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
         LambdaAliasStore aliasStore = new LambdaAliasStore(storageFactory);
-        RegionResolver regions = new RegionResolver(REGION, "000000000000");
         return new LambdaService(functionStore, null, new LambdaConcurrencyLimiter(),
                 warmPool, new CodeStore(Path.of("target/test-data/lambda-code")), extractor, config,
-                regions, null, aliasStore,
+                new RegionResolver(REGION, "000000000000"), null, aliasStore,
                 new LambdaTargetResolver(functionStore, aliasStore), s3, null, null, null, null,
-                storageFactory, null, null, null, null, JacksonConfig.jsonMapper(), null, null, null, null, null,
-                new LambdaPackageAccess(mock(IamEnforcementFilter.class), null, null, s3, regions));
+                storageFactory, null, null, null, null, JacksonConfig.jsonMapper());
     }
 
     /** What S3 in memory mode returns: the body is already in the heap. */
@@ -3079,41 +3076,6 @@ class LambdaServiceTest {
         verify(s3, times(1)).openObject("code-bucket", "old.zip", null);
         verify(s3, times(2)).openObject("code-bucket", "new.zip", null);
         assertEquals("v3", Files.readString(Path.of(latest.getCodeLocalPath()).resolve("index.js")).trim());
-    }
-
-    @Test
-    void s3Code_isTheVersionTheRequestNamesAndADryRunReadsItToo() throws Exception {
-        S3Service s3 = singleAccountS3();
-        LambdaService s3Backed = s3BackedService(s3, mock(WarmPool.class), new ZipExtractor(),
-                reactiveS3SyncConfig(true, false));
-        String name = "s3-version-" + UUID.randomUUID();
-        when(s3.openObject("code-bucket", "function.zip", "v1")).thenReturn(heldObject(zipWithBody("v1")));
-        when(s3.openObject("code-bucket", "function.zip", "v2")).thenReturn(heldObject(zipWithBody("v2")));
-        when(s3.openObject("code-bucket", "function.zip", "gone")).thenThrow(
-                new AwsException("NoSuchVersion", "The specified version does not exist.", 404));
-        Map<String, Object> request = baseRequest(name);
-        request.put("Code", Map.of("S3Bucket", "code-bucket", "S3Key", "function.zip", "S3ObjectVersion", "v1"));
-
-        LambdaFunction fn = s3Backed.createFunction(REGION, request);
-        assertEquals("v1", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
-
-        s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("v2", true));
-        assertEquals("v1", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
-        AwsException gone = assertThrows(AwsException.class,
-                () -> s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("gone", true)));
-        assertEquals("InvalidParameterValueException", gone.getErrorCode());
-
-        s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("v2", false));
-        assertEquals("v2", Files.readString(Path.of(fn.getCodeLocalPath()).resolve("index.js")).trim());
-        AwsException empty = assertThrows(AwsException.class,
-                () -> s3Backed.updateFunctionCode(REGION, name, s3CodeVersion("", false)));
-        assertEquals("ValidationException", empty.getErrorCode());
-        verify(s3, never()).openObject("code-bucket", "function.zip", null);
-    }
-
-    private static Map<String, Object> s3CodeVersion(String version, boolean dryRun) {
-        return Map.of("S3Bucket", "code-bucket", "S3Key", "function.zip", "S3ObjectVersion", version,
-                "DryRun", dryRun);
     }
 
     @Test
