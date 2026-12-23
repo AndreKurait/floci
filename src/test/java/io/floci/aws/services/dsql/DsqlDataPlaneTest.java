@@ -16,11 +16,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -145,6 +147,24 @@ class DsqlDataPlaneTest {
 
         assertTrue(gone.await(10, TimeUnit.SECONDS), "the deletion finishes");
         verify(databases, never()).stop(any(), anyBoolean());
+    }
+
+    /** What purging an account waits for: the answer comes once the database is dropped, and says when it was not. */
+    @Test
+    void aDeletionOnTheCallersThreadAnswersWhetherTheDatabaseIsGone() throws Exception {
+        DsqlDataPlane plane = new DsqlDataPlane(config("persistent"), databases, endpoint);
+        DsqlCluster cluster = cluster();
+        when(databases.rolesToDrop(cluster)).thenReturn(List.of("dabc_app"));
+        List<List<String>> saved = new CopyOnWriteArrayList<>();
+
+        assertTrue(plane.deprovisionNow(cluster, false, saved::add));
+
+        verify(endpoint).unregister(cluster);
+        verify(databases).stop(cluster, true);
+        assertEquals(List.of(List.of("dabc_app")), saved);
+
+        doThrow(new IllegalStateException("no Docker")).when(databases).stop(cluster, true);
+        assertFalse(plane.deprovisionNow(cluster, false, saved::add));
     }
 
     /**

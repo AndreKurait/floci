@@ -1,6 +1,7 @@
 package io.floci.aws.services.dsql;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -47,7 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 2026-10-16 and 2026-10-20).
  */
 @ApplicationScoped
-public class DsqlService implements Resettable {
+public class DsqlService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DsqlService.class);
 
@@ -449,6 +450,25 @@ public class DsqlService implements Resettable {
         }
         clusters.clear();
         locks.clear();
+    }
+
+    /** Removes the databases of the account's clusters, and the roles they made on an external server. */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<String> left = new ArrayList<>();
+        for (DsqlCluster cluster : clusters.scanForAccount(accountId, key -> true)) {
+            String region = cluster.getRegion();
+            String identifier = cluster.getIdentifier();
+            if (dataPlane.deprovisionNow(cluster, FAILED.equals(cluster.getStatus()),
+                    roles -> savePendingRoles(accountId, region, identifier, roles))) {
+                locks.remove(cluster.getArn());
+            } else {
+                left.add(identifier);
+            }
+        }
+        if (!left.isEmpty()) {
+            throw new IllegalStateException("Could not remove the databases of DSQL clusters " + left);
+        }
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────

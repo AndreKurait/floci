@@ -31,6 +31,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -411,6 +413,42 @@ class DsqlServiceTest {
         DsqlCluster stored = storage.getForAccount(ACCOUNT, REGION + "::" + cluster.getIdentifier()).orElseThrow();
         assertEquals(List.of("dabc_app", "dabc_admin", "dsqlowner_abc"), stored.getPendingBackendRoles());
         assertEquals(DsqlService.DELETING, stored.getStatus());
+    }
+
+    @Test
+    void purgingAnAccountRemovesTheDatabasesOfItsClustersAloneAndFailsWhileOneIsLeft() {
+        String closed = "111111111111";
+        AccountAwareStorageBackend<DsqlCluster> storage =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT);
+        DsqlService service = service(storage, dataPlane);
+        DsqlCluster open = service.createCluster(REGION, false, null, null, null, null, null, null, false);
+        storeCluster(storage, closed, "first");
+        storeCluster(storage, closed, "second");
+        when(dataPlane.deprovisionNow(named("first"), anyBoolean(), any())).thenReturn(true);
+
+        IllegalStateException left = assertThrows(IllegalStateException.class, () -> service.purgeAccount(closed));
+
+        assertEquals("Could not remove the databases of DSQL clusters [second]", left.getMessage());
+        when(dataPlane.deprovisionNow(any(), anyBoolean(), any())).thenReturn(true);
+        service.purgeAccount(closed);
+        verify(dataPlane, times(2)).deprovisionNow(named("first"), anyBoolean(), any());
+        verify(dataPlane, times(2)).deprovisionNow(named("second"), anyBoolean(), any());
+        verify(dataPlane, never()).deprovisionNow(named(open.getIdentifier()), anyBoolean(), any());
+    }
+
+    private static DsqlCluster named(String identifier) {
+        return argThat(cluster -> cluster != null && identifier.equals(cluster.getIdentifier()));
+    }
+
+    private static void storeCluster(AccountAwareStorageBackend<DsqlCluster> storage, String account,
+                                     String identifier) {
+        DsqlCluster cluster = new DsqlCluster();
+        cluster.setIdentifier(identifier);
+        cluster.setRegion(REGION);
+        cluster.setAccountId(account);
+        cluster.setArn("arn:aws:dsql:" + REGION + ":" + account + ":cluster/" + identifier);
+        cluster.setStatus(DsqlService.ACTIVE);
+        storage.putForAccount(account, REGION + "::" + identifier, cluster);
     }
 
     /** The secret the backend generated while it started is saved with the cluster. */
