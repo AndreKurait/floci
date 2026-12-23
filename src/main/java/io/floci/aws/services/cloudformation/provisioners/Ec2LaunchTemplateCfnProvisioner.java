@@ -62,6 +62,13 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             name = ctx.generatePhysicalName(r.getLogicalId(), 128, false);
         }
         LaunchTemplateData data = launchTemplateData(props, ctx);
+        LaunchTemplateData.IamInstanceProfile profile = data.getIamInstanceProfile();
+        ObjectNode roles = MAPPER.createObjectNode();
+        if (profile != null) {
+            roles.putObject("LaunchTemplateData").putObject("IamInstanceProfile")
+                    .put("Arn", profile.getArn()).put("Name", profile.getName());
+        }
+        ctx.passRoles(r, props, Map.of("ec2:CreateLaunchTemplate", roles));
         // UpdateStack re-provisions every resource. Creating unconditionally meant an explicit
         // LaunchTemplateName hit InvalidLaunchTemplateName.AlreadyExistsException, while an
         // omitted one minted a second randomly named template and orphaned the first. A template

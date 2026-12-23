@@ -2,14 +2,17 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestChecks.Check;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -63,6 +66,29 @@ public class CfnResourceAccess {
         SentRequest request = new SentRequest(null, form);
         refuse(roleAccess.requestRefusalAs(operation, request, partition, region, regionResolver.getAccountId(),
                 decision(partition, region, request)));
+    }
+
+    /**
+     * The {@code iam:PassRole} check of each role the JSON request {@code body} for {@code operation} passes when it is
+     * made in {@code region}, read as the same direct request's are.
+     */
+    public List<Check> passedRoles(String operation, JsonNode body, String region) {
+        return roleAccess.passedRoles(operation, SentRequest.json(body), AwsRegions.partitionFor(region), region,
+                regionResolver.getAccountId());
+    }
+
+    /**
+     * Requires {@code iam:PassRole} for each of {@code roles}, the {@link #passedRoles} of the request.
+     *
+     * @throws AwsException {@code AccessDenied} when one may not be passed
+     */
+    public void requirePassedRoles(String operation, JsonNode body, String region, List<Check> roles) {
+        if (!enforces() || roles.isEmpty()) {
+            return;
+        }
+        SentRequest request = SentRequest.json(body);
+        refuse(roleAccess.passedRolesRefusalAs(operation, request, region, regionResolver.getAccountId(), roles,
+                decision(AwsRegions.partitionFor(region), region, request)));
     }
 
     private RoleResourceAccessAuthorizer.CheckDecision decision(String partition, String region, SentRequest request) {

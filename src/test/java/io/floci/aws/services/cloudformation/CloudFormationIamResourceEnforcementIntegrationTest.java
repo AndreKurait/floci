@@ -7,33 +7,23 @@ import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
-import io.floci.aws.testing.PartitionCleanup;
-import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.Response;
-import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -50,35 +40,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-class CloudFormationIamResourceEnforcementIntegrationTest {
+class CloudFormationIamResourceEnforcementIntegrationTest extends CloudFormationEnforcementFixture {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String JSON_1_0 = "application/x-amz-json-1.0";
-    private static final AtomicLong ACCOUNTS = new AtomicLong(868700000000L);
-    private static final String STACKS_ONLY = statement("Allow", "cloudformation:*", "*");
-    private static final String NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
-    private static final String TRUST_EC2 = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-            + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
-    private static final String TRUST_CLOUDFORMATION = TRUST_EC2.replace("ec2.", "cloudformation.");
     private static final String HANDLE = "\"%s\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}";
 
-    @TestHTTPResource
-    URI baseUri;
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
     private final OrganizationsFixture organizations = new OrganizationsFixture();
-    private final String account = Long.toString(ACCOUNTS.incrementAndGet());
-    private final String suffix = Long.toString(System.nanoTime(), 36);
-    private final String stack = "cfn-iam-" + suffix;
     private final String roleName = "app-" + suffix;
-    private final Map<String, String> root = Map.of("Authorization", auth(account, "cloudformation"));
-
-    @BeforeAll
-    static void configureRestAssured() {
-        RestAssuredJsonUtils.configureAwsContentTypes();
-    }
 
     @AfterEach
     void removeTheOrganization() {
@@ -384,6 +353,21 @@ class CloudFormationIamResourceEnforcementIntegrationTest {
         assertNoRole();
     }
 
+    @Test
+    void cloudControlPassesARoleOnlyForWhoMayPassIt() {
+        ObjectNode create = MAPPER.createObjectNode().put("TypeName", "AWS::StepFunctions::StateMachine")
+                .put("DesiredState", MAPPER.createObjectNode().put("RoleArn", serviceRole("machine", STACKS_ONLY))
+                        .put("DefinitionString", "{\"StartAt\":\"Done\",\"States\":{\"Done\":{\"Type\":\"Succeed\"}}}")
+                        .toString());
+
+        JsonNode refused = created(caller(STACKS_ONLY), create);
+
+        assertEquals("FAILED", refused.path("OperationStatus").asString());
+        assertThat(refused.path("StatusMessage").asString(), containsString("iam:PassRole"));
+        assertEquals("SUCCESS", created(caller(STACKS_ONLY, allow("iam:PassRole")), create)
+                .path("OperationStatus").asString());
+    }
+
     private RequestSpecification stackSet(String action) {
         return CfnRequests.cfn(action, null).headers(root).formParam("StackSetName", stack);
     }
@@ -404,33 +388,8 @@ class CloudFormationIamResourceEnforcementIntegrationTest {
                 .asString(), JSON_1_0, caller.get("Authorization"), Duration.ofSeconds(10));
     }
 
-    private int port() {
-        return baseUri.getPort();
-    }
-
-    private ValidatableResponse iam(String action, String... parameters) {
-        return EnforcementFixtures.query(port(), auth(account, "iam"), action, parameters);
-    }
-
     private void assertNoRole() {
         iam("GetRole", "RoleName", roleName).statusCode(404);
-    }
-
-    private static String allow(String... actions) {
-        return "{\"Effect\":\"Allow\",\"Resource\":\"*\",\"Action\":["
-                + Arrays.stream(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")) + "]}";
-    }
-
-    /** The headers of a user of the account who may do what the statements say. */
-    private Map<String, String> caller(String... statements) {
-        return user(EnforcementFixtures.uniqueName("caller-"), statements);
-    }
-
-    private Map<String, String> user(String name, String... statements) {
-        String key = EnforcementFixtures.createUser(cleanup, port(), auth(account, "iam"), name).accessKeyId();
-        EnforcementFixtures.putUserPolicy(port(), auth(account, "iam"), name, "inline",
-                policyOf(String.join(",", statements)));
-        return Map.of("Authorization", auth(key, "cloudformation"));
     }
 
     private Map<String, String> session(String roleArn, String sessionPolicy) {
@@ -443,20 +402,11 @@ class CloudFormationIamResourceEnforcementIntegrationTest {
         return headers;
     }
 
-    private String serviceRole(String name, String statements) {
-        return EnforcementFixtures.createRole(cleanup, port(), account, "/", name + "-" + suffix, TRUST_CLOUDFORMATION,
-                policyOf(statements));
-    }
-
     private String managedPolicy(String name, String statements) {
         String arn = iam("CreatePolicy", "PolicyName", name + "-" + suffix, "PolicyDocument", policyOf(statements))
                 .statusCode(200).extract().xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
         cleanup.register(() -> EnforcementFixtures.removePolicy(port(), auth(account, "iam"), arn));
         return arn;
-    }
-
-    private static String resource(String type, String properties) {
-        return "{\"Resources\":{\"Resource\":{\"Type\":\"" + type + "\",\"Properties\":{" + properties + "}}}}";
     }
 
     private String role(String more) {
@@ -492,47 +442,5 @@ class CloudFormationIamResourceEnforcementIntegrationTest {
                 .formatted(roleName, trust, version, document,
                         "first".equals(version) ? "ReadOnlyAccess" : "job-function/ViewOnlyAccess", suffix,
                         "first".equals(version) ? "Active" : "Inactive", more);
-    }
-
-    private RequestSpecification cfn(String action, Map<String, String> caller) {
-        return CfnRequests.cfn(action, stack).headers(caller);
-    }
-
-    private void createAs(Map<String, String> caller, String template, String roleArn) {
-        send("CreateStack", caller, template, roleArn);
-    }
-
-    private void send(String action, Map<String, String> caller, String template, String roleArn) {
-        RequestSpecification request = cfn(action, caller).formParam("TemplateBody", template)
-                .formParam("Capabilities.member.1", "CAPABILITY_NAMED_IAM");
-        if (roleArn != null) {
-            request.formParam("RoleARN", roleArn);
-        }
-        request.when().post("/").then().statusCode(200);
-        if ("CreateStack".equals(action)) {
-            cleanup.register(() -> CfnRequests.cfn("DeleteStack", stack).headers(root).when().post("/"));
-        }
-    }
-
-    private String terminal() {
-        return CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).status();
-    }
-
-    private void deploy(String action, Map<String, String> caller, String template, String expectedStatus) {
-        send(action, caller, template, null);
-        CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
-    }
-
-    private void deleteStack(Map<String, String> caller) {
-        cfn("DeleteStack", caller).when().post("/").then().statusCode(200);
-        CfnStackWaits.awaitStackDeleted(stack, root.get("Authorization"));
-    }
-
-    private void assertCreateRefused(Map<String, String> caller, String template, String action, String part) {
-        createAs(caller, template, null);
-        assertEquals("ROLLBACK_COMPLETE", terminal());
-        String reason = CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
-        assertThat(reason, containsString("is not authorized to perform: " + action));
-        assertThat(reason, containsString(part));
     }
 }

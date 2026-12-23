@@ -145,6 +145,23 @@ public final class RequestChecks {
     }
 
     /**
+     * The {@code iam:PassRole} checks alone of the roles a request for {@code operation} passes ({@link #passedRoles}),
+     * for a call whose own action is not checked; none when it passes no role.
+     *
+     * @throws IllegalArgumentException for an operation the table of passed roles does not hold, whose roles would
+     *         otherwise go unchecked
+     */
+    public static List<Check> ofPassedRoles(String operation, SentRequest request, String partition, String region,
+                                            String accountId, PassedRoleLookups roles) {
+        if (PassedRoleMembers.of(operation) == null) {
+            throw new IllegalArgumentException("The generated IAM tables read no role of a " + operation + " request");
+        }
+        return RequestScopes.callInAccount(accountId, region, () -> request.form().isEmpty()
+                ? passedRoles(operation, request.body(), partition, region, accountId, roles)
+                : passedRolesOfForm(operation, request.form(), partition, region, accountId, roles));
+    }
+
+    /**
      * The checks {@link #checksOf} makes, in the account they are asked for: a service finds what a request names by
      * name, a task definition's roles too, in the account of the request scope, which is another one, or none, where a
      * service acts as a role of this account.

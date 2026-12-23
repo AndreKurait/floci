@@ -11,6 +11,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -90,6 +91,15 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
                     tags.add(new DeliveryStreamDescription.Tag(key, ctx.engine().resolve(tag.path("Value"))));
                 }
             }
+        }
+
+        if (ctx.checksPassedRoles()) {
+            ObjectNode roles = props == null ? MAPPER.createObjectNode()
+                    : (ObjectNode) ctx.engine().resolveNode(props);
+            if (s3 != null) {
+                roles.putObject("S3DestinationConfiguration").put("RoleARN", s3.getRoleArn());
+            }
+            ctx.passRoles(r, props, Map.of("firehose:CreateDeliveryStream", roles));
         }
 
         // provision is also the update path. createDeliveryStream throws ResourceInUseException on

@@ -86,7 +86,7 @@ taken away stops the next one. AWS documents no error for a refused or unusable 
 `AccessDeniedException`, which Floci answers for the others too.
 
 Not checked: `GetRecords` on a table's stream, and the writes of an IoT rule, whose role is not checked for the table
-either; CloudFormation stacks, which are not checked for the resources they create; and whether the caller may use the key
+either; CloudFormation stacks, which are not checked for the tables they create; and whether the caller may use the key
 a table is moved off, or a backup's when the restore gives another. With the [DynamoDB Local
 backend](#dynamodb-local-backend) only choosing a key is checked, as DynamoDB Local does not keep a table's encryption.
 

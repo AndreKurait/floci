@@ -292,11 +292,36 @@ keys of the request (`iam:PermissionsBoundary`, `iam:PolicyARN`, `aws:RequestTag
 - `AWS::CloudFormation::StackSet` instances act as the [execution role of their account](#stack-output-references-fngetstackoutput).
 - A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
 
+A role the template gives to a resource of another service needs
+[`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) on that role, with
+`iam:PassedToService`, as the service's own create request does:
+
+| Type | Roles | `iam:PassedToService` |
+|---|---|---|
+| `AWS::Lambda::Function` | `Role` | `lambda.amazonaws.com` |
+| `AWS::ECS::TaskDefinition` | `TaskRoleArn`, `ExecutionRoleArn` | `ecs-tasks.amazonaws.com` |
+| `AWS::ECS::Service` | those of its `TaskDefinition`; `Role` and the infrastructure roles of its load balancers, volumes, hooks and TLS | `ecs-tasks.amazonaws.com`; `ecs.amazonaws.com` |
+| `AWS::EC2::Instance` | the role of its `IamInstanceProfile`, or of its launch template's | `ec2.amazonaws.com` |
+| `AWS::EC2::LaunchTemplate` | the role of its `IamInstanceProfile` | `ec2.amazonaws.com` |
+| `AWS::StepFunctions::StateMachine` | `RoleArn` | `states.amazonaws.com` |
+| `AWS::Events::Rule` | `RoleArn` of the rule and of each target | `events.amazonaws.com` |
+| `AWS::Pipes::Pipe` | `RoleArn` | `pipes.amazonaws.com` |
+| `AWS::CodeBuild::Project` | `ServiceRole`, that of its `BuildBatchConfig` | `codebuild.amazonaws.com` |
+| `AWS::CodePipeline::Pipeline` | `RoleArn`, those of its stages' condition rules | `codepipeline.amazonaws.com` |
+| `AWS::KinesisFirehose::DeliveryStream` | those of its source and destination | `firehose.amazonaws.com` |
+| `AWS::Scheduler::Schedule` | `RoleArn` of its `Target` | `scheduler.amazonaws.com` |
+
+- It is needed to create the resource and to update it when one of its properties changed, the role itself or not: new
+  code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced.
+- An unchanged resource needs none, unless the role behind it changed, such as one read from an SSM parameter. A
+  resource created before its role was checked is asked for once more on the next update.
+- A refusal comes before the resource is touched. A rollback puts a resource's earlier role back without asking.
+
 Not checked yet: the actions of every other type, so `cloudformation:CreateStack` alone is still enough to create a
-queue through a stack; `iam:PassRole` for a role a template gives to another resource, such as a function; and the
-reads of IAM itself, such as whether a role the template names exists. The reads, passwords and code under
-[Stack Output References](#stack-output-references-fngetstackoutput) are checked whatever the type. With enforcement
-off nothing is checked.
+queue through a stack; `iam:PassRole` for the types not in the tables, such as `AWS::AutoScaling::LaunchConfiguration`
+or `AWS::Logs::SubscriptionFilter`; and the reads of IAM itself, such as whether a role the template names exists. The
+reads, passwords and code under [Stack Output References](#stack-output-references-fngetstackoutput) are checked
+whatever the type. With enforcement off nothing is checked.
 
 ## StackSets compatibility
 

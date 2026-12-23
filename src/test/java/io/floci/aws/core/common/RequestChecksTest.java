@@ -3,6 +3,8 @@ package io.floci.aws.core.common;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,6 +13,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** A JSON request is checked as the enforcement filter checks the same request made directly. */
 class RequestChecksTest {
@@ -639,5 +642,23 @@ class RequestChecksTest {
         JsonNode body = MAPPER.readTree("{}");
         assertEquals(List.of(), RequestChecks.of("nothing:DoesIt", body, "aws", "us-east-1", "000000000000", null,
         new PassedRoleLookups(null, List.of())));
+    }
+
+    @Test
+    void theRolesARequestPassesAreReadWithoutItsOwnAction() {
+        String role = "arn:aws:iam::000000000000:role/app";
+        ObjectNode body = JsonNodeFactory.instance.objectNode().put("FunctionName", "f").put("Role", role);
+
+        assertEquals(List.of(new RequestChecks.Check("iam:PassRole", role,
+                        Map.of("iam:PassedToService", List.of("lambda.amazonaws.com")))),
+                RequestChecks.ofPassedRoles("lambda:CreateFunction", SentRequest.json(body), "aws", "us-east-1",
+                        "000000000000", new PassedRoleLookups(null, List.of())));
+    }
+
+    /** An operation the table does not hold would read as passing no role. */
+    @Test
+    void theRolesOfAnUnknownOperationAreNotTakenForNone() {
+        assertThrows(IllegalArgumentException.class, () -> RequestChecks.ofPassedRoles("lambda:MakeFunction",
+                SentRequest.json(null), "aws", "us-east-1", "000000000000", new PassedRoleLookups(null, List.of())));
     }
 }

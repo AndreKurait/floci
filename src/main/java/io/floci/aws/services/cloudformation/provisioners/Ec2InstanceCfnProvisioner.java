@@ -212,6 +212,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             LaunchTemplateData.MetadataOptions metadataOptionsToApply = Ec2CfnMetadataOptions.toApply(
                     Ec2CfnMetadataOptions.parseDeclaredMembers(attributesBefore.get(DECLARED_METADATA_OPTIONS_ATTR)),
                     metadataOptions);
+            if (iamInstanceProfileArn != null && !iamInstanceProfileArn.equals(prior.getIamInstanceProfileArn())) {
+                ctx.passRoles(r, props,
+                        Map.of("ec2:AssociateIamInstanceProfile", profileRequest(iamInstanceProfileArn)));
+            }
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
@@ -266,8 +270,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (ltData != null && primaryInterface == null && !props.has("SecurityGroupIds")) {
             securityGroupIds = ltData.getSecurityGroupIds();
         }
+        ctx.passRoles(r, props, Map.of("ec2:RunInstances", profileRequest(iamInstanceProfileArn)));
         Reservation reservation;
-        // The caller of a stack operation is checked for none of the requests its resources make.
+        // The caller of a stack operation is checked for the role it passes, not for the keys of the volumes.
         try (EbsKeyUser.Scope unchecked = EbsKeyUser.unchecked().enter()) {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                     securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
@@ -577,6 +582,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         return false;
+    }
+
+    private static JsonNode profileRequest(String profileArn) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putObject("IamInstanceProfile").put("Arn", profileArn);
+        return request;
     }
 
     private String resolveIamInstanceProfileArn(String nameOrArn) {

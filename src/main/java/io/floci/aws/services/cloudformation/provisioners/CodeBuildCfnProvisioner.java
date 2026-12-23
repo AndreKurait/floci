@@ -60,6 +60,7 @@ public class CodeBuildCfnProvisioner implements CfnResourceProvisioner {
             request.put("name", name);
         }
 
+        ctx.passRoles(r, props, Map.of("codebuild:CreateProject", request));
         JsonNode response = handle(update ? "UpdateProject" : "CreateProject",
                 request, ctx.region(), ctx.accountId());
 

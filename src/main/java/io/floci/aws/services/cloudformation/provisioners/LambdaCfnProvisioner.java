@@ -117,6 +117,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         LambdaFunction existing = getExistingLambda(region, r.getPhysicalId());
         LambdaDesiredState desired = buildLambdaDesiredState(r, props, ctx, existing);
         boolean replacement = lambdaRequiresReplacement(r, desired, existing);
+        ctx.passRole(r, props, "lambda:CreateFunction", "Role", (String) desired.createRequest().get("Role"));
 
         LambdaFunction func;
         if (existing == null || replacement) {

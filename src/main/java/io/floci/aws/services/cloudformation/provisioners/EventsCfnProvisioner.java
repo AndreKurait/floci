@@ -27,6 +27,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -221,6 +222,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         // Read before the rule exists, as CloudFormation refuses a target of the wrong type before it
         // touches the rule.
         List<Target> targets = declaredTargets(props, ctx);
+        ObjectNode targetRoles = MAPPER.createObjectNode();
+        ArrayNode targetRequests = targetRoles.putArray("Targets");
+        targets.forEach(target -> targetRequests.add(ProvisionContext.roleRequest("RoleArn", target.getRoleArn())));
+        ctx.passRoles(r, props, Map.of("events:PutRule", ProvisionContext.roleRequest("RoleArn", roleArn),
+                "events:PutTargets", targetRoles));
 
         String physicalId = rulePhysicalId(ruleName, busName, ctx.accountId());
         String priorPhysicalId = ctx.priorPhysicalId();

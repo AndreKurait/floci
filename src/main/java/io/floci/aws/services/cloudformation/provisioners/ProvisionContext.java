@@ -6,7 +6,10 @@ import io.floci.aws.services.cloudformation.CloudFormationExecutionScope;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.StackEvent;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -35,17 +38,31 @@ import java.util.function.UnaryOperator;
  *
  * <p>{@code updatePolicy} belongs to this operation; {@code priorUpdatePolicy} was resolved against
  * the previous deployment before the update began. Both travel with a copied context.
+ *
+ * <p>{@code passedRoles} decides {@link #passRoles}.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
                                Consumer<StackEvent> progress, JsonNode priorProperties,
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
-                               CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
+                               CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
+                               JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles) {
 
     public ProvisionContext {
         if (priorEngine == null) {
             priorEngine = engine;
         }
+    }
+
+    /** The context without a check of the roles a resource is given, which the dispatcher's own always has. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
+                            JsonNode priorUpdatePolicy) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, null);
     }
 
     /** The context without update policies, as used by existing provisioners. */
@@ -91,6 +108,36 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return engine != null && engine.retainFailedResources();
     }
 
+    /**
+     * Requires {@code iam:PassRole} for the roles {@code resource} is given ({@link CfnPassedRoles}): those
+     * {@code requests}, by operation the bodies its service is sent or would be sent for them, pass as a direct request
+     * does. A provisioner calls it once, with all of them, before it changes anything.
+     */
+    void passRoles(StackResource resource, JsonNode props, Map<String, JsonNode> requests) {
+        if (!checksPassedRoles()) {
+            return;
+        }
+        PropertyChanges changed = changes(resource.getResourceType(), props);
+        passedRoles.require(resource, !isUpdate() || !changed.added().isEmpty() || !changed.changed().isEmpty()
+                || !changed.dropped().isEmpty(), requests, region);
+    }
+
+    /** Whether {@link #passRoles} decides anything, so that a request made for it alone is made only then. */
+    boolean checksPassedRoles() {
+        return passedRoles != null && passedRoles.enforced();
+    }
+
+    /** {@link #passRoles(StackResource, JsonNode, Map)} for a request naming one role, in {@code member}. */
+    void passRole(StackResource resource, JsonNode props, String operation, String member, String roleArn) {
+        passRoles(resource, props, Map.of(operation, roleRequest(member, roleArn)));
+    }
+
+    /** A request's body with nothing but the role in {@code member}, left out for none. */
+    static ObjectNode roleRequest(String member, String roleArn) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode();
+        return roleArn == null ? request : request.put(member, roleArn);
+    }
+
     /** Authenticated caller or validated execution role, available only during this operation. */
     public Optional<ExecutionIdentity> executionIdentity() {
         return CloudFormationExecutionScope.current();
@@ -115,7 +162,8 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
-                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy);
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
+                passedRoles);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */

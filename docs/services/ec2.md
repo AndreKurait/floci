@@ -2904,8 +2904,8 @@ AWS documents the results of a launch, an Auto Scaling group's launch and a snap
 that they fail.
 
 Not checked: starting a stopped instance, `CreateReplaceRootVolumeTask`, and `CreateSnapshot` and `CreateImage`, for which
-AWS documents no permission. A CloudFormation stack's launches need a key that can be used, but no permission, as stacks
-are not checked for the resources they create.
+AWS documents no permission. A CloudFormation stack's launches need a key that can be used, but no permission for it, as
+stacks are checked for [the role of an instance's profile](cloudformation.md#permissions-for-a-stacks-resources) alone.
 
 ### AMI Block Public Access
 

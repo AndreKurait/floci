@@ -114,6 +114,26 @@ public class RoleResourceAccessAuthorizer {
                         passedRoles), decision);
     }
 
+    /**
+     * The {@code iam:PassRole} check of each role the request passes, for a call whose own action is not checked
+     * ({@link RequestChecks#ofPassedRoles}), to decide with {@link #passedRolesRefusalAs}.
+     */
+    public List<RequestChecks.Check> passedRoles(String operation, SentRequest request, String partition,
+                                                 String region, String accountId) {
+        return RequestChecks.ofPassedRoles(operation, request, partition, region, accountId, passedRoles);
+    }
+
+    /**
+     * Returns why one of {@code roles}, the {@link #passedRoles} of the request, may not be passed, as {@code decision}
+     * decides each with the condition keys its role gives it, or nothing when every one may.
+     */
+    public Optional<String> passedRolesRefusalAs(String operation, SentRequest request, String region,
+                                                 String accountId, List<RequestChecks.Check> roles,
+                                                 CheckDecision decision) {
+        return roles.isEmpty() ? Optional.empty()
+                : checksRefusal(operation, request, region, accountId, roles, decision);
+    }
+
     /** Decides the same generated checks without converting Query list members into JSON field names. */
     public Optional<String> requestRefusalAsForm(String operation, MultivaluedMap<String, String> request,
                                                  String partition, String region, String accountId,

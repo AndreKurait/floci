@@ -320,6 +320,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                         encryptionConfiguration);
         boolean tagsChanged = existing != null && !Objects.equals(existing.getTags(), tags);
 
+        ctx.passRole(r, props, "states:CreateStateMachine", "roleArn", roleArn);
         StateMachine sm;
         if (existing == null) {
             sm = stepFunctionsService.createStateMachine(

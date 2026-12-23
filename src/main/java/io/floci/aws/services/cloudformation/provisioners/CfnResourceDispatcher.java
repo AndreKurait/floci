@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -46,15 +47,24 @@ public class CfnResourceDispatcher {
     private final CfnDynamicReferences dynamicReferences;
     private final EmulatorConfig config;
     private final CfnChosenIds chosenIds;
+    private final CfnResourceAccess access;
+
+    /** A dispatcher that checks no role a resource is given. */
+    public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
+                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config) {
+        this(objectMapper, registry, dynamicReferences, config, null);
+    }
 
     @Inject
     public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
-                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config) {
+                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config,
+                                 CfnResourceAccess access) {
         this.objectMapper = objectMapper;
         this.registry = registry;
         this.dynamicReferences = dynamicReferences;
         this.config = config;
         this.chosenIds = new CfnChosenIds(config);
+        this.access = access;
     }
 
     /**
@@ -211,7 +221,7 @@ public class CfnResourceDispatcher {
                                    JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, true);
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, true, false);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
@@ -219,7 +229,7 @@ public class CfnResourceDispatcher {
             PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
         return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
                 stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, false);
+                delegatedRoleBoundaryArn, priorEngine, null, null, false, true);
     }
 
     /**
@@ -235,7 +245,7 @@ public class CfnResourceDispatcher {
                                    boolean inStack) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, null, null, inStack);
+                delegatedRoleBoundaryArn, priorEngine, null, null, inStack, false);
     }
 
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
@@ -244,7 +254,8 @@ public class CfnResourceDispatcher {
                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                    JsonNode priorProperties, PropertyChanges changes,
                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
-                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy, boolean inStack) {
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy, boolean inStack,
+                                   boolean restores) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -268,7 +279,7 @@ public class CfnResourceDispatcher {
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
-                        updatePolicy, priorUpdatePolicy);
+                        updatePolicy, priorUpdatePolicy, access == null ? null : new CfnPassedRoles(access, restores));
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
