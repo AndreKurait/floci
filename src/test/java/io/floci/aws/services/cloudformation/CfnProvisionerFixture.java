@@ -659,7 +659,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new AcmPcaPermissionCfnProvisioner(acmPcaService, config));
             }
             if (appSyncService != null) {
-                discovered.add(new AppSyncCfnProvisioner(appSyncService));
+                discovered.add(new AppSyncCfnProvisioner(appSyncService,
+                        CfnResourceAccesses.uncheckedDocuments(s3Service)));
             }
             if (lambdaService != null) {
                 discovered.add(new LambdaAddressingCfnProvisioner(lambdaService));
