@@ -137,6 +137,10 @@ final class SamGraphQlApi {
                 throw invalid("'" + path + ".Type' must be AMAZON_COGNITO_USER_POOLS, API_KEY, AWS_IAM, AWS_LAMBDA or "
                         + "OPENID_CONNECT.");
             }
+            // SAM drops them without an error, and the API then lets in others than the authorizer in the template.
+            if (auth.size() > 1) {
+                throw invalid("'" + path + "' has settings that type '" + type + "' does not use.");
+            }
             return;
         }
         if (!auth.has(name)) {

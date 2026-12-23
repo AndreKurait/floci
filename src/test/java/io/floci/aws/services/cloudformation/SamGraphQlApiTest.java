@@ -185,6 +185,8 @@ class SamGraphQlApiTest {
             'SchemaInline':'s','Auth':{'Type':'AWS_LAMBDA'} | 'LambdaAuthorizer' must be defined if type is 'AWS_LAMBDA'
             'SchemaInline':'s','Auth':{'Type':'AWS_LAMBDA','LambdaAuthorizer':{}} | required property 'AuthorizerUri'
             'SchemaInline':'s','Auth':{'Type':'API_KEY','UserPool':{'UserPoolId':'p'},'OpenIDConnect':{}} | than one
+            'SchemaInline':'s','Auth':{'Type':'API_KEY','LambdaAuthorizer':{'AuthorizerUri':'a'}} | 'API_KEY' does not use
+            'SchemaInline':'s','Auth':{'Type':'AWS_IAM','UserPool':{'UserPoolId':'p'}} | type 'AWS_IAM' does not use
             @,'Functions':{'f':{'InlineCode':'c','Runtime':{'Name':'n','Version':'v'}}} | 'DataSource' must be set.
             @,'Functions':{'f':{'DataSource':'NONE'}} | One of 'InlineCode' or 'CodeUri' must be set.
             @,'Functions':{'f':{'DataSource':'NONE','InlineCode':'c'}} | 'Runtime' must be defined
