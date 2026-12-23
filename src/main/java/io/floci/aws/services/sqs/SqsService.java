@@ -674,33 +674,35 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private static boolean isQueueOf(String accountId, String storageKey) {
-        return accountId.equals(queuePathAccount(storageKey, null));
+        return accountId.equals(queuePathAccount(storageKey));
     }
 
     /**
      * Moves entries stored under a longer queue path, as a base URL with a path of its own gave
      * them, to the {@code region::/<account>/<name>} key every lookup now uses. It runs in the
-     * constructor, before any request can reach the stores. An entry whose destination already
-     * holds a different value stays where it is, so no stored data is dropped.
+     * constructor, before any request can reach the stores. An account's entry whose destination
+     * already holds a different value stays where it is, so none of its data is dropped.
      *
-     * <p>An entry persisted before storage was account-scoped has no account prefix, so it moves
-     * to the account its queue path names even when its key already has the current form. The
-     * lookups by queue URL read only that account's entries, and the persisted messages and
-     * deduplication state are loaded by their account-scoped key.
+     * <p>An entry persisted before storage was account-scoped has no account prefix, so it first
+     * moves to the account its queue path names. The lookups by queue URL read only that account's
+     * entries, and the persisted messages and deduplication state are loaded by their
+     * account-scoped key. One whose key the account already holds is dropped: left in place, it
+     * would be listed as a queue of the default account.
      */
     private static <V> void rekeyToAccountAndName(StorageBackend<String, V> store) {
         if (store == null) {
             return;
         }
+        AccountAwareStorageBackend.registerLegacyOwnerByKey(store,
+                storedKey -> queuePathAccount(accountAndNameKey(storedKey)));
         if (store instanceof AccountAwareStorageBackend<V> aware) {
             aware.scanAllAccountsWithRawKeys().forEach((rawKey, value) -> {
-                boolean prefixed = AccountAwareStorageBackend.hasAccountPrefix(rawKey);
-                String storedKey = prefixed ? rawKey.substring(13) : rawKey;
-                if (prefixed ? !hasLongerQueuePath(storedKey) : !storedKey.contains("::")) {
+                String storedKey = rawKey.substring(13);
+                if (!hasLongerQueuePath(storedKey)) {
                     return;
                 }
                 String key = accountAndNameKey(storedKey);
-                String accountId = prefixed ? rawKey.substring(0, 12) : queuePathAccount(key, aware.accountId());
+                String accountId = rawKey.substring(0, 12);
                 Optional<V> existing = aware.getForAccount(accountId, key);
                 if (existing.isEmpty()) {
                     aware.putForAccount(accountId, key, value);
@@ -747,11 +749,11 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    /** The account segment of a {@code region::/<account>/<name>} key, or {@code fallback} when it is not an account id. */
-    private static String queuePathAccount(String key, String fallback) {
+    /** The account segment of a {@code region::/<account>/<name>} key, or null when it is not an account id. */
+    private static String queuePathAccount(String key) {
         String path = key.substring(key.indexOf("::") + 2);
         String account = path.length() > 1 ? path.substring(1, Math.max(1, path.indexOf('/', 1))) : "";
-        return account.matches("\\d{12}") ? account : fallback;
+        return account.matches("\\d{12}") ? account : null;
     }
 
     private static boolean hasLongerQueuePath(String storageKey) {
