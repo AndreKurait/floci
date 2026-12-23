@@ -103,6 +103,11 @@ public class EmrServerlessEventPublisher {
         queued.clear();
     }
 
+    /** Drops the account's events not yet published: a purge removes its runs. */
+    void discardQueued(String accountId) {
+        queued.removeIf(event -> event.accountId().equals(accountId));
+    }
+
     /**
      * Publishes the queued events in order, naming no resources, as the example does; called once the caller no
      * longer holds the runs. A call made while another publishes, such as a rule's target calling EMR Serverless back,

@@ -9,8 +9,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -128,6 +130,8 @@ public final class SessionServers {
     private final Map<String, Grant> grants = new ConcurrentHashMap<>();
     // Raised by each reset, so a server's thread from before it tells its owner nothing more; guarded by this.
     private long generation;
+    // The accounts purged since the last reset, whose servers' threads tell their owner nothing more; guarded by this.
+    private final Set<String> purgedAccounts = new HashSet<>();
 
     /**
      * Servers of {@code kind} run by {@code runner} (null where none runs, as in the immediate runner mode, where
@@ -290,9 +294,31 @@ public final class SessionServers {
     /** A reset has begun: the servers' threads tell their owner nothing more, and every token goes. */
     public synchronized void reset() {
         generation++;
+        purgedAccounts.clear();
         servers.values().forEach(SessionServers::cancelCheck);
         servers.clear();
         grants.clear();
+    }
+
+    /**
+     * The account is purged: its servers' threads tell their owner nothing more, its tokens go, and the runner stops
+     * the servers and removes their containers. Throws while one is left ({@link SparkJobRunner#purgeAccount}).
+     */
+    public void purgeAccount(String accountId) {
+        synchronized (this) {
+            purgedAccounts.add(accountId);
+            servers.values().removeIf(server -> {
+                if (!server.accountId.equals(accountId)) {
+                    return false;
+                }
+                cancelCheck(server);
+                return true;
+            });
+        }
+        grants.values().removeIf(grant -> grant.accountId().equals(accountId));
+        if (runner != null) {
+            runner.purgeAccount(accountId);
+        }
     }
 
     public void shutdown() {
@@ -382,7 +408,7 @@ public final class SessionServers {
                         kind.holder(), job.runId());
             }
         }
-        if (!current(launchedIn)) {
+        if (!current(job, launchedIn)) {
             return;
         }
         String sessionId = job.runId();
@@ -415,7 +441,7 @@ public final class SessionServers {
     private void await(SparkJobRunner.Job job, Owner owner, String host, int port, long launchedIn) {
         String sessionId = job.runId();
         long giveUp = System.nanoTime() + START_LIMIT.toNanos();
-        while (current(launchedIn)
+        while (current(job, launchedIn)
                 && RequestScopes.callAs(job.accountId(), job.region(), () -> owner.starting(sessionId))) {
             String unanswered = probe.unanswered(host, port);
             if (unanswered == null) {
@@ -438,8 +464,8 @@ public final class SessionServers {
         }
     }
 
-    private synchronized boolean current(long launchedIn) {
-        return launchedIn == generation;
+    private synchronized boolean current(SparkJobRunner.Job job, long launchedIn) {
+        return launchedIn == generation && !purgedAccounts.contains(job.accountId());
     }
 
     private synchronized boolean listening(String sessionId, String host, int port, long launchedIn) {
@@ -497,7 +523,7 @@ public final class SessionServers {
 
         @Override
         public void started() {
-            if (current(launchedIn)) {
+            if (current(job, launchedIn)) {
                 RequestScopes.runAs(job.accountId(), job.region(), () -> owner.running(job.runId()));
             }
         }
@@ -516,7 +542,7 @@ public final class SessionServers {
 
         @Override
         public boolean cancelled() {
-            return !current(launchedIn)
+            return !current(job, launchedIn)
                     || !RequestScopes.callAs(job.accountId(), job.region(), () -> owner.going(job.runId()));
         }
     }

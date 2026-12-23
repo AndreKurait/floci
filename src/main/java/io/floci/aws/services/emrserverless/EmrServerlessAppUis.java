@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AppUiHost;
 import io.floci.aws.core.common.AppUiRoute;
 import io.floci.aws.core.common.AppUiRoutes;
@@ -50,7 +51,7 @@ import java.util.concurrent.TimeUnit;
  * serving them.
  */
 @ApplicationScoped
-public class EmrServerlessAppUis implements AppUiRoutes, Resettable, ContainerTeardown {
+public class EmrServerlessAppUis implements AppUiRoutes, Resettable, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessAppUis.class);
 
@@ -387,6 +388,17 @@ public class EmrServerlessAppUis implements AppUiRoutes, Resettable, ContainerTe
         found.clear();
         if (jobRuns.servesDriverUis()) {
             histories.removeAllBut(runId -> false);
+        }
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        grants.values().removeIf(grant -> grant.link().accountId().equals(accountId));
+        found.keySet().retainAll(grants.keySet());
+        if (jobRuns.servesDriverUis()) {
+            // The drivers first: one that is left holds the volume of its history.
+            jobRuns.containerRunner().purgeAccount(accountId);
+            histories.purgeAccount(accountId);
         }
     }
 

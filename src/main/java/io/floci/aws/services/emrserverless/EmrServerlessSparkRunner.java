@@ -8,11 +8,13 @@ import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLaunches;
@@ -89,7 +91,7 @@ import java.util.zip.GZIPOutputStream;
  * cluster's own metastore.
  */
 @ApplicationScoped
-public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardown {
+public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessSparkRunner.class);
     // Where a run's secret, which its master, workers and driver share, comes from.
@@ -580,6 +582,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private final Map<String, ContainerLifecycleManager.EndpointInfo> driverUis = new ConcurrentHashMap<>();
     // The runs asked to interrupt their driver, which the thread watching each sends it SIGTERM for.
     private final Set<String> interrupts = ConcurrentHashMap.newKeySet();
+    // The account of each run inside run(), by run.
+    private final Map<String, String> runAccounts = new ConcurrentHashMap<>();
+    // The services each account had a driver of, whose containers its purge looks for.
+    private final Map<String, Set<String>> accountServices = new ConcurrentHashMap<>();
+    // The accounts purged since the last reset, whose runs start no driver.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -643,6 +651,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         String network = containerBuilder.resolveDockerNetwork(Optional.ofNullable(given.dockerNetwork())).orElse(null);
         // On the network it resolves to, which tells whether its executors run apart and its driver serves its UI.
         Job job = (executorsApart(given, network) ? given : given.withExecutors(null)).onNetwork(network);
+        runAccounts.put(job.runId(), job.accountId());
         ContainerLaunches.Launch launch = launches.begin(job.runId());
         Optional<SessionCreds> credentials = Optional.empty();
         Closeable logHandle = null;
@@ -650,9 +659,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         SparkExecutors.Capacity capacity = null;
         try {
             // A cancel before the run was in launches had nothing to stop, so it is read here.
-            if (progress.cancelled()) {
+            if (purgedAccounts.contains(job.accountId()) || progress.cancelled()) {
                 return Outcome.halted();
             }
+            accountServices.computeIfAbsent(job.accountId(), account -> ConcurrentHashMap.newKeySet())
+                    .add(job.service());
             credentials = roleCredentials.forRole(job.executionRole(), job.accountId(), job.runId(),
                     progress.sessionPolicy());
             Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
@@ -847,6 +858,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         } finally {
             driverUis.remove(job.runId());
             interrupts.remove(job.runId());
+            runAccounts.remove(job.runId());
             // The executors go with their driver, however the run ended, and their workers' share of the
             // application's capacity with them.
             if (executors != null) {
@@ -951,6 +963,35 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     @Override
     public void stopManagedContainers() {
         launches.stopAll(lifecycleManager, STOP_TIMEOUT_SECONDS);
+        accountServices.clear();
+        purgedAccounts.clear();
+    }
+
+    /**
+     * Each run reads that it was asked to stop and removes its containers itself; what it leaves goes here. One whose
+     * container was not up yet may still create it, which only a later purge can tell.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        List<String> starting = new ArrayList<>();
+        runAccounts.forEach((runId, owner) -> {
+            ContainerLaunches.Launch launch = owner.equals(accountId) ? launches.get(runId) : null;
+            if (launch != null) {
+                launch.requestStop();
+                if (launch.container() == null) {
+                    starting.add(runId);
+                }
+            }
+        });
+        // A cluster's own containers carry its steps' service too, and are its storage's to remove.
+        AccountPurgeable.purgeEach(accountServices.getOrDefault(accountId, Set.of()), service ->
+                new AccountContainers(lifecycleManager, config, service, accountId).removeContainers(
+                        component -> component == null || SparkExecutors.COMPONENT.equals(component)));
+        if (!starting.isEmpty()) {
+            throw new IllegalStateException("The Spark drivers of runs " + starting + " are still starting");
+        }
+        accountServices.remove(accountId);
     }
 
     /**

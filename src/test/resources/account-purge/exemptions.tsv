@@ -82,10 +82,6 @@ services.emr.EmrClusterStorage	to do: cluster containers and volumes
 services.emr.EmrMetadataRelays	to do: instance metadata relays
 services.emr.EmrService	to do: running steps, Livy servers and cluster timers
 services.emrcontainers.EmrContainersService	to do: running job runs and endpoints
-services.emrserverless.EmrServerlessAppUis	to do: application UI grants and history containers
-services.emrserverless.EmrServerlessJobRunService	to do: running job runs
-services.emrserverless.EmrServerlessSessionService	to do: session servers
-services.emrserverless.EmrServerlessSparkRunner	to do: driver and executor containers
 services.eventbridgev2.EventBridgeV2DeduplicationSweepScheduler	no account state: a sweep over stored records
 services.floci.duck.FlociDuckManager	no account state: one stateless container that every account shares
 services.glue.DockerGlueScriptRunner	to do: job run containers

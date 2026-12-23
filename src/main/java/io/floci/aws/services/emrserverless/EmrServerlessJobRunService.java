@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
@@ -102,7 +103,7 @@ import java.util.regex.Pattern;
  * runs.
  */
 @ApplicationScoped
-public class EmrServerlessJobRunService implements Resettable, ContainerVpcSource {
+public class EmrServerlessJobRunService implements Resettable, AccountPurgeable, ContainerVpcSource {
 
     private static final Logger LOG = Logger.getLogger(EmrServerlessJobRunService.class);
 
@@ -233,6 +234,8 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
     private final Set<String> executing = new HashSet<>();
     // Raised by each reset, so a run's thread from before it writes nothing back after the wipe.
     private long generation;
+    // The accounts purged since the last reset, whose runs' threads write nothing back either.
+    private final Set<String> purgedAccounts = new HashSet<>();
     // The latest sequence a run was given, nextSequence.
     private long lastSequence;
     // Each account's run ids by application, so that settling one application reads its runs alone; built from the
@@ -1391,6 +1394,7 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
     @Override
     public synchronized void beforeReset() {
         generation++;
+        purgedAccounts.clear();
         changes.clear();
         if (events != null) {
             events.discardQueued();
@@ -1405,9 +1409,31 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
         runIdsByApplication.clear();
     }
 
+    /** The runs' threads write nothing more and start no other attempt or queued run, and their drivers go. */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (this) {
+            purgedAccounts.add(accountId);
+            runIdsByApplication.remove(accountId);
+            store.scanForAccount(accountId, key -> true)
+                    .forEach(record -> executing.remove(record.getJobRun().getJobRunId()));
+        }
+        if (events != null) {
+            events.discardQueued(accountId);
+        }
+        if (sparkRunner != null) {
+            sparkRunner.purgeAccount(accountId);
+        }
+    }
+
+    // Whether a reset or the purge of the calling run's account has come since the run was launched.
+    private boolean stale(long launchedIn) {
+        return launchedIn != generation || purgedAccounts.contains(regionResolver.getAccountId());
+    }
+
     // Whether a run's driver may still start, or go on: a cancelled run is past it, and so is one a reset removed.
     private synchronized boolean stillGoing(String jobRunId, long launchedIn) {
-        return launchedIn == generation && store.get(jobRunId)
+        return !stale(launchedIn) && store.get(jobRunId)
                 .map(record -> STATE_SCHEDULED.equals(record.getJobRun().getState())
                         || STATE_RUNNING.equals(record.getJobRun().getState()) || shuttingDown(record))
                 .orElse(false);
@@ -1466,7 +1492,7 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
     }
 
     private synchronized void driverStarted(String jobRunId, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).filter(record -> STATE_SCHEDULED.equals(record.getJobRun().getState()))
@@ -1490,7 +1516,7 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
      */
     private synchronized void imageDigestResolved(String jobRunId, SparkJobRunner.WorkerType workerType, String digest,
                                                   long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).ifPresent(record -> {
@@ -1508,7 +1534,7 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
 
     // How long each of a run's executors' workers ran, for its attempt's resource utilization.
     private synchronized void keepExecutorLifetimes(String jobRunId, long launchedIn, List<Duration> lifetimes) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).ifPresent(record -> {
@@ -1519,7 +1545,7 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
 
     // A run past its timeout is CANCELLING while its driver is stopped: "the job run has timed out".
     private synchronized void driverTimedOut(String jobRunId, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         store.get(jobRunId).filter(record -> STATE_RUNNING.equals(record.getJobRun().getState()))
@@ -1538,7 +1564,7 @@ public class EmrServerlessJobRunService implements Resettable, ContainerVpcSourc
      * stopped by Floci's own shutdown.
      */
     private synchronized void ended(String jobRunId, SparkJobRunner.Outcome outcome, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(launchedIn)) {
             return;
         }
         executing.remove(jobRunId);

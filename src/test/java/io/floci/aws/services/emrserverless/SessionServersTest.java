@@ -19,6 +19,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -33,8 +34,10 @@ class SessionServersTest {
     private static final String TOKEN = "a-token";
 
     private final ServerRunner runner = new ServerRunner();
+    private final List<Thread> threads = new CopyOnWriteArrayList<>();
     private final SessionServers servers = new SessionServers(SessionServers.Kind.SPARK_CONNECT, runner,
-            task -> Thread.ofPlatform().daemon().start(task), null, (host, port) -> null, Clock.systemUTC());
+            task -> threads.add(Thread.ofPlatform().daemon().start(task)), null, (host, port) -> null,
+            Clock.systemUTC());
     private final RecordingOwner owner = new RecordingOwner();
 
     @Test
@@ -108,6 +111,29 @@ class SessionServersTest {
         awaitTrue(() -> owner.events.contains("gone"));
         assertFalse(servers.runs(SESSION));
         assertTrue(servers.route(TOKEN, owner).isEmpty());
+    }
+
+    // Catches: a closed account's token still reaches its server, or the server's end is written after the purge.
+    @Test
+    void purgingAnAccountTakesItsServersAndTokensAndTellsTheirOwnerNothingMore() throws Exception {
+        answeringServer();
+
+        servers.purgeAccount("111111111111");
+
+        assertTrue(servers.runs(SESSION));
+        assertNull(servers.route(TOKEN, owner).orElseThrow().refusal());
+
+        servers.purgeAccount("000000000000");
+
+        assertFalse(servers.runs(SESSION));
+        assertTrue(servers.route(TOKEN, owner).isEmpty());
+        assertEquals(List.of("111111111111", "000000000000"), runner.purged);
+        runner.stop(SESSION);
+        for (Thread thread : threads) {
+            thread.join(10_000);
+        }
+        assertFalse(owner.events.contains("stopped"));
+        assertFalse(owner.events.contains("gone"));
     }
 
     // A session's server, running and answering, with a token for it.
@@ -204,6 +230,7 @@ class SessionServersTest {
     /** Runs a server until it is stopped, listening at once. */
     private static final class ServerRunner implements SparkJobRunner {
         private final CompletableFuture<Outcome> end = new CompletableFuture<>();
+        private final List<String> purged = new CopyOnWriteArrayList<>();
 
         @Override
         public Outcome run(Job job, Progress progress) {
@@ -219,6 +246,11 @@ class SessionServersTest {
 
         @Override
         public void removeLeftoverDrivers(String service) {
+        }
+
+        @Override
+        public void purgeAccount(String accountId) {
+            purged.add(accountId);
         }
     }
 }
