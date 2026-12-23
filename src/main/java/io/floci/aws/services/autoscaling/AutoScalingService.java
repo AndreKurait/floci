@@ -82,8 +82,9 @@ public class AutoScalingService implements PassedRoleLookup {
         return "Pending".equals(state) || "Pending:Wait".equals(state) || "Pending:Proceed".equals(state);
     }
 
-    /** How long a force-delete waits for its instances at most: less than an SDK waits for an answer. */
-    private static final Duration FORCE_DELETE_WAIT = Duration.ofSeconds(25);
+    /** How long a request waits for its instances at most: less than an SDK waits for an answer. */
+    private static final Duration INSTANCES_WAIT = Duration.ofSeconds(25);
+    private static final Duration INSTANCES_POLL = Duration.ofMillis(50);
 
     private static final Set<String> DETACHABLE_STATES = Set.of("InService", "Standby", "Pending:Retained",
             "Terminating:Retained", "Warmed:Pending:Retained", "Warmed:Terminating:Retained");
@@ -95,6 +96,7 @@ public class AutoScalingService implements PassedRoleLookup {
     private final Clock clock;
     // Not final: only the CDI constructor has the configuration.
     private boolean forceDeleteAwaitsInstances;
+    private boolean updateAwaitsInstances;
 
     public AutoScalingService() {
         this((Event<AutoScalingGroupChanged>) null, null);
@@ -123,6 +125,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 config.services().autoscaling().multipleCapacityReservationScopes().orElse(List.of()),
                 elbClassicService, Clock.systemUTC(), eventPublisher, lifecycleNotifier);
         this.forceDeleteAwaitsInstances = config.services().autoscaling().forceDeleteAwaitsInstances();
+        this.updateAwaitsInstances = config.services().autoscaling().updateAwaitsInstances();
     }
 
     AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service) {
@@ -852,12 +855,46 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
+    /**
+     * With {@code floci.services.autoscaling.update-awaits-instances}, waits until every instance of the group is in
+     * service, or in standby, and there are as many in service as desired. Only a request waits for that: a stack goes
+     * on without it, as on AWS.
+     */
+    void awaitUpdatedInstances(String region, String name) {
+        if (!updateAwaitsInstances) {
+            return;
+        }
+        String key = asgKey(region, name);
+        long deadline = System.nanoTime() + INSTANCES_WAIT.toNanos();
+        try {
+            while (!hasDesiredInstances(key) && System.nanoTime() < deadline) {
+                Thread.sleep(INSTANCES_POLL);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private boolean hasDesiredInstances(String key) {
+        synchronized (lockFor(key)) {
+            AutoScalingGroup group = groups.get(key);
+            if (group == null || group.getSuspendedProcesses().contains("Launch")
+                    || group.getSuspendedProcesses().contains("Terminate")) {
+                // Nothing brings it to that number.
+                return true;
+            }
+            List<String> states = group.getInstances().stream().map(AsgInstance::getLifecycleState).toList();
+            return states.stream().filter("InService"::equals).count() == group.getDesiredCapacity()
+                    && states.stream().allMatch(state -> "InService".equals(state) || "Standby".equals(state));
+        }
+    }
+
     public void deleteAutoScalingGroup(String region, String name, boolean forceDelete) {
         List<String> terminating = new ArrayList<>();
         withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete, terminating));
         if (forceDeleteAwaitsInstances && !terminating.isEmpty()) {
             // The group is gone and its lock free, so this holds up nothing but the answer.
-            ec2Service.awaitTermination(region, terminating, FORCE_DELETE_WAIT);
+            ec2Service.awaitTermination(region, terminating, INSTANCES_WAIT);
         }
     }
 
