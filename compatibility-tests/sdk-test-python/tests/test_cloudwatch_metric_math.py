@@ -112,7 +112,7 @@ def test_math_service_quota_uses_the_declared_lambda_quota(math_scope):
     assert values[scope["bucket"]] == pytest.approx(100 * 125 / quota)
 
 
-@pytest.mark.parametrize("expression", ["absent + 1", "SUM([requests])", "PERIOD(derived)"])
+@pytest.mark.parametrize("expression", ["absent + 1", "SUM([requests, 60])", "PERIOD(derived)"])
 def test_math_invalid_expression_does_not_replace_an_alarm(math_scope, expression):
     scope = math_scope
     cloudwatch = scope["cloudwatch"]
