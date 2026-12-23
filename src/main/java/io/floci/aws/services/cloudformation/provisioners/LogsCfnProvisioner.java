@@ -120,17 +120,25 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         CloudWatchLogsService.validateLogGroupClass(logGroupClass);
         String kmsKeyId = ctx.resolveOptional(props, "KmsKeyId");
         boolean hasKey = kmsKeyId != null && !kmsKeyId.isBlank();
+        Boolean deletionProtection = ctx.resolveOptionalBoolean(props, "DeletionProtectionEnabled");
         if (priorPhysicalId != null && priorPhysicalId.equals(name)
                 && logsService.logGroupExists(name, ctx.region())) {
+            PropertyChanges changes = ctx.changes("AWS::Logs::LogGroup", props);
             requireUnchangedClass(name, logGroupClass, ctx.region());
             if (hasKey) {
                 reconcileKey(name, kmsKeyId, ctx.region());
-            } else if (ctx.changes("AWS::Logs::LogGroup", props).dropped().contains("KmsKeyId")) {
+            } else if (changes.dropped().contains("KmsKeyId")) {
                 logsService.disassociateKmsKey(name, ctx.region());
             }
             reconcileLogGroup(name, retentionInDays, tags, ctx.region());
+            // A removed DeletionProtectionEnabled is the schema default, false.
+            if (deletionProtection != null) {
+                logsService.putLogGroupDeletionProtection(name, deletionProtection, ctx.region());
+            } else if (changes.dropped().contains("DeletionProtectionEnabled")) {
+                logsService.putLogGroupDeletionProtection(name, false, ctx.region());
+            }
         } else {
-            logsService.createLogGroup(name, retentionInDays, tags, false,
+            logsService.createLogGroup(name, retentionInDays, tags, Boolean.TRUE.equals(deletionProtection),
                     hasKey ? keys.requireDeclared(kmsKeyId, null, logsService.buildArn(name, ctx.region())) : null,
                     logGroupClass, ctx.region());
         }

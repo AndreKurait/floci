@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -272,6 +273,31 @@ class LogsCfnProvisionerTest {
         verify(logs, never()).disassociateKmsKey(anyString(), anyString());
         provision("{\"LogGroupName\": \"g\"}", "g", Map.of(), first);
         verify(logs).disassociateKmsKey("g", REGION);
+    }
+
+    @Test
+    void theDeclaredDeletionProtectionReachesTheServiceOnCreate() {
+        provision("""
+                {"LogGroupName": "g", "DeletionProtectionEnabled": true}
+                """, null, Map.of());
+
+        verify(logs).createLogGroup(eq("g"), isNull(), anyMap(), eq(true), isNull(), isNull(), eq(REGION));
+    }
+
+    @Test
+    void anUpdateAppliesDeletionProtectionAndResetsADroppedOne() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        String on = "{\"LogGroupName\": \"g\", \"DeletionProtectionEnabled\": true}";
+
+        provision(on, "g", Map.of());
+        verify(logs).putLogGroupDeletionProtection("g", true, REGION);
+        provision("{\"LogGroupName\": \"g\", \"DeletionProtectionEnabled\": false}", "g", Map.of());
+        verify(logs).putLogGroupDeletionProtection("g", false, REGION);
+        // Never declared before, never declared now: the group's own setting stays.
+        provision("{\"LogGroupName\": \"g\"}", "g", Map.of(), "{\"LogGroupName\": \"g\"}");
+        verify(logs, times(1)).putLogGroupDeletionProtection("g", false, REGION);
+        provision("{\"LogGroupName\": \"g\"}", "g", Map.of(), on);
+        verify(logs, times(2)).putLogGroupDeletionProtection("g", false, REGION);
     }
 
     @Test
