@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -239,7 +240,7 @@ class S3CfnProvisionerTest {
     }
 
     @Test
-    void removingPreviouslyDeclaredOwnershipClearsTheExistingBucket() {
+    void removingPreviouslyDeclaredOwnershipRestoresTheBucketOwnerEnforcedDefault() {
         updateBucket("""
                 {"BucketName": "b",
                  "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
@@ -247,8 +248,60 @@ class S3CfnProvisionerTest {
                 {"BucketName": "b"}
                 """);
 
-        verify(s3).deleteBucketOwnershipControls("b");
-        verify(s3, never()).putBucketOwnershipControls(anyString(), anyString());
+        verify(s3).putBucketOwnershipControls("b",
+                "<OwnershipControls xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<Rule><ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>");
+        verify(s3, never()).deleteBucketOwnershipControls(anyString());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredBucketEncryptionResetsTheDefault() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "BucketEncryption": {"ServerSideEncryptionConfiguration": [
+                   {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).deleteBucketEncryption("b");
+        verify(s3, never()).putBucketEncryption(anyString(), anyString());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredLifecycleDeletesEveryRule() {
+        updateBucket("""
+                {"BucketName": "b",
+                 "LifecycleConfiguration": {"Rules": [{"Id": "r", "Status": "Enabled", "ExpirationInDays": 7}]}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).deleteBucketLifecycle("b");
+        verify(s3, never()).putBucketLifecycle(anyString(), anyString(), any());
+    }
+
+    @Test
+    void removingPreviouslyDeclaredVersioningSuspendsTheBucket() {
+        updateBucket("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Enabled"}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3).putBucketVersioning("b", "Suspended");
+    }
+
+    @Test
+    void versioningStaysOnWhileObjectLockIsEnabled() {
+        when(s3.isObjectLockEnabled("b")).thenReturn(true);
+        updateBucket("""
+                {"BucketName": "b", "VersioningConfiguration": {"Status": "Enabled"}}
+                """, """
+                {"BucketName": "b"}
+                """);
+
+        verify(s3, never()).putBucketVersioning(anyString(), anyString());
     }
 
     @Test
@@ -321,7 +374,28 @@ class S3CfnProvisionerTest {
 
         InOrder order = inOrder(s3);
         order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
-        order.verify(s3).deleteBucketOwnershipControls("b");
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("BucketOwnerEnforced"));
+    }
+
+    @Test
+    void aNewlyDeclaredPrivateAccessControlReplacesAnAclSetOutsideTheStack() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(true);
+        updateBucket("{\"BucketName\": \"b\"}", "{\"BucketName\": \"b\", \"AccessControl\": \"Private\"}");
+
+        verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
+    }
+
+    @Test
+    void aPrivateAccessControlIsWrittenWhenTheUpdateBringsTheStoredAclBackIntoEffect() {
+        when(s3.bucketAclsEnabled("b")).thenReturn(false, true);
+        updateBucket("{\"BucketName\": \"b\"}", """
+                {"BucketName": "b", "AccessControl": "Private",
+                 "OwnershipControls": {"Rules": [{"ObjectOwnership": "ObjectWriter"}]}}
+                """);
+
+        InOrder order = inOrder(s3);
+        order.verify(s3).putBucketOwnershipControls(eq("b"), contains("ObjectWriter"));
+        order.verify(s3).putBucketAcl("b", "", "private", null, null, null, null, null);
     }
 
     @Test

@@ -1209,16 +1209,25 @@ directly through S3. A failed stack update restores the previous logging configu
   `BucketOwnerEnforced`, `BucketOwnerPreferred` or `ObjectWriter`. AWS's published resource
   schema refuses two of these itself, a missing `Rules` (`required key [Rules] not found`) and a
   mode outside the three (its `enum`), so CloudFormation's reason for them may differ.
-- An update that removes `OwnershipControls` from a template that declared it deletes the
-  controls, as a removed `NotificationConfiguration` is cleared; real AWS's answer for that
-  removal is unmeasured. Controls set outside the stack are left alone while neither the previous
-  nor the new template declares the property.
+- An update that removes `OwnershipControls` from a template that declared it sets the bucket back
+  to `BucketOwnerEnforced`, the default the S3 user guide gives, which turns ACLs off. Controls set
+  outside the stack are left alone while neither the previous nor the new template declares the property.
 - A failed update, including one where a later resource fails, puts back the controls the bucket
   had before the update, with the rest of its configuration (see
   [Failed update rollbacks](#failed-update-rollbacks)).
-- Floci's S3 gives a new bucket no ownership controls, so a bucket that never declares the
-  property answers `GetBucketOwnershipControls` with `OwnershipControlsNotFoundError`, where AWS
-  reports its default, `BucketOwnerEnforced`.
+- A bucket that never declares the property stores `BucketOwnerEnforced`, as `CreateBucket` does, and
+  `GetBucketOwnershipControls` answers with it.
+
+## S3 properties a template drops
+
+An update that removes one of these from a template that declared it leaves the bucket in the state
+the S3 user guide and API reference describe for that removal:
+
+- `BucketEncryption` calls `DeleteBucketEncryption`, which resets the default to SSE-S3.
+- `LifecycleConfiguration` calls `DeleteBucketLifecycle`, which removes every rule and, with them, the
+  transition default minimum object size.
+- `VersioningConfiguration` suspends the bucket. A versioned bucket never returns to unversioned, so
+  the suspended state is what AWS leaves. A bucket with Object Lock stays versioned.
 
 ## S3 access control
 
@@ -1231,6 +1240,8 @@ a bucket policy (`LogDeliveryWrite`).
   `BucketOwnerPreferred`. Without one, the resource fails with `AccessControlListNotSupported` before the bucket is
   created or changed. The CloudFormation reference says the same: the resource fails to deploy with any value but
   `Private` unless `OwnershipControls` enables ACLs.
+- An update that declares `Private` writes it whenever ACLs take effect, so it also replaces an ACL set outside the
+  stack.
 - An update that removes `AccessControl` puts the bucket's ACL back to `Private`, while ACLs still take effect. The
   CloudFormation reference does not say what a removal does; `Private` is S3's default canned ACL.
 - `PublicRead`, `PublicReadWrite` and `AuthenticatedRead` are written through the bucket's public access block. A

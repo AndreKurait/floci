@@ -190,7 +190,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
 
         stack("UpdateStack", stackName, ownershipTemplate(bucket, null, "removed"));
         awaitStatus(stackId, "UPDATE_COMPLETE");
-        given().when().get("/" + bucket + "?ownershipControls").then().statusCode(404);
+        bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
 
         given().contentType("application/xml")
             .body("<OwnershipControls><Rule><ObjectOwnership>BucketOwnerPreferred</ObjectOwnership></Rule></OwnershipControls>")

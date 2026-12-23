@@ -74,6 +74,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final String BUCKET = "AWS::S3::Bucket";
     private static final String BUCKET_POLICY = "AWS::S3::BucketPolicy";
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
+    private static final String BUCKET_OWNER_ENFORCED_CONTROLS = new XmlBuilder()
+            .start("OwnershipControls", AwsNamespaces.S3).start("Rule")
+            .elem("ObjectOwnership", "BucketOwnerEnforced").end("Rule").end("OwnershipControls").build();
     private static final int BUCKET_NAME_MAX_LENGTH = 63;
     private static final String ACCOUNT_REGIONAL_NAMESPACE = "account-regional";
     private static final Pattern BUCKET_NAME_PREFIX_CHARS = Pattern.compile("[a-z0-9][a-z0-9.-]*");
@@ -209,9 +212,11 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             applyBucketEncryption(bucketName, props, ctx);
             applyLifecycleConfiguration(bucketName, props, ctx);
             applyBucketTags(bucketName, props, ctx);
-            applyBucketAccessControlReset(bucketName, cannedAcl, ctx);
+            boolean aclReset = resetBucketAccessControl(bucketName, cannedAcl, ctx);
             applyBucketOwnershipControls(bucketName, ownershipControlsXml, ctx);
-            applyBucketAccessControl(bucketName, cannedAcl);
+            if (!aclReset) {
+                applyBucketAccessControl(bucketName, cannedAcl, ctx);
+            }
             applyBucketWebsiteConfiguration(bucketName, props, ctx);
             applyBucketAccelerateConfiguration(bucketName, props, ctx);
             applyBucketLoggingConfiguration(bucketName, loggingXml, ctx);
@@ -286,6 +291,11 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                                                     ProvisionContext ctx) {
         if (props == null || !props.has("VersioningConfiguration")
                 || props.get("VersioningConfiguration").isNull()) {
+            // A versioned bucket never returns to unversioned: AWS suspends it. Object Lock keeps it enabled.
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("VersioningConfiguration")
+                    && !s3Service.isObjectLockEnabled(bucketName)) {
+                s3Service.putBucketVersioning(bucketName, "Suspended");
+            }
             return;
         }
         String status = ctx.resolveOptional(props.get("VersioningConfiguration"), "Status");
@@ -369,7 +379,14 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private void applyBucketEncryption(String bucketName, JsonNode props, ProvisionContext ctx) {
         JsonNode encryption = declared(props, "BucketEncryption");
-        if (encryption == null || !encryption.has("ServerSideEncryptionConfiguration")) {
+        if (encryption == null) {
+            // DeleteBucketEncryption resets the default to SSE-S3, the same as a bucket that never configured one.
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("BucketEncryption")) {
+                s3Service.deleteBucketEncryption(bucketName);
+            }
+            return;
+        }
+        if (!encryption.has("ServerSideEncryptionConfiguration")) {
             return;
         }
         XmlBuilder xml = new XmlBuilder().start("ServerSideEncryptionConfiguration", AwsNamespaces.S3);
@@ -390,7 +407,14 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     private void applyLifecycleConfiguration(String bucketName, JsonNode props, ProvisionContext ctx) {
         JsonNode lifecycle = declared(props, "LifecycleConfiguration");
-        if (lifecycle == null || !lifecycle.has("Rules")) {
+        if (lifecycle == null) {
+            // DeleteBucketLifecycle removes every rule, and with them the transition default minimum size.
+            if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("LifecycleConfiguration")) {
+                s3Service.deleteBucketLifecycle(bucketName);
+            }
+            return;
+        }
+        if (!lifecycle.has("Rules")) {
             return;
         }
         s3Service.putBucketLifecycle(bucketName, lifecycleXml(lifecycle.get("Rules"), ctx), null);
@@ -584,7 +608,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         if (ownershipControlsXml != null) {
             s3Service.putBucketOwnershipControls(bucketName, ownershipControlsXml);
         } else if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("OwnershipControls")) {
-            s3Service.deleteBucketOwnershipControls(bucketName);
+            // The ownership S3 applies to a bucket with no setting: BucketOwnerEnforced, which turns ACLs off.
+            s3Service.putBucketOwnershipControls(bucketName, BUCKET_OWNER_ENFORCED_CONTROLS);
         }
     }
 
@@ -632,23 +657,30 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Runs before the ownership controls change. An update that drops AccessControl, or sets it to private, puts the
+     * Runs before the ownership controls change. An update that drops AccessControl, or declares it private, puts the
      * ACL back to private while ACLs still take effect: once ownership is enforced, S3 refuses ACL writes, so the
-     * stored ACL could not be reset after that. A bucket that never declared AccessControl is left alone.
+     * stored ACL could not be reset after that. A bucket whose templates never declared AccessControl is left alone.
+     * Answers whether it wrote the ACL.
      */
-    private void applyBucketAccessControlReset(String bucketName, String cannedAcl, ProvisionContext ctx) {
-        if (cannedAcl != null && !"private".equals(cannedAcl)) {
-            return;
+    private boolean resetBucketAccessControl(String bucketName, String cannedAcl, ProvisionContext ctx) {
+        boolean toPrivate = cannedAcl == null ? ctx.previouslyDeclared("AccessControl") : "private".equals(cannedAcl);
+        if (!toPrivate || !ctx.reusesPriorEntity(bucketName) || !s3Service.bucketAclsEnabled(bucketName)) {
+            return false;
         }
-        if (ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("AccessControl")
-                && s3Service.bucketAclsEnabled(bucketName)) {
-            putCannedAcl(bucketName, "private");
-        }
+        putCannedAcl(bucketName, "private");
+        return true;
     }
 
-    /** Runs after the ownership controls it needs and the public access block, which refuses a public ACL. */
-    private void applyBucketAccessControl(String bucketName, String cannedAcl) {
-        if (cannedAcl != null && !"private".equals(cannedAcl)) {
+    /**
+     * Runs after the ownership controls it needs and the public access block, which refuses a public ACL. A declared
+     * private is written here when only this update enables ACLs, since that brings the stored ACL back into effect.
+     */
+    private void applyBucketAccessControl(String bucketName, String cannedAcl, ProvisionContext ctx) {
+        if (cannedAcl == null) {
+            return;
+        }
+        if (!"private".equals(cannedAcl)
+                || ctx.reusesPriorEntity(bucketName) && s3Service.bucketAclsEnabled(bucketName)) {
             putCannedAcl(bucketName, cannedAcl);
         }
     }
