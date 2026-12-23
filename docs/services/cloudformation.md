@@ -53,10 +53,12 @@ ID or tags. `Ref` and `Fn::GetAtt Id` retain that ID. Changes to the resolved
 access properties replace the rule; the new permission is authorized before
 the previous one is revoked.
 
-A new rule resource that repeats the default egress rule of its group, or a rule
-that another resource of the same stack made, names the rule that stands. CDK
-writes such resources for a group with `disableInlineRules`. A rule that was made
-outside the stack fails the resource with `InvalidPermission.Duplicate`.
+A rule resource may repeat a rule that its stack has already: one that another
+resource of the stack made, or any rule of a group in the same stack, such as the
+default egress rule, which CDK declares again with `disableInlineRules`. The rule
+then stands once, all its resources return its ID, and it is revoked when the last
+of them no longer names it. A rule that was made outside the stack, on a group
+outside it, fails the resource with `InvalidPermission.Duplicate`.
 
 ## EC2 key pairs
 

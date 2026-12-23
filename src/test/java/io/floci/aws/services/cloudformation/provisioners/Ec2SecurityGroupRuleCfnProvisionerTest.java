@@ -205,8 +205,9 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
     }
 
+    /** With disableInlineRules CDK declares the rule again that EC2 gives each new group. */
     @Test
-    void aNewRuleThatEc2GaveTheGroupItselfIsTheStandingOne() {
+    void aNewRuleThatAGroupOfTheStackHasAlreadyIsTheStandingOne() {
         SecurityGroupRule standing = rule("sgr-standing");
         standing.setIpProtocol("-1");
         standing.setFromPort(-1);
@@ -220,8 +221,11 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode()
                 .put("GroupId", "sg-123").put("IpProtocol", "-1").put("CidrIp", "0.0.0.0/0")
                 .put("Description", "Allow all outbound traffic by default");
+        ProvisionContext ctx = ctx();
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx), "a group outside the stack");
+        when(ctx.engine().attributesOfOtherResources("AllTraffic")).thenReturn(List.of(Map.of("GroupId", "sg-123")));
 
-        provisioner.provision(r, props, ctx());
+        provisioner.provision(r, props, ctx);
 
         assertEquals("sgr-standing", r.getPhysicalId());
         assertEquals("sgr-standing", r.getAttributes().get("Id"));
@@ -274,6 +278,58 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
                 () -> provisioner.provision(resource(INGRESS, "FromVpc"), https(), ctx()));
 
         assertEquals("InvalidPermission.Duplicate", refused.getErrorCode());
+    }
+
+    @Test
+    void aStandingRuleThatWasTheResourcesOwnIsNotRevoked() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
+        when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of())).thenReturn(List.of(standingHttps()));
+        ProvisionContext ctx = ctx();
+        when(ctx.engine().attributesOfOtherResources("FromVpc")).thenReturn(List.of(Map.of("GroupId", "sg-123")));
+        StackResource first = resource(INGRESS, "FromVpc");
+        first.setPhysicalId("sgr-first");
+
+        provisioner.provision(first, https(), ctx);
+
+        assertEquals("sgr-first", first.getPhysicalId());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+    }
+
+    @Test
+    void aRuleThatAnotherResourceNamesStaysWhenThisOneMovesOn() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-second"))).thenReturn(List.of(rule("sgr-third")));
+        ProvisionContext ctx = ctx("sgr-first");
+        when(ctx.engine().attributesOfOtherResources("FromVpcAgain")).thenReturn(List.of(Map.of("Id", "sgr-first")));
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        second.setPhysicalId("sgr-first");
+
+        provisioner.provision(second, https().put("FromPort", 8443).put("ToPort", 8443), ctx);
+
+        assertEquals("sgr-second", second.getPhysicalId());
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+
+        provisioner.provision(second, https().put("FromPort", 9443).put("ToPort", 9443), ctx("sgr-second"));
+
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-second");
+    }
+
+    @Test
+    void aRuleGoesWithTheLastResourceThatNamesIt() {
+        when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
+                .thenReturn(List.of(rule("sgr-first")));
+        StackResource first = resource(INGRESS, "FromVpc");
+        StackResource second = resource(INGRESS, "FromVpcAgain");
+        provisioner.provision(first, https(), ctx());
+        provisioner.provision(second, https(), ctx());
+
+        provisioner.delete(second, "us-east-1", CfnWrittenPolicy.claimingPeers(second, List.of(first, second)));
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
+
+        second.setStatus("DELETE_COMPLETE");
+        provisioner.delete(first, "us-east-1", CfnWrittenPolicy.claimingPeers(first, List.of(first, second)));
+        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-first");
     }
 
     private ObjectNode https() {
