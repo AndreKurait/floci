@@ -4708,7 +4708,7 @@ public class AslExecutor {
                 if (registered == null) {
                     throw new InterruptedException("The map run " + mapRun.arn() + " has ended.");
                 }
-                registered.bind(Thread.currentThread());
+                registered.runsOn(Thread.currentThread());
             }
             HistoryChain chain;
             if (!express && registered != null) {

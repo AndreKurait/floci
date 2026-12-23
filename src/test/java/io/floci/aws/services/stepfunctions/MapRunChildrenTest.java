@@ -204,13 +204,13 @@ class MapRunChildrenTest {
         registry.open(runArn("one"));
         MapRunChildren.Child child = add(registry, "one", "a");
 
-        child.bind(Thread.currentThread());
+        child.runsOn(Thread.currentThread());
         child.unbind();
         child.interrupt();
 
         assertFalse(Thread.currentThread().isInterrupted());
 
-        child.bind(Thread.currentThread());
+        child.runsOn(Thread.currentThread());
         child.interrupt();
 
         assertTrue(Thread.interrupted());
