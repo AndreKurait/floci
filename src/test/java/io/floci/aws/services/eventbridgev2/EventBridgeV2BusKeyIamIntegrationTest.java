@@ -27,14 +27,16 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * With IAM enforcement on, whoever creates a Custom Event Bus under a customer managed key needs the KMS permissions
- * the Custom Event Bus guide gives: EventBridge validates the key with kms:DescribeKey and sets up the bus's key with
- * kms:GenerateDataKeyWithoutPlaintext, kms:ReEncryptFrom, kms:ReEncryptTo and kms:Decrypt, all with the caller's
- * credentials, and refuses the create with AccessDeniedException when one of them is missing.
+ * With IAM enforcement on, whoever creates a Custom Event Bus under a customer managed key, or moves one to another
+ * key, needs the KMS permissions the Custom Event Bus guide gives, all with the caller's credentials: kms:DescribeKey
+ * to validate the key, kms:GenerateDataKeyWithoutPlaintext, kms:ReEncryptFrom, kms:ReEncryptTo and kms:Decrypt to set
+ * up the bus's key, and for a move kms:Decrypt on the current key with kms:Encrypt and kms:Decrypt on the new one. A
+ * missing one refuses the request with AccessDeniedException.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -46,6 +48,7 @@ class EventBridgeV2BusKeyIamIntegrationTest {
     private static final String RE_ENCRYPT_FROM = "kms:ReEncryptFrom";
     private static final String RE_ENCRYPT_TO = "kms:ReEncryptTo";
     private static final String DECRYPT = "kms:Decrypt";
+    private static final String ENCRYPT = "kms:Encrypt";
     private static final List<String> CREATE_ACTIONS = List.of(DESCRIBE_KEY, GENERATE_DATA_KEY, RE_ENCRYPT_FROM,
             RE_ENCRYPT_TO, DECRYPT);
 
@@ -95,9 +98,58 @@ class EventBridgeV2BusKeyIamIntegrationTest {
     }
 
     @Test
+    void removingTheKeyNeedsDecryptOnTheCurrentKey() {
+        String key = key();
+        String arn = root.createEventBus(request -> request.name(uniqueName("bus-"))
+                .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key))).eventBusArn();
+        buses.add(arn);
+
+        allow(statement("Allow", "kms:*", "*"), statement("Deny", DECRYPT, key));
+        assertDenied(DECRYPT, () -> remove(arn));
+        assertEquals(key, root.describeEventBus(request -> request.eventBusArn(arn))
+                .encryptionConfiguration().kmsKeyIdentifier());
+
+        allow(statement("Allow", DECRYPT, key));
+        remove(arn);
+        assertNull(root.describeEventBus(request -> request.eventBusArn(arn)).encryptionConfiguration());
+    }
+
+    private void remove(String arn) {
+        caller.updateEventBus(request -> request.eventBusArn(arn)
+                .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier("")));
+    }
+
+    @Test
     void creatingABusWithoutACustomerManagedKeyNeedsNoKeyPermission() {
         allow();
         buses.add(caller.createEventBus(request -> request.name(uniqueName("bus-"))).eventBusArn());
+    }
+
+    @Test
+    void movingABusToAnotherKeyNeedsTheCurrentKeyAndTheNewOne() {
+        String current = key();
+        String next = key();
+        String arn = root.createEventBus(request -> request.name(uniqueName("bus-"))
+                .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(current))).eventBusArn();
+        buses.add(arn);
+
+        allow();
+        for (String[] denied : List.of(new String[] {DESCRIBE_KEY, next}, new String[] {DECRYPT, current},
+                new String[] {ENCRYPT, next}, new String[] {DECRYPT, next})) {
+            allow(statement("Allow", "kms:*", "*"), statement("Deny", denied[0], denied[1]));
+            assertDenied(denied[0], () -> move(arn, next));
+        }
+
+        allow(statement("Allow", DESCRIBE_KEY, next), statement("Allow", DECRYPT, current),
+                statement("Allow", ENCRYPT, next), statement("Allow", DECRYPT, next));
+        move(arn, next);
+        assertEquals(next, caller.describeEventBus(request -> request.eventBusArn(arn))
+                .encryptionConfiguration().kmsKeyIdentifier());
+    }
+
+    private void move(String arn, String key) {
+        caller.updateEventBus(request -> request.eventBusArn(arn)
+                .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key)));
     }
 
     private String create(String name, String key) {

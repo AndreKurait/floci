@@ -357,7 +357,7 @@ class EventBridgeV2ReplayTest {
         clock.advance(Duration.ofHours(25));
 
         service.updateEventBus(json("{\"EventBusArn\":\"" + bus + "\",\"StorageConfiguration\":"
-                + "{\"RetentionPeriodInDays\":3}}"), REGION);
+                + "{\"RetentionPeriodInDays\":3}}"), REGION, UNCHECKED);
         assertEquals(0, retained.scan(key -> true).size());
         subscribe("replayer", pit(HORIZON));
 

@@ -353,7 +353,7 @@ class EventBridgeV2ServiceTest {
                 ",\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"\"}",
                 ",\"Description\":null,\"EncryptionConfiguration\":null,"
                         + "\"StorageConfiguration\":{\"RetentionPeriodInDays\":null}")) {
-            service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\"" + members + "}"), REGION);
+            service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\"" + members + "}"), REGION, UNCHECKED);
         }
         EventBusV2 unchanged = service.describeEventBus(json("{\"EventBusArn\":\"" + arn + "\"}"), REGION);
         assertEquals(NOW, unchanged.getLastModifiedTime());
@@ -361,9 +361,9 @@ class EventBridgeV2ServiceTest {
         assertNull(unchanged.getKmsKeyIdentifier());
         assertNull(unchanged.getRetentionPeriodInDays());
 
-        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION);
+        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION, UNCHECKED);
         clock.advance(Duration.ofMinutes(1));
-        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION);
+        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION, UNCHECKED);
         assertEquals(NOW.plus(Duration.ofMinutes(1)),
                 service.describeEventBus(json("{\"EventBusArn\":\"" + arn + "\"}"), REGION).getLastModifiedTime());
     }
@@ -377,7 +377,7 @@ class EventBridgeV2ServiceTest {
         clock.advance(Duration.ofMinutes(1));
 
         EventBusV2 updated = service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\","
-                + "\"EncryptionConfiguration\":{}}"), REGION);
+                + "\"EncryptionConfiguration\":{}}"), REGION, UNCHECKED);
 
         assertNull(updated.getKmsKeyIdentifier());
         assertEquals(NOW.plus(Duration.ofMinutes(1)), updated.getLastModifiedTime());

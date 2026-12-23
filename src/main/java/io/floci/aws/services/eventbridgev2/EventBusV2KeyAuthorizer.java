@@ -12,6 +12,7 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -34,6 +35,8 @@ public class EventBusV2KeyAuthorizer {
     private static final List<Forwarded> CREATE = List.of(DESCRIBE_KEY,
             key("kms:GenerateDataKeyWithoutPlaintext"), key("kms:ReEncryptFrom"), key("kms:ReEncryptTo"),
             key("kms:Decrypt"));
+    private static final List<Forwarded> DECRYPT = List.of(key("kms:Decrypt"));
+    private static final List<Forwarded> ENCRYPT_AND_DECRYPT = List.of(key("kms:Encrypt"), key("kms:Decrypt"));
 
     private final ForwardedRequestAuthorizer forwarded;
 
@@ -47,6 +50,12 @@ public class EventBusV2KeyAuthorizer {
 
         /** Checks {@code keyIdentifier} for the caller of CreateEventBus that is about to store {@code busArn}. */
         void create(String keyIdentifier, String busArn);
+
+        /**
+         * Checks the caller of UpdateEventBus on the bus {@code busArn}, whose key {@code currentKey} the request sets
+         * to {@code newKey}; an empty {@code newKey} removes the key, which decrypts with {@code currentKey}.
+         */
+        void update(String currentKey, String newKey, String busArn);
     }
 
     /**
@@ -55,12 +64,43 @@ public class EventBusV2KeyAuthorizer {
      * @throws AwsException {@code AccessDeniedException} when the caller may not use the key, or the key is not in KMS
      */
     public Checks by(Caller caller) {
-        return (keyIdentifier, busArn) -> {
-            if (keyIdentifier == null || keyIdentifier.isEmpty()) {
-                return;
+        return new Checks() {
+            @Override
+            public void create(String keyIdentifier, String busArn) {
+                if (keyIdentifier == null || keyIdentifier.isEmpty()) {
+                    return;
+                }
+                require(caller, CREATE, keyIdentifier, busArn);
             }
-            require(caller, CREATE, keyIdentifier, busArn);
+
+            @Override
+            public void update(String currentKey, String newKey, String busArn) {
+                requireUpdate(caller, currentKey, newKey, busArn);
+            }
         };
+    }
+
+    /**
+     * An update validates a key it sets with kms:DescribeKey. Where it changes the key to another one, the caller
+     * decrypts with the current key, and encrypts and decrypts with the new one. Where it removes the key, the caller
+     * decrypts with the current key: the guide lists moving to an AWS owned key among the UpdateEventBus key changes.
+     */
+    private void requireUpdate(Caller caller, String currentKey, String newKey, String busArn) {
+        String current = Objects.requireNonNullElse(currentKey, "");
+        if (newKey.isEmpty()) {
+            if (!current.isEmpty()) {
+                require(caller, DECRYPT, current, busArn);
+            }
+            return;
+        }
+        require(caller, List.of(DESCRIBE_KEY), newKey, busArn);
+        if (current.equals(newKey)) {
+            return;
+        }
+        if (!current.isEmpty()) {
+            require(caller, DECRYPT, current, busArn);
+        }
+        require(caller, ENCRYPT_AND_DECRYPT, newKey, busArn);
     }
 
     private void require(Caller caller, List<Forwarded> uses, String keyIdentifier, String busArn) {

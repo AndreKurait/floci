@@ -61,6 +61,11 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
+  With IAM enforcement on, `CreateEventBus` checks the caller's own permissions on the key: `kms:DescribeKey`,
+  `kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncryptFrom`, `kms:ReEncryptTo` and `kms:Decrypt`. An `UpdateEventBus`
+  that sets a key checks `kms:DescribeKey` on it, and one that changes it to another key also checks `kms:Decrypt` on
+  the current key, and `kms:Encrypt` and `kms:Decrypt` on the new one. Removing the key checks `kms:Decrypt` on the current key. A refusal fails
+  with `AccessDeniedException` and changes nothing.
   An empty value is accepted. The state of the key is not checked.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set. The bus
   keeps every event it accepts for that many days, for subscribers that start in the past. See

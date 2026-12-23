@@ -271,7 +271,12 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         return requireEventBus(requireText(request, "EventBusArn"), region);
     }
 
-    public synchronized EventBusV2 updateEventBus(JsonNode request, String region) {
+    /**
+     * Updates the bus {@code EventBusArn} names. {@code checks} decides the caller's own permissions on the key the
+     * request sets, before anything is stored.
+     */
+    public synchronized EventBusV2 updateEventBus(JsonNode request, String region,
+                                                  EventBusV2KeyAuthorizer.Checks checks) {
         EventBridgeV2RequestShapes.check("UpdateEventBus", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
@@ -284,6 +289,9 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         JsonNode storage = request.get("StorageConfiguration");
         JsonNode retention = storage == null ? null : storage.get("RetentionPeriodInDays");
         eventSources.requireBusKey(kmsKeyIdentifier, region);
+        if (kmsKeyIdentifier != null) {
+            checks.update(bus.getKmsKeyIdentifier(), kmsKeyIdentifier, bus.getArn());
+        }
 
         EventBusV2 changed = copyOf(bus);
         boolean modified = false;

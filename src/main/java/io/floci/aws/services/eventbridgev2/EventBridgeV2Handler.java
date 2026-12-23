@@ -66,7 +66,7 @@ public class EventBridgeV2Handler {
             case "DescribeEventBus" -> handleDescribeEventBus(request, region);
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
             case "ListEventBuses" -> handleListEventBuses(request, region);
-            case "UpdateEventBus" -> handleUpdateEventBus(request, region);
+            case "UpdateEventBus" -> handleUpdateEventBus(request, region, authorization);
             case "CreateSubscriber" -> handleCreateSubscriber(request, region);
             case "DescribeSubscriber" -> handleDescribeSubscriber(request, region);
             case "ListSubscribers" -> handleListSubscribers(request, region);
@@ -131,8 +131,8 @@ public class EventBridgeV2Handler {
         storage.put("RetentionWindowStartTime", epochSeconds(service.retentionWindowStart(bus)));
     }
 
-    private Response handleUpdateEventBus(JsonNode request, String region) {
-        EventBusV2 bus = service.updateEventBus(request, region);
+    private Response handleUpdateEventBus(JsonNode request, String region, String authorization) {
+        EventBusV2 bus = service.updateEventBus(request, region, busKeys.by(Caller.signer(authorization)));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("EventBusArn", bus.getArn());
         response.put("Name", bus.getName());
