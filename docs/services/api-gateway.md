@@ -1575,7 +1575,13 @@ name any queue in the emulator. A sent message answers `200` with
 required parameter that resolves to nothing, such as an empty body for `$request.body`, answers
 `400` with `{"Error":{"Code":"MissingParameter",...}}` (a value of only whitespace is sent as it is,
 since SQS accepts it), and an SQS error is relayed in the same
-shape with its status. `credentialsArn` is stored but not enforced, as for every other HTTP API integration.
+shape with its status. A call is checked before it is sent. With `credentialsArn` set to a role, the role must be one API Gateway can
+assume and be allowed `sqs:SendMessage` on the queue, and a role it cannot assume answers `500` with
+`{"message":"Internal Server Error"}`. Without one, the queue's resource policy must allow
+`apigateway.amazonaws.com` with `aws:SourceArn` set to the route's ARN, and a queue in another account needs that
+policy in any case. A caller passed through (`arn:aws:iam::*:user/*`) on an `AWS_IAM` route is checked as that
+caller. A refused call answers `403` with `AccessDeniedException` and nothing is sent. With IAM enforcement off
+the call is sent without a check, as before.
 
 A Lambda proxy integration's response is read as AWS reads it (measured): a function that raises, a
 format 1.0 result that is not an object with a `statusCode`, and a `statusCode` that is not a whole

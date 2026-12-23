@@ -2235,6 +2235,29 @@ public class ApiGatewayExecuteController {
         return refusal;
     }
 
+    /**
+     * Why an HTTP API's service integration may not make {@code request}, as the REST integration decides it: the
+     * credentials role when it names one, else the target's resource policy; a caller passed through is the verified
+     * caller of a route under AWS_IAM. Nothing is refused for IAM enforcement off.
+     */
+    private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusalV2(
+            String credentials, String service, String action, SentRequest request, String region, String sourceArn,
+            ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+        if (action == null || action.isBlank()) {
+            return Optional.empty();
+        }
+        String account = AwsArnUtils.parse(sourceArn).accountId();
+        Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal =
+                integrationAuthorizer.serviceCallRefusal(credentials, service, action, request, region, sourceArn,
+                        account, iamIdentity != null);
+        if (refusal.isEmpty() && iamIdentity != null && callerCredentialsPassthrough(credentials)) {
+            refusal = integrationAuthorizer.serviceRequestRefusalAs(service, action, request, region, account,
+                    (check, context) -> backendCallerRefusal(iamIdentity, check.action(), check.resource(), region, context))
+                    .map(reason -> new ApiGatewayIntegrationAuthorizer.ServiceCallRefusal(false, reason));
+        }
+        return refusal;
+    }
+
     private Optional<String> backendCallerRefusal(ExecuteApiSigV4Authorizer.CallerIdentity caller,
                                                    String action, String resource, String region,
                                                    Map<String, List<String>> context) {
@@ -3841,7 +3864,7 @@ public class ApiGatewayExecuteController {
 
         if (integration.getIntegrationSubtype() != null && !integration.getIntegrationSubtype().isEmpty()) {
             return dispatchAwsServiceV2(integration, route, httpMethod, path, headers, uriInfo, body,
-                    apiId, stageName, stageVariables, jwtClaims, lambdaAuthorizerContext, region);
+                    apiId, stageName, stageVariables, jwtClaims, lambdaAuthorizerContext, region, iamIdentity);
         }
 
         String functionName = functionNameFromUri(integration.getIntegrationUri());
@@ -3925,7 +3948,7 @@ public class ApiGatewayExecuteController {
                                           HttpHeaders headers, UriInfo uriInfo, byte[] body,
                                           String apiId, String stageName, Map<String, String> stageVariables,
                                           Map<String, String> jwtClaims, ObjectNode lambdaAuthorizerContext,
-                                          String region) {
+                                          String region, ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
         IntegrationSubtype subtype = IntegrationSubtype.fromName(integration.getIntegrationSubtype()).orElse(null);
         if (subtype == null || !subtype.isInvocable()) {
             LOG.warnv("execute-api v2: integration subtype {0} is not implemented",
@@ -3971,9 +3994,17 @@ public class ApiGatewayExecuteController {
                 serviceRegion = hostRegion;
             }
             ObjectNode actionRequest = awsServiceIntegrationMapper.actionRequest(subtype, parameters);
-            // An HTTP API's credentialsArn is not checked before the call; a service that checks its caller sees that
-            // role, or API Gateway itself where there is none.
             String sourceArn = buildMethodArn(hostRegion, apiId, stageName, httpMethod, path);
+            // The check and the call read the same request, Region and credentials.
+            Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusalV2(
+                    integration.getCredentialsArn(), subtype.service(), subtype.action(),
+                    SentRequest.json(actionRequest), serviceRegion, sourceArn, iamIdentity);
+            if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
+                return httpApiError(500, "Internal Server Error");
+            }
+            if (refusal.isPresent()) {
+                return awsServiceErrorV2("AccessDeniedException", refusal.get().reason(), 403, requestId);
+            }
             IntegrationCaller caller = IntegrationCaller.of(integration.getCredentialsArn(), null, sourceArn,
                     AwsArnUtils.parse(sourceArn).accountId());
             Response serviceResponse;
