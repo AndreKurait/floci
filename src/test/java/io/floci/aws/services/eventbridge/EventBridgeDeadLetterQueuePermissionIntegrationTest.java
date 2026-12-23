@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -10,6 +11,7 @@ import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -24,8 +26,8 @@ import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -81,7 +83,7 @@ class EventBridgeDeadLetterQueuePermissionIntegrationTest {
     void anUndeliveredEventGoesToTheDeadLetterQueueOnlyAsItsPolicyAllows(Case scenario) {
         String name = "eb-dlq-" + UUID.randomUUID().toString().substring(0, 8);
         String ruleArn = "arn:aws:events:" + REGION + ":" + RULE_ACCOUNT + ":rule/" + name;
-        // A queue target whose policy does not allow EventBridge, so the delivery is refused as NO_PERMISSIONS.
+        // A queue target whose policy does not allow EventBridge, so SQS answers the delivery as for a missing queue.
         String targetArn = queue(RULE_ACCOUNT, name, null);
         String queueArn = queue(scenario.queueAccount, name + "-dlq", scenario.grantedRule == null ? null
                 : "rule".equals(scenario.grantedRule) ? ruleArn : ruleArn + "-" + scenario.grantedRule);
@@ -101,8 +103,14 @@ class EventBridgeDeadLetterQueuePermissionIntegrationTest {
 
         verify(sqs, never()).sendMessage(argThat(url -> url.endsWith("/" + name)), any(), isNull(), any(), isNull(),
                 eq(REGION));
+        ArgumentCaptor<Map<String, MessageAttributeValue>> attributes = ArgumentCaptor.captor();
         verify(sqs, times(scenario.deadLettered ? 1 : 0)).sendMessage(argThat(url -> url.endsWith("/" + name + "-dlq")),
-                any(), isNull(), isNull(), isNull(), anyMap(), eq(REGION));
+                any(), isNull(), isNull(), isNull(), attributes.capture(), eq(REGION));
+        if (scenario.deadLettered) {
+            assertEquals("NO_RESOURCE", attributes.getValue().get("ERROR_CODE").getStringValue());
+            assertEquals("The specified queue does not exist or you do not have access to it.",
+                    attributes.getValue().get("ERROR_MESSAGE").getStringValue());
+        }
     }
 
     /** Creates a queue in {@code account}, whose policy allows EventBridge for {@code grantedRuleArn} unless null. */

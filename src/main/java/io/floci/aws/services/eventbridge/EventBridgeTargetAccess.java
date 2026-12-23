@@ -134,7 +134,8 @@ public class EventBridgeTargetAccess {
      * the rule's partition.
      *
      * @throws AwsException {@link TargetDispatcher#FAILED_TO_ASSUME_ROLE} when EventBridge may not assume the role
-     *         named, {@code AccessDeniedException} when neither allows the delivery
+     *         named, {@code AWS.SimpleQueueService.NonExistentQueue} when a queue's own policy does not allow the
+     *         delivery, {@code AccessDeniedException} for any other refusal
      */
     public void requireRoleOrPolicy(String ruleArn, String ruleAccount, String targetArn, String roleArn,
                                     String action, String operation, JsonNode request, String region) {
@@ -153,7 +154,7 @@ public class EventBridgeTargetAccess {
             refuse(ruleArn, targetArn, "The target " + targetArn + " is not of the rule's partition.");
         }
         policyDecision.refusal(ruleArn, ruleAccount, targetArn, action)
-                .ifPresent(reason -> refuse(ruleArn, targetArn, reason));
+                .ifPresent(reason -> refuseByPolicy(ruleArn, targetArn, reason));
         requireTargetKey(ruleArn, ruleAccount, targetArn, null);
     }
 
@@ -400,16 +401,24 @@ public class EventBridgeTargetAccess {
 
     /** Refuses a delivery whose target has no role EventBridge can assume, an error EventBridge names by itself. */
     private static void refuseRole(String ruleArn, String targetArn, String reason) {
-        refuse(ruleArn, targetArn, TargetDispatcher.FAILED_TO_ASSUME_ROLE,
-                EVENTS + " could not perform sts:AssumeRole: " + reason);
+        String message = EVENTS + " could not perform sts:AssumeRole: " + reason;
+        refuse(ruleArn, targetArn, message, new AwsException(TargetDispatcher.FAILED_TO_ASSUME_ROLE, message, 403));
     }
 
     private static void refuse(String ruleArn, String targetArn, String reason) {
-        refuse(ruleArn, targetArn, "AccessDeniedException", reason);
+        refuse(ruleArn, targetArn, reason, new AwsException("AccessDeniedException", reason, 403));
     }
 
-    private static void refuse(String ruleArn, String targetArn, String code, String reason) {
+    /** SQS answers a sender the queue's policy does not allow as it does for a missing queue. */
+    private static void refuseByPolicy(String ruleArn, String targetArn, String reason) {
+        refuse(ruleArn, targetArn, reason, AwsArnUtils.isArnFor(targetArn, "sqs")
+                ? new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist or you do not have access to it.", 400)
+                : new AwsException("AccessDeniedException", reason, 403));
+    }
+
+    private static void refuse(String ruleArn, String targetArn, String reason, AwsException refusal) {
         LOG.infov("EventBridge rule {0} may not deliver to {1}: {2}", ruleArn, targetArn, reason);
-        throw new AwsException(code, reason, 403);
+        throw refusal;
     }
 }

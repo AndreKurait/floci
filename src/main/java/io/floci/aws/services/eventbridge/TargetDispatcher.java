@@ -332,8 +332,8 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
         attributes.put("ERROR_MESSAGE", stringAttribute(delivery.errorMessage()));
         if (condition != null) {
             attributes.put("EXHAUSTED_RETRY_CONDITION", stringAttribute(condition));
+            attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         }
-        attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         try {
             String ruleArn = delivery.ruleArn();
             targetAccess.requireDeadLetterAllowed(ruleArn,

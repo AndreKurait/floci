@@ -374,7 +374,7 @@ class EventBridgeTest {
             assertThat(attributes.get("RULE_ARN").stringValue()).isEqualTo(ruleArn);
             assertThat(attributes.get("TARGET_ARN").stringValue()).isEqualTo(missingQueueArn);
             assertThat(attributes.get("ERROR_CODE").stringValue()).isEqualTo("NO_RESOURCE");
-            assertThat(attributes.get("RETRY_ATTEMPTS").stringValue()).isEqualTo("0");
+            assertThat(attributes).doesNotContainKeys("RETRY_ATTEMPTS", "EXHAUSTED_RETRY_CONDITION");
         } finally {
             eb.removeTargets(RemoveTargetsRequest.builder().rule(dlqRuleName).ids("missing-queue").build());
             eb.deleteRule(DeleteRuleRequest.builder().name(dlqRuleName).build());

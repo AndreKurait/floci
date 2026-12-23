@@ -198,7 +198,7 @@ class CloudFormationEventsRuleTargetIntegrationTest {
                         equalTo(dlqArn.replace("cfn-rule-targets-dlq", "cfn-rule-targets-missing")))
                 .body("Messages[0].MessageAttributes.ERROR_CODE.StringValue", equalTo("NO_RESOURCE"))
                 .body("Messages[0].MessageAttributes.ERROR_MESSAGE.StringValue", not(emptyOrNullString()))
-                .body("Messages[0].MessageAttributes.RETRY_ATTEMPTS.StringValue", equalTo("0"))
+                .body("Messages[0].MessageAttributes", not(hasKey("RETRY_ATTEMPTS")))
                 .body("Messages[0].MessageAttributes", not(hasKey("EXHAUSTED_RETRY_CONDITION")))
                 .extract().jsonPath();
         assertEquals("o-9", new JsonPath(received.getString("Messages[0].Body")).getString("detail.orderId"));

@@ -471,7 +471,8 @@ queue's or topic's policy has to allow `events.amazonaws.com` to perform `lambda
 `sqs:SendMessage` or `sns:Publish`, with the rule as `aws:SourceArn` and its account as `aws:SourceAccount`. With
 a role, the role is checked as above for `lambda:InvokeFunction`, `sqs:SendMessage` or `sns:Publish`, and when the
 target is another account's, its policy has to allow the role too. A delivery that neither allows fails with
-`AccessDeniedException` in the same way.
+`AccessDeniedException` in the same way, except that a queue whose policy does not allow a rule without a role is
+dead-lettered as `NO_RESOURCE`, as a missing queue is.
 
 A Batch job queue, an ECS cluster and a Firehose stream are delivered to as a Kinesis stream is, through the
 target's `RoleArn`, and only in the rule's account, since none of them is among the user guide's targets in other
@@ -562,7 +563,7 @@ aws events put-targets \
 
 - The first attempt is immediate. Throttling, server-side errors from the target, and internal errors are retried with exponential backoff (1 second doubling, capped at 5 minutes) until `MaximumRetryAttempts` or `MaximumEventAgeInSeconds` runs out. The AWS defaults, 185 attempts and 86400 seconds, apply when a field is omitted.
 - A missing target resource, a permission error, or any other client error is not retried.
-- An exhausted or non-retryable event is sent to the `DeadLetterConfig` queue with the original event as the body and the `RULE_ARN`, `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS` message attributes. `EXHAUSTED_RETRY_CONDITION` is omitted for a non-retryable error, since no retry limit was reached. The `ERROR_CODE` value is Floci's best mapping of the underlying failure.
+- An exhausted or non-retryable event is sent to the `DeadLetterConfig` queue with the original event as the body and the `RULE_ARN`, `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS` message attributes. The last two are left out for a non-retryable error, since no retry limit was reached. The `ERROR_CODE` value is Floci's best mapping of the underlying failure. A Lambda target without a `RoleArn` whose function was deleted is reported as `NO_PERMISSIONS`, since no function policy is left to allow the rule.
 - The dead-letter queue must be a standard SQS queue in the rule's region, as in AWS. It may be in another account. Any other queue, and any failure to send to it, is logged as a `WARN`.
 - With IAM enforcement on, the dead-letter queue's policy has to allow `events.amazonaws.com` to perform `sqs:SendMessage`, with the rule as `aws:SourceArn` and its account as `aws:SourceAccount`, in the rule's account too: the user guide says "If you specify a DLQ using the API, or use a queue that is in a different AWS account, you must manually create a resource-based policy that grants the required permissions". A queue of another partition than the rule's is refused. An event the queue's policy does not allow is not sent and is logged as a `WARN`. With enforcement off, the queue takes every event, as before.
 - A retry uses the target's current definition, so `PutTargets` changes apply to pending retries, and a target removed with `RemoveTargets` stops being retried.

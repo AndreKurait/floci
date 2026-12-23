@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockMakers;
@@ -40,6 +41,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -223,20 +225,20 @@ class TargetDispatcherTest {
         assertAttribute(attributes, "RETRY_ATTEMPTS", "0");
     }
 
-    @Test
-    void nonRetryableRefusalIsDeadLetteredImmediately() {
+    @ParameterizedTest
+    @ValueSource(ints = {0, 185})
+    void nonRetryableRefusalIsDeadLetteredImmediatelyWithoutRetryAttributes(int maximumRetryAttempts) {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION))
                 .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
-        Target target = sqsTarget(null, DLQ_ARN);
+        Target target = sqsTarget(new Target.RetryPolicy(maximumRetryAttempts, 86400), DLQ_ARN);
 
         dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
 
         Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertEquals(Set.of("RULE_ARN", "TARGET_ARN", "ERROR_CODE", "ERROR_MESSAGE"), attributes.keySet());
         assertAttribute(attributes, "ERROR_CODE", "NO_RESOURCE");
         assertAttribute(attributes, "ERROR_MESSAGE", "The specified queue does not exist.");
-        assertAttribute(attributes, "RETRY_ATTEMPTS", "0");
-        assertFalse(attributes.containsKey("EXHAUSTED_RETRY_CONDITION"));
 
         tickAt(T0.plusSeconds(1));
         tickAt(T0.plusSeconds(3600));
@@ -490,6 +492,30 @@ class TargetDispatcherTest {
         verify(lambdaService, times(1)).invokeArn(eq(functionArn), any(), eq(InvocationType.Event));
     }
 
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {
+            "none, NO_PERMISSIONS",
+            "arn:aws:iam::000000000000:role/delivery, NO_RESOURCE"
+    })
+    void aDeletedFunctionIsDeadLetteredAsRefusedUnlessTheTargetHasARole(String roleArn, String errorCode) {
+        String functionArn = "arn:aws:lambda:us-east-1:000000000000:function:f";
+        when(lambdaService.invokeArn(eq(functionArn), any(), eq(InvocationType.Event)))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Function not found: " + functionArn, 404));
+        Target target = new Target("fn-target", functionArn, null, null);
+        target.setRoleArn(roleArn);
+        target.setDeadLetterConfig(new Target.DeadLetterConfig(DLQ_ARN));
+
+        dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+        tickAt(T0.plusSeconds(3600));
+
+        Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertAttribute(attributes, "ERROR_CODE", errorCode);
+        assertAttribute(attributes, "ERROR_MESSAGE", roleArn != null ? "Function not found: " + functionArn
+                : "User: events.amazonaws.com is not authorized to perform: lambda:InvokeFunction on resource: "
+                        + functionArn + " because no resource-based policy allows the lambda:InvokeFunction action");
+        verify(lambdaService, times(1)).invokeArn(eq(functionArn), any(), eq(InvocationType.Event));
+    }
+
     @Test
     void clearDropsPendingRetries() {
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION)).thenThrow(unavailable());
@@ -620,7 +646,6 @@ class TargetDispatcherTest {
         Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
         assertAttribute(attributes, "ERROR_CODE", "NO_PERMISSIONS");
         assertAttribute(attributes, "ERROR_MESSAGE", "denied");
-        assertAttribute(attributes, "RETRY_ATTEMPTS", "0");
         assertCause(records, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",
                 failure, RULE_ARN, target.getId(), DLQ_ARN, failure.getMessage());
     }

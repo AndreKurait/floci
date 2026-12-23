@@ -172,7 +172,7 @@ class EventBridgeLambdaPermissionTest {
         dispatch(target(FUNCTION));
         verifyCalls(FUNCTION, invocations);
         if (enforced) {
-            assertDeadLetter("0");
+            assertDeadLetter();
         }
     }
 
@@ -191,7 +191,7 @@ class EventBridgeLambdaPermissionTest {
         dispatch(target(FUNCTION + ":live"));
         verifyCalls(FUNCTION + ":live", invocations);
         if (invocations == 0) {
-            assertDeadLetter("0");
+            assertDeadLetter();
         }
     }
 
@@ -213,7 +213,7 @@ class EventBridgeLambdaPermissionTest {
                 "Effect", "Deny", "Principal", "*", "Action", "lambda:InvokeFunction", "Resource", FUNCTION)));
         dispatch(target(FUNCTION));
         verifyCalls(FUNCTION, 0);
-        assertDeadLetter("0");
+        assertDeadLetter();
     }
 
     @Test
@@ -228,7 +228,7 @@ class EventBridgeLambdaPermissionTest {
         now.updateAndGet(time -> time.plusSeconds(1));
         dispatcher.tick();
         verifyCalls(FUNCTION, 1);
-        assertDeadLetter("1");
+        assertDeadLetter();
         now.updateAndGet(time -> time.plusSeconds(3600));
         dispatcher.tick();
         verifyCalls(FUNCTION, 1);
@@ -284,7 +284,7 @@ class EventBridgeLambdaPermissionTest {
         }
         dispatch(roleTarget(FUNCTION + ":live"));
         verifyCalls(FUNCTION + ":live", 0);
-        assertDeadLetter("0", "trust".equals(deniedBy) ? "FAILED_TO_ASSUME_ROLE" : "NO_PERMISSIONS");
+        assertDeadLetter("trust".equals(deniedBy) ? "FAILED_TO_ASSUME_ROLE" : "NO_PERMISSIONS");
         now.updateAndGet(time -> time.plusSeconds(1));
         dispatcher.tick();
         verifyCalls(FUNCTION + ":live", 0);
@@ -301,7 +301,7 @@ class EventBridgeLambdaPermissionTest {
         now.updateAndGet(time -> time.plusSeconds(1));
         dispatcher.tick();
         verifyCalls(FUNCTION, 1);
-        assertDeadLetter("1");
+        assertDeadLetter();
     }
 
     @Test
@@ -330,7 +330,7 @@ class EventBridgeLambdaPermissionTest {
         dispatch(roleTarget(function));
         verifyCalls(function, calls);
         if (attached) {
-            assertDeadLetter("0");
+            assertDeadLetter();
         } else {
             verifyNoInteractions(sqs);
         }
@@ -344,7 +344,7 @@ class EventBridgeLambdaPermissionTest {
         dispatch(roleTarget(function));
         verifyCalls(function, calls);
         if (calls == 0) {
-            assertDeadLetter("0");
+            assertDeadLetter();
             now.updateAndGet(time -> time.plusSeconds(1));
             dispatcher.tick();
             verifyCalls(function, 0);
@@ -385,11 +385,11 @@ class EventBridgeLambdaPermissionTest {
         verify(lambda, times(count)).invokeArn(eq(arn), any(byte[].class), eq(InvocationType.Event));
     }
 
-    private void assertDeadLetter(String attempts) {
-        assertDeadLetter(attempts, "NO_PERMISSIONS");
+    private void assertDeadLetter() {
+        assertDeadLetter("NO_PERMISSIONS");
     }
 
-    private void assertDeadLetter(String attempts, String errorCode) {
+    private void assertDeadLetter(String errorCode) {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, MessageAttributeValue>> attributes = ArgumentCaptor.forClass(Map.class);
         // No DelaySeconds is sent, so the dead-letter queue's own delay applies (upstream #11293).
@@ -397,7 +397,7 @@ class EventBridgeLambdaPermissionTest {
                 isNull(), isNull(), attributes.capture(), eq(REGION));
         assertEquals(errorCode, attributes.getValue().get("ERROR_CODE").getStringValue());
         assertEquals(RULE, attributes.getValue().get("RULE_ARN").getStringValue());
-        assertEquals(attempts, attributes.getValue().get("RETRY_ATTEMPTS").getStringValue());
+        assertFalse(attributes.getValue().containsKey("RETRY_ATTEMPTS"));
         assertFalse(attributes.getValue().containsKey("EXHAUSTED_RETRY_CONDITION"));
     }
 }

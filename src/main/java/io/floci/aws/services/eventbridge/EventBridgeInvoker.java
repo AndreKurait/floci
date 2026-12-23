@@ -32,6 +32,9 @@ import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.AccessDeniedMessages;
+import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
@@ -324,7 +327,7 @@ public class EventBridgeInvoker {
                 invoke.put("FunctionName", arn);
                 targetAccess.requireRoleOrPolicy(ruleArn, ruleAccount(ruleArn), arn, target.getRoleArn(),
                         "lambda:InvokeFunction", "lambda:Invoke", invoke, AwsArnUtils.regionOrDefault(arn, region));
-                lambdaService.invokeArn(arn, payload.getBytes(), InvocationType.Event);
+                invokeFunction(target, arn, payload);
                 LOG.debugv("EventBridge delivered to Lambda: {0}", arn);
             } else if (AwsArnUtils.isArnFor(arn, "sqs")) {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
@@ -564,6 +567,23 @@ public class EventBridgeInvoker {
             }
         } catch (JacksonException e) {
             throw new UncheckedIOException(JacksonExceptions.asIOException(e));
+        }
+    }
+
+    /**
+     * A deleted function has no policy left to allow the rule, so EventBridge reports a target without a role as
+     * refused, not as missing.
+     */
+    private void invokeFunction(Target target, String arn, String payload) {
+        try {
+            lambdaService.invokeArn(arn, payload.getBytes(), InvocationType.Event);
+        } catch (AwsException e) {
+            if (target.getRoleArn() != null || !"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            String action = IamAuthorizedActions.actionFor("lambda", "Invoke");
+            throw new AwsException("AccessDeniedException", AccessDeniedMessages.notAuthorized(EVENTS_PRINCIPAL,
+                    action, arn, PolicyType.RESOURCE_BASED_POLICY.noAllow(action)), 403);
         }
     }
 
