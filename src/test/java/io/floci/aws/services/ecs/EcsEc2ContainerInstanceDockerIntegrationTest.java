@@ -3,8 +3,10 @@ package io.floci.aws.services.ecs;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.BuildImageResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -41,10 +43,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,7 +61,8 @@ import static org.mockito.Mockito.when;
 /**
  * An EC2 instance whose user data names a cluster is a container instance of it. A task with the network mode
  * {@code host} then runs on the instance's network: the instance reaches it on localhost, it reads the instance's
- * metadata and its own role's credentials at the addresses AWS gives them, and mounts the instance's directories.
+ * metadata and its own role's credentials at the addresses AWS gives them, and mounts the instance's directories. The
+ * instance's Docker socket shows it the containers of the instance's tasks, and what happens to them.
  */
 @QuarkusTest
 @TestProfile(EcsEc2ContainerInstanceDockerIntegrationTest.RealInstancesAndTasks.class)
@@ -67,7 +73,25 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
             + "\"Principal\":{\"Service\":\"ecs-tasks.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
     /** Answers on its port with what it found when it started. */
     private static final String APP = """
-            import http.server, json, os, urllib.request
+            import http.client, http.server, json, os, socket, threading, urllib.request
+            class Docker(http.client.HTTPConnection):
+                def connect(self):
+                    self.sock = socket.socket(socket.AF_UNIX)
+                    self.sock.connect("/var/run/docker.sock")
+            def docker(path):
+                connection = Docker("docker")
+                connection.request("GET", path)
+                return connection.getresponse()
+            def task(labels):
+                return labels["com.amazonaws.ecs.task-arn"]
+            started = []
+            events = docker('/v1.41/events?filters=%7B%22event%22%3A%5B%22start%22%5D%7D')
+            def follow():
+                for line in events:
+                    started.append(task(json.loads(line)["Actor"]["Attributes"]))
+            threading.Thread(target=follow, daemon=True).start()
+            containers = json.loads(docker("/v1.41/containers/json?all=1").read())
+            inspected = json.loads(docker("/containers/%s/json" % containers[0]["Id"]).read())
             def read(url, method="GET", **headers):
                 request = urllib.request.Request(url, method=method, headers=headers)
                 return urllib.request.urlopen(request, timeout=10).read().decode()
@@ -79,6 +103,10 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
                 "shared": sorted(os.listdir("/host/shared")),
                 "approved": os.listdir("/host/approved"),
                 "outside": os.listdir("/host/outside"),
+                "tasks": [task(container["Labels"]) for container in containers],
+                "environment": inspected["Config"].get("Env"),
+                "images": docker("/images/json").status,
+                "started": started,
             }
             open("/host/shared/" + os.environ["PORT"], "w").close()
             class Answer(http.server.BaseHTTPRequestHandler):
@@ -145,6 +173,30 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
         }
     }
 
+    /**
+     * A task on no EC2 instance that claims to run on {@code instanceId}: its definition and its image both carry the
+     * label Floci tells the tasks of an instance by.
+     */
+    private String claimToRunOn(String instanceId, EcsClient ecs, String cluster) throws IOException {
+        Path context = Files.createDirectory(outside.resolve("context"));
+        Files.writeString(context.resolve("Dockerfile"), "FROM " + TestImages.PYTHON_ALPINE + "\nLABEL "
+                + ContainerStorageHelper.ECS_INSTANCE_LABEL + "=" + instanceId + "\n");
+        String image = cluster + ":claims";
+        try (BuildImageResultCallback build = docker.buildImageCmd(context.toFile()).withTags(Set.of(image))
+                .exec(new BuildImageResultCallback())) {
+            build.awaitImageId(120, TimeUnit.SECONDS);
+        }
+        String elsewhere = cluster + "-elsewhere";
+        ecs.createCluster(b -> b.clusterName(elsewhere));
+        ecs.registerContainerInstance(b -> b.cluster(elsewhere));
+        ecs.registerTaskDefinition(b -> b.family(elsewhere).requiresCompatibilities(Compatibility.EC2)
+                .containerDefinitions(c -> c.name("by-image").image(image).memory(64).essential(true).command("sleep", "300"),
+                        c -> c.name("by-definition").image(TestImages.PYTHON_ALPINE).memory(64).essential(true).command("sleep", "300")
+                                .dockerLabels(Map.of(ContainerStorageHelper.ECS_INSTANCE_LABEL, instanceId))));
+        run(ecs, elsewhere);
+        return image;
+    }
+
     /** RegisterContainerInstance can name any instance, so its tasks run as on none: on the Docker host's terms. */
     @Test
     void aTaskOnAnInstanceRegisteredByHandGetsNothingOfIt() {
@@ -182,6 +234,7 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
     @Test
     void aHostTaskUsesTheNetworkAndDirectoriesOfTheInstanceItIsPlacedOn() throws Exception {
         String cluster = "hosts-" + UUID.randomUUID().toString().substring(0, 8);
+        String claiming = null;
         String userData = "#!/bin/sh\necho ECS_CLUSTER=" + cluster + " >> /etc/ecs/ecs.config\n"
                 + "sleep 3\nmkdir /opt/shared\ntouch /opt/shared/of-user-data\n";
         try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", "test", Region.US_EAST_1);
@@ -198,6 +251,7 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
                 ecs.createCluster(b -> b.clusterName(cluster));
                 String hostArn = await().atMost(LIMIT).until(() -> ecs.listContainerInstances(b -> b.cluster(cluster))
                         .containerInstanceArns(), arns -> arns.size() == 1).getFirst();
+                claiming = claimToRunOn(instanceId, ecs, cluster);
                 ContainerInstance host = host(ecs, cluster, hostArn);
                 assertEquals(instanceId, host.ec2InstanceId());
                 assertTrue(host.agentConnected());
@@ -209,23 +263,34 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
                 assertEquals(instanceId, found.path("instance").asText());
                 assertEquals(role, found.path("role").asText());
                 assertEquals("ECS_CLUSTER=" + cluster + "\n", found.path("agent").asText());
-                assertEquals("[\"of-user-data\"]", found.path("shared").toString(), "no task comes before the user data is done");
-                assertEquals("[\"shown\"]", found.path("approved").toString(), "of the Docker host what the operator approved");
-                assertEquals("[]", found.path("outside").toString(), "and nothing else");
+                assertEquals(List.of("of-user-data"), texts(found.path("shared")), "no task comes before the user data is done");
+                assertEquals(List.of("shown"), texts(found.path("approved")), "of the Docker host what the operator approved");
+                assertEquals(List.of(), texts(found.path("outside")), "and nothing else");
+                assertEquals(List.of(first.taskArn()), texts(found.path("tasks")), "no container but its own");
+                assertTrue(found.path("environment").isNull(), found::toString);
+                assertEquals(403, found.path("images").asInt());
 
-                run(ecs, cluster, role, 8082);
-                assertEquals("[\"8081\",\"of-user-data\"]", ask(instanceId, 8082).path("shared").toString(),
-                        "the tasks of an instance share its directories");
+                Task second = run(ecs, cluster, role, 8082);
+                found = ask(instanceId, 8082);
+                assertEquals(List.of("8081", "of-user-data"), texts(found.path("shared")), "the tasks of an instance share its directories");
+                assertEquals(Set.of(first.taskArn(), second.taskArn()), Set.copyOf(texts(found.path("tasks"))));
+                assertEquals(List.of(second.taskArn()), texts(ask(instanceId, 8081).path("started")));
                 assertFalse(instanceVolumes().isEmpty());
+                assertFalse(dockerSockets().isEmpty());
 
                 ec2.terminateInstances(b -> b.instanceIds(instanceId));
                 Task ended = await().atMost(LIMIT).until(() -> ecs.describeTasks(b -> b.cluster(cluster).tasks(first.taskArn()))
                         .tasks().getFirst(), task -> "STOPPED".equals(task.lastStatus()));
                 assertEquals("Host EC2 (instance " + instanceId + ") terminated.", ended.stoppedReason());
                 assertEquals("INACTIVE", host(ecs, cluster, hostArn).status());
-                await().atMost(LIMIT).until(() -> instanceVolumes().isEmpty());
+                await().atMost(LIMIT).until(() -> instanceVolumes().isEmpty() && dockerSockets().isEmpty());
             } finally {
                 ec2.terminateInstances(b -> b.instanceIds(instanceId));
+                if (claiming != null) {
+                    ecs.listTasks(b -> b.cluster(cluster + "-elsewhere")).taskArns()
+                            .forEach(task -> ecs.stopTask(b -> b.cluster(cluster + "-elsewhere").task(task)));
+                    docker.removeImageCmd(claiming).withForce(true).exec();
+                }
             }
         }
     }
@@ -240,7 +305,8 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
                 .volumes(v -> v.name("agent").host(h -> h.sourcePath("/etc/ecs/")),
                         v -> v.name("shared").host(h -> h.sourcePath("/opt/shared")),
                         v -> v.name("approved").host(h -> h.sourcePath(approved.toString())),
-                        v -> v.name("outside").host(h -> h.sourcePath(outside.toString())))
+                        v -> v.name("outside").host(h -> h.sourcePath(outside.toString())),
+                        v -> v.name("docker").host(h -> h.sourcePath("/var/run/docker.sock")))
                 .containerDefinitions(c -> c.name("app").image(TestImages.PYTHON_ALPINE).memory(128).essential(true)
                         .entryPoint("python3", "-u", "-c").command(APP)
                         .environment(e -> e.name("PORT").value(String.valueOf(port)))
@@ -248,7 +314,8 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
                         .mountPoints(m -> m.sourceVolume("agent").containerPath("/host/ecs").readOnly(true),
                                 m -> m.sourceVolume("shared").containerPath("/host/shared"),
                                 m -> m.sourceVolume("approved").containerPath("/host/approved").readOnly(true),
-                                m -> m.sourceVolume("outside").containerPath("/host/outside"))));
+                                m -> m.sourceVolume("outside").containerPath("/host/outside"),
+                                m -> m.sourceVolume("docker").containerPath("/var/run/docker.sock").readOnly(true))));
     }
 
     private Task run(EcsClient ecs, String cluster, String role, int port) {
@@ -275,8 +342,19 @@ class EcsEc2ContainerInstanceDockerIntegrationTest {
         return new ObjectMapper().readTree(answer);
     }
 
+    private static List<String> texts(JsonNode array) {
+        List<String> texts = new ArrayList<>();
+        array.forEach(text -> texts.add(text.asText()));
+        return texts;
+    }
+
     private List<InspectVolumeResponse> instanceVolumes() {
-        return docker.listVolumesCmd().withFilter("name", List.of(ContainerStorageHelper.dockerName(config, "ecs-instance-volume")))
+        return docker.listVolumesCmd().withFilter("name", List.of(ContainerStorageHelper.dockerName(config, "ecs-instance-")))
                 .exec().getVolumes();
+    }
+
+    private List<Container> dockerSockets() {
+        return docker.listContainersCmd().withShowAll(true)
+                .withNameFilter(List.of(ContainerStorageHelper.dockerName(config, "ecs-instance-"))).exec();
     }
 }

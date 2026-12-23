@@ -1570,7 +1570,7 @@ public class EcsJsonHandler {
             if (hostSourcePath != null && !hostSourcePath.isBlank()) {
                 if (onInstances.getAsBoolean() && EcsInstanceVolumes.holds(hostSourcePath)) {
                     // Where its tasks run decides whose directory this is. A launch on the Docker host asks the policy.
-                    hostVolumePolicy.validateForm(hostSourcePath);
+                    hostVolumePolicy.validateOnInstance(hostSourcePath);
                 } else {
                     hostVolumePolicy.validate(hostSourcePath);
                 }
