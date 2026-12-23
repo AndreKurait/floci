@@ -176,6 +176,18 @@ class ApiGatewayV2SettingsTest {
     }
 
     @Test
+    void theMaxAgeOfCorsMayBeText() throws Exception {
+        String cors = ",\"CorsConfiguration\":{\"AllowOrigins\":[\"https://a.example\"],\"MaxAge\":\"%s\"}";
+
+        StackResource created = create(API, api(cors.formatted("60")));
+        assertEquals(60, service.getApi(REGION, created.getPhysicalId()).getCorsConfiguration().maxAge());
+
+        StackResource refused = provisioner.provision("Resource", API, mapper.readTree(api(cors.formatted("long"))),
+                engine(mapper, REGION, Map.of()), REGION, ACCOUNT, "test-stack", null, Map.of());
+        assertEquals("Value of property MaxAge must be an integer.", refused.getStatusReason());
+    }
+
+    @Test
     void aBodyBringsItsCorsAndEndpointSettings() throws Exception {
         String body = """
                 ,%s"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"paths":{},"servers":[

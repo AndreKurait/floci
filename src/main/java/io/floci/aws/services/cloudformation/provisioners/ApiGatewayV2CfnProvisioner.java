@@ -387,7 +387,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         // Read before anything changes, so a document that cannot be read leaves the API as it was.
         JsonNode body = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
-        Map<String, Object> cors = parseCors(props != null ? props.get("CorsConfiguration") : null, engine);
+        Map<String, Object> cors = parseCors(props != null ? props.get("CorsConfiguration") : null, ctx);
         if (cors == null && body != null) {
             cors = corsSettings(body.path(ApiGatewayV2OpenApiImporter.EXT_CORS));
         }
@@ -1162,11 +1162,16 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         return out;
     }
 
-    private Map<String, Object> parseCors(JsonNode corsNode, CloudFormationTemplateEngine engine) {
+    private Map<String, Object> parseCors(JsonNode corsNode, ProvisionContext ctx) {
         if (corsNode == null || corsNode.isNull()) {
             return null;
         }
-        return corsSettings(engine.resolveNode(corsNode));
+        Map<String, Object> settings = corsSettings(ctx.engine().resolveNode(corsNode));
+        if (settings != null && settings.containsKey("maxAge")) {
+            // A reference to a parameter resolves to text.
+            settings.put("maxAge", ctx.resolveOptionalInt(ctx.engine().resolveNode(corsNode), "MaxAge"));
+        }
+        return settings;
     }
 
     /**
