@@ -477,9 +477,9 @@ class EventBridgeV2TaggingTest {
         Map<String, String> subscriberTags = service.storedTags(subscriberArn);
 
         assertError("AccessDeniedException", 403, RESERVED, () -> service.replaceEventBusSettings(busArn,
-                json("{\"Description\":\"changed\",\"Tags\":{\"aws:x\":\"v\"}}"), REGION));
+                json("{\"Description\":\"changed\",\"Tags\":{\"aws:x\":\"v\"}}"), REGION, UNCHECKED));
         assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceEventBusSettings(busArn,
-                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION));
+                json("{\"Description\":\"changed\",\"Tags\":" + tagsOf(51) + "}"), REGION, UNCHECKED));
         assertError("AccessDeniedException", 403, RESERVED, () -> service.replaceSubscriberSettings(subscriberArn,
                 json("{\"Description\":\"changed\",\"Tags\":{\"AWS:y\":\"v\"}}"), REGION));
         assertError("LimitExceededException", 400, TAG_LIMIT, () -> service.replaceSubscriberSettings(subscriberArn,

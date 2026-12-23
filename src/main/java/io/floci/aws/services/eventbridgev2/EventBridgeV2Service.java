@@ -231,8 +231,10 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     /**
      * Sets a bus's description, KMS key, retention and tags to what the request gives, clearing those it leaves
      * out, as a CloudFormation update of the bus's template does. The name is the bus's identity and is not read.
+     * {@code checks} decides the caller's own permissions on the key the template sets, before anything is stored.
      */
-    public synchronized EventBusV2 replaceEventBusSettings(String eventBusArn, JsonNode request, String region) {
+    public synchronized EventBusV2 replaceEventBusSettings(String eventBusArn, JsonNode request, String region,
+                                                           EventBusV2KeyAuthorizer.Checks checks) {
         EventBusV2 bus = requireEventBus(eventBusArn, region);
         String description = optionalDescription(request);
         String kmsKeyIdentifier = optionalKmsKeyIdentifier(request);
@@ -240,6 +242,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
         eventSources.requireBusKey(kmsKeyIdentifier, region);
+        checks.update(bus.getKmsKeyIdentifier(), Objects.requireNonNullElse(kmsKeyIdentifier, ""), bus.getArn());
         requireStoredTagLimit(tags.size());
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);

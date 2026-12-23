@@ -10,6 +10,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.testing.ManualClock;
@@ -53,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
@@ -61,6 +63,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class EventBridgeV2ServiceTest {
     private static final String REGION = "us-east-1";
@@ -187,7 +190,7 @@ class EventBridgeV2ServiceTest {
         keys.missingKey("alias/missing");
 
         assertKeyNotFound(assertThrows(AwsException.class, () -> service.replaceEventBusSettings(arn,
-                json(busWithKey("orders", "alias/missing")), REGION)));
+                json(busWithKey("orders", "alias/missing")), REGION, UNCHECKED)));
         assertNull(service.findEventBus(arn, REGION).orElseThrow().getKmsKeyIdentifier());
     }
 
@@ -381,6 +384,21 @@ class EventBridgeV2ServiceTest {
 
         assertNull(updated.getKmsKeyIdentifier());
         assertEquals(NOW.plus(Duration.ofMinutes(1)), updated.getLastModifiedTime());
+    }
+
+    @Test
+    void replaceEventBusSettings_droppingTheKeyIsRefusedWhenTheKeyMayNotBeDecrypted_andKeepsTheKey() {
+        String arn = service.createEventBus(json(busWithKey("orders", "alias/orders")), REGION, UNCHECKED).getArn();
+        ForwardedRequestAuthorizer forwarded = mock(ForwardedRequestAuthorizer.class);
+        when(forwarded.decide(any(), any(), anyString(), anyString())).thenReturn(
+                new ForwardedRequestAuthorizer.Decision.Refused("The stack's role may not decrypt the key."));
+        EventBusV2KeyAuthorizer.Checks checks = new EventBusV2KeyAuthorizer(forwarded)
+                .by(ForwardedRequestAuthorizer.Caller.role("arn:aws:iam::000000000000:role/stack"));
+
+        assertThrows(AwsException.class,
+                () -> service.replaceEventBusSettings(arn, json("{\"Name\":\"orders\"}"), REGION, checks));
+
+        assertEquals("alias/orders", service.findEventBus(arn, REGION).orElseThrow().getKmsKeyIdentifier());
     }
 
     @Test
@@ -950,7 +968,7 @@ class EventBridgeV2ServiceTest {
         String bus = service.createEventBus(json("{\"Name\":\"orders\",\"Description\":\"old\","
                 + "\"Tags\":{\"team\":\"a\"}}"), REGION, UNCHECKED).getArn();
         EventBusV2 before = snapshot(service.findEventBus(bus, REGION).orElseThrow(), EventBusV2.class);
-        service.replaceEventBusSettings(bus, json("{\"Name\":\"orders\",\"Description\":\"new\"}"), REGION);
+        service.replaceEventBusSettings(bus, json("{\"Name\":\"orders\",\"Description\":\"new\"}"), REGION, UNCHECKED);
 
         service.restoreEventBus(before, REGION);
 
@@ -1085,7 +1103,7 @@ class EventBridgeV2ServiceTest {
 
         AwsException e = assertThrows(AwsException.class, () -> service.replaceEventBusSettings(arn,
                 json("{\"Name\":\"orders\",\"Description\":\"changed\",\"StorageConfiguration\":"
-                        + "{\"RetentionPeriodInDays\":999}}"), REGION));
+                        + "{\"RetentionPeriodInDays\":999}}"), REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals("d", service.findEventBus(arn, REGION).orElseThrow().getDescription());

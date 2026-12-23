@@ -111,14 +111,27 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         String name = requireName(request, EVENT_BUS);
         Optional<EventBusV2> prior = ctx.isUpdate()
                 ? service.findEventBus(ctx.priorPhysicalId(), ctx.region()) : Optional.empty();
-        EventBusV2 bus;
-        if (prior.isPresent() && prior.get().getName().equals(name)) {
-            r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
-            bus = service.replaceEventBusSettings(ctx.priorPhysicalId(), request, ctx.region());
-        } else {
-            bus = service.createEventBus(request, ctx.region(), busKeys.by(operationCaller.caller(ctx.region())));
+        EventBusV2KeyAuthorizer.Checks checks = busKeys.by(operationCaller.caller(ctx.region()));
+        if (prior.isEmpty() || !prior.get().getName().equals(name)) {
+            publishBusAttributes(r, service.createEventBus(request, ctx.region(), checks));
+            return;
         }
-        publishBusAttributes(r, bus);
+        if (!ctx.writes(r.getResourceType(), props) && sameKey(prior.get(), request)) {
+            publishBusAttributes(r, prior.get());
+            return;
+        }
+        r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+        publishBusAttributes(r, service.replaceEventBusSettings(ctx.priorPhysicalId(), request, ctx.region(), checks));
+    }
+
+    /**
+     * Whether the template's key is the bus's key, an absent key matching an absent one. CloudFormation makes no call
+     * for a bus whose properties and key are unchanged, so such a bus is neither written nor checked; a template that
+     * drops the key is a change, and its removal decrypts with the current key.
+     */
+    private static boolean sameKey(EventBusV2 bus, JsonNode request) {
+        String template = JsonNodes.asText(request.path("EncryptionConfiguration").path("KmsKeyIdentifier"), "");
+        return Objects.requireNonNullElse(bus.getKmsKeyIdentifier(), "").equals(template);
     }
 
     private static void publishBusAttributes(StackResource r, EventBusV2 bus) {

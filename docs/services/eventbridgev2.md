@@ -64,8 +64,12 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   With IAM enforcement on, `CreateEventBus` checks the caller's own permissions on the key: `kms:DescribeKey`,
   `kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncryptFrom`, `kms:ReEncryptTo` and `kms:Decrypt`. An `UpdateEventBus`
   that sets a key checks `kms:DescribeKey` on it, and one that changes it to another key also checks `kms:Decrypt` on
-  the current key, and `kms:Encrypt` and `kms:Decrypt` on the new one. Removing the key checks `kms:Decrypt` on the current key. A refusal fails
-  with `AccessDeniedException` and changes nothing.
+  the current key, and `kms:Encrypt` and `kms:Decrypt` on the new one. Removing the key checks `kms:Decrypt` on the
+  current key. A refusal fails with `AccessDeniedException` and changes nothing. A stack checks these as its execution
+  role, or as the caller of the operation when it has none. It checks a bus it creates, including one it creates again
+  because the bus is gone, and a bus whose properties change or whose key was changed outside the stack, which it puts
+  back. A stack that drops the key checks `kms:Decrypt` on the current key, and a bus whose properties and key are
+  unchanged is neither written nor checked.
   An empty value is accepted. The state of the key is not checked.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set. The bus
   keeps every event it accepts for that many days, for subscribers that start in the past. See

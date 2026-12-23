@@ -11,6 +11,8 @@ import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** The EventBridge V2 provisioner in isolation, over a mocked service. */
@@ -47,11 +50,15 @@ class EventsV2CfnProvisionerTest {
             "arn:aws:events:us-east-1:000000000000:subscriber/large/zyxwvutsrqponmlkjihgfedcb";
     private static final Instant NOW = Instant.parse("2026-10-28T12:00:00Z");
     private static final String TARGET = "arn:aws:sqs:us-east-1:000000000000:q";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/stack";
+    private static final String KEY = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final EventBridgeV2Service service = mock(EventBridgeV2Service.class);
-    private final EventsV2CfnProvisioner provisioner = new EventsV2CfnProvisioner(service,
-            new EventBusV2KeyAuthorizer(mock(ForwardedRequestAuthorizer.class)), mock(CfnOperationCaller.class));
+    private final ForwardedRequestAuthorizer forwarded = mock(ForwardedRequestAuthorizer.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final EventsV2CfnProvisioner provisioner =
+            new EventsV2CfnProvisioner(service, new EventBusV2KeyAuthorizer(forwarded), operationCaller);
 
     @Test
     void aBusIsCreatedFromItsPropertiesAndSetsRefAndEveryAttribute() throws Exception {
@@ -76,13 +83,32 @@ class EventsV2CfnProvisionerTest {
     @Test
     void anUpdateKeepingTheBusNameChangesItInPlace() throws Exception {
         when(service.findEventBus(BUS, REGION)).thenReturn(Optional.of(bus("orders")));
-        when(service.replaceEventBusSettings(eq(BUS), any(), eq(REGION))).thenReturn(bus("orders"));
+        when(service.replaceEventBusSettings(eq(BUS), any(), eq(REGION), any())).thenReturn(bus("orders"));
 
         provisioner.provision(resource(EventsV2CfnProvisioner.EVENT_BUS),
                 json("{\"Name\":\"orders\",\"Description\":\"new\"}"), ctx(BUS));
 
-        verify(service).replaceEventBusSettings(eq(BUS), any(), eq(REGION));
+        verify(service).replaceEventBusSettings(eq(BUS), any(), eq(REGION), any());
         verify(service, never()).createEventBus(any(), anyString(), any());
+    }
+
+    @Test
+    void aBusUnderAKeyIsCheckedForTheStacksOwnCaller() throws Exception {
+        when(operationCaller.caller(REGION)).thenReturn(Caller.role(ROLE));
+        when(forwarded.decide(any(), any(), anyString(), anyString()))
+                .thenReturn(new Decision.Refused("The stack's role may not use the key."));
+        when(service.createEventBus(any(), eq(REGION), any())).thenReturn(bus("orders"));
+
+        provisioner.provision(resource(EventsV2CfnProvisioner.EVENT_BUS),
+                json("{\"Name\":\"orders\",\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"" + KEY + "\"}}"),
+                ctx(null));
+
+        ArgumentCaptor<EventBusV2KeyAuthorizer.Checks> checks =
+                ArgumentCaptor.forClass(EventBusV2KeyAuthorizer.Checks.class);
+        verify(service).createEventBus(any(), eq(REGION), checks.capture());
+        AwsException refused = assertThrows(AwsException.class, () -> checks.getValue().create(KEY, BUS));
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verify(forwarded).decide(eq(Caller.role(ROLE)), any(), eq(KEY), eq(BUS));
     }
 
     @Test
@@ -90,7 +116,7 @@ class EventsV2CfnProvisionerTest {
         EventBusV2 before = bus("orders");
         before.setDescription("old");
         when(service.findEventBus(BUS, REGION)).thenReturn(Optional.of(before));
-        when(service.replaceEventBusSettings(eq(BUS), any(), eq(REGION))).thenAnswer(inv -> {
+        when(service.replaceEventBusSettings(eq(BUS), any(), eq(REGION), any())).thenAnswer(inv -> {
             before.setDescription("new");
             return before;
         });
@@ -401,6 +427,102 @@ class EventsV2CfnProvisionerTest {
         subscriber.setCreationTime(NOW);
         subscriber.setLastModifiedTime(NOW);
         return subscriber;
+    }
+
+    @Test
+    void aBusThatIsGoneIsCreatedAgainUnderItsKeyOnlyWhenTheStackMayUseIt() throws Exception {
+        when(operationCaller.caller(REGION)).thenReturn(Caller.role(ROLE));
+        when(forwarded.decide(any(), any(), anyString(), anyString()))
+                .thenReturn(new Decision.Refused("The stack's role may not use the key."));
+        when(service.findEventBus(BUS, REGION)).thenReturn(Optional.empty());
+        when(service.createEventBus(any(), eq(REGION), any())).thenReturn(bus("orders"));
+        String props = keyed(KEY);
+
+        provisioner.provision(resource(EventsV2CfnProvisioner.EVENT_BUS), json(props), unchanged(BUS, props));
+
+        ArgumentCaptor<EventBusV2KeyAuthorizer.Checks> checks =
+                ArgumentCaptor.forClass(EventBusV2KeyAuthorizer.Checks.class);
+        verify(service).createEventBus(any(), eq(REGION), checks.capture());
+        assertThrows(AwsException.class, () -> checks.getValue().create(KEY, BUS));
+    }
+
+    @Test
+    void aKeyChangedOutsideTheStackIsPutBackOnlyWhenTheStackMayUseBothKeys() throws Exception {
+        String outside = "arn:aws:kms:us-east-1:000000000000:key/outside";
+        EventBusV2 current = bus("orders");
+        current.setKmsKeyIdentifier(outside);
+        when(service.findEventBus(BUS, REGION)).thenReturn(Optional.of(current));
+        when(operationCaller.caller(REGION)).thenReturn(Caller.role(ROLE));
+        when(forwarded.decide(any(), any(), anyString(), anyString()))
+                .thenReturn(new Decision.Refused("The stack's role may not use the key."));
+        when(service.replaceEventBusSettings(eq(BUS), any(), eq(REGION), any())).thenReturn(current);
+        String props = keyed(KEY);
+
+        provisioner.provision(resource(EventsV2CfnProvisioner.EVENT_BUS), json(props), unchanged(BUS, props));
+
+        ArgumentCaptor<EventBusV2KeyAuthorizer.Checks> checks =
+                ArgumentCaptor.forClass(EventBusV2KeyAuthorizer.Checks.class);
+        verify(service).replaceEventBusSettings(eq(BUS), any(), eq(REGION), checks.capture());
+        AwsException refused = assertThrows(AwsException.class,
+                () -> checks.getValue().update(outside, KEY, BUS));
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+    }
+
+    @Test
+    void aBusWhoseKeyAndPropertiesAreUnchangedIsNeitherWrittenNorAsked() throws Exception {
+        EventBusV2 current = bus("orders");
+        current.setKmsKeyIdentifier(KEY);
+        when(service.findEventBus(BUS, REGION)).thenReturn(Optional.of(current));
+        String props = keyed(KEY);
+
+        provisioner.provision(resource(EventsV2CfnProvisioner.EVENT_BUS), json(props), unchanged(BUS, props));
+
+        verify(service, never()).replaceEventBusSettings(any(), any(), any(), any());
+        verify(service, never()).createEventBus(any(), any(), any());
+        verifyNoInteractions(forwarded);
+    }
+
+    @Test
+    void aStackThatDropsTheKeyDecryptsWithTheCurrentKeyOrIsRefused() throws Exception {
+        EventBusV2 current = bus("orders");
+        current.setKmsKeyIdentifier(KEY);
+        when(service.findEventBus(BUS, REGION)).thenReturn(Optional.of(current));
+        when(service.replaceEventBusSettings(eq(BUS), any(), eq(REGION), any())).thenReturn(current);
+        when(operationCaller.caller(REGION)).thenReturn(Caller.role(ROLE));
+        when(forwarded.decide(any(), any(), anyString(), anyString()))
+                .thenReturn(new Decision.Refused("The stack's role may not decrypt the key."));
+
+        provisioner.provision(resource(EventsV2CfnProvisioner.EVENT_BUS), json("{\"Name\":\"orders\"}"),
+                withPrior(BUS, keyed(KEY)));
+
+        ArgumentCaptor<EventBusV2KeyAuthorizer.Checks> checks =
+                ArgumentCaptor.forClass(EventBusV2KeyAuthorizer.Checks.class);
+        verify(service).replaceEventBusSettings(eq(BUS), any(), eq(REGION), checks.capture());
+        AwsException refused = assertThrows(AwsException.class, () -> checks.getValue().update(KEY, "", BUS));
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verify(forwarded).decide(eq(Caller.role(ROLE)), any(), eq(KEY), eq(BUS));
+    }
+
+    private static String keyed(String key) {
+        return "{\"Name\":\"orders\",\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"" + key + "\"}}";
+    }
+
+    /** An update whose prior properties are {@code props}, so that no property of the bus has changed. */
+    private ProvisionContext unchanged(String priorPhysicalId, String props) throws Exception {
+        return withPrior(priorPhysicalId, props);
+    }
+
+    /** An update whose prior properties are {@code priorProps}, the template being {@code props}. */
+    private ProvisionContext withPrior(String priorPhysicalId, String priorProps) throws Exception {
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolve(any())).thenAnswer(inv -> {
+            JsonNode node = inv.getArgument(0);
+            return node == null ? null : JsonNodes.asText(node);
+        });
+        return new ProvisionContext(engine, REGION, "000000000000", "stack", priorPhysicalId, event -> { },
+                json(priorProps), null, null, engine, null, null);
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
