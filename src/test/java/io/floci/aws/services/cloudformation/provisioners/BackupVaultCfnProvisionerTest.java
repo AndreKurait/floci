@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -56,6 +58,10 @@ class BackupVaultCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return ctx(priorPhysicalId, null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProps) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -71,7 +77,8 @@ class BackupVaultCfnProvisionerTest {
             ((JsonNode) inv.getArgument(0)).forEach(value -> values.add(value.asText()));
             return values;
         });
-        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> { },
+                priorProps);
     }
 
     private static StackResource resource(String priorPhysicalId) {
@@ -333,16 +340,87 @@ class BackupVaultCfnProvisionerTest {
     }
 
     @Test
-    void aSettingTheServiceRefusesOnUpdateLeavesTheVaultItHas() {
+    void aSettingTheServiceRefusesOnUpdateLeavesTheVaultAndItsPolicyAsTheyAre() {
         when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
-        doThrow(new AwsException("InvalidParameterValueException", "bad policy", 400))
-                .when(backup).putBackupVaultAccessPolicy(eq("my-vault"), eq(REGION), anyString());
+        doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
+                .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
 
         assertThrows(AwsException.class, () -> provisioner.provision(resource("my-vault"),
                 withSettings(props("my-vault", null, null)), ctx("my-vault")));
 
         verify(backup, never()).deleteBackupVault(any(), any());
-        verify(backup, never()).putBackupVaultLockConfiguration(any(), any(), any(), any(), any());
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+    }
+
+    @Test
+    void thePolicyIsPutAfterTheNotificationsAndTheLock() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
+
+        provisioner.provision(resource("my-vault"), withSettings(props("my-vault", null, null)), ctx("my-vault"));
+
+        InOrder order = inOrder(backup);
+        order.verify(backup).putBackupVaultNotifications(eq("my-vault"), eq(REGION), anyString(), anyList());
+        order.verify(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
+        order.verify(backup).putBackupVaultAccessPolicy(eq("my-vault"), eq(REGION), anyString());
+    }
+
+    @Test
+    void aPolicyTheUpdateRemovesIsDeletedFromTheVault() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
+        ObjectNode previous = props("my-vault", null, null);
+        previous.set("AccessPolicy", mapper.readTree(POLICY));
+
+        provisioner.provision(resource("my-vault"), props("my-vault", null, null), ctx("my-vault", previous));
+
+        verify(backup).deleteBackupVaultAccessPolicy("my-vault", REGION);
+        verify(backup, never()).putBackupVaultAccessPolicy(any(), any(), any());
+    }
+
+    @Test
+    void aPolicyTheStackNeverDeclaredIsLeftAlone() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
+
+        provisioner.provision(resource("my-vault"), props("my-vault", null, null),
+                ctx("my-vault", props("my-vault", null, null)));
+        provisioner.provision(resource("my-vault"), props("my-vault", null, null), ctx("my-vault"));
+
+        verify(backup, never()).deleteBackupVaultAccessPolicy(any(), any());
+    }
+
+    @Test
+    void aRefusedLockLeavesThePolicyTheUpdateRemovesInPlace() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
+        doThrow(new AwsException("InvalidParameterValueException", "bad lock", 400))
+                .when(backup).putBackupVaultLockConfiguration(eq("my-vault"), eq(REGION), anyLong(), anyLong(), isNull());
+        ObjectNode previous = props("my-vault", null, null);
+        previous.set("AccessPolicy", mapper.readTree(POLICY));
+        ObjectNode current = props("my-vault", null, null);
+        ObjectNode lock = current.putObject("LockConfiguration");
+        lock.put("MinRetentionDays", 7);
+        lock.put("MaxRetentionDays", 90);
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("my-vault"), current, ctx("my-vault", previous)));
+
+        verify(backup, never()).deleteBackupVaultAccessPolicy(any(), any());
+    }
+
+    @Test
+    void aDeclaredPolicyThatResolvesToBlankIsHandedToTheVaultToBeRefused() {
+        when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, Map.of()));
+        doThrow(new AwsException("InvalidParameterValueException",
+                "Policy must be a non-empty resource policy document", 400))
+                .when(backup).putBackupVaultAccessPolicy("my-vault", REGION, "");
+        ObjectNode props = props("my-vault", null, null);
+        props.put("AccessPolicy", "");
+        ObjectNode previous = props("my-vault", null, null);
+        previous.set("AccessPolicy", mapper.readTree(POLICY));
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("my-vault"), props, ctx("my-vault", previous)));
+
+        assertEquals("InvalidParameterValueException", e.getErrorCode());
+        verify(backup, never()).deleteBackupVaultAccessPolicy(any(), any());
     }
 
     @Test

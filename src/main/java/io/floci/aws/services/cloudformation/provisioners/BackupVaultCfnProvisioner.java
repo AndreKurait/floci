@@ -28,13 +28,16 @@ import java.util.UUID;
  * is createOnly too. BackupVaultTags update in place.
  *
  * <p>AccessPolicy, Notifications and LockConfiguration go to the vault's own sub-resource calls on
- * create and update. A property the template leaves out is not touched, and one an update removes
- * leaves what the vault holds in place: the property pages do not say that removal clears it.
- * The settings are applied after the vault exists and before it is recorded, so one that is refused
- * removes the vault it was creating instead of leaving it behind, and the lock goes last so no
- * refused setting can follow it. A lock the vault already carries with the same retention bounds and
- * mode is left alone, since a second put would only move a compliance lock's date and, once that date
- * has passed, the service refuses it and every later update of the stack would fail.
+ * create and update. A property the template leaves out is not touched. An update that removes the
+ * AccessPolicy the previous template declared deletes the policy the vault holds, because that policy
+ * decides who may act on the vault and the stack no longer asks for it; a policy the stack never
+ * declared survives. A removed Notifications or LockConfiguration leaves what the vault holds in
+ * place, since neither grants access. The settings are applied after the vault exists and before it is
+ * recorded, so one that is refused removes the vault it was creating instead of leaving it behind.
+ * The policy goes last, so a refused notification or lock leaves the policy the vault already holds
+ * in force. A lock the vault already carries with the same retention bounds and mode is left alone,
+ * since a second put would only move a compliance lock's date and, once that date has passed, the
+ * service refuses it and every later update of the stack would fail.
  */
 @ApplicationScoped
 public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
@@ -43,6 +46,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::Backup::BackupVault";
     private static final String NOT_FOUND = "ResourceNotFoundException";
+    private static final String ACCESS_POLICY = "AccessPolicy";
     /** The Backup API's limit on a vault name. */
     private static final int VAULT_NAME_MAX = 50;
 
@@ -74,7 +78,8 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             if (existing != null) {
                 rejectIfChanged("EncryptionKeyArn", existing.getEncryptionKeyArn(), encryptionKeyArn);
                 reconcileTags(existing, tags);
-                applySettings(existing, settings, ctx.region(), true);
+                boolean policyRemoved = ctx.changes(TYPE, props).dropped().contains(ACCESS_POLICY);
+                applySettings(existing, settings, ctx.region(), true, policyRemoved);
                 record(r, existing);
                 return;
             }
@@ -82,7 +87,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         BackupVault created = backupService.createBackupVault(name, encryptionKeyArn,
                 UUID.randomUUID().toString(), tags, ctx.region());
         try {
-            applySettings(created, settings, ctx.region(), false);
+            applySettings(created, settings, ctx.region(), false, false);
         } catch (RuntimeException e) {
             removeQuietly(created, ctx.region());
             throw e;
@@ -91,20 +96,25 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Sends the template's access policy, notification target and lock to the vault, each only when
-     * the template declares it.
+     * Sends the template's notification target, lock and access policy to the vault, each only when
+     * the template declares it, and deletes the access policy when {@code policyRemoved} says the
+     * update took the property away. The policy is last, so a refused setting before it leaves the
+     * policy the vault holds untouched.
      */
-    private void applySettings(BackupVault vault, Settings settings, String region, boolean existing) {
+    private void applySettings(BackupVault vault, Settings settings, String region, boolean existing,
+                               boolean policyRemoved) {
         String name = vault.getBackupVaultName();
-        if (settings.accessPolicy() != null) {
-            backupService.putBackupVaultAccessPolicy(name, region, settings.accessPolicy());
-        }
         if (settings.notified()) {
             backupService.putBackupVaultNotifications(name, region, settings.snsTopicArn(), settings.events());
         }
         if (settings.locked() && !(existing && carriesLock(vault, settings))) {
             backupService.putBackupVaultLockConfiguration(name, region, settings.minRetentionDays(),
                     settings.maxRetentionDays(), settings.changeableForDays());
+        }
+        if (settings.accessPolicy() != null) {
+            backupService.putBackupVaultAccessPolicy(name, region, settings.accessPolicy());
+        } else if (policyRemoved) {
+            backupService.deleteBackupVaultAccessPolicy(name, region);
         }
     }
 
@@ -139,13 +149,16 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** The template's AccessPolicy as JSON, or null when it has none. */
+    /**
+     * The template's AccessPolicy as JSON, or null when it has none. One that resolves to blank is
+     * passed on as it is, so the vault's own check refuses it instead of the old policy staying
+     * unchanged without a word.
+     */
     private static String declaredAccessPolicy(JsonNode props, ProvisionContext ctx) {
-        if (props == null || !props.hasNonNull("AccessPolicy")) {
+        if (props == null || !props.hasNonNull(ACCESS_POLICY)) {
             return null;
         }
-        String policy = ctx.engine().resolveJsonAttributeStrict(props.get("AccessPolicy"));
-        return policy == null || policy.isBlank() ? null : policy;
+        return ctx.engine().resolveJsonAttributeStrict(props.get(ACCESS_POLICY));
     }
 
     /** A declared object-valued property, resolved, or null when the template leaves it out. */

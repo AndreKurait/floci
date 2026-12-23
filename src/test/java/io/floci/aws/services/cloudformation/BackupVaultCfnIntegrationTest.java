@@ -37,6 +37,10 @@ class BackupVaultCfnIntegrationTest {
     private static final String NAMED = "backup-vault-cfn-it-named";
     private static final String SETTINGS_STACK = "backup-vault-settings-cfn-it";
     private static final String SETTINGS_VAULT = "backup-vault-settings-cfn-it-vault";
+    private static final String DROP_STACK = "backup-vault-drop-cfn-it";
+    private static final String DROP_VAULT = "backup-vault-drop-cfn-it-vault";
+    private static final String KEPT_STACK = "backup-vault-kept-cfn-it";
+    private static final String KEPT_VAULT = "backup-vault-kept-cfn-it-vault";
     private static final String KMS = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
 
     private static final String TEMPLATE = """
@@ -127,6 +131,36 @@ class BackupVaultCfnIntegrationTest {
     }
 
     @Test
+    void aPolicyTheUpdateRemovesIsDeletedAndOneTheStackNeverDeclaredStays() {
+        String declared = ", \"AccessPolicy\": {\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"Keep\","
+                + " \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"backup:DeleteRecoveryPoint\","
+                + " \"Resource\": \"*\"}]}";
+        cloudFormation(DROP_STACK, vaultTemplate(DROP_VAULT, declared), "CreateStack", Map.of("Tag", "one"));
+        describeStack(DROP_STACK, "CREATE_COMPLETE");
+        vaultSetting(DROP_VAULT, "access-policy").statusCode(200).body("Policy", containsString("Keep"));
+
+        cloudFormation(DROP_STACK, vaultTemplate(DROP_VAULT, ""), "UpdateStack", Map.of("Tag", "two"));
+        describeStack(DROP_STACK, "UPDATE_COMPLETE");
+        vaultSetting(DROP_VAULT, "access-policy").statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+
+        cloudFormation(KEPT_STACK, vaultTemplate(KEPT_VAULT, ""), "CreateStack", Map.of("Tag", "one"));
+        describeStack(KEPT_STACK, "CREATE_COMPLETE");
+        given().header("Authorization", BACKUP_AUTH).contentType("application/json")
+            .body(Map.of("Policy", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Outside\","
+                + "\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"backup:DeleteRecoveryPoint\","
+                + "\"Resource\":\"*\"}]}"))
+        .when().put("/backup-vaults/" + KEPT_VAULT + "/access-policy").then().statusCode(204);
+        cloudFormation(KEPT_STACK, vaultTemplate(KEPT_VAULT, ""), "UpdateStack", Map.of("Tag", "two"));
+        describeStack(KEPT_STACK, "UPDATE_COMPLETE");
+        vaultSetting(KEPT_VAULT, "access-policy").statusCode(200).body("Policy", containsString("Outside"));
+
+        cloudFormation(DROP_STACK, vaultTemplate(DROP_VAULT, ""), "DeleteStack", Map.of());
+        CfnStackWaits.awaitStackDeleted(DROP_STACK);
+        cloudFormation(KEPT_STACK, vaultTemplate(KEPT_VAULT, ""), "DeleteStack", Map.of());
+        CfnStackWaits.awaitStackDeleted(KEPT_STACK);
+    }
+
+    @Test
     void createUpdateAndDeleteBackupVaults() {
         cloudFormation("CreateStack", Map.of("TagValue", "v1"));
         String created = describeStacks("CREATE_COMPLETE");
@@ -165,6 +199,24 @@ class BackupVaultCfnIntegrationTest {
 
         describeVault(NAMED).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
         describeVault(unnamed).statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    /** One vault tagged from the {@code Tag} parameter, so an update always changes something, plus extra properties. */
+    private static String vaultTemplate(String vault, String extraProperties) {
+        return """
+            {
+              "Parameters": {"Tag": {"Type": "String"}},
+              "Resources": {
+                "Vault": {
+                  "Type": "AWS::Backup::BackupVault",
+                  "Properties": {
+                    "BackupVaultName": "%s",
+                    "BackupVaultTags": {"version": {"Ref": "Tag"}}%s
+                  }
+                }
+              }
+            }
+            """.formatted(vault, extraProperties);
     }
 
     private static void cloudFormation(String action, Map<String, String> parameters) {
