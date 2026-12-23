@@ -3168,7 +3168,9 @@ kernel tracks the device's connections in a conntrack zone of its own, so none t
 attachment is taken for an accepted one; a restored device keeps its own. On a kernel without
 `CONFIG_NF_CONNTRACK_ZONES` the interface stays record-only. Instance metadata, the VPC resolver and
 Floci's control connections stay on the primary interface. `DetachNetworkInterface` removes the device,
-its route table and its rules.
+its route table and its rules. When an attachment fails and Docker doesn't confirm that the namespace is off
+the interface's network, for example because a request timed out, the namespace lets nothing pass by any
+device it gains until the interface is detached; Floci logs why the interface is record-only.
 
 Set `FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=true` to create internal Docker VPC
 bridges. This deployment setting does not change EC2 request or response fields.

@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.net;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.Network;
@@ -113,9 +114,11 @@ final class NativeVpcAddressSpace {
         }
         ContainerNetwork endpoint = new ContainerNetwork().withMacAddress(macAddress);
         DockerObjectAccessor.overrideRawValue(endpoint, "GwPriority", -1);
-        docker.connectToNetworkCmd().withContainerId(helper).withNetworkId(network)
-                .withContainerNetwork(endpoint).exec();
+        boolean connected = false;
         try {
+            docker.connectToNetworkCmd().withContainerId(helper).withNetworkId(network)
+                    .withContainerNetwork(endpoint).exec();
+            connected = true;
             ContainerNetwork attached = nativeAttachment(docker.inspectContainerCmd(helper).exec(), network);
             rejectTransportOverlap(vpc, attached);
             JsonNode links = links(docker, helper);
@@ -136,13 +139,44 @@ final class NativeVpcAddressSpace {
                     address, subnet.prefix());
             return device;
         } catch (RuntimeException failure) {
-            try {
-                docker.disconnectFromNetworkCmd().withContainerId(helper).withNetworkId(network).withForce(true).exec();
-            } catch (RuntimeException cleanupFailure) {
-                failure.addSuppressed(cleanupFailure);
+            if (!confirmedOff(docker, helper, network, connected || answered(failure), failure)) {
+                throw new AttachedDeviceUnconfirmedException(network, failure);
             }
             throw failure;
         }
+    }
+
+    /**
+     * Takes the namespace off {@code network} after {@code failure}: whether Docker confirms that it holds no endpoint
+     * there and gets none. Listing none proves it only once Docker has {@code answered} the connect, as one still under
+     * way adds the endpoint later.
+     */
+    private static boolean confirmedOff(DockerClient docker, String helper, String network, boolean answered,
+                                        RuntimeException failure) {
+        try {
+            docker.disconnectFromNetworkCmd().withContainerId(helper).withNetworkId(network).withForce(true).exec();
+            return true;
+        } catch (RuntimeException refused) {
+            // As for a namespace that is not on the network.
+            failure.addSuppressed(refused);
+        }
+        if (!answered) {
+            return false;
+        }
+        try {
+            InspectContainerResponse now = docker.inspectContainerCmd(helper).exec();
+            return now.getNetworkSettings() != null && now.getNetworkSettings().getNetworks() != null
+                    && !now.getNetworkSettings().getNetworks().containsKey(network);
+        } catch (RuntimeException unknown) {
+            failure.addSuppressed(unknown);
+            return false;
+        }
+    }
+
+    /** Whether {@code failure} is Docker's own answer: not a lost connection, a timeout or a proxy's 502 to 504. */
+    private static boolean answered(RuntimeException failure) {
+        return failure instanceof DockerException answer && answer.getHttpStatus() >= 400
+                && answer.getHttpStatus() <= 500;
     }
 
     /**

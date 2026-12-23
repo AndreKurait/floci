@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.AttachedDeviceUnconfirmedException;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.core.docker.ContainerDetector;
@@ -507,6 +508,25 @@ class Ec2HotAttachInterfaceTest {
                 .detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
         manager.unplugNetworkInterface(instance, attached);
         verify(firewall, times(2)).settleDevices("eni-0primary", "eni-0customer");
+    }
+
+    @Test
+    void aDeviceDockerMayStillAddStaysClosedUntilTheInterfaceIsDetached() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        Instance instance = protectedInstance(attached);
+        when(vpcNetworks.attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AttachedDeviceUnconfirmedException("vpc-net", new IllegalStateException("Read timed out")));
+
+        assertEquals(Optional.of("Docker does not confirm that the namespace is off vpc-net: Read timed out"),
+                manager.plugNetworkInterface(instance, attached, List.of(customerGroup()), Map.of()));
+        verify(firewall).expectDevice("eni-0primary", "eni-0customer");
+        verify(firewall, never()).settleDevices(any(), any());
+
+        manager.unplugNetworkInterface(instance, attached);
+        InOrder order = inOrder(firewall, vpcNetworks);
+        order.verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        order.verify(firewall).settleDevices("eni-0primary", "eni-0customer");
     }
 
     @Test
