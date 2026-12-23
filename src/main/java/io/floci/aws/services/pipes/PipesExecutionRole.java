@@ -2,6 +2,7 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -13,15 +14,20 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
  * What a pipe's execution role allows the pipe. "EventBridge Pipes uses the IAM role that you specify on the pipe for
- * enrichment and target calls using the IAM principal pipes.amazonaws.com" (EventBridge User Guide, "Event source
- * permissions for Amazon EventBridge Pipes"). So with IAM enforcement on, the role must trust Pipes for the pipe and
- * allow each call; with it off, nothing is refused.
+ * enrichment and target calls using the IAM principal pipes.amazonaws.com", and needs permissions of it on the source
+ * (EventBridge User Guide, "Event source permissions for Amazon EventBridge Pipes"). So with IAM enforcement on, the
+ * role must trust Pipes for the pipe and allow what the pipe does; with it off, nothing is refused.
  */
 @ApplicationScoped
 public class PipesExecutionRole {
@@ -60,6 +66,37 @@ public class PipesExecutionRole {
         });
     }
 
+    /**
+     * Why the role may not read the pipe's source, or empty when it may: the actions the guide lists for the source,
+     * each on the source ({@link IamAuthorizedActions#pipeRole}). A Kinesis consumer is read from its stream, so both
+     * are checked. A self-managed Kafka cluster is no AWS resource, so for one the role only has to trust Pipes.
+     */
+    Optional<String> sourceRefusal(Pipe pipe) {
+        String source = pipe.getSource();
+        if (!AwsArnUtils.isArn(source)) {
+            return refusal(pipe, null, owner -> Optional.empty());
+        }
+        return refusal(pipe, source, owner -> {
+            AwsArnUtils.Arn read = AwsArnUtils.parse(source);
+            Set<String> resources = new LinkedHashSet<>(List.of(source));
+            if (AwsArnUtils.isArnFor(source, "kinesis")) {
+                resources.add(streamArn(source));
+            }
+            Map<String, List<String>> actions = new LinkedHashMap<>();
+            IamAuthorizedActions.pipeRole().sourceActions(read.service()).forEach((type, needed) -> resources.stream()
+                    .filter(resource -> RequestResources.isOfType(read.service(), type, resource))
+                    .forEach(resource -> actions.computeIfAbsent(resource, each -> new ArrayList<>()).addAll(needed)));
+            if (actions.isEmpty()) {
+                return Optional.of("Nothing says what a pipe needs to read " + source + ".");
+            }
+            return actions.entrySet().stream()
+                    .flatMap(resource -> resource.getValue().stream()
+                            .map(action -> roleAccess.failClosedResourceRefusal(pipe.getRoleArn(), action,
+                                    resource.getKey(), read.region(), Map.of())))
+                    .flatMap(Optional::stream).findFirst();
+        });
+    }
+
     /** The ARN of the stream that {@code arn}, a stream's or one of its consumers', names. */
     static String streamArn(String arn) {
         AwsArnUtils.Arn stream = AwsArnUtils.parse(arn);
@@ -81,13 +118,15 @@ public class PipesExecutionRole {
             return Optional.of("The pipe has no execution role.");
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(pipe.getArn());
-        AwsArnUtils.Arn used = AwsArnUtils.parse(arn);
-        if (!owner.partition().equals(used.partition())) {
-            return Optional.of(arn + " is not of the pipe's partition.");
-        }
-        // The pipe would use the one of its own Region or account, which the role was not checked on.
-        if (used.region().isEmpty() || used.accountId().isEmpty()) {
-            return Optional.of(arn + " does not name a Region and an account.");
+        if (arn != null) {
+            AwsArnUtils.Arn used = AwsArnUtils.parse(arn);
+            if (!owner.partition().equals(used.partition())) {
+                return Optional.of(arn + " is not of the pipe's partition.");
+            }
+            // The pipe would use the one of its own Region or account, which the role was not checked on.
+            if (used.region().isEmpty() || used.accountId().isEmpty()) {
+                return Optional.of(arn + " does not name a Region and an account.");
+            }
         }
         return serviceRoles.refusal(roleArn, owner.accountId(), PIPES_PRINCIPAL, pipe.getArn(), List.of())
                 .or(() -> permission.apply(owner));

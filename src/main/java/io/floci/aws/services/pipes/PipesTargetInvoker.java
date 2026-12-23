@@ -154,6 +154,11 @@ public class PipesTargetInvoker {
         }
     }
 
+    /** Why the pipe's execution role may not read its source ({@link PipesExecutionRole#sourceRefusal}). */
+    Optional<String> sourceRefusal(Pipe pipe) {
+        return executionRole.sourceRefusal(pipe);
+    }
+
     /**
      * Why the pipe's execution role may not send to the queue or topic {@code arn} names, its target or its dead-letter
      * queue, which can be either, or why it names neither; empty when the role may or IAM enforcement is off.

@@ -93,7 +93,7 @@ public class PipesPoller implements Resettable, AccountPurgeable {
     private final ConcurrentHashMap<String, KinesisProgress> kinesisProgress = new ConcurrentHashMap<>();
     /** Per pipe, its DynamoDB Stream progress, which a poll only starts while the pipe polls. */
     private final ConcurrentHashMap<String, DynamoDbProgress> dynamoDbProgress = new ConcurrentHashMap<>();
-    /** Per pipe, why its role may not read its source queue, as last logged: the same reason is not logged again. */
+    /** Per pipe, why its role may not read its source, as last logged: the same reason is not logged again. */
     private final ConcurrentHashMap<String, String> sourceRefusals = new ConcurrentHashMap<>();
     private final ExecutorService pollExecutor;
 
@@ -259,7 +259,12 @@ public class PipesPoller implements Resettable, AccountPurgeable {
         });
     }
 
-    private void pollSource(Pipe pipe) {
+    void pollSource(Pipe pipe) {
+        Optional<String> refusal = targetInvoker.sourceRefusal(pipe);
+        if (refusal.isPresent()) {
+            warnSourceRefusal(pipe, refusal.get());
+            return;
+        }
         String sourceArn = pipe.getSource();
         // A source that names no Region, such as a self-managed Kafka URI, polls in the default Region.
         String region = regionResolver.regionOf(sourceArn);
@@ -268,8 +273,10 @@ public class PipesPoller implements Resettable, AccountPurgeable {
         } else if (AwsArnUtils.isArnFor(sourceArn, "kinesis")) {
             pollKinesis(pipe, region);
         } else if (AwsArnUtils.isArnFor(sourceArn, "dynamodb")) {
+            sourceRefusals.remove(pipeKey(pipe));
             pollDynamoDbStreams(pipe, region);
         } else if (isKafkaSource(sourceArn)) {
+            sourceRefusals.remove(pipeKey(pipe));
             pollKafka(pipe, region);
         } else {
             LOG.warnv("Pipe {0}: unsupported source type: {1}", pipe.getName(), sourceArn);
@@ -277,9 +284,8 @@ public class PipesPoller implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Logs why the pipe's role may not read its source queue or stream, once: a pipe polls every second, so the same
-     * reason is not logged again until a poll finds the source readable or empty, the reason changes or the pipe
-     * stops.
+     * Logs why the pipe's role may not read its source, once: a pipe polls every second, so the same reason is not
+     * logged again until a poll finds the source readable or empty, the reason changes or the pipe stops.
      *
      * @return whether the reason was logged
      */
@@ -414,7 +420,8 @@ public class PipesPoller implements Resettable, AccountPurgeable {
      */
     void pollKinesis(Pipe pipe, String region) {
         String streamName = kinesisStreamName(pipe.getSource());
-        KinesisStream stream = kinesisService.describeStreamForAccount(pipe.getAccountId(), streamName, region);
+        String streamAccount = kinesisStreamAccount(pipe);
+        KinesisStream stream = kinesisService.describeStreamForAccount(streamAccount, streamName, region);
         Instant streamCreated = stream.getStreamCreationTimestamp();
         Set<String> listed = new HashSet<>();
         stream.getShards().forEach(shard -> listed.add(shard.getShardId()));
@@ -434,7 +441,7 @@ public class PipesPoller implements Resettable, AccountPurgeable {
         for (String shardId : progress.atStart()) {
             if (!progress.finished().contains(shardId)) {
                 progress.iterators().computeIfAbsent(shardId, id ->
-                        initKinesisIterator(streamName, id, region, pipe.getAccountId(), start));
+                        initKinesisIterator(streamName, id, region, streamAccount, start));
             }
         }
         // The pipe's role decrypts what the stream's key encrypted, as the Kinesis guide asks of a consumer of a stream
@@ -468,7 +475,7 @@ public class PipesPoller implements Resettable, AccountPurgeable {
 
     private void pollKinesisShard(Pipe pipe, String region, String streamName, String shardId,
                                   KinesisProgress progress) {
-        String pipeAccountId = pipe.getAccountId();
+        String streamAccount = kinesisStreamAccount(pipe);
         int batchSize = getBatchSize(pipe, "KinesisStreamParameters");
         String iterator = progress.iterators().get(shardId);
         boolean seeking = false;
@@ -476,15 +483,15 @@ public class PipesPoller implements Resettable, AccountPurgeable {
             KinesisStart start = KinesisStart.of(pipe.getSourceParameters());
             KinesisStart from = "AT_TIMESTAMP".equals(start.type()) || progress.atStart().contains(shardId)
                     ? start : KinesisStart.TRIM_HORIZON;
-            iterator = initKinesisIterator(streamName, shardId, region, pipeAccountId, from);
+            iterator = initKinesisIterator(streamName, shardId, region, streamAccount, from);
             if (iterator == null) {
                 return;
             }
             seeking = "AT_TIMESTAMP".equals(from.type());
         }
         try {
-            Map<String, Object> result = (pipeAccountId != null)
-                    ? kinesisService.getRecordsForAccount(pipeAccountId, iterator, batchSize, region)
+            Map<String, Object> result = (streamAccount != null)
+                    ? kinesisService.getRecordsForAccount(streamAccount, iterator, batchSize, region)
                     : kinesisService.getRecords(iterator, batchSize, region);
             String nextIterator = (String) result.get("NextShardIterator");
             List<?> records = (List<?>) result.get("Records");
@@ -1423,6 +1430,11 @@ public class PipesPoller implements Resettable, AccountPurgeable {
     /** Keys polling state by pipe lifetime, so a pipe recreated under the same ARN starts afresh. */
     private static String pipeKey(Pipe pipe) {
         return pipe.getArn() + "@" + pipe.getCreationTime();
+    }
+
+    /** The account of the stream a Kinesis source names, the one the pipe's role is checked on. */
+    private static String kinesisStreamAccount(Pipe pipe) {
+        return AwsArnUtils.accountOrDefault(pipe.getSource(), pipe.getAccountId());
     }
 
     /**

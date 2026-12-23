@@ -2,6 +2,7 @@ package io.floci.aws.services.pipes;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -28,8 +29,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -53,6 +58,7 @@ import static org.mockito.Mockito.verify;
 class PipesRoleEnforcementIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111122223333";
     private static final String REGION = "us-east-1";
     private static final String PIPES = "pipes.amazonaws.com";
     private static final String FAILED = "failed";
@@ -84,6 +90,29 @@ class PipesRoleEnforcementIntegrationTest {
     @InjectSpy
     StepFunctionsService stepFunctions;
 
+    /** Each source of a pipe, with the actions the pipe needs to read it. */
+    enum Source {
+        QUEUE(arn("sqs", "pipe-role"), "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"),
+        STREAM(arn("kinesis", "stream/pipe-role"), "kinesis:DescribeStream", "kinesis:DescribeStreamSummary",
+                "kinesis:GetRecords", "kinesis:GetShardIterator", "kinesis:ListShards"),
+        STREAM_CONSUMER(arn("kinesis", "stream/pipe-role/consumer/reader:1700000000"), "kinesis:SubscribeToShard",
+                "kinesis:DescribeStream", "kinesis:DescribeStreamSummary", "kinesis:GetRecords",
+                "kinesis:GetShardIterator", "kinesis:ListShards"),
+        TABLE_STREAM(arn("dynamodb", "table/pipe-role/stream/2026-01-01T00:00:00.000"), "dynamodb:DescribeStream",
+                "dynamodb:GetRecords", "dynamodb:GetShardIterator"),
+        KAFKA_CLUSTER(arn("kafka", "cluster/pipe-role/11111111-2222-3333-4444-555555555555-1"),
+                "kafka:DescribeClusterV2"),
+        SELF_MANAGED_KAFKA("smk://broker.example.com:9092");
+
+        private final String source;
+        private final List<String> actions;
+
+        Source(String source, String... actions) {
+            this.source = source;
+            this.actions = List.of(actions);
+        }
+    }
+
     /** Each call a pipe makes, with the action it needs and the resource it makes it on. */
     enum Call {
         FUNCTION("lambda:InvokeFunction", "lambda", "function:pipe-role"),
@@ -103,6 +132,75 @@ class PipesRoleEnforcementIntegrationTest {
             this.action = action;
             this.resource = arn(service, resource);
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aSourceIsReadOnlyAsARoleThatTrustsPipesAndAllowsEveryReadOfIt(Source source) {
+        Pipe pipe = pipe(source.source, Call.QUEUE.resource);
+        String reads = Stream.concat(Stream.of("sts:GetCallerIdentity"), source.actions.stream())
+                .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","));
+
+        pipe.setRoleArn(role(PIPES, policyOf(reads)));
+        assertEquals(Optional.empty(), invoker.sourceRefusal(pipe));
+
+        for (String action : source.actions) {
+            pipe.setRoleArn(role(PIPES, allBut(action)));
+            String refusal = invoker.sourceRefusal(pipe).orElseThrow();
+            assertTrue(refusal.contains("is not authorized to perform: " + action), refusal);
+        }
+        pipe.setRoleArn(role("events.amazonaws.com", policyOf(statement("Allow", "*", "*"))));
+        String untrusted = invoker.sourceRefusal(pipe).orElseThrow();
+        assertTrue(untrusted.contains("does not trust " + PIPES), untrusted);
+    }
+
+    @Test
+    void aSourceTheRoleMayNotReadIsNotPolled() {
+        stub(Call.QUEUE);
+        String source = EnforcementFixtures.uniqueName("pipe-role-source-");
+        String sourceUrl = sqs.createQueue(source, Map.of(), REGION).getQueueUrl();
+        sqs.sendMessage(sourceUrl, "read", null, REGION);
+        Pipe pipe = pipe(arn("sqs", source), Call.QUEUE.resource);
+
+        pipe.setRoleArn(role(PIPES, allBut("sqs:DeleteMessage")));
+        poller.pollSource(pipe);
+        verifySent(Call.QUEUE, "read", 0);
+
+        pipe.setRoleArn(role(PIPES, policyOf(statement("Allow", "sqs:*", "*"))));
+        poller.pollSource(pipe);
+        verifySent(Call.QUEUE, "read", 1);
+    }
+
+    /** The role may read the stream of the account the source names, not the pipe's own stream of the same name. */
+    @Test
+    void aStreamOfAnotherAccountIsReadThereAndNotInThePipesAccount() {
+        String name = EnforcementFixtures.uniqueName("pipe-role-stream-");
+        String theirs = arn("kinesis", "stream/" + name).replace(ACCOUNT, OTHER_ACCOUNT);
+        for (String account : List.of(ACCOUNT, OTHER_ACCOUNT)) {
+            RequestScopes.runAs(account, REGION, () -> {
+                kinesis.createStream(name, 1, REGION);
+                kinesis.putRecord(name, account.getBytes(StandardCharsets.UTF_8), "key", REGION);
+            });
+        }
+        String target = sqs.createQueue(EnforcementFixtures.uniqueName("pipe-role-target-"), Map.of(), REGION)
+                .getQueueUrl();
+        Pipe pipe = pipe(theirs, arn("sqs", target.substring(target.lastIndexOf('/') + 1)));
+        pipe.setRoleArn(role(PIPES, policyOf(statement("Allow", "kinesis:*", theirs) + ","
+                + statement("Allow", "sqs:SendMessage", "*"))));
+
+        poller.pollSource(pipe);
+        assertEquals(List.of(), bodies(target, REGION), "the stream's own account does not allow the role");
+
+        String readers = "{\"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"" + pipe.getRoleArn()
+                + "\"}, \"Action\": [\"" + String.join("\", \"", Source.STREAM.actions) + "\"], \"Resource\": \""
+                + theirs + "\"}";
+        RequestScopes.runAs(OTHER_ACCOUNT, REGION, () -> kinesis.putResourcePolicy(theirs, policyOf(readers), REGION));
+        poller.pollSource(pipe);
+
+        List<String> delivered = bodies(target, REGION);
+        assertEquals(1, delivered.size(), delivered.toString());
+        assertEquals(Base64.getEncoder().encodeToString(OTHER_ACCOUNT.getBytes(StandardCharsets.UTF_8)),
+                json(delivered.getFirst()).path("data").asString());
     }
 
     @ParameterizedTest
