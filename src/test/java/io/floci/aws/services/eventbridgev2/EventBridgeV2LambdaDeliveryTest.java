@@ -935,6 +935,32 @@ class EventBridgeV2LambdaDeliveryTest {
         verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any());
     }
 
+    // Catches: a closed account's waiting deliveries still invoke its functions, or another account's are dropped.
+    @Test
+    void purgeAccount_whileASlowInvocationRuns_dropsTheWaitingInvocationsOfThatAccountOnly() {
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        CountDownLatch release = blockInvocations();
+        putOneEvent();
+        awaitInvocations(1);
+        putOneEvent();
+        putOneEvent();
+        OrderedQueue<EventBridgeV2Delivery.Batch> waiting = service.waitingInvocations(subscriber.getArn());
+
+        service.purgeAccount("111111111111");
+
+        assertEquals(2, waiting.size());
+        assertFalse(waiting.isClosed());
+
+        service.purgeAccount(ACCOUNT);
+
+        assertEquals(0, waiting.size());
+        assertTrue(waiting.isClosed());
+        assertNull(service.waitingInvocations(subscriber.getArn()));
+        assertTrue(service.findSubscriber(subscriber.getArn(), REGION).isPresent());
+        release.countDown();
+        verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any());
+    }
+
     @Test
     void putEvents_manyPublishesBehindASlowFunction_neverRunTwoInvocationsAtOnce() {
         service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);

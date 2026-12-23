@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 
@@ -62,6 +63,11 @@ final class RetainedEvents {
         Deque<Indexed> index = indexOf(busArn);
         index.forEach(entry -> store.delete(key(busArn, entry.sequenceNumber())));
         indexes.remove(busArn);
+    }
+
+    /** Forgets the order of the events on the account's buses. The stored events stay. */
+    synchronized void purgeAccount(String accountId) {
+        indexes.keySet().removeIf(busArn -> accountId.equals(AwsArnUtils.accountOrDefault(busArn, null)));
     }
 
     synchronized void clear() {

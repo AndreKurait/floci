@@ -485,6 +485,19 @@ class EventBridgeV2WebhooksTest {
         assertTrue(sources.firstSeen(target.source(), "h1"));
     }
 
+    // Catches: the request hashes of a closed account's webhooks stay in memory, or another account's go with them.
+    @Test
+    void purgingAnAccountForgetsTheHashesOfItsSourcesOnly() {
+        Target target = source("hook", TOKEN_AUTH, DEDUP);
+        assertTrue(sources.firstSeen(target.source(), "h1"));
+
+        sources.purgeAccount("111111111111");
+        assertFalse(sources.firstSeen(target.source(), "h1"));
+
+        sources.purgeAccount(ACCOUNT);
+        assertTrue(sources.firstSeen(target.source(), "h1"));
+    }
+
     // ──────────────────────────── Helpers ────────────────────────────
 
     private record Target(EventSourceV2 source, String hostId, String path) {

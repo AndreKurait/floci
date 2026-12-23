@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -61,6 +62,7 @@ import java.util.function.BiFunction;
 import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -70,7 +72,7 @@ import java.util.regex.Pattern;
  * accept events with {@code PutEvents} and deliver each to every running subscriber whose filters it matches.
  */
 @ApplicationScoped
-public class EventBridgeV2Service implements Resettable {
+public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     static final String ACTIVE = "ACTIVE";
     static final String RUNNING = "RUNNING";
 
@@ -1639,6 +1641,35 @@ public class EventBridgeV2Service implements Resettable {
         }
         serviceEventDeduplication.clear();
         putEventsDeduplication.clear();
+    }
+
+    /**
+     * Drops the account's deliveries that wait, those of its buses first: a delivery a bus already took hands its
+     * batches to the subscriber's queue, so that queue is closed after it. Closing it also ends the retries.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        Predicate<String> ofAccount = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
+        deliveriesByBus.forEach((busArn, deliveries) -> {
+            if (ofAccount.test(busArn)) {
+                deliveries.clear();
+                // Waits for the delivery in progress.
+                deliveries.drain(dropped -> LOG.debugv("EventBridge V2 bus {0} dropped a delivery: the account is gone",
+                        busArn));
+            }
+        });
+        deliveriesByBus.keySet().removeIf(ofAccount);
+        synchronized (invocationsLock) {
+            invocationsBySubscriber.forEach((subscriberArn, invocations) -> {
+                if (ofAccount.test(subscriberArn)) {
+                    invocations.close();
+                }
+            });
+            invocationsBySubscriber.keySet().removeIf(ofAccount);
+        }
+        retained.purgeAccount(accountId);
+        serviceEventDeduplication.purgeAccount(accountId);
+        putEventsDeduplication.forgetScopes(ofAccount);
     }
 
     // ──────────────────────────── Subscriber settings ────────────────────────────

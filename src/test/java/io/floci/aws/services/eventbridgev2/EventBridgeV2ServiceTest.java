@@ -1542,6 +1542,21 @@ class EventBridgeV2ServiceTest {
         assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
     }
 
+    // Catches: the deduplication keys of a closed account's buses stay in memory, or another account's go with them.
+    @Test
+    void purgeAccount_forgetsThePutEventsDeduplicationOfThatAccountOnly() {
+        String bus = busWithSubscriber("orders");
+        putEntries(bus, "", dedupEntry("g1", "d1"));
+
+        service.purgeAccount("111111111111");
+
+        assertEquals("DEDUPLICATED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+
+        service.purgeAccount(ACCOUNT);
+
+        assertEquals("PUBLISHED", putEntries(bus, "", dedupEntry("g1", "d1")).getFirst().successCode());
+    }
+
     @Test
     void putEventsDuplicateInsideTheWindow_doesNotExtendIt() {
         ManualClock clock = new ManualClock(NOW);
