@@ -111,6 +111,12 @@ public final class CfnStackWaits {
         return awaitStatus(stackName, expectedStatus, null, timeout);
     }
 
+    /** Like {@link #awaitStatusWithin(String, String, Duration)}, signing each DescribeStacks with {@code authorization}. */
+    public static StackState awaitStatusWithin(String stackName, String expectedStatus, String authorization,
+                                               Duration timeout) {
+        return awaitStatus(stackName, expectedStatus, authorization, timeout);
+    }
+
     private static StackState awaitStatus(String stackName, String expectedStatus, String authorization,
                                           Duration limit) {
         AtomicReference<StackState> last = new AtomicReference<>(new StackState(null, ""));
@@ -356,7 +362,8 @@ public final class CfnStackWaits {
         awaitStackDeleted(stackName, authorization, Duration.ofSeconds(10));
     }
 
-    static void awaitStackDeleted(String stackName, String authorization, Duration deadline) {
+    /** Like {@link #awaitStackDeleted(String, String)}, with a caller-supplied deadline. */
+    public static void awaitStackDeleted(String stackName, String authorization, Duration deadline) {
         AtomicReference<String> lastResponse = new AtomicReference<>("No completed DescribeStacks response");
         Response response;
         try {

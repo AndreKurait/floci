@@ -24,6 +24,7 @@ import software.amazon.awssdk.services.elasticache.model.ReplicationGroupNotFoun
 import software.amazon.awssdk.services.elasticache.model.UserGroupNotFoundException;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -45,6 +46,12 @@ class ElastiCacheCfnIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260903/us-east-1/cloudformation/aws4_request";
     private static final String METADATA_STACK = "elasticache-cfn-metadata-it";
     private static final String DATA_STACK = "elasticache-cfn-data-it";
+    /**
+     * Creating or deleting a cache cluster or replication group starts or stops its containers
+     * and proxies inside the stack's own operation, so a busy host can take longer than the ten
+     * seconds of a stack of metadata. The wait ends at the status, so a quick host waits no longer.
+     */
+    private static final Duration STACK_WAIT = Duration.ofSeconds(60);
 
     private static final String METADATA_TEMPLATE = """
         {
@@ -156,7 +163,7 @@ class ElastiCacheCfnIntegrationTest {
                     .userGroups().getFirst().userIds().size());
 
             cloudFormation(METADATA_STACK, "DeleteStack", null);
-            CfnStackWaits.awaitStackDeleted(METADATA_STACK);
+            awaitDeleted(METADATA_STACK);
 
             assertThrows(UserGroupNotFoundException.class,
                     () -> client.describeUserGroups(r -> r.userGroupId("cfn-it-users")));
@@ -190,7 +197,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -216,7 +223,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -235,7 +242,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -257,7 +264,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(DATA_STACK, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(DATA_STACK);
+        awaitDeleted(DATA_STACK);
     }
 
     @Test
@@ -304,7 +311,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -333,7 +340,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -364,7 +371,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -400,7 +407,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -424,7 +431,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -462,12 +469,12 @@ class ElastiCacheCfnIntegrationTest {
                     .cacheClusters().getFirst().cacheClusterId());
 
             cloudFormation(restored, "DeleteStack", null);
-            CfnStackWaits.awaitStackDeleted(restored);
+            awaitDeleted(restored);
             client.deleteSnapshot(r -> r.snapshotName("cfn-it-snap"));
         }
 
         cloudFormation(source, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(source);
+        awaitDeleted(source);
     }
 
     @Test
@@ -525,7 +532,7 @@ class ElastiCacheCfnIntegrationTest {
             assertTrue(group.transitEncryptionEnabled());
 
             cloudFormation(stack, "DeleteStack", null);
-            CfnStackWaits.awaitStackDeleted(stack);
+            awaitDeleted(stack);
 
             assertThrows(ReplicationGroupNotFoundException.class,
                     () -> client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-rg")));
@@ -544,8 +551,12 @@ class ElastiCacheCfnIntegrationTest {
         request.when().post("/").then().statusCode(200);
     }
 
+    private static void awaitDeleted(String stack) {
+        CfnStackWaits.awaitStackDeleted(stack, null, STACK_WAIT);
+    }
+
     private static String describeStacks(String stack, String expectedStatus) {
-        assertEquals(expectedStatus, CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+        CfnStackWaits.awaitStatusWithin(stack, expectedStatus, CFN_AUTH, STACK_WAIT);
         return given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
