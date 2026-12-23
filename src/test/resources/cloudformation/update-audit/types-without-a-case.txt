@@ -68,6 +68,7 @@ AWS::EC2::EgressOnlyInternetGateway
 AWS::EC2::KeyPair
 AWS::EC2::NetworkAcl
 AWS::EC2::NetworkAclEntry
+AWS::EC2::NetworkInterfaceAttachment
 AWS::EC2::SubnetNetworkAclAssociation
 AWS::EC2::SubnetRouteTableAssociation
 AWS::EC2::VPCCidrBlock

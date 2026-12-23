@@ -11,6 +11,8 @@ AWS::EC2::Instance	State	the dotted State.Code and State.Name are set instead, t
 AWS::EC2::NatGateway	AutoProvisionZones	regional NAT gateways are not emulated
 AWS::EC2::NatGateway	AutoScalingIps	regional NAT gateways are not emulated
 AWS::EC2::NatGateway	RouteTableId	regional NAT gateways are not emulated
+AWS::EC2::NetworkInterface	PrimaryIpv6Address	Floci does not mark an IPv6 address as primary
+AWS::EC2::NetworkInterface	PublicIpDnsNameOptions	an object, which attributes as Floci keeps them (text) cannot hold, and not on the reference page
 AWS::EC2::Subnet	BlockPublicAccessStates	VPC block public access is not emulated
 AWS::EC2::Subnet	Ipv6CidrBlocks	IPv6 CIDR association is not emulated
 AWS::EC2::Subnet	NetworkAclAssociationId	the subnet's default network ACL association is not created with the subnet

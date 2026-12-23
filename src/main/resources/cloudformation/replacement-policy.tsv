@@ -113,6 +113,8 @@ AWS::EC2::LaunchTemplate	inline:Provision attempts to delete the previous templa
 AWS::EC2::NatGateway	engine
 AWS::EC2::NetworkAcl	unchecked:not read yet
 AWS::EC2::NetworkAclEntry	unchecked:not read yet
+AWS::EC2::NetworkInterface	engine
+AWS::EC2::NetworkInterfaceAttachment	engine
 AWS::EC2::PrefixList	engine
 AWS::EC2::Route	engine
 AWS::EC2::RouteTable	engine

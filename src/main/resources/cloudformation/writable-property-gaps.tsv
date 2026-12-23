@@ -43,6 +43,16 @@ AWS::EC2::Instance	Volumes	accepted and ignored
 AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored
 AWS::EC2::NatGateway	VpcId	accepted and ignored
+AWS::EC2::NetworkInterface	ConnectionTrackingSpecification	accepted and ignored: Floci has no connection tracking timeouts
+AWS::EC2::NetworkInterface	EnablePrimaryIpv6	accepted and ignored: Floci does not mark an IPv6 address as primary
+AWS::EC2::NetworkInterface	InterfaceType	accepted and ignored: every Floci interface is of type interface
+AWS::EC2::NetworkInterface	Ipv4PrefixCount	accepted and ignored: Floci delegates no prefixes to an interface
+AWS::EC2::NetworkInterface	Ipv4Prefixes	accepted and ignored: Floci delegates no prefixes to an interface
+AWS::EC2::NetworkInterface	Ipv6PrefixCount	accepted and ignored: Floci delegates no prefixes to an interface
+AWS::EC2::NetworkInterface	Ipv6Prefixes	accepted and ignored: Floci delegates no prefixes to an interface
+AWS::EC2::NetworkInterface	PublicIpDnsHostnameTypeSpecification	accepted and ignored: Floci has one public DNS name per address
+AWS::EC2::NetworkInterfaceAttachment	EnaQueueCount	accepted and ignored: Floci interfaces have no ENA queues
+AWS::EC2::NetworkInterfaceAttachment	EnaSrdSpecification	accepted and ignored: Floci has no ENA Express
 AWS::EC2::Subnet	Ipv4IpamPoolId	accepted and ignored
 AWS::EC2::Subnet	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::Subnet	Ipv6IpamPoolId	accepted and ignored

@@ -83,6 +83,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2KeyPairCfnProvisione
 import io.floci.aws.services.cloudformation.provisioners.Ec2LaunchTemplateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkAclCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkInterfaceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2SecurityGroupRuleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VolumeCfnProvisioner;
@@ -828,6 +829,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2InstanceCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2LaunchTemplateCfnProvisioner(ec2Service));
                 discovered.add(new Ec2NetworkCfnProvisioner(ec2Service));
+                discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service));
             }
             if (route53Service != null) {

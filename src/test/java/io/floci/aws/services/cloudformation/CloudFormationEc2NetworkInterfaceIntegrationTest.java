@@ -1,0 +1,198 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
+import software.amazon.awssdk.services.ec2.model.NetworkInterface;
+import software.amazon.awssdk.services.ec2.model.NetworkInterfaceIpv6Address;
+import software.amazon.awssdk.services.ec2.model.Tag;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** An {@code AWS::EC2::NetworkInterface} and its attachment to an instance through the AWS SDK. */
+@QuarkusTest
+class CloudFormationEc2NetworkInterfaceIntegrationTest {
+
+    private static final String ADDRESSES = "\"PrivateIpAddresses\":["
+            + "{\"PrivateIpAddress\":\"10.0.1.20\",\"Primary\":true},"
+            + "{\"PrivateIpAddress\":\"10.0.1.21\",\"Primary\":false}],";
+    private static final String BEFORE = ADDRESSES + "\"Description\":\"before\",\"SourceDestCheck\":false,"
+            + "\"GroupSet\":[{\"Ref\":\"One\"}],\"Ipv6Addresses\":[" + ipv6("::10") + "," + ipv6("::11")
+            + "],\"Tags\":[{\"Key\":\"stage\",\"Value\":\"old\"},"
+            + "{\"Key\":\"dropped\",\"Value\":\"x\"}]";
+    private static final String AFTER = ADDRESSES + "\"Description\":\"after\",\"GroupSet\":[{\"Ref\":\"Two\"}],"
+            + "\"Ipv6Addresses\":[" + ipv6("::11") + "," + ipv6(":0:0:0:12") + "],"
+            + "\"Tags\":[{\"Key\":\"stage\",\"Value\":\"new\"}]";
+
+    private final String stackName = "cfn-eni-" + UUID.randomUUID();
+    private CloudFormationClient cfn;
+    private Ec2Client ec2;
+    private boolean stackLive = true;
+
+    @BeforeEach
+    void clients() {
+        cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void closeClients() {
+        try {
+            if (stackLive) {
+                CfnStackWaits.deleteStack(cfn, stackName);
+            }
+        } finally {
+            ec2.close();
+            cfn.close();
+        }
+    }
+
+    @Test
+    void anInterfaceIsMadeChangedAndRemovedWithTheStack() {
+        Stack stack = CfnStackWaits.createStack(cfn, stackName, template(BEFORE, ""), "CREATE_COMPLETE");
+        String id = CfnStackWaits.output(stack, "Id");
+        assertBefore(stack, networkInterface(id));
+        assertEquals(id, CfnStackWaits.output(stack, "Attribute"));
+        assertEquals(networkInterface(id).vpcId(), CfnStackWaits.output(stack, "VpcId"));
+        assertEquals("10.0.1.20", CfnStackWaits.output(stack, "Primary"));
+        assertEquals("10.0.1.21", CfnStackWaits.output(stack, "Secondary"));
+
+        CfnStackWaits.updateStack(cfn, stackName, template(AFTER, CfnStackWaits.failingResourceAfter("Port")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertBefore(stack, networkInterface(id));
+
+        CfnStackWaits.updateStack(cfn, stackName, template(AFTER, ""), "UPDATE_COMPLETE");
+        NetworkInterface updated = networkInterface(id);
+        assertEquals("after", updated.description());
+        assertTrue(updated.sourceDestCheck());
+        assertEquals(List.of(CfnStackWaits.output(stack, "Two")), groups(updated));
+        assertEquals(List.of("::11", "::12"), ipv6(updated));
+        assertEquals(Map.of("stage", "new"), tags(updated));
+
+        CfnStackWaits.deleteStack(cfn, stackName);
+        stackLive = false;
+        assertEquals("InvalidNetworkInterfaceID.NotFound",
+                assertThrows(Ec2Exception.class, () -> networkInterface(id)).awsErrorDetails().errorCode());
+    }
+
+    @Test
+    void otherSecondaryAddressesAreRefusedAndAnotherPrimaryReplacesTheInterface() {
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template(
+                "\"SecondaryPrivateIpAddressCount\":1", ""), "CREATE_COMPLETE"), "Id");
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"SecondaryPrivateIpAddressCount\":2", ""),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("private IPv4 addresses"));
+        assertEquals(2, networkInterface(id).privateIpAddresses().size());
+
+        String replacement = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName, template(
+                "\"PrivateIpAddress\":\"10.0.1.30\"", ""), "UPDATE_COMPLETE"), "Id");
+        assertNotEquals(id, replacement);
+        assertEquals("10.0.1.30", networkInterface(replacement).privateIpAddress());
+        assertThrows(Ec2Exception.class, () -> networkInterface(id));
+    }
+
+    @Test
+    void anInterfaceIsAttachedAndItsTerminationSettingChanges() {
+        String attached = template("\"Description\":\"second\"", """
+                ,
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {"ImageId": "ami-12345678",
+                    "InstanceType": "t3.micro", "SubnetId": {"Ref": "Subnet"}}},
+                  "Plug": {"Type": "AWS::EC2::NetworkInterfaceAttachment", "Properties": {"DeviceIndex": "1",
+                    "InstanceId": {"Ref": "Server"}, "NetworkInterfaceId": {"Ref": "Port"}%s}}""");
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, attached.formatted(""),
+                "CREATE_COMPLETE"), "Id");
+        String attachmentId = networkInterface(id).attachment().attachmentId();
+        assertEquals(1, networkInterface(id).attachment().deviceIndex());
+        assertTrue(networkInterface(id).attachment().deleteOnTermination());
+        String kept = attached.formatted(", \"DeleteOnTermination\": false");
+
+        CfnStackWaits.updateStack(cfn, stackName, kept.replace("},\"Outputs\"",
+                CfnStackWaits.failingResourceAfter("Plug") + "},\"Outputs\""), "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(networkInterface(id).attachment().deleteOnTermination());
+
+        CfnStackWaits.updateStack(cfn, stackName, kept, "UPDATE_COMPLETE");
+        assertEquals(attachmentId, networkInterface(id).attachment().attachmentId());
+        assertFalse(networkInterface(id).attachment().deleteOnTermination());
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Description\":\"second\"", ""), "UPDATE_COMPLETE");
+        assertEquals("available", networkInterface(id).statusAsString());
+    }
+
+    private static void assertBefore(Stack stack, NetworkInterface held) {
+        assertEquals("before", held.description());
+        assertFalse(held.sourceDestCheck());
+        assertEquals(List.of(CfnStackWaits.output(stack, "One")), groups(held));
+        assertEquals(List.of("::10", "::11"), ipv6(held));
+        assertEquals(Map.of("stage", "old", "dropped", "x"), tags(held));
+    }
+
+    private static String template(String properties, String more) {
+        return """
+                {"Resources": {
+                  "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.0.0.0/16"}},
+                  "Block": {"Type": "AWS::EC2::VPCCidrBlock", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "AmazonProvidedIpv6CidrBlock": true}},
+                  "Subnet": {"Type": "AWS::EC2::Subnet", "DependsOn": "Block", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "CidrBlock": "10.0.1.0/24", "Ipv6CidrBlock": {"Fn::Select": [0, {"Fn::Cidr": [
+                      {"Fn::Select": [0, {"Fn::GetAtt": ["Vpc", "Ipv6CidrBlocks"]}]}, 4, "64"]}]}}},
+                  "One": {"Type": "AWS::EC2::SecurityGroup", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "GroupDescription": "one"}},
+                  "Two": {"Type": "AWS::EC2::SecurityGroup", "Properties": {"VpcId": {"Ref": "Vpc"},
+                    "GroupDescription": "two"}},
+                  "Port": {"Type": "AWS::EC2::NetworkInterface", "Properties": {"SubnetId": {"Ref": "Subnet"}, """
+                + properties + "}}" + more + """
+                },"Outputs": {
+                  "Id": {"Value": {"Ref": "Port"}},
+                  "Attribute": {"Value": {"Fn::GetAtt": ["Port", "Id"]}},
+                  "VpcId": {"Value": {"Fn::GetAtt": ["Port", "VpcId"]}},
+                  "Primary": {"Value": {"Fn::GetAtt": ["Port", "PrimaryPrivateIpAddress"]}},
+                  "Secondary": {"Value": {"Fn::Join": [",", {"Fn::GetAtt": ["Port", "SecondaryPrivateIpAddresses"]}]}},
+                  "One": {"Value": {"Fn::GetAtt": ["One", "GroupId"]}},
+                  "Two": {"Value": {"Fn::GetAtt": ["Two", "GroupId"]}}}}""";
+    }
+
+    private NetworkInterface networkInterface(String id) {
+        return ec2.describeNetworkInterfaces(request -> request.networkInterfaceIds(id)).networkInterfaces().getFirst();
+    }
+
+    private static List<String> groups(NetworkInterface held) {
+        return held.groups().stream().map(GroupIdentifier::groupId).toList();
+    }
+
+    /** The address with this end in the first subnet of the VPC's IPv6 block. */
+    private static String ipv6(String end) {
+        return "{\"Ipv6Address\":{\"Fn::Join\":[\"\",[{\"Fn::Select\":[0,{\"Fn::Split\":[\"::/\",{\"Fn::Select\":[0,"
+                + "{\"Fn::GetAtt\":[\"Vpc\",\"Ipv6CidrBlocks\"]}]}]}]},\"" + end + "\"]]}}";
+    }
+
+    private static List<String> ipv6(NetworkInterface held) {
+        return held.ipv6Addresses().stream().map(NetworkInterfaceIpv6Address::ipv6Address)
+                .map(address -> address.substring(address.lastIndexOf("::"))).sorted().toList();
+    }
+
+    private static Map<String, String> tags(NetworkInterface held) {
+        return held.tagSet().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
+    }
+}

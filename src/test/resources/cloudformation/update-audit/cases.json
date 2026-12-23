@@ -285,6 +285,12 @@
     "a": {"VolumeType": "gp3", "Iops": 4000, "Throughput": 250, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"VolumeType": "io2", "Iops": 5000, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "NetworkInterface": {
+    "type": "AWS::EC2::NetworkInterface",
+    "fixed": {"SubnetId": "@{SubnetA}"},
+    "a": {"Description": "before", "GroupSet": ["@{SgA}"], "SourceDestCheck": false, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "after", "GroupSet": ["@{SgB}"], "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "LoadBalancer": {
     "type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
     "fixed": {"Scheme": "internal"},
