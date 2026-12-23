@@ -2191,14 +2191,17 @@ public class KmsService implements ResourceProvider {
         LOG.infov("Created KMS alias: {0} -> {1}", aliasName, key.getKeyId());
     }
 
-    public void updateAlias(String aliasName, String targetKeyId, String region) {
+    /** Points the alias at another key and returns the id of the key it pointed at before. */
+    public String updateAlias(String aliasName, String targetKeyId, String region) {
         requireUnreservedAlias(aliasName, "kms:UpdateAlias");
         String storageKey = region + "::" + aliasName;
         KmsKey newKey;
+        String previousKeyId;
         synchronized (aliasWriteLock) {
             KmsAlias existing = checkedAlias(aliasName, region);
+            previousKeyId = existing.getTargetKeyId();
 
-            KmsKey currentKey = resolveKey(existing.getTargetKeyId(), region);
+            KmsKey currentKey = resolveKey(previousKeyId, region);
             newKey = resolveKey(targetKeyId, region); // Validate key exists and normalize to plain key ID
 
             // Same reason as CreateAlias: repointing a customer alias at an AWS managed key would
@@ -2213,7 +2216,7 @@ public class KmsService implements ResourceProvider {
                         400);
             }
 
-            if (!newKey.getKeyId().equals(existing.getTargetKeyId())) {
+            if (!newKey.getKeyId().equals(previousKeyId)) {
                 requireAliasQuota("UpdateAlias", newKey, region);
             }
             existing.setTargetKeyId(newKey.getKeyId());
@@ -2221,6 +2224,7 @@ public class KmsService implements ResourceProvider {
         }
         forgetAliasRead(region, aliasName);
         LOG.infov("Updated KMS alias: {0} -> {1}", aliasName, newKey.getKeyId());
+        return previousKeyId;
     }
 
     /**
