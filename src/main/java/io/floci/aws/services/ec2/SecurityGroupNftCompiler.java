@@ -1022,7 +1022,13 @@ public final class SecurityGroupNftCompiler {
 
     private static boolean literal(String address) {
         try {
-            if (address == null || address.contains("%") || !SecurityGroupPolicy.literalAddress(address)) {
+            if (address == null) {
+                return false;
+            }
+            if (SecurityGroupPolicy.ipv4(address, address.length()) >= 0) {
+                return true;
+            }
+            if (address.contains("%") || !SecurityGroupPolicy.literalAddress(address)) {
                 return false;
             }
             InetAddress.getByName(address);
