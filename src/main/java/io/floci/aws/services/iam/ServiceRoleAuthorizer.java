@@ -4,8 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
-import io.floci.aws.core.common.IamGlobalConditionKeys;
-import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
@@ -140,14 +138,10 @@ public class ServiceRoleAuthorizer {
                 ? AwsArnUtils.parse(permission.resourceArn()) : null;
         String region = resource != null ? resource.region() : null;
         String resourceAccount = resource != null ? resource.accountId() : accountId;
-        // The role's own principal keys: its ARN, and the tags it carries as aws:PrincipalTag/<key>, which a Deny on
-        // those tags in a policy must see.
+        // The role's principal keys as a session of it carries them, so a Deny on any of them in a policy sees them.
         Map<String, List<String>> principalKeys = new HashMap<>();
-        IamGlobalConditionKeys.put(principalKeys, ValueSource.PRINCIPAL_ARN, List.of(roleArn));
-        String principalTag = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.PRINCIPAL_TAG);
-        if (role.getTags() != null) {
-            role.getTags().forEach((key, value) -> principalKeys.put(principalTag + key, List.of(value)));
-        }
+        RoleResourceAccessAuthorizer.serviceSession(role, iamService.organizationContextOf(accountId).orElse(null))
+                .putPrincipalKeys(principalKeys);
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(principalKeys,
                 permission.resourceArn(), region, accountId, resourceAccount, permission.action());
         Map<String, List<String>> withResource;

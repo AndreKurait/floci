@@ -436,12 +436,17 @@ public class RoleResourceAccessAuthorizer {
      * role's account names it as it names any caller.
      */
     public IamService.CallerArns serviceSession(IamRole role) {
+        return serviceSession(role, iamService.organizationContextOf(AwsArnUtils.parse(role.getArn()).accountId())
+                .orElse(null));
+    }
+
+    /** {@link #serviceSession(IamRole)} in the organization {@code organization} names, or in none when it is null. */
+    static IamService.CallerArns serviceSession(IamRole role, PrincipalOrganization.OrganizationContext organization) {
         String roleArn = role.getArn();
         String roleId = role.getRoleId();
         return new IamService.CallerArns(sessionArn(roleArn), roleArn, IamService.CallerArns.TYPE_ASSUMED_ROLE,
                 roleId == null || roleId.isBlank() ? null : roleId + ":", null, false, role.getTags())
-                .withOrganization(iamService.organizationContextOf(AwsArnUtils.parse(roleArn).accountId())
-                        .orElse(null));
+                .withOrganization(organization);
     }
 
     /**

@@ -109,6 +109,23 @@ class ServiceRoleAuthorizerTest {
     }
 
     @Test
+    void aDenyOnTheServiceRolesTypeOrOrganizationRefusesTheCall() {
+        role(TRUST, ALLOW, "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalType\":\"AssumedRole\"}}}}");
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
+
+        role(TRUST, ALLOW, "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalOrgID\":\"o-example\"}}}}");
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+        when(iamService.organizationContextOf(ACCOUNT_ID)).thenReturn(Optional.of(
+                new PrincipalOrganization.OrganizationContext("o-example", Map.of(), "/")));
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
+    }
+
+    @Test
     void enforcementOffAllowsEverything() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
 
