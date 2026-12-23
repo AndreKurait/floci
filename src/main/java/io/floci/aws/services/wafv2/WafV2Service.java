@@ -199,13 +199,17 @@ public class WafV2Service {
             requireMember("ON_SOURCE_DDOS_PROTECTION_CONFIG", "ALBLowReputationMode",
                     onSource.path("ALBLowReputationMode"), ALB_LOW_REPUTATION_MODES);
         }
-        JsonNode monetization = parseConfig(acl.getMonetizationConfig());
-        if (monetization.has("CurrencyMode")) {
-            requireMember("MONETIZATION_CONFIG", "CurrencyMode", monetization.path("CurrencyMode"), CURRENCY_MODES);
-        }
+        requireCurrencyMode(acl.getMonetizationConfig());
         JsonNode application = parseConfig(acl.getApplicationConfig());
         if (isSet(application)) {
             requireApplicationAttributes(application.path("Attributes"));
+        }
+    }
+
+    private void requireCurrencyMode(String monetizationConfig) {
+        JsonNode monetization = parseConfig(monetizationConfig);
+        if (monetization.has("CurrencyMode")) {
+            requireMember("MONETIZATION_CONFIG", "CurrencyMode", monetization.path("CurrencyMode"), CURRENCY_MODES);
         }
     }
 
@@ -372,6 +376,7 @@ public class WafV2Service {
             throw new AwsException("WAFDuplicateItemException", "Duplicate RuleGroup name: " + name, 400);
         }
         validateTags(group.getTags());
+        requireCurrencyMode(group.getMonetizationConfig());
         group.setId(UUID.randomUUID().toString());
         group.setName(name);
         group.setScope(scope);
@@ -390,10 +395,12 @@ public class WafV2Service {
     public synchronized String updateRuleGroup(RuleGroup changes, String scope, String id, String name, String lockToken) {
         RuleGroup existing = require(ruleGroupStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
+        requireCurrencyMode(changes.getMonetizationConfig());
         existing.setDescription(changes.getDescription());
         existing.setRules(changes.getRules());
         existing.setVisibilityConfig(changes.getVisibilityConfig());
         existing.setCustomResponseBodies(changes.getCustomResponseBodies());
+        existing.setMonetizationConfig(changes.getMonetizationConfig());
         return rotate(existing, ruleGroupStore);
     }
 

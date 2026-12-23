@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.wafv2.model.RuleGroup;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,28 @@ class WafV2WebAclSettingsTest {
         assertNull(created.getApplicationConfig());
         assertNull(created.getMonetizationConfig());
         assertNull(created.getOnSourceDDoSProtectionConfig());
+    }
+
+    @Test
+    void aRuleGroupKeepsItsMonetizationAndRefusesAnInvalidOne() {
+        RuleGroup created = service.createRuleGroup(monetized(MONETIZATION), "REGIONAL", "group", "us-east-1");
+        assertEquals(MONETIZATION, service.getRuleGroup("REGIONAL", created.getId(), "group").getMonetizationConfig());
+
+        String invalid = "{\"CurrencyMode\":\"COINS\"}";
+        assertThrows(AwsException.class,
+                () -> service.createRuleGroup(monetized(invalid), "REGIONAL", "other", "us-east-1"));
+        assertThrows(AwsException.class, () -> service.updateRuleGroup(monetized(invalid), "REGIONAL",
+                created.getId(), "group", created.getLockToken()));
+        assertEquals(MONETIZATION, service.getRuleGroup("REGIONAL", created.getId(), "group").getMonetizationConfig());
+
+        service.updateRuleGroup(monetized(null), "REGIONAL", created.getId(), "group", created.getLockToken());
+        assertNull(service.getRuleGroup("REGIONAL", created.getId(), "group").getMonetizationConfig());
+    }
+
+    private static RuleGroup monetized(String config) {
+        RuleGroup group = new RuleGroup();
+        group.setMonetizationConfig(config);
+        return group;
     }
 
     @ParameterizedTest

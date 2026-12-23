@@ -295,6 +295,7 @@ public class WafV2Handler {
         group.setRules(rawArray(request.path("Rules")));
         group.setVisibilityConfig(rawObject(request.path("VisibilityConfig")));
         group.setCustomResponseBodies(rawObject(request.path("CustomResponseBodies")));
+        group.setMonetizationConfig(rawObject(request.path("MonetizationConfig")));
         group.setTags(parseTags(request));
         RuleGroup created = service.createRuleGroup(group, text(request, "Scope"), text(request, "Name"), region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -317,6 +318,7 @@ public class WafV2Handler {
         changes.setRules(rawArray(request.path("Rules")));
         changes.setVisibilityConfig(rawObject(request.path("VisibilityConfig")));
         changes.setCustomResponseBodies(rawObject(request.path("CustomResponseBodies")));
+        changes.setMonetizationConfig(rawObject(request.path("MonetizationConfig")));
         String next = service.updateRuleGroup(changes, text(request, "Scope"),
                 text(request, "Id"), text(request, "Name"), text(request, "LockToken"));
         return Response.ok(objectMapper.createObjectNode().put("NextLockToken", next)).build();
@@ -544,6 +546,7 @@ public class WafV2Handler {
         setRawJson(node, "Rules", group.getRules());
         setRawJson(node, "VisibilityConfig", group.getVisibilityConfig());
         setRawJson(node, "CustomResponseBodies", group.getCustomResponseBodies());
+        setRawJson(node, "MonetizationConfig", group.getMonetizationConfig());
         if (group.getLabelNamespace() != null) {
             node.put("LabelNamespace", group.getLabelNamespace());
         }

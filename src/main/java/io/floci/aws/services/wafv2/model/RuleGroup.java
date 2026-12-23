@@ -1,13 +1,14 @@
 package io.floci.aws.services.wafv2.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * WAF v2 rule group. {@code rules}, {@code visibilityConfig} and
- * {@code customResponseBodies} are stored as raw JSON strings. {@code capacity} is the
+ * WAF v2 rule group. {@code rules}, {@code visibilityConfig}, {@code customResponseBodies} and
+ * {@code monetizationConfig} are stored as raw JSON strings. {@code capacity} is the
  * caller-declared WCU budget for the group.
  */
 @RegisterForReflection
@@ -22,6 +23,8 @@ public class RuleGroup implements WafV2Resource {
     private String rules;
     private String visibilityConfig;
     private String customResponseBodies;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String monetizationConfig;
     private String labelNamespace;
     private String lockToken;
     private String region;
@@ -55,6 +58,9 @@ public class RuleGroup implements WafV2Resource {
 
     public String getCustomResponseBodies() { return customResponseBodies; }
     public void setCustomResponseBodies(String customResponseBodies) { this.customResponseBodies = customResponseBodies; }
+
+    public String getMonetizationConfig() { return monetizationConfig; }
+    public void setMonetizationConfig(String monetizationConfig) { this.monetizationConfig = monetizationConfig; }
 
     public String getLabelNamespace() { return labelNamespace; }
     public void setLabelNamespace(String labelNamespace) { this.labelNamespace = labelNamespace; }
