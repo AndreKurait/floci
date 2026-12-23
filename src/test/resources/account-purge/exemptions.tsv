@@ -31,10 +31,7 @@ services.ce.CostAnomalyService	storage only
 services.cloudfront.DockerCloudFrontFunctionRuntime	to do: running function containers
 services.cloudtrail.CloudTrailService	to do: event history and records waiting for delivery
 services.cloudwatch.insights.CloudWatchInsightRulesService	storage only
-services.cloudwatch.logs.CloudWatchLogsExportService	to do: running export tasks
-services.cloudwatch.logs.CloudWatchLogsMetricFilterService	to do: metric samples waiting to be published
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
-services.cloudwatch.logs.CloudWatchLogsService	to do: log event indexes, query results and page snapshots
 services.cloudwatch.metrics.CloudWatchMetricsService	to do: the metric key index and contributor history counts
 services.cloudwatch.metrics.OTelEnrichmentService	storage only
 services.cloudwatch.metrics.ResourceMetricsConfigurationService	storage only

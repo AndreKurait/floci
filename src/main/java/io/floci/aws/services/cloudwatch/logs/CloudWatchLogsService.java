@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
@@ -60,7 +61,7 @@ import java.util.stream.Stream;
 import static io.floci.aws.services.cloudwatch.logs.MetricFilterRules.invalid;
 
 @ApplicationScoped
-public class CloudWatchLogsService implements ResourceProvider, Resettable {
+public class CloudWatchLogsService implements ResourceProvider, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(CloudWatchLogsService.class);
     private static final int MAX_REGEX_FILTERS_PER_LOG_GROUP = 5;
@@ -288,6 +289,26 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 index.clear();
             }
         }
+    }
+
+    /**
+     * Drops what this service keeps in memory for a closed account: its event index, the DescribeLogStreams
+     * page snapshots it took, the Logs Insights queries it started (their result rows are copies of its log
+     * events) and the resource policy revisions it was issued. The stored groups, streams and events are
+     * left to the storage purge, and a new index refills from them on the account's next write.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        LogEventIndex index = eventIndexes.remove(accountId);
+        if (index != null) {
+            synchronized (index) {
+                index.clear();
+            }
+        }
+        streamPageSnapshots.values().removeIf(snapshot -> accountId.equals(snapshot.accountId()));
+        insightsQueries.values().removeIf(query -> accountId.equals(query.accountId()));
+        String revisionPrefix = revisionKey(accountId, "");
+        issuedRevisionIds.removeIf(revision -> revision.startsWith(revisionPrefix));
     }
 
     // ──────────────────────────── Log Groups ────────────────────────────
@@ -780,7 +801,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         if (end < result.size()) {
             String snapshotId = UUID.randomUUID().toString();
             streamPageSnapshots.put(snapshotId, new StreamPageSnapshot(
-                    groupKey(region, groupName), prefix == null ? "" : prefix,
+                    indexAccount(null), groupKey(region, groupName), prefix == null ? "" : prefix,
                     byLastEventTime, descending,
                     result.stream().map(LogStream::getLogStreamName).toList(),
                     clock.getAsLong()));
@@ -832,7 +853,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         return new DescribeLogStreamsResult(page, token);
     }
 
-    private record StreamPageSnapshot(String groupKey, String prefix, boolean byLastEventTime,
+    private record StreamPageSnapshot(String accountId, String groupKey, String prefix, boolean byLastEventTime,
                                       boolean descending, List<String> streamNames, long createdAtMs) {}
 
     private static final long STREAM_PAGE_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
@@ -1444,6 +1465,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
      * matches, so its {@code recordsMatched} is always zero.
      */
     private static final class QueryRecord {
+        private final String accountId;
         private List<LinkedHashMap<String, String>> rows;
         private final long recordsScanned;
         private final long recordsMatched;
@@ -1451,14 +1473,15 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         private final String failureReason;
         private boolean cancelled;
 
-        QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+        QueryRecord(String accountId, List<LinkedHashMap<String, String>> rows, long recordsScanned,
                     long recordsMatched, long completeAtMs) {
-            this(rows, recordsScanned, recordsMatched, completeAtMs, null);
+            this(accountId, rows, recordsScanned, recordsMatched, completeAtMs, null);
         }
 
-        private QueryRecord(List<LinkedHashMap<String, String>> rows, long recordsScanned,
+        private QueryRecord(String accountId, List<LinkedHashMap<String, String>> rows, long recordsScanned,
                              long recordsMatched, long completeAtMs,
                              String failureReason) {
+            this.accountId = accountId;
             this.rows = rows;
             this.recordsScanned = recordsScanned;
             this.recordsMatched = recordsMatched;
@@ -1467,8 +1490,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         }
 
         /** A query whose string could not be fully evaluated: it never produces rows and ends up {@code Failed}. */
-        static QueryRecord failed(long recordsScanned, long completeAtMs, String failureReason) {
-            return new QueryRecord(List.of(), recordsScanned, 0, completeAtMs, failureReason);
+        static QueryRecord failed(String accountId, long recordsScanned, long completeAtMs, String failureReason) {
+            return new QueryRecord(accountId, List.of(), recordsScanned, 0, completeAtMs, failureReason);
+        }
+
+        /** The account that started the query, whose log events its rows copy. */
+        String accountId() {
+            return accountId;
         }
 
         private InsightsQueryStatus status(long nowMs) {
@@ -1565,7 +1593,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             // A query containing syntax this engine cannot evaluate must not come back as a
             // "successful" empty or partial result set: fail it, so the caller can tell the
             // difference between "the filter matched nothing" and "the filter was never applied".
-            insightsQueries.put(queryId, QueryRecord.failed(gathered.size(), completeAtMs, parsedQuery.getUnsupportedReason()));
+            insightsQueries.put(queryId, QueryRecord.failed(
+                    indexAccount(null), gathered.size(), completeAtMs, parsedQuery.getUnsupportedReason()));
             LOG.warnv("Logs Insights query {0} will fail: {1}", queryId, parsedQuery.getUnsupportedReason());
             return queryId;
         }
@@ -1574,7 +1603,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         LogsInsightsQuery.Evaluation evaluation = parsedQuery.evaluate(gathered, effectiveLimit);
         List<LinkedHashMap<String, String>> rows = evaluation.rows();
 
-        insightsQueries.put(queryId, new QueryRecord(rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
+        insightsQueries.put(queryId, new QueryRecord(
+                indexAccount(null), rows, gathered.size(), evaluation.recordsMatched(), completeAtMs));
         LOG.infov("Logs Insights query {0}: scanned {1} event(s) across {2} group(s) -> {3} row(s)",
                 queryId, gathered.size(), distinctGroups.size(), rows.size());
         return queryId;
@@ -1792,7 +1822,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             if (scoped) {
                 policy.setResourceArn(resourceArn);
                 policy.setRevisionId(UUID.randomUUID().toString());
-                issuedRevisionIds.add(region + "::" + policy.getRevisionId());
+                issuedRevisionIds.add(revisionKey(indexAccount(null), region + "::" + policy.getRevisionId()));
             }
             resourcePolicyStore.put(key, policy);
             return policy;
@@ -1854,9 +1884,14 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         return scopedKeyPrefix(region) + groupName;
     }
 
+    /** What {@link #issuedRevisionIds} holds for a revision: the account it was issued to, then its Region and id. */
+    private static String revisionKey(String accountId, String regionAndRevision) {
+        return accountId + "::" + regionAndRevision;
+    }
+
     /** A revision this store never issued is invalid; one it issued and has since superseded is a conflict. */
     private AwsException revisionConflict(String expectedRevisionId, String region) {
-        if (!issuedRevisionIds.contains(region + "::" + expectedRevisionId)) {
+        if (!issuedRevisionIds.contains(revisionKey(indexAccount(null), region + "::" + expectedRevisionId))) {
             return new AwsException("InvalidParameterException", "Invalid ExpectedRevisionId", 400);
         }
         return new AwsException("OperationAbortedException",

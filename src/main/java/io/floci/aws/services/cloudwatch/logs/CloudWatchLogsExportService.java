@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -32,7 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Native Logs snapshots exported by a local worker. No task lock is held across S3 or notification callbacks. */
 @ApplicationScoped
-public class CloudWatchLogsExportService implements Resettable {
+public class CloudWatchLogsExportService implements Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(CloudWatchLogsExportService.class);
     private static final Set<String> STATUSES = Set.of("PENDING", "RUNNING", "PENDING_CANCEL",
             "CANCELLED", "COMPLETED", "FAILED");
@@ -323,6 +324,28 @@ public class CloudWatchLogsExportService implements Resettable {
     @Override
     public void clear() {
         // StorageFactory owns persisted rows. Retain scope monitors until all old workers have drained.
+    }
+
+    /**
+     * Stops a closed account's export tasks that have not finished, so the worker writes no further
+     * objects for it: each such task is recorded as cancelled, which its worker reads before the next
+     * chunk (or before it starts, for a task still queued). A chunk already being written is not
+     * interrupted; it ends or fails by itself, and the task row is gone by then. The storage purge deletes
+     * the rows afterwards. The scope monitors stay, as {@link #clear()} keeps them, because a worker still
+     * holds its own; each holds only that monitor and the id of the chunk write in flight, which the
+     * worker clears itself.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        for (String key : tasks.keysForAccount(accountId)) {
+            tasks.getForAccount(accountId, key).ifPresent(seen -> {
+                synchronized (scope(accountId, seen.region())) {
+                    tasks.getForAccount(accountId, key).filter(task -> !task.terminal()).ifPresent(task ->
+                            tasks.putAllAtomicallyForAccount(accountId, Map.of(key, task.transition("CANCELLED",
+                                    "The export was cancelled because the account was closed.", clock.millis()))));
+                }
+            });
+        }
     }
 
     @Override
