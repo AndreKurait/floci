@@ -4573,8 +4573,10 @@ public class CloudFormationService implements ResourceProvider {
                         }
                     }
                     if (failedResources.isEmpty() && !creation.startedEvery()) {
-                        LOG.infov("Stack {0} is being deleted or cancelled, so its create stops", stack.getStackName());
-                        if (stack.getParentId() != null) {
+                        LOG.infov("The create of stack {0} is cancelled, so it stops", stack.getStackName());
+                        // A delete that waits for this create removes what it made. Nothing else does after a parent's
+                        // cancellation or a shutdown, which would leave the stack CREATE_IN_PROGRESS for good.
+                        if (stack.getParentId() != null || !deferredDeletes.containsKey(stack.getStackId())) {
                             rollbackFailedExecution(stack, region, true, CREATION_CANCELLED, previousState,
                                     attemptedResourceIds, null);
                         }
