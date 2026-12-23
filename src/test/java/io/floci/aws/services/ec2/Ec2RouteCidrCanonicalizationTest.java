@@ -112,14 +112,16 @@ class Ec2RouteCidrCanonicalizationTest {
 
     /**
      * A second CreateRoute spelling the same /18 network differently is the same destination as
-     * far as AWS is concerned, so it collides with RouteAlreadyExists exactly like a literal
-     * repeat would (see {@link Ec2DuplicateRouteTest}). Without canonicalizing on input, this
-     * would have silently created a second, functionally ambiguous route instead.
+     * far as AWS is concerned, so with another target it collides with RouteAlreadyExists exactly
+     * like a literal repeat would, and with the same one it is the route that is there already (see
+     * {@link Ec2DuplicateRouteTest}). Without canonicalizing on input, this would have silently
+     * created a second, functionally ambiguous route instead.
      */
     @Test
     @Order(3)
     void anEquivalentSpellingOfTheSameNetworkCollidesAsADuplicate() {
-        String message = createRoute(OTHER_SPELLING_SAME_NETWORK, INTERNET_GATEWAY)
+        createRoute(OTHER_SPELLING_SAME_NETWORK, INTERNET_GATEWAY).when().post("/").then().statusCode(200);
+        String message = createRoute(OTHER_SPELLING_SAME_NETWORK, "igw-0other0gateway0000")
         .when()
             .post("/")
         .then()

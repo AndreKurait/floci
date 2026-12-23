@@ -124,6 +124,7 @@ import io.floci.aws.services.ec2.model.VpcPeeringConnectionStateReason;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRouteSelection;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -198,6 +199,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -20976,6 +20978,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         && vpcId.equals(attachment.getVpcId()) && "available".equals(attachment.getState()));
     }
 
+    /** The origin of a route that a request made, not CreateRouteTable. */
+    private static final String ORIGIN_CREATE_ROUTE = "CreateRoute";
+
     /** AWS's answer to a route naming several targets (measured in us-east-1). */
     private static final String ONE_TARGET = "The request must contain exactly one of gatewayId, localGatewayId,"
             + " carrierGatewayId, natGatewayId, networkInterfaceId, vpcPeeringConnectionId, egressOnlyInternetGatewayId,"
@@ -20989,24 +20994,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return callerAccountId();
     }
 
+    /** @param change changes the table and answers true, or leaves it as it is and answers false */
     private void mutateVpcRouteTable(String region, String routeTableId, boolean holdsAttachmentTopology,
-                                     Runnable change) {
+                                     BooleanSupplier change) {
         Object tableLock = lockFor(key(region, routeTableId));
         if (!holdsAttachmentTopology) {
             synchronized (tableLock) {
-                change.run();
-                notifyCurrentRouteTable(region, routeTableId);
+                if (change.getAsBoolean()) {
+                    notifyCurrentRouteTable(region, routeTableId);
+                }
             }
             return;
         }
         // Validate and persist before an attachment can disappear. Native route listeners can do I/O,
         // so release both monitors before notifying them, including when their stripes coincide.
+        boolean changed;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (tableLock) {
-                change.run();
+                changed = change.getAsBoolean();
             }
         }
-        notifyCurrentRouteTable(region, routeTableId);
+        if (changed) {
+            notifyCurrentRouteTable(region, routeTableId);
+        }
     }
 
     private void notifyCurrentRouteTable(String region, String routeTableId) {
@@ -21068,36 +21078,41 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         mutateVpcRouteTable(region, routeTableId, transitGatewayId != null, () -> {
             RouteTable current = getRequiredRouteTable(region, routeTableId);
             List<Route> next = new ArrayList<>(current.getRoutes());
-            // A destination identifies a route: ReplaceRoute matches the first copy and DeleteRoute
-            // removes every copy, so a table holding two routes with the same destination has no
-            // well-defined behaviour for either. AWS rejects the second CreateRoute instead, and it
-            // makes no exception for the local route seeded by CreateRouteTable.
-            if (next.stream().anyMatch(r -> matchesDestination(r, canonicalDestinationCidrBlock,
-                    destinationIpv6CidrBlock, destinationPrefixListId))) {
-                throw new AwsException("RouteAlreadyExists",
-                        "The route identified by "
-                                + destinationLabel(canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
-                                        destinationPrefixListId)
-                                + " already exists", 400);
-            }
-            String effectiveInstanceOwnerId = resolveInstanceOwnerId(region, instanceId);
-            if (isSet(natGatewayId)) {
-                getRequiredNatGateway(region, natGatewayId);
-            }
-            requireAttachedTransitGateway(region, current, transitGatewayId);
-            Route route = new Route(canonicalDestinationCidrBlock, gatewayId, "CreateRoute");
+            Route route = new Route(canonicalDestinationCidrBlock, gatewayId, ORIGIN_CREATE_ROUTE);
             route.setDestinationIpv6CidrBlock(destinationIpv6CidrBlock);
             route.setDestinationPrefixListId(destinationPrefixListId);
             route.setNatGatewayId(natGatewayId);
             route.setEgressOnlyInternetGatewayId(egressOnlyInternetGatewayId);
             route.setVpcPeeringConnectionId(vpcPeeringConnectionId);
             route.setInstanceId(instanceId);
-            route.setInstanceOwnerId(effectiveInstanceOwnerId);
             route.setNetworkInterfaceId(networkInterfaceId);
             route.setTransitGatewayId(transitGatewayId);
+            // A destination identifies a route: ReplaceRoute matches the first copy and DeleteRoute
+            // removes every copy, so a table holding two routes with the same destination has no
+            // well-defined behaviour for either. A CreateRoute that asks for the route the table holds
+            // already succeeds and changes nothing. One with another target is refused, and so is any
+            // for the local route seeded by CreateRouteTable.
+            Route existing = next.stream().filter(r -> matchesDestination(r, canonicalDestinationCidrBlock,
+                    destinationIpv6CidrBlock, destinationPrefixListId)).findFirst().orElse(null);
+            if (existing != null) {
+                if (ORIGIN_CREATE_ROUTE.equals(existing.getOrigin()) && VpcRouteSelection.sameTarget(existing, route)) {
+                    return false;
+                }
+                throw new AwsException("RouteAlreadyExists",
+                        "The route identified by "
+                                + destinationLabel(canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
+                                        destinationPrefixListId)
+                                + " already exists", 400);
+            }
+            route.setInstanceOwnerId(resolveInstanceOwnerId(region, instanceId));
+            if (isSet(natGatewayId)) {
+                getRequiredNatGateway(region, natGatewayId);
+            }
+            requireAttachedTransitGateway(region, current, transitGatewayId);
             next.add(route);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
+            return true;
         });
     }
 
@@ -21218,6 +21233,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             next.set(next.indexOf(existing), replacement);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
+            return true;
         });
     }
 
