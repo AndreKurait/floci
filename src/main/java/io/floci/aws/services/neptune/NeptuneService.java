@@ -344,9 +344,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     public NeptuneCluster modifyDbCluster(String id, String engineVersion, Boolean iamEnabled,
                                           NeptuneClusterSettings settings) {
-        synchronized (clusterMutationLock(id)) {
-            return modifyClusterLocked(id, engineVersion, iamEnabled, settings);
-        }
+        return whileNoReset(() -> {
+            synchronized (clusterMutationLock(id)) {
+                return modifyClusterLocked(id, engineVersion, iamEnabled, settings);
+            }
+        });
     }
 
     private NeptuneCluster modifyClusterLocked(String id, String engineVersion, Boolean iamEnabled,
@@ -754,10 +756,9 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                                     boolean deleting) {
     }
 
-    /** Explicit manual snapshots preserve a real GraphSON archive unless mock mode was requested. */
     // ── Reset and account closing ─────────────────────────────────────────────
 
-    /** Does what a request changes on a cluster's container, which no request does during a reset. */
+    /** Does what a request changes on a cluster's container or a record, which no request does during a reset. */
     private <T> T whileNoReset(Supplier<T> change) {
         return gate.call(currentAccount(), change);
     }
@@ -828,6 +829,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     // ── Cluster snapshots ─────────────────────────────────────────────────────
 
+    /** Explicit manual snapshots preserve a real GraphSON archive unless mock mode was requested. */
     public NeptuneClusterSnapshot createDbClusterSnapshot(String snapshotId, String clusterId,
                                                           Map<String, String> tags) {
         return whileNoReset(() -> takeDbClusterSnapshot(snapshotId, clusterId, tags));
@@ -899,7 +901,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                 .toList();
     }
 
-    public synchronized NeptuneClusterSnapshot deleteDbClusterSnapshot(String identifier) {
+    public NeptuneClusterSnapshot deleteDbClusterSnapshot(String identifier) {
+        return whileNoReset(() -> removeDbClusterSnapshot(identifier));
+    }
+
+    private synchronized NeptuneClusterSnapshot removeDbClusterSnapshot(String identifier) {
         NeptuneClusterSnapshot snapshot = getDbClusterSnapshot(identifier);
         String key = clusterKey(currentRegion(), snapshot.dbClusterSnapshotIdentifier());
         if (snapshots instanceof AccountAwareStorageBackend<NeptuneClusterSnapshot> aware) {
@@ -1025,6 +1031,10 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         if (roleArn == null || roleArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "RoleArn is required.", 400);
         }
+        return whileNoReset(() -> addRole(id, roleArn));
+    }
+
+    private NeptuneCluster addRole(String id, String roleArn) {
         NeptuneCluster cluster = getDbCluster(id);
         if (cluster.getAssociatedRoleArns().contains(roleArn)) {
             throw new AwsException("DBClusterRoleAlreadyExists",
@@ -1037,6 +1047,10 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     public NeptuneCluster removeRoleFromDbCluster(String id, String roleArn) {
+        return whileNoReset(() -> removeRole(id, roleArn));
+    }
+
+    private NeptuneCluster removeRole(String id, String roleArn) {
         NeptuneCluster cluster = getDbCluster(id);
         if (roleArn == null || !cluster.getAssociatedRoleArns().remove(roleArn)) {
             throw new AwsException("DBClusterRoleNotFound",
@@ -1083,6 +1097,13 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                                             String dbInstanceClass, String engineVersion,
                                             boolean iamEnabled, NeptuneInstanceSettings settings,
                                             Map<String, String> tags) {
+        return whileNoReset(() -> addDbInstance(id, dbClusterIdentifier, dbInstanceClass, engineVersion, iamEnabled,
+                settings, tags));
+    }
+
+    private NeptuneInstance addDbInstance(String id, String dbClusterIdentifier, String dbInstanceClass,
+                                          String engineVersion, boolean iamEnabled, NeptuneInstanceSettings settings,
+                                          Map<String, String> tags) {
         settings.validate();
         String region = currentRegion();
         // The instance's lock before its cluster's, the one order every path that holds both uses.
@@ -1165,6 +1186,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     public NeptuneInstance modifyDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
                                             NeptuneInstanceSettings settings) {
+        return whileNoReset(() -> changeDbInstance(id, dbInstanceClass, iamEnabled, settings));
+    }
+
+    private NeptuneInstance changeDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
+                                             NeptuneInstanceSettings settings) {
         settings.validate();
         NeptuneInstance instance = getDbInstance(id);
         if (dbInstanceClass != null && !dbInstanceClass.isBlank()) {
@@ -1194,6 +1220,13 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     public void deleteDbInstance(String id) {
+        whileNoReset(() -> {
+            removeDbInstance(id);
+            return null;
+        });
+    }
+
+    private void removeDbInstance(String id) {
         String region = currentRegion();
         synchronized (instanceLock(resourceIdentity(currentAccount(), region, id))) {
             NeptuneInstance instance = getStoredInstance(id).orElseThrow(() ->
@@ -1223,15 +1256,22 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return Collections.unmodifiableMap(new LinkedHashMap<>(resolveTagTarget(resourceName).tags()));
     }
 
-    public synchronized void addTagsToResource(String resourceName, Map<String, String> tags) {
-        updateTags(resourceName, current -> current.putAll(tags));
+    public void addTagsToResource(String resourceName, Map<String, String> tags) {
+        changeTags(resourceName, current -> current.putAll(tags));
     }
 
-    public synchronized void removeTagsFromResource(String resourceName, Collection<String> tagKeys) {
-        updateTags(resourceName, current -> tagKeys.forEach(current::remove));
+    public void removeTagsFromResource(String resourceName, Collection<String> tagKeys) {
+        changeTags(resourceName, current -> tagKeys.forEach(current::remove));
     }
 
-    private void updateTags(String resourceName, Consumer<Map<String, String>> change) {
+    private void changeTags(String resourceName, Consumer<Map<String, String>> change) {
+        whileNoReset(() -> {
+            updateTags(resourceName, change);
+            return null;
+        });
+    }
+
+    private synchronized void updateTags(String resourceName, Consumer<Map<String, String>> change) {
         TagTarget target = resolveTagTarget(resourceName);
         Map<String, String> previous = target.tags();
         Map<String, String> updated = new LinkedHashMap<>(previous);

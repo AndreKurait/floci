@@ -20,6 +20,7 @@ import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -539,7 +540,9 @@ class TimestreamInfluxDbServiceTest {
     // Catches: a reset that forgets the databases and leaves their volumes and backup files on disk.
     @Test
     void aResetRemovesTheContainersVolumesAndBackupFilesOfEveryAccountBeforeTheWipe() throws Exception {
-        String id = createInstance("own-db", null).getId();
+        DbInstance own = createInstance("own-db", null);
+        String id = own.getId();
+        String arn = own.getArn();
         String backup = service.createDbBackup(json("{\"name\":\"snap\",\"dbResourceId\":\"" + id + "\"}"), REGION)
                 .resource().getId();
         storeForAnotherAccount();
@@ -551,8 +554,13 @@ class TimestreamInfluxDbServiceTest {
             verify(containerManager).deleteBackupArtifactsStrict(backup);
             verify(containerManager).removeContainerStrict("container-of-another-account");
             verify(containerManager).removeStorageStrict("volume-of-another-account");
-            AwsException refused = assertThrows(AwsException.class, () -> createInstance("late-db", null));
-            assertEquals("ServiceUnavailable", refused.getErrorCode());
+            for (Executable change : List.<Executable>of(
+                    () -> createInstance("late-db", null),
+                    () -> service.createDbParameterGroup(json("{\"name\":\"late-group\"}"), REGION),
+                    () -> service.tagResource(json("{\"resourceArn\":\"" + arn + "\",\"tags\":{\"team\":\"data\"}}")),
+                    () -> service.untagResource(json("{\"resourceArn\":\"" + arn + "\",\"tagKeys\":[\"team\"]}")))) {
+                assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
+            }
         });
 
         assertEquals(List.of(), instances.scanAllAccounts());

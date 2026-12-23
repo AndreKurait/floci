@@ -200,13 +200,13 @@ was not kept in a volume gets a new, empty one.
 ### State reset
 
 `POST /_floci/state/reset` removes the proxies and containers of every account's clusters, and their
-volumes as a delete does, before the clusters go, and frees their ports. While it runs, requests that
-create, restore, snapshot or delete a cluster answer `ServiceUnavailable` (503). It waits up to 15
-seconds for those under way, and for clusters coming back after a restart, and answers 503 when they
-take longer. When a container or volume cannot be removed the reset fails, keeps that cluster and the
-rest of the state, and can be sent again. The container and volume of an earlier run of Floci are
-left behind, with a warning in the log, when no Docker daemon answers. Closing an account with
-Organizations removes its clusters' proxies, containers and volumes the same way.
+volumes as a delete does, before the clusters go, and frees their ports. While it runs, requests
+that change a cluster, an instance, a snapshot or tags answer `ServiceUnavailable` (503). It waits
+up to 15 seconds for those under way, and for clusters coming back after a restart, and answers 503
+when they take longer. When a container or volume cannot be removed the reset fails, keeps that
+cluster and the rest of the state, and can be sent again. The container and volume of an earlier run
+of Floci are left behind, with a warning in the log, when no Docker daemon answers. Closing an
+account with Organizations removes its clusters' proxies, containers and volumes the same way.
 
 ### Docker Compose
 

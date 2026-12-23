@@ -23,6 +23,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -686,7 +687,7 @@ class DocDbRestartTest {
     // Catches: a reset that forgets the clusters and leaves their containers and volumes behind.
     @Test
     void aResetRemovesEveryAccountsClustersBeforeTheWipe() {
-        service.createDbCluster("orders", null, "admin", "secret", false);
+        String arn = service.createDbCluster("orders", null, "admin", "secret", false).getDbClusterArn();
         service.createDbInstance("orders-1", "orders", null, null, false);
         storeForAnotherAccount("other");
 
@@ -698,7 +699,14 @@ class DocDbRestartTest {
             for (Executable change : List.<Executable>of(
                     () -> service.createDbCluster("late", null, "admin", "secret", false),
                     () -> service.deleteDbCluster("orders"),
-                    () -> service.createDbClusterSnapshot("snap", "orders", null))) {
+                    () -> service.createDbClusterSnapshot("snap", "orders", null),
+                    () -> service.deleteDbClusterSnapshot("snap"),
+                    () -> service.modifyDbCluster("orders", null, true),
+                    () -> service.createDbInstance("orders-2", "orders", null, null, false),
+                    () -> service.modifyDbInstance("orders-1", null, true),
+                    () -> service.deleteDbInstance("orders-1"),
+                    () -> service.addTagsToResource(arn, Map.of("team", "data")),
+                    () -> service.removeTagsFromResource(arn, List.of("team")))) {
                 assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
             }
         });

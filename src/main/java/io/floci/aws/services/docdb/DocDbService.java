@@ -695,6 +695,11 @@ public class DocDbService implements Resettable, AccountPurgeable {
 
     public DocDbCluster modifyDbCluster(String id, String engineVersion, Boolean iamEnabled,
                                         DocDbClusterSettings settings) {
+        return whileNoReset(() -> changeDbCluster(id, engineVersion, iamEnabled, settings));
+    }
+
+    private DocDbCluster changeDbCluster(String id, String engineVersion, Boolean iamEnabled,
+                                         DocDbClusterSettings settings) {
         String region = regionResolver.getRegion();
         settings.validate();
         synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
@@ -1295,6 +1300,10 @@ public class DocDbService implements Resettable, AccountPurgeable {
     }
 
     public DocDbClusterSnapshot deleteDbClusterSnapshot(String snapshotIdOrArn) {
+        return whileNoReset(() -> removeDbClusterSnapshot(snapshotIdOrArn));
+    }
+
+    private DocDbClusterSnapshot removeDbClusterSnapshot(String snapshotIdOrArn) {
         String region = regionResolver.getRegion();
         String snapshotId = getDbClusterSnapshot(snapshotIdOrArn).getDbClusterSnapshotIdentifier();
         synchronized (lockFor("snapshot:" + key(region, snapshotId))) {
@@ -1449,6 +1458,13 @@ public class DocDbService implements Resettable, AccountPurgeable {
                                           String dbInstanceClass, String engineVersion,
                                           boolean iamEnabled, String availabilityZone,
                                           DocDbInstanceSettings settings, Map<String, String> tags) {
+        return whileNoReset(() -> addDbInstance(id, dbClusterIdentifier, dbInstanceClass, engineVersion, iamEnabled,
+                availabilityZone, settings, tags));
+    }
+
+    private DocDbInstance addDbInstance(String id, String dbClusterIdentifier, String dbInstanceClass,
+                                        String engineVersion, boolean iamEnabled, String availabilityZone,
+                                        DocDbInstanceSettings settings, Map<String, String> tags) {
         String region = regionResolver.getRegion();
         settings.validate();
         // Instance monitor before cluster monitor, the one order every path that holds both uses.
@@ -1589,6 +1605,11 @@ public class DocDbService implements Resettable, AccountPurgeable {
 
     public DocDbInstance modifyDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
                                           DocDbInstanceSettings settings) {
+        return whileNoReset(() -> changeDbInstance(id, dbInstanceClass, iamEnabled, settings));
+    }
+
+    private DocDbInstance changeDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
+                                           DocDbInstanceSettings settings) {
         String region = regionResolver.getRegion();
         settings.validate();
         synchronized (lockFor("instance:" + key(region, id))) {
@@ -1607,6 +1628,13 @@ public class DocDbService implements Resettable, AccountPurgeable {
     }
 
     public void deleteDbInstance(String id) {
+        whileNoReset(() -> {
+            removeDbInstance(id);
+            return null;
+        });
+    }
+
+    private void removeDbInstance(String id) {
         String region = regionResolver.getRegion();
         synchronized (lockFor("instance:" + key(region, id))) {
             DocDbInstance instance = findInstance(region, id).orElseThrow(() ->
@@ -1693,12 +1721,19 @@ public class DocDbService implements Resettable, AccountPurgeable {
     }
 
     public void addTagsToResource(String resourceName, Map<String, String> tags) {
-        updateTags(resourceName, current -> current.putAll(tags));
+        changeTags(resourceName, current -> current.putAll(tags));
     }
 
     public void removeTagsFromResource(String resourceName, Collection<String> tagKeys) {
         // A key that is not present is not an error on a live account; the ones that are get removed.
-        updateTags(resourceName, current -> tagKeys.forEach(current::remove));
+        changeTags(resourceName, current -> tagKeys.forEach(current::remove));
+    }
+
+    private void changeTags(String resourceName, Consumer<Map<String, String>> change) {
+        whileNoReset(() -> {
+            updateTags(resourceName, change);
+            return null;
+        });
     }
 
     private void updateTags(String resourceName, Consumer<Map<String, String>> change) {

@@ -446,7 +446,9 @@ class DsqlServiceTest {
         AccountAwareStorageBackend<DsqlCluster> storage =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, ACCOUNT);
         DsqlService service = service(storage, dataPlane);
-        String own = service.createCluster(REGION, false, null, null, null, null, null, null, false).getIdentifier();
+        DsqlCluster created = service.createCluster(REGION, false, null, null, null, null, null, null, false);
+        String own = created.getIdentifier();
+        String arn = created.getArn();
         storeCluster(storage, "111111111111", "other");
         storage.getForAccount("111111111111", REGION + "::other").orElseThrow().setStatus(DsqlService.FAILED);
         List<String> removed = new CopyOnWriteArrayList<>();
@@ -454,9 +456,16 @@ class DsqlServiceTest {
             DsqlCluster cluster = call.getArgument(0);
             assertTrue(storage.getForAccount(cluster.getAccountId(), REGION + "::" + cluster.getIdentifier())
                     .isPresent());
-            assertAwsError("ServiceUnavailable", 503, () -> service.createCluster(REGION, false, null, null, null,
-                    null, null, null, false));
-            assertAwsError("ServiceUnavailable", 503, () -> service.deleteCluster(REGION, own));
+            for (Runnable change : List.<Runnable>of(
+                    () -> service.createCluster(REGION, false, null, null, null, null, null, null, false),
+                    () -> service.deleteCluster(REGION, own),
+                    () -> service.updateCluster(REGION, own, true, null, null, null),
+                    () -> service.putClusterPolicy(REGION, own, "{}", null, false),
+                    () -> service.deleteClusterPolicy(REGION, own, null),
+                    () -> service.tagResource(REGION, arn, Map.of("team", "data")),
+                    () -> service.untagResource(REGION, arn, List.of("team")))) {
+                assertAwsError("ServiceUnavailable", 503, change);
+            }
             removed.add(cluster.getIdentifier() + " failed=" + call.getArgument(1));
             return true;
         });

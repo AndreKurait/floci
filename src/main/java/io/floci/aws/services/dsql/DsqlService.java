@@ -41,6 +41,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Aurora DSQL's control plane: clusters, their tags and resource policies. Each cluster's
@@ -233,6 +235,13 @@ public class DsqlService implements Resettable, AccountPurgeable {
                                      String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns,
                                      ClusterSettings settings) {
         requireValid(settings);
+        return whileNoReset(() -> update(region, identifier, deletionProtectionEnabled, kmsEncryptionKey,
+                witnessRegion, linkedClusterArns, settings));
+    }
+
+    private DsqlCluster update(String region, String identifier, Boolean deletionProtectionEnabled,
+                               String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns,
+                               ClusterSettings settings) {
         DsqlCluster cluster = getCluster(region, identifier);
         synchronized (lockFor(cluster.getArn())) {
             apply(cluster, settings);
@@ -299,6 +308,12 @@ public class DsqlService implements Resettable, AccountPurgeable {
 
     public String putClusterPolicy(String region, String identifier, String policy, String expectedPolicyVersion,
                                    boolean bypassPolicyLockoutSafetyCheck) {
+        return whileNoReset(() -> putPolicy(region, identifier, policy, expectedPolicyVersion,
+                bypassPolicyLockoutSafetyCheck));
+    }
+
+    private String putPolicy(String region, String identifier, String policy, String expectedPolicyVersion,
+                             boolean bypassPolicyLockoutSafetyCheck) {
         requireIdentifier(identifier);
         String arn = clusterArn(region, identifier);
         String keptPolicy = checkedPolicy(policy, arn, region, bypassPolicyLockoutSafetyCheck);
@@ -329,6 +344,10 @@ public class DsqlService implements Resettable, AccountPurgeable {
 
     /** Answers the version of the policy deleted, as DSQL does (measured). */
     public String deleteClusterPolicy(String region, String identifier, String expectedPolicyVersion) {
+        return whileNoReset(() -> deletePolicy(region, identifier, expectedPolicyVersion));
+    }
+
+    private String deletePolicy(String region, String identifier, String expectedPolicyVersion) {
         DsqlCluster cluster = getCluster(region, identifier);
         synchronized (lockFor(cluster.getArn())) {
             if (cluster.getPolicy() == null) {
@@ -398,24 +417,26 @@ public class DsqlService implements Resettable, AccountPurgeable {
      * reads one whole set.
      */
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        DsqlCluster cluster = clusterForArn(region, arn, "TagResource");
-        synchronized (lockFor(cluster.getArn())) {
-            Map<String, String> merged = new LinkedHashMap<>(cluster.getTags());
-            merged.putAll(tags == null ? Map.of() : tags);
-            cluster.setTags(merged);
-            clusters.put(key(cluster.getRegion(), cluster.getIdentifier()), cluster);
-        }
+        changeTags(region, arn, "TagResource", current -> current.putAll(tags == null ? Map.of() : tags));
     }
 
     /** Gives the cluster a new map without {@code tagKeys}, under its lock, as {@link #tagResource}. */
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        DsqlCluster cluster = clusterForArn(region, arn, "UntagResource");
-        synchronized (lockFor(cluster.getArn())) {
-            Map<String, String> remaining = new LinkedHashMap<>(cluster.getTags());
-            (tagKeys == null ? List.<String>of() : tagKeys).forEach(remaining::remove);
-            cluster.setTags(remaining);
-            clusters.put(key(cluster.getRegion(), cluster.getIdentifier()), cluster);
-        }
+        changeTags(region, arn, "UntagResource",
+                current -> (tagKeys == null ? List.<String>of() : tagKeys).forEach(current::remove));
+    }
+
+    private void changeTags(String region, String arn, String action, Consumer<Map<String, String>> change) {
+        whileNoReset(() -> {
+            DsqlCluster cluster = clusterForArn(region, arn, action);
+            synchronized (lockFor(cluster.getArn())) {
+                Map<String, String> changed = new LinkedHashMap<>(cluster.getTags());
+                change.accept(changed);
+                cluster.setTags(changed);
+                clusters.put(key(cluster.getRegion(), cluster.getIdentifier()), cluster);
+            }
+            return null;
+        });
     }
 
     /**
@@ -458,8 +479,13 @@ public class DsqlService implements Resettable, AccountPurgeable {
         }
     }
 
+    /** Changes a cluster's record, which no request does during a reset: it would put a wiped record back. */
+    private <T> T whileNoReset(Supplier<T> change) {
+        return gate.call(regionResolver.getAccountId(), change);
+    }
+
     /**
-     * Refuses creates and deletions and waits for what they started, so that no database comes up after the reset has
+     * Refuses changes to clusters and waits for what they started, so that no database comes up after the reset has
      * read which there are.
      */
     @Override

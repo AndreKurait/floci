@@ -634,7 +634,9 @@ class NeptuneRestartTest {
     // Catches: a reset that forgets the clusters and leaves their proxies, containers and ports behind.
     @Test
     void aResetRemovesEveryAccountsClustersBeforeTheWipe() {
-        int port = service.createDbCluster("c", null, false).getProxyPort();
+        NeptuneCluster created = service.createDbCluster("c", null, false);
+        int port = created.getProxyPort();
+        String arn = created.getDbClusterArn();
         service.createDbInstance("c-1", "c", null, null, false);
         storeForAnotherAccount("other");
 
@@ -648,7 +650,16 @@ class NeptuneRestartTest {
             for (Executable change : List.<Executable>of(
                     () -> service.createDbCluster("late", null, false),
                     () -> service.deleteDbCluster("c"),
-                    () -> service.createDbClusterSnapshot("snap", "c", null))) {
+                    () -> service.createDbClusterSnapshot("snap", "c", null),
+                    () -> service.deleteDbClusterSnapshot("snap"),
+                    () -> service.modifyDbCluster("c", null, true),
+                    () -> service.addRoleToDbCluster("c", "arn:aws:iam::000000000000:role/load"),
+                    () -> service.removeRoleFromDbCluster("c", "arn:aws:iam::000000000000:role/load"),
+                    () -> service.createDbInstance("c-2", "c", null, null, false),
+                    () -> service.modifyDbInstance("c-1", null, true),
+                    () -> service.deleteDbInstance("c-1"),
+                    () -> service.addTagsToResource(arn, Map.of("team", "graph")),
+                    () -> service.removeTagsFromResource(arn, List.of("team")))) {
                 assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
             }
         });

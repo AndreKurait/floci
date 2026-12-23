@@ -382,12 +382,14 @@ persistent path, and is removed with the cluster under the same policy as RDS's
 Floci restarts.
 
 `POST /_floci/state/reset` removes the databases of every account's clusters as deleting each
-cluster does, on an external server too, before the clusters go. While it runs, `CreateCluster` and
-`DeleteCluster` answer `ServiceUnavailable` (503). It waits up to 15 seconds for databases still
-starting or being removed and answers 503 when they take longer. When a database cannot be removed
-the reset fails, keeps that cluster and the rest of the state, and can be sent again. A container
-that Floci has not started since its own start is left behind, with a warning in the log, when no
-Docker daemon answers.
+cluster does, on an external server too, before the clusters go. While it runs, requests that
+create, change, tag or delete a cluster answer `ServiceUnavailable` (503). It waits up to 15
+seconds for databases still starting or being removed and answers 503 when they take longer. When a
+database cannot be removed the reset fails, keeps that cluster and the rest of the state, and can
+be sent again. A container that Floci has not started since its own start is left behind, with a
+warning in the log, when no Docker daemon answers. An external server that does not answer fails
+the reset, since its databases may still be there. If that server is gone for good, start Floci
+with `FLOCI_SERVICES_DSQL_BACKEND=docker` once and reset then.
 
 See the [Aurora DSQL API Reference](https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/Welcome.html)
 and the [Aurora DSQL User Guide](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html).

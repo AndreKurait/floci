@@ -519,7 +519,9 @@ class MemoryDbRuntimeRestoreTest {
     @Test
     void aResetRemovesEveryAccountsClustersBeforeTheWipe() {
         startsContainers();
-        int port = service.createCluster(spec("own"), "us-east-1").getProxyPort();
+        Cluster created = service.createCluster(spec("own"), "us-east-1");
+        int port = created.getProxyPort();
+        String arn = created.getArn();
         persisted("111111111111", "eu-west-1", "other", 17401);
 
         reset(() -> {
@@ -531,7 +533,10 @@ class MemoryDbRuntimeRestoreTest {
                     eq("eu-west-1"), named("other"));
             verify(containers).removeContainersForReset();
             for (Executable change : List.<Executable>of(() -> service.createCluster(spec("late"), "us-east-1"),
-                    () -> service.deleteCluster("own", "us-east-1"))) {
+                    () -> service.deleteCluster("own", "us-east-1"),
+                    () -> service.updateCluster("own", "changed", "us-east-1"),
+                    () -> service.tagResource(arn, Map.of("team", "cache")),
+                    () -> service.untagResource(arn, List.of("team")))) {
                 assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
             }
         });

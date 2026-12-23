@@ -44,6 +44,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -227,6 +228,10 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     public Cluster updateCluster(String name, String description, String region) {
+        return gate.call(regionResolver.getAccountId(), () -> changeCluster(name, description, region));
+    }
+
+    private Cluster changeCluster(String name, String description, String region) {
         Cluster cluster = getCluster(name, region);
         if (description != null) {
             cluster.setDescription(description);
@@ -858,18 +863,23 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         }
     }
 
-    public synchronized Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
-        TaggedResource resource = taggedResource(resourceArn);
-        resource.tags().putAll(tags);
-        resource.save().run();
-        return new LinkedHashMap<>(resource.tags());
+    public Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
+        return changeTags(resourceArn, current -> current.putAll(tags));
     }
 
-    public synchronized Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
-        TaggedResource resource = taggedResource(resourceArn);
-        tagKeys.forEach(resource.tags()::remove);
-        resource.save().run();
-        return new LinkedHashMap<>(resource.tags());
+    public Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
+        return changeTags(resourceArn, current -> tagKeys.forEach(current::remove));
+    }
+
+    private Map<String, String> changeTags(String resourceArn, Consumer<Map<String, String>> change) {
+        return gate.call(regionResolver.getAccountId(), () -> {
+            synchronized (this) {
+                TaggedResource resource = taggedResource(resourceArn);
+                change.accept(resource.tags());
+                resource.save().run();
+                return new LinkedHashMap<>(resource.tags());
+            }
+        });
     }
 
     // ──────────────────────────── Authentication ────────────────────────────

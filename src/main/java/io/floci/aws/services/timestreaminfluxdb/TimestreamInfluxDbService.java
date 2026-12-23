@@ -553,7 +553,11 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return new Reported<>(cluster, "DELETING");
     }
 
-    public synchronized DbParameterGroup createDbParameterGroup(JsonNode request, String region) {
+    public DbParameterGroup createDbParameterGroup(JsonNode request, String region) {
+        return whileNoReset(() -> createDbParameterGroupLocked(request, region));
+    }
+
+    private synchronized DbParameterGroup createDbParameterGroupLocked(JsonNode request, String region) {
         String name = TimestreamInfluxDbValidation.requiredString(request, "name", 3, 64,
                 TimestreamInfluxDbValidation.RESOURCE_NAME);
         String description = TimestreamInfluxDbValidation.optionalString(request, "description", 0, 500, null);
@@ -825,24 +829,33 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         return tagsOf(TimestreamInfluxDbValidation.requiredString(request, "resourceArn", 1, 1011, null));
     }
 
-    public synchronized void tagResource(JsonNode request) {
+    public void tagResource(JsonNode request) {
         String arn = TimestreamInfluxDbValidation.requiredString(request, "resourceArn", 1, 1011, null);
         Map<String, String> added = TimestreamInfluxDbValidation.tags(request, "tags", true);
-        Map<String, String> tags = tagsOf(arn);
-        tags.putAll(added);
-        if (tags.size() > MAX_TAGS) {
-            throw new AwsException("ServiceQuotaExceededException",
-                    "A resource can have at most " + MAX_TAGS + " tags.", 400);
-        }
-        saveTags(arn, tags);
+        changeTags(arn, tags -> {
+            tags.putAll(added);
+            if (tags.size() > MAX_TAGS) {
+                throw new AwsException("ServiceQuotaExceededException",
+                        "A resource can have at most " + MAX_TAGS + " tags.", 400);
+            }
+        });
     }
 
-    public synchronized void untagResource(JsonNode request) {
+    public void untagResource(JsonNode request) {
         String arn = TimestreamInfluxDbValidation.requiredString(request, "resourceArn", 1, 1011, null);
         List<String> keys = TimestreamInfluxDbValidation.tagKeys(request);
-        Map<String, String> tags = tagsOf(arn);
-        keys.forEach(tags::remove);
-        saveTags(arn, tags);
+        changeTags(arn, tags -> keys.forEach(tags::remove));
+    }
+
+    private void changeTags(String arn, Consumer<Map<String, String>> change) {
+        whileNoReset(() -> {
+            synchronized (this) {
+                Map<String, String> tags = tagsOf(arn);
+                change.accept(tags);
+                saveTags(arn, tags);
+            }
+            return null;
+        });
     }
 
     @Override
@@ -1021,7 +1034,10 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         containerManager.removeStorageStrict(dataVolumeName);
     }
 
-    /** Does what a request changes on a container, a volume or a backup file, which no request does during a reset. */
+    /**
+     * Does what a request changes on a container, a volume, a backup file or a record, which no request does during a
+     * reset.
+     */
     private <T> T whileNoReset(Supplier<T> change) {
         return gate.call(regionResolver.getAccountId(), change);
     }
