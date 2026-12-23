@@ -2047,29 +2047,14 @@ class SamTransformProcessorTest {
         assertEquals("AWS::ApiGateway::Deployment", resources.path("ServerlessRestApiDeployment").path("Type").asString());
         assertEquals("Prod", resources.path("ServerlessRestApiProdStage").path("Properties").path("StageName").asString());
 
-        // A /docs resource exists, and there is a Method with an AWS_PROXY integration + a Lambda permission
-        boolean hasDocsResource = false;
-        boolean hasProxyMethod = false;
-        boolean hasPermission = false;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
-        while (it.hasNext()) {
-            JsonNode n = it.next().getValue();
-            String type = n.path("Type").asString();
-            if ("AWS::ApiGateway::Resource".equals(type) && "docs".equals(n.path("Properties").path("PathPart").asString())) {
-                hasDocsResource = true;
-            }
-            if ("AWS::ApiGateway::Method".equals(type)
-                    && "AWS_PROXY".equals(n.path("Properties").path("Integration").path("Type").asString())) {
-                hasProxyMethod = true;
-            }
-            if ("AWS::Lambda::Permission".equals(type)
-                    && "apigateway.amazonaws.com".equals(n.path("Properties").path("Principal").asString())) {
-                hasPermission = true;
-            }
-        }
-        assertTrue(hasDocsResource, "expected an API Gateway Resource for /docs");
-        assertTrue(hasProxyMethod, "expected an API Gateway Method with AWS_PROXY integration");
-        assertTrue(hasPermission, "expected a Lambda permission for apigateway.amazonaws.com");
+        // Both operations call the function, which API Gateway is permitted to do
+        JsonNode paths = resources.at("/ServerlessRestApi/Properties/Body/paths");
+        String integration = "x-amazon-apigateway-integration";
+        assertEquals("aws_proxy", paths.path("/docs").path("get").path(integration).path("type").asString());
+        assertEquals("aws_proxy", paths.path("/{proxy+}").path("x-amazon-apigateway-any-method").path(integration)
+                .path("type").asString());
+        assertEquals("AWS::Lambda::Permission",
+                resources.path("FnApiPermissionServerlessRestApi").path("Type").asString());
     }
 
     @Test
@@ -2121,42 +2106,20 @@ class SamTransformProcessorTest {
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
-        JsonNode authorizer = resources.properties().iterator().next().getValue();
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Authorizer".equals(candidate.path("Type").asString())) {
-                authorizer = candidate;
-                break;
-            }
-        }
-        assertEquals("REQUEST", authorizer.path("Properties").path("Type").asString());
-        assertEquals("MyAuth", authorizer.path("Properties").path("Name").asString());
-        assertEquals("method.request.header.Authorization,method.request.header.X-Tenant,"
-                        + "method.request.querystring.token",
-                authorizer.path("Properties").path("IdentitySource").asString());
-        assertEquals(60, authorizer.path("Properties").path("AuthorizerResultTtlInSeconds").asInt());
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
 
-        boolean customMethod = false;
-        boolean authPermission = false;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asString())
-                    && "CUSTOM".equals(candidate.path("Properties").path("AuthorizationType").asString())
-                    && candidate.path("Properties").path("AuthorizerId").path("Ref").isString()) {
-                customMethod = true;
-            }
-            if ("AWS::Lambda::Permission".equals(candidate.path("Type").asString())
-                    && "AuthFn".equals(candidate.path("Properties").path("FunctionName")
-                            .path("Fn::GetAtt").path(0).asString())) {
-                authPermission = true;
-            }
-        }
-        assertTrue(customMethod, "expected the implicit method to reference the generated authorizer");
-        assertTrue(authPermission, "expected SAM to grant API Gateway permission to invoke the authorizer");
+        JsonNode authorizer = body.at("/securityDefinitions/MyAuth/x-amazon-apigateway-authorizer");
+        assertEquals("request", authorizer.path("type").asString());
+        assertEquals("method.request.header.Authorization, method.request.header.X-Tenant, "
+                + "method.request.querystring.token", authorizer.path("identitySource").asString());
+        assertEquals(60, authorizer.path("authorizerResultTtlInSeconds").asInt());
+        assertEquals("[{\"MyAuth\":[]}]", body.at("/paths/~1secret/get/security").toString());
+        assertEquals("AuthFn", resources.at("/ServerlessRestApiMyAuthAuthorizerPermission/Properties/FunctionName")
+                .path("Fn::GetAtt").path(0).asString());
     }
 
     @Test
-    void expandSamTemplate_implicitApiCognitoAuthorizerReportsUnsupportedCapability() throws Exception {
+    void expandSamTemplate_implicitApiCognitoAuthorizerGuardsTheOperations() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2176,12 +2139,12 @@ class SamTransformProcessorTest {
             }
             """);
 
-        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
 
-        assertEquals("ValidationError", error.getErrorCode());
-        assertEquals("SAM implicit REST API authorizer MyCognitoAuth configures a Cognito user pool "
-                + "authorizer, which Floci does not support for SAM implicit REST APIs yet.", error.getMessage());
-        assertFalse(error.getMessage().contains("FunctionPayloadType"));
+        assertEquals("cognito_user_pools", body.at("/securityDefinitions/MyCognitoAuth")
+                .path("x-amazon-apigateway-authorizer").path("type").asString());
+        assertEquals("[{\"MyCognitoAuth\":[]}]", body.at("/paths/~1x/get/security").toString());
     }
 
     @Test
@@ -2209,19 +2172,10 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        int iam = 0;
-        int none = 0;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if (!"AWS::ApiGateway::Method".equals(candidate.path("Type").asString())) {
-                continue;
-            }
-            String authorizationType = candidate.path("Properties").path("AuthorizationType").asString();
-            if ("AWS_IAM".equals(authorizationType)) iam++;
-            if ("NONE".equals(authorizationType)) none++;
-        }
-        assertEquals(1, iam);
-        assertEquals(1, none);
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
+
+        assertEquals("[{\"AWS_IAM\":[]}]", body.at("/paths/~1private/get/security").toString());
+        assertEquals("[]", body.at("/paths/~1public/get/security").toString());
     }
 
     @Test
@@ -2243,15 +2197,9 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        boolean found = false;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asString())) {
-                assertEquals("AWS_IAM", candidate.path("Properties").path("AuthorizationType").asString());
-                found = true;
-            }
-        }
-        assertTrue(found);
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
+
+        assertEquals("[{\"AWS_IAM\":[]}]", body.at("/paths/~1x/get/security").toString());
     }
 
     @Test
@@ -2280,7 +2228,7 @@ class SamTransformProcessorTest {
     }
 
     @Test
-    void expandSamTemplate_requestAuthorizerRejectsUnsupportedInvokeRole() throws Exception {
+    void expandSamTemplate_requestAuthorizerIsCalledWithItsInvokeRole() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2302,8 +2250,11 @@ class SamTransformProcessorTest {
             }
             """);
 
-        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
-        assertTrue(error.getMessage().contains("FunctionInvokeRole"));
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals("arn:aws:iam::000000000000:role/auth-invoke",
+                resources.at("/ServerlessRestApi/Properties/Body/securityDefinitions/MyAuth")
+                        .path("x-amazon-apigateway-authorizer").path("authorizerCredentials").asString());
     }
 
     @Test
@@ -2379,8 +2330,8 @@ class SamTransformProcessorTest {
     }
 
     @Test
-    void expandSamTemplate_dedupesDuplicateApiRoutes() throws Exception {
-        // Two events resolving to the same (path, method) must collapse to a single API Gateway Method.
+    void expandSamTemplate_refusesDuplicateApiRoutes() throws Exception {
+        // SAM refuses two events for one operation: only one of their functions and Auth could apply.
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2401,21 +2352,15 @@ class SamTransformProcessorTest {
             }
             """);
 
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        int methods = 0;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
-        while (it.hasNext()) {
-            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asString())) {
-                methods++;
-            }
-        }
-        assertEquals(1, methods, "duplicate (path, method) routes must collapse to a single Method");
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("API method \"get\" defined multiple times for path \"/docs\""));
     }
 
     @Test
-    void expandSamTemplate_skipsApiRouteWithNonLiteralPath() throws Exception {
+    void expandSamTemplate_refusesApiRouteWithNonLiteralPath() throws Exception {
         // A Path given as an intrinsic (Ref/Fn::Sub) can't be turned into a literal API Gateway
-        // resource path, so the route must be skipped rather than registered as the API root.
+        // resource path. SAM refuses one that is not a parameter of the template.
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2435,15 +2380,9 @@ class SamTransformProcessorTest {
             }
             """);
 
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        int methods = 0;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
-        while (it.hasNext()) {
-            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asString())) {
-                methods++;
-            }
-        }
-        assertEquals(0, methods, "a route with a non-literal Path must not be registered");
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("Path"));
     }
 
     @Test

@@ -62,8 +62,12 @@ final class SamRestApiAuth {
         }
         this.mapper = mapper;
         this.auth = auth;
-        this.authorizers = new SamRestApiAuthorizers(mapper, auth.path("Authorizers"), parameters);
-        this.defaultAuthorizer = defaultAuthorizer(parameters.apply(auth.path("DefaultAuthorizer")));
+        JsonNode declared = auth.path("Authorizers");
+        // The SAM reference lists AWS_IAM among the values of Authorizers, which then guards every operation.
+        boolean onlyIam = AWS_IAM.equals(JsonNodes.asText(declared, null));
+        this.authorizers = new SamRestApiAuthorizers(mapper, onlyIam ? mapper.missingNode() : declared, parameters);
+        String named = defaultAuthorizer(parameters.apply(auth.path("DefaultAuthorizer")));
+        this.defaultAuthorizer = named == null && onlyIam ? AWS_IAM : named;
         this.authorizePreflight = preflightFlag("AddDefaultAuthorizerToCorsPreflight", parameters);
         if (auth.has("ApiKeyRequired") && !auth.path("ApiKeyRequired").isBoolean()) {
             throw invalid("ApiKeyRequired must be a boolean.");

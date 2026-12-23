@@ -25,8 +25,6 @@ import java.util.regex.Pattern;
  */
 final class SamRestApiEvents {
 
-    static final String IMPLICIT_API = "ServerlessRestApi";
-
     private static final String REFERENCE = "RestApiId must be a valid reference to an 'AWS::Serverless::Api' resource "
             + "in same template.";
     private static final String STREAM = "RESPONSE_STREAM";
@@ -55,16 +53,22 @@ final class SamRestApiEvents {
         }
     }
 
-    /** The events of type {@code Api} that name an API of the template. */
-    static List<Route> collect(List<SamFunctionEvent> events, JsonNode resources, UnaryOperator<JsonNode> parameters) {
+    /**
+     * The events of type {@code Api}, each with the API of the template that it names.
+     *
+     * @param implicitApi the API of the events that name none
+     */
+    static List<Route> collect(List<SamFunctionEvent> events, JsonNode resources, String implicitApi,
+                               UnaryOperator<JsonNode> parameters) {
         List<Route> routes = new ArrayList<>();
         for (SamFunctionEvent event : events) {
-            if (!"Api".equals(event.type()) || sharesImplicitApi(event, resources)) {
+            if (!"Api".equals(event.type())) {
                 continue;
             }
-            String apiId = apiId(event);
+            String apiId = sharesImplicitApi(event, resources) ? implicitApi : apiId(event);
             JsonNode api = apiId == null ? event.properties().path("") : resources.path(apiId);
-            if (!api.isObject() || "AWS::Serverless::HttpApi".equals(JsonNodes.asText(api.path("Type"), null))) {
+            if (!implicitApi.equals(apiId) && (!api.isObject()
+                    || "AWS::Serverless::HttpApi".equals(JsonNodes.asText(api.path("Type"), null)))) {
                 throw event.invalid(REFERENCE);
             }
             String method = event.requiredText("Method", parameters.apply(event.properties().path("Method")));
@@ -77,9 +81,9 @@ final class SamRestApiEvents {
     }
 
     /** Whether an event belongs to the API that all events without a {@code RestApiId} share. */
-    static boolean sharesImplicitApi(SamFunctionEvent event, JsonNode resources) {
+    private static boolean sharesImplicitApi(SamFunctionEvent event, JsonNode resources) {
         return !event.properties().hasNonNull("RestApiId")
-                || IMPLICIT_API.equals(apiId(event)) && !resources.has(IMPLICIT_API);
+                || SamImplicitApi.REST.equals(apiId(event)) && !resources.has(SamImplicitApi.REST);
     }
 
     private static String apiId(SamFunctionEvent event) {
