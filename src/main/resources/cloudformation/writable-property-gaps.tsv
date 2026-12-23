@@ -7,10 +7,6 @@ AWS::ApiGateway::RestApi	SecurityPolicy	accepted and ignored
 AWS::ApplicationAutoScaling::ScalingPolicy	PredictiveScalingPolicyConfiguration	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
-AWS::AutoScaling::ScalingPolicy	MetricAggregationType	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
-AWS::AutoScaling::ScalingPolicy	MinAdjustmentMagnitude	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
-AWS::AutoScaling::ScalingPolicy	PredictiveScalingConfiguration	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
-AWS::AutoScaling::ScalingPolicy	StepAdjustments	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
 AWS::Batch::ComputeEnvironment	Context	accepted and ignored
 AWS::Batch::ComputeEnvironment	EcsSettings	accepted and ignored
 AWS::Batch::ComputeEnvironment	EksConfiguration	accepted and ignored

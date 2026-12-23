@@ -5,18 +5,21 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -87,7 +90,7 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
     @Test
     void createSendsThePropertiesAndRecordsArnAndName() {
         when(autoScaling.putScalingPolicy(eq(REGION), eq("my-asg"), anyString(), eq("SimpleScaling"),
-                eq("ChangeInCapacity"), eq(1), eq(60), eq(120), isNull()))
+                eq("ChangeInCapacity"), eq(1), eq(60), eq(120), isNull(), any()))
                 .thenReturn(policy("my-asg", "generated"));
         ObjectNode props = mapper.createObjectNode()
                 .put("AutoScalingGroupName", "my-asg")
@@ -102,7 +105,7 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
 
         ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), name.capture(), eq("SimpleScaling"),
-                eq("ChangeInCapacity"), eq(1), eq(60), eq(120), isNull());
+                eq("ChangeInCapacity"), eq(1), eq(60), eq(120), isNull(), any());
         assertTrue(name.getValue().startsWith("my-stack-MyPolicy-"), name.getValue());
         assertEquals(ARN, r.getPhysicalId());
         assertEquals(ARN, r.getAttributes().get("Arn"));
@@ -112,18 +115,18 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
 
     @Test
     void omittedAdjustmentAndCooldownDefaultLikeTheQueryApi() {
-        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(policy("my-asg", "generated"));
 
         provisioner.provision(resource(null, null), mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx());
 
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), anyString(), isNull(), isNull(),
-                eq(0), eq(300), isNull(), isNull());
+                eq(0), eq(300), isNull(), isNull(), any());
     }
 
     @Test
     void targetTrackingConfigurationIsParsed() {
-        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(policy("my-asg", "generated"));
         ObjectNode props = mapper.createObjectNode()
                 .put("AutoScalingGroupName", "my-asg")
@@ -136,15 +139,155 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
         ArgumentCaptor<ScalingPolicy.TargetTrackingConfiguration> captor =
                 ArgumentCaptor.forClass(ScalingPolicy.TargetTrackingConfiguration.class);
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), anyString(), eq("TargetTrackingScaling"),
-                isNull(), eq(0), eq(300), isNull(), captor.capture());
+                isNull(), eq(0), eq(300), isNull(), captor.capture(), any());
         assertEquals(50.0, captor.getValue().getTargetValue());
         assertEquals("ASGAverageCPUUtilization",
                 captor.getValue().getPredefinedMetricSpecification().getPredefinedMetricType());
     }
 
+    private ScalingPolicyOptions sentOptions() {
+        ArgumentCaptor<ScalingPolicyOptions> captor = ArgumentCaptor.forClass(ScalingPolicyOptions.class);
+        verify(autoScaling).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(),
+                captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
+    void stepScalingSettingsAreSentToTheService() {
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "generated"));
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("PolicyType", "StepScaling")
+                .put("AdjustmentType", "PercentChangeInCapacity")
+                .put("MetricAggregationType", "Average")
+                .put("MinAdjustmentMagnitude", 2);
+        ArrayNode steps = props.putArray("StepAdjustments");
+        steps.addObject().put("MetricIntervalLowerBound", "0").put("MetricIntervalUpperBound", "10")
+                .put("ScalingAdjustment", 1);
+        steps.addObject().put("MetricIntervalLowerBound", 10).put("ScalingAdjustment", 3);
+
+        provisioner.provision(resource(null, null), props, ctx());
+
+        ScalingPolicyOptions options = sentOptions();
+        assertEquals("Average", options.metricAggregationType());
+        assertEquals(2, options.minAdjustmentMagnitude());
+        assertEquals(2, options.stepAdjustments().size());
+        assertEquals(0.0, options.stepAdjustments().get(0).getMetricIntervalLowerBound());
+        assertEquals(10.0, options.stepAdjustments().get(0).getMetricIntervalUpperBound());
+        assertEquals(1, options.stepAdjustments().get(0).getScalingAdjustment());
+        assertEquals(10.0, options.stepAdjustments().get(1).getMetricIntervalLowerBound());
+        assertNull(options.stepAdjustments().get(1).getMetricIntervalUpperBound());
+        assertEquals(3, options.stepAdjustments().get(1).getScalingAdjustment());
+    }
+
+    @Test
+    void predictiveScalingConfigurationIsSentToTheService() {
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "generated"));
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("PolicyType", "PredictiveScaling");
+        ObjectNode predictive = props.putObject("PredictiveScalingConfiguration")
+                .put("Mode", "ForecastOnly")
+                .put("SchedulingBufferTime", 300)
+                .put("MaxCapacityBreachBehavior", "IncreaseMaxCapacity")
+                .put("MaxCapacityBuffer", 20);
+        ArrayNode specifications = predictive.putArray("MetricSpecifications");
+        ObjectNode pair = specifications.addObject().put("TargetValue", 40);
+        pair.putObject("PredefinedMetricPairSpecification").put("PredefinedMetricType", "ASGCPUUtilization");
+        ObjectNode custom = specifications.addObject().put("TargetValue", "55.5");
+        ArrayNode queries = custom.putObject("CustomizedScalingMetricSpecification").putArray("MetricDataQueries");
+        ObjectNode query = queries.addObject().put("Id", "q1").put("Label", "load").put("ReturnData", true);
+        ObjectNode stat = query.putObject("MetricStat").put("Stat", "Average").put("Unit", "Percent");
+        ObjectNode metric = stat.putObject("Metric").put("Namespace", "AWS/EC2").put("MetricName", "CPUUtilization");
+        metric.putArray("Dimensions").addObject().put("Name", "AutoScalingGroupName").put("Value", "my-asg");
+        custom.putObject("PredefinedLoadMetricSpecification").put("PredefinedMetricType", "ALBRequestCountPerTarget")
+                .put("ResourceLabel", "app/lb/1/targetgroup/tg/2");
+
+        provisioner.provision(resource(null, null), props, ctx());
+
+        ScalingPolicy.PredictiveScalingConfiguration sent = sentOptions().predictiveScalingConfiguration();
+        assertEquals("ForecastOnly", sent.getMode());
+        assertEquals(300, sent.getSchedulingBufferTime());
+        assertEquals("IncreaseMaxCapacity", sent.getMaxCapacityBreachBehavior());
+        assertEquals(20, sent.getMaxCapacityBuffer());
+        assertEquals(2, sent.getMetricSpecifications().size());
+        ScalingPolicy.PredictiveScalingMetricSpecification first = sent.getMetricSpecifications().get(0);
+        assertEquals(40.0, first.getTargetValue());
+        assertEquals("ASGCPUUtilization", first.getPredefinedMetricPairSpecification().getPredefinedMetricType());
+        ScalingPolicy.PredictiveScalingMetricSpecification second = sent.getMetricSpecifications().get(1);
+        assertEquals(55.5, second.getTargetValue());
+        assertEquals("app/lb/1/targetgroup/tg/2", second.getPredefinedLoadMetricSpecification().getResourceLabel());
+        ScalingPolicy.TargetTrackingMetricDataQuery sentQuery = second.getCustomizedScalingMetricDataQueries().get(0);
+        assertEquals("q1", sentQuery.getId());
+        assertEquals("load", sentQuery.getLabel());
+        assertEquals(Boolean.TRUE, sentQuery.getReturnData());
+        assertEquals("Average", sentQuery.getMetricStat().getStat());
+        assertEquals("CPUUtilization", sentQuery.getMetricStat().getMetric().getMetricName());
+        assertEquals("my-asg", sentQuery.getMetricStat().getMetric().getDimensions().get(0).getValue());
+        assertTrue(second.getCustomizedLoadMetricDataQueries().isEmpty());
+    }
+
+    @Test
+    void settingsLeftOutOfTheTemplateAreSentEmptySoAnUpdateClearsThem() {
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "generated"));
+
+        provisioner.provision(resource(null, null), mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx());
+
+        ScalingPolicyOptions options = sentOptions();
+        assertNull(options.metricAggregationType());
+        assertNull(options.minAdjustmentMagnitude());
+        assertTrue(options.stepAdjustments().isEmpty());
+        assertNull(options.predictiveScalingConfiguration());
+    }
+
+    @Test
+    void targetTrackingKeepsItsCustomizedMetricAndDisableScaleIn() {
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
+                .thenReturn(policy("my-asg", "generated"));
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("PolicyType", "TargetTrackingScaling");
+        ObjectNode tracking = props.putObject("TargetTrackingConfiguration")
+                .put("TargetValue", 70.0).put("DisableScaleIn", true);
+        tracking.putObject("PredefinedMetricSpecification").put("PredefinedMetricType", "ALBRequestCountPerTarget")
+                .put("ResourceLabel", "app/lb/1/targetgroup/tg/2");
+        tracking.putObject("CustomizedMetricSpecification").put("MetricName", "Queue").put("Namespace", "Mine")
+                .put("Statistic", "Sum").put("Period", 60)
+                .putArray("Dimensions").addObject().put("Name", "Q").put("Value", "jobs");
+
+        provisioner.provision(resource(null, null), props, ctx());
+
+        ArgumentCaptor<ScalingPolicy.TargetTrackingConfiguration> captor =
+                ArgumentCaptor.forClass(ScalingPolicy.TargetTrackingConfiguration.class);
+        verify(autoScaling).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(),
+                captor.capture(), any());
+        ScalingPolicy.TargetTrackingConfiguration sent = captor.getValue();
+        assertEquals(Boolean.TRUE, sent.getDisableScaleIn());
+        assertEquals("app/lb/1/targetgroup/tg/2", sent.getPredefinedMetricSpecification().getResourceLabel());
+        assertEquals("Queue", sent.getCustomizedMetricSpecification().getMetricName());
+        assertEquals("Sum", sent.getCustomizedMetricSpecification().getStatistic());
+        assertEquals(60, sent.getCustomizedMetricSpecification().getPeriod());
+        assertEquals("jobs", sent.getCustomizedMetricSpecification().getDimensions().get(0).getValue());
+    }
+
+    @Test
+    void aStepBoundThatIsNotANumberIsRefused() {
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        props.putArray("StepAdjustments").addObject().put("MetricIntervalLowerBound", "lots").put("ScalingAdjustment", 1);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource(null, null), props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertTrue(e.getMessage().contains("MetricIntervalLowerBound"), e.getMessage());
+    }
+
     @Test
     void updateReusesTheRecordedNameOnTheSameGroup() {
-        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
         StackResource r = resource(ARN, "my-stack-MyPolicy-abc");
         ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg").put("Cooldown", 120);
@@ -152,7 +295,7 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
         provisioner.provision(r, props, ctx(ARN));
 
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(),
-                isNull(), eq(0), eq(120), isNull(), isNull());
+                isNull(), eq(0), eq(120), isNull(), isNull(), any());
         // Identity comes from the recorded group, so no lookup is needed at all.
         verify(autoScaling, never()).describePolicies(any(), any(), anyList());
         assertEquals(ARN, r.getPhysicalId());
@@ -168,31 +311,31 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
                 mapper.createObjectNode().put("AutoScalingGroupName", "other-asg"), ctx(ARN)));
 
         assertTrue(e.getMessage().contains("AutoScalingGroupName"), e.getMessage());
-        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any());
     }
 
     @Test
     void anUpdateOfAResourceProvisionedBeforeTheGroupWasRecordedStillWorks() {
-        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
 
         provisioner.provision(resource(ARN, "my-stack-MyPolicy-abc", null),
                 mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx(ARN));
 
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(),
-                isNull(), eq(0), eq(300), isNull(), isNull());
+                isNull(), eq(0), eq(300), isNull(), isNull(), any());
     }
 
     @Test
     void updateOfAPolicyGoneFromTheGroupRecreatesItUnderTheSameName() {
-        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        when(autoScaling.putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(policy("my-asg", "my-stack-MyPolicy-abc"));
 
         provisioner.provision(resource(ARN, "my-stack-MyPolicy-abc"),
                 mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx(ARN));
 
         verify(autoScaling).putScalingPolicy(eq(REGION), eq("my-asg"), eq("my-stack-MyPolicy-abc"), isNull(),
-                isNull(), eq(0), eq(300), isNull(), isNull());
+                isNull(), eq(0), eq(300), isNull(), isNull(), any());
     }
 
     @Test
@@ -203,7 +346,7 @@ class AutoScalingScalingPolicyCfnProvisionerTest {
 
         assertEquals("ValidationError", e.getErrorCode());
         assertTrue(e.getMessage().contains("AutoScalingGroupName"), e.getMessage());
-        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+        verify(autoScaling, never()).putScalingPolicy(any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any(), any());
     }
 
     @Test

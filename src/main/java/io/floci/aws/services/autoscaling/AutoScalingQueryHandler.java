@@ -26,6 +26,7 @@ import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
 import io.floci.aws.services.autoscaling.model.ScheduledAction;
 import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -1263,7 +1264,8 @@ public class AutoScalingQueryHandler {
                 intParam(p, "ScalingAdjustment", 0),
                 intParam(p, "Cooldown", 300),
                 nullableIntParam(p, "EstimatedInstanceWarmup"),
-                parseTargetTrackingConfiguration(p));
+                parseTargetTrackingConfiguration(p),
+                parseScalingPolicyOptions(p));
         return ok(new XmlBuilder()
                 .start("PutScalingPolicyResponse", NS)
                   .start("PutScalingPolicyResult")
@@ -1303,7 +1305,15 @@ public class AutoScalingQueryHandler {
             if (policy.getEstimatedInstanceWarmup() != null) {
                 xml.elem("EstimatedInstanceWarmup", String.valueOf(policy.getEstimatedInstanceWarmup()));
             }
+            if (policy.getMetricAggregationType() != null) {
+                xml.elem("MetricAggregationType", policy.getMetricAggregationType());
+            }
+            if (policy.getMinAdjustmentMagnitude() != null) {
+                xml.elem("MinAdjustmentMagnitude", String.valueOf(policy.getMinAdjustmentMagnitude()));
+            }
+            appendStepAdjustmentsXml(xml, policy.getStepAdjustments());
             appendTargetTrackingConfigurationXml(xml, policy.getTargetTrackingConfiguration());
+            appendPredictiveScalingConfigurationXml(xml, policy.getPredictiveScalingConfiguration());
             xml.end("member");
         }
         xml.end("ScalingPolicies")
@@ -1362,7 +1372,7 @@ public class AutoScalingQueryHandler {
             dimensions.add(dimension);
         }
         spec.setDimensions(dimensions);
-        spec.setMetrics(parseMetricDataQueries(p));
+        spec.setMetrics(parseMetricDataQueries(p, CUSTOM + "Metrics.member.", "Metrics"));
         return spec;
     }
 
@@ -1389,19 +1399,23 @@ public class AutoScalingQueryHandler {
         return parsed;
     }
 
-    /** CustomizedMetricSpecification.Metrics, the metric data query form. */
+    /**
+     * The metric data query form: CustomizedMetricSpecification.Metrics of a target tracking policy
+     * and the MetricDataQueries of a predictive one. {@code listPrefix} ends in {@code member.};
+     * {@code listName} names the list in an error.
+     */
     private static List<ScalingPolicy.TargetTrackingMetricDataQuery> parseMetricDataQueries(
-            MultivaluedMap<String, String> p) {
+            MultivaluedMap<String, String> p, String listPrefix, String listName) {
         List<ScalingPolicy.TargetTrackingMetricDataQuery> queries = new ArrayList<>();
-        for (int i = 1; p.getFirst(CUSTOM + "Metrics.member." + i + ".Id") != null; i++) {
-            String base = CUSTOM + "Metrics.member." + i + ".";
+        for (int i = 1; p.getFirst(listPrefix + i + ".Id") != null; i++) {
+            String base = listPrefix + i + ".";
             ScalingPolicy.TargetTrackingMetricDataQuery query =
                     new ScalingPolicy.TargetTrackingMetricDataQuery();
             query.setId(p.getFirst(base + "Id"));
             query.setExpression(p.getFirst(base + "Expression"));
             query.setLabel(p.getFirst(base + "Label"));
             query.setPeriod(parseMetricPeriod(p.getFirst(base + "Period"),
-                    "Metrics.member." + i + ".Period"));
+                    listName + ".member." + i + ".Period"));
             query.setReturnData(parseOptionalBoolean(
                     p.getFirst(base + "ReturnData"), "ReturnData"));
             String stat = p.getFirst(base + "MetricStat.Stat");
@@ -1481,16 +1495,16 @@ public class AutoScalingQueryHandler {
         if (spec.getStatistic() != null) { xml.elem("Statistic", spec.getStatistic()); }
         if (spec.getUnit() != null) { xml.elem("Unit", spec.getUnit()); }
         if (spec.getPeriod() != null) { xml.elem("Period", String.valueOf(spec.getPeriod())); }
-        appendMetricDataQueriesXml(xml, spec.getMetrics());
+        appendMetricDataQueriesXml(xml, "Metrics", spec.getMetrics());
         xml.end("CustomizedMetricSpecification");
     }
 
     private static void appendMetricDataQueriesXml(
-            XmlBuilder xml, List<ScalingPolicy.TargetTrackingMetricDataQuery> queries) {
+            XmlBuilder xml, String element, List<ScalingPolicy.TargetTrackingMetricDataQuery> queries) {
         if (queries == null || queries.isEmpty()) {
             return;
         }
-        xml.start("Metrics");
+        xml.start(element);
         for (ScalingPolicy.TargetTrackingMetricDataQuery query : queries) {
             xml.start("member").elem("Id", query.getId());
             if (query.getExpression() != null) { xml.elem("Expression", query.getExpression()); }
@@ -1528,7 +1542,198 @@ public class AutoScalingQueryHandler {
             }
             xml.end("member");
         }
-        xml.end("Metrics");
+        xml.end(element);
+    }
+
+    private static final String PSC = "PredictiveScalingConfiguration.";
+    private static final String PSC_SPECS = PSC + "MetricSpecifications.member.";
+
+    private ScalingPolicyOptions parseScalingPolicyOptions(MultivaluedMap<String, String> p) {
+        return new ScalingPolicyOptions(
+                p.getFirst("MetricAggregationType"),
+                parseOptionalInt(p.getFirst("MinAdjustmentMagnitude"), "MinAdjustmentMagnitude"),
+                parseStepAdjustments(p),
+                parsePredictiveScalingConfiguration(p));
+    }
+
+    /** Numbered members are read from 1 up to the first gap; the service requires each ScalingAdjustment. */
+    private List<ScalingPolicy.StepAdjustment> parseStepAdjustments(MultivaluedMap<String, String> p) {
+        List<ScalingPolicy.StepAdjustment> steps = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String base = "StepAdjustments.member." + i + ".";
+            String lower = p.getFirst(base + "MetricIntervalLowerBound");
+            String upper = p.getFirst(base + "MetricIntervalUpperBound");
+            String adjustment = p.getFirst(base + "ScalingAdjustment");
+            if (lower == null && upper == null && adjustment == null) {
+                break;
+            }
+            ScalingPolicy.StepAdjustment step = new ScalingPolicy.StepAdjustment();
+            step.setMetricIntervalLowerBound(parseOptionalDouble(lower, base + "MetricIntervalLowerBound"));
+            step.setMetricIntervalUpperBound(parseOptionalDouble(upper, base + "MetricIntervalUpperBound"));
+            step.setScalingAdjustment(parseOptionalInt(adjustment, base + "ScalingAdjustment"));
+            steps.add(step);
+        }
+        return steps;
+    }
+
+    private ScalingPolicy.PredictiveScalingConfiguration parsePredictiveScalingConfiguration(
+            MultivaluedMap<String, String> p) {
+        String mode = p.getFirst(PSC + "Mode");
+        String breachBehavior = p.getFirst(PSC + "MaxCapacityBreachBehavior");
+        Integer schedulingBufferTime = parseOptionalInt(
+                p.getFirst(PSC + "SchedulingBufferTime"), PSC + "SchedulingBufferTime");
+        Integer maxCapacityBuffer = parseOptionalInt(
+                p.getFirst(PSC + "MaxCapacityBuffer"), PSC + "MaxCapacityBuffer");
+        List<ScalingPolicy.PredictiveScalingMetricSpecification> specifications = new ArrayList<>();
+        for (int i = 1; hasParameterWithPrefix(p, PSC_SPECS + i + "."); i++) {
+            specifications.add(parsePredictiveMetricSpecification(p, PSC_SPECS + i + "."));
+        }
+        if (mode == null && breachBehavior == null && schedulingBufferTime == null
+                && maxCapacityBuffer == null && specifications.isEmpty()) {
+            return null;
+        }
+        ScalingPolicy.PredictiveScalingConfiguration configuration = new ScalingPolicy.PredictiveScalingConfiguration();
+        configuration.setMode(mode);
+        configuration.setMaxCapacityBreachBehavior(breachBehavior);
+        configuration.setSchedulingBufferTime(schedulingBufferTime);
+        configuration.setMaxCapacityBuffer(maxCapacityBuffer);
+        configuration.setMetricSpecifications(specifications);
+        return configuration;
+    }
+
+    private static boolean hasParameterWithPrefix(MultivaluedMap<String, String> p, String prefix) {
+        return p.keySet().stream().anyMatch(name -> name.startsWith(prefix));
+    }
+
+    private static ScalingPolicy.PredictiveScalingMetricSpecification parsePredictiveMetricSpecification(
+            MultivaluedMap<String, String> p, String base) {
+        ScalingPolicy.PredictiveScalingMetricSpecification specification =
+                new ScalingPolicy.PredictiveScalingMetricSpecification();
+        specification.setTargetValue(parseOptionalDouble(p.getFirst(base + "TargetValue"), base + "TargetValue"));
+        specification.setPredefinedMetricPairSpecification(
+                parsePredefinedMetric(p, base + "PredefinedMetricPairSpecification."));
+        specification.setPredefinedScalingMetricSpecification(
+                parsePredefinedMetric(p, base + "PredefinedScalingMetricSpecification."));
+        specification.setPredefinedLoadMetricSpecification(
+                parsePredefinedMetric(p, base + "PredefinedLoadMetricSpecification."));
+        specification.setCustomizedScalingMetricDataQueries(parseMetricDataQueries(
+                p, base + "CustomizedScalingMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
+        specification.setCustomizedLoadMetricDataQueries(parseMetricDataQueries(
+                p, base + "CustomizedLoadMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
+        specification.setCustomizedCapacityMetricDataQueries(parseMetricDataQueries(
+                p, base + "CustomizedCapacityMetricSpecification.MetricDataQueries.member.", "MetricDataQueries"));
+        return specification;
+    }
+
+    private static ScalingPolicy.PredefinedMetricSpecification parsePredefinedMetric(
+            MultivaluedMap<String, String> p, String prefix) {
+        String type = p.getFirst(prefix + "PredefinedMetricType");
+        String resourceLabel = p.getFirst(prefix + "ResourceLabel");
+        if (type == null && resourceLabel == null) {
+            return null;
+        }
+        ScalingPolicy.PredefinedMetricSpecification specification = new ScalingPolicy.PredefinedMetricSpecification();
+        specification.setPredefinedMetricType(type);
+        specification.setResourceLabel(resourceLabel);
+        return specification;
+    }
+
+    private static Double parseOptionalDouble(String value, String name) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", name + " must be a number.", 400);
+        }
+    }
+
+    private static void appendStepAdjustmentsXml(XmlBuilder xml, List<ScalingPolicy.StepAdjustment> steps) {
+        if (steps == null || steps.isEmpty()) {
+            return;
+        }
+        xml.start("StepAdjustments");
+        for (ScalingPolicy.StepAdjustment step : steps) {
+            xml.start("member");
+            if (step.getMetricIntervalLowerBound() != null) {
+                xml.elem("MetricIntervalLowerBound", String.valueOf(step.getMetricIntervalLowerBound()));
+            }
+            if (step.getMetricIntervalUpperBound() != null) {
+                xml.elem("MetricIntervalUpperBound", String.valueOf(step.getMetricIntervalUpperBound()));
+            }
+            if (step.getScalingAdjustment() != null) {
+                xml.elem("ScalingAdjustment", String.valueOf(step.getScalingAdjustment()));
+            }
+            xml.end("member");
+        }
+        xml.end("StepAdjustments");
+    }
+
+    private static void appendPredictiveScalingConfigurationXml(
+            XmlBuilder xml, ScalingPolicy.PredictiveScalingConfiguration configuration) {
+        if (configuration == null) {
+            return;
+        }
+        xml.start("PredictiveScalingConfiguration").start("MetricSpecifications");
+        for (ScalingPolicy.PredictiveScalingMetricSpecification specification : configuration.getMetricSpecifications()) {
+            xml.start("member");
+            if (specification.getTargetValue() != null) {
+                xml.elem("TargetValue", String.valueOf(specification.getTargetValue()));
+            }
+            appendPredefinedMetricXml(xml, "PredefinedMetricPairSpecification",
+                    specification.getPredefinedMetricPairSpecification());
+            appendPredefinedMetricXml(xml, "PredefinedScalingMetricSpecification",
+                    specification.getPredefinedScalingMetricSpecification());
+            appendPredefinedMetricXml(xml, "PredefinedLoadMetricSpecification",
+                    specification.getPredefinedLoadMetricSpecification());
+            appendPredictiveCustomizedXml(xml, "CustomizedScalingMetricSpecification",
+                    specification.getCustomizedScalingMetricDataQueries());
+            appendPredictiveCustomizedXml(xml, "CustomizedLoadMetricSpecification",
+                    specification.getCustomizedLoadMetricDataQueries());
+            appendPredictiveCustomizedXml(xml, "CustomizedCapacityMetricSpecification",
+                    specification.getCustomizedCapacityMetricDataQueries());
+            xml.end("member");
+        }
+        xml.end("MetricSpecifications");
+        if (configuration.getMode() != null) {
+            xml.elem("Mode", configuration.getMode());
+        }
+        if (configuration.getSchedulingBufferTime() != null) {
+            xml.elem("SchedulingBufferTime", String.valueOf(configuration.getSchedulingBufferTime()));
+        }
+        if (configuration.getMaxCapacityBreachBehavior() != null) {
+            xml.elem("MaxCapacityBreachBehavior", configuration.getMaxCapacityBreachBehavior());
+        }
+        if (configuration.getMaxCapacityBuffer() != null) {
+            xml.elem("MaxCapacityBuffer", String.valueOf(configuration.getMaxCapacityBuffer()));
+        }
+        xml.end("PredictiveScalingConfiguration");
+    }
+
+    private static void appendPredefinedMetricXml(
+            XmlBuilder xml, String element, ScalingPolicy.PredefinedMetricSpecification specification) {
+        if (specification == null) {
+            return;
+        }
+        xml.start(element);
+        if (specification.getPredefinedMetricType() != null) {
+            xml.elem("PredefinedMetricType", specification.getPredefinedMetricType());
+        }
+        if (specification.getResourceLabel() != null) {
+            xml.elem("ResourceLabel", specification.getResourceLabel());
+        }
+        xml.end(element);
+    }
+
+    private static void appendPredictiveCustomizedXml(
+            XmlBuilder xml, String element, List<ScalingPolicy.TargetTrackingMetricDataQuery> queries) {
+        if (queries == null || queries.isEmpty()) {
+            return;
+        }
+        xml.start(element);
+        appendMetricDataQueriesXml(xml, "MetricDataQueries", queries);
+        xml.end(element);
     }
 
     // ── Activities ────────────────────────────────────────────────────────────

@@ -30,6 +30,7 @@ import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
 import io.floci.aws.services.autoscaling.model.ScheduledAction;
 import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -200,6 +201,9 @@ public class AutoScalingService implements PassedRoleLookup {
     static final String INVALID_LAUNCH_CONFIGURATION_PARAMETERS_MESSAGE =
             "Valid requests must contain either the InstanceID parameter "
                     + "or both the ImageId and InstanceType parameters.";
+    static final List<String> METRIC_AGGREGATION_TYPES = List.of("Minimum", "Maximum", "Average");
+    static final List<String> PREDICTIVE_MODES = List.of("ForecastAndScale", "ForecastOnly");
+    static final List<String> PREDICTIVE_BREACH_BEHAVIORS = List.of("HonorMaxCapacity", "IncreaseMaxCapacity");
     static final Set<String> PLACEMENT_TENANCIES = Set.of("default", "dedicated");
     static final String INVALID_PLACEMENT_TENANCY_MESSAGE =
             "The specified value for PlacementTenancy is not valid. Valid values are: default, dedicated.";
@@ -2802,6 +2806,22 @@ public class AutoScalingService implements PassedRoleLookup {
                                            int scalingAdjustment, int cooldown,
                                            Integer estimatedInstanceWarmup,
                                            ScalingPolicy.TargetTrackingConfiguration targetTrackingConfiguration) {
+        return putScalingPolicy(region, asgName, policyName, policyType, adjustmentType, scalingAdjustment,
+                cooldown, estimatedInstanceWarmup, targetTrackingConfiguration, null);
+    }
+
+    /**
+     * PutScalingPolicy with the step, aggregation and predictive members. They replace what the policy
+     * held, as every other member does: a put that leaves them out clears them.
+     */
+    public ScalingPolicy putScalingPolicy(String region, String asgName, String policyName,
+                                           String policyType, String adjustmentType,
+                                           int scalingAdjustment, int cooldown,
+                                           Integer estimatedInstanceWarmup,
+                                           ScalingPolicy.TargetTrackingConfiguration targetTrackingConfiguration,
+                                           ScalingPolicyOptions options) {
+        ScalingPolicyOptions stored = options != null ? options : ScalingPolicyOptions.none();
+        validateScalingPolicyOptions(stored);
         synchronized (lockFor(asgKey(region, asgName))) {
             requireGroup(region, asgName);
             String key = policyKey(region, asgName, policyName);
@@ -2818,11 +2838,80 @@ public class AutoScalingService implements PassedRoleLookup {
                 policy.setAdjustmentType(adjustmentType);
                 policy.setScalingAdjustment(scalingAdjustment);
                 policy.setCooldown(cooldown);
+                policy.setMetricAggregationType(stored.metricAggregationType());
+                policy.setMinAdjustmentMagnitude(stored.minAdjustmentMagnitude());
+                policy.setStepAdjustments(stored.stepAdjustments() != null
+                        ? new ArrayList<>(stored.stepAdjustments()) : new ArrayList<>());
                 policy.setEstimatedInstanceWarmup(estimatedInstanceWarmup);
                 policy.setTargetTrackingConfiguration(targetTrackingConfiguration);
+                policy.setPredictiveScalingConfiguration(stored.predictiveScalingConfiguration());
                 policy.setRegion(region);
                 policies.put(key, policy);
                 return policy;
+            }
+        }
+    }
+
+    /**
+     * Refuses policy members outside the Auto Scaling model before anything is stored: an aggregation
+     * type of Minimum, Maximum or Average, a scaling adjustment on every step, and a predictive
+     * configuration with metric specifications, a known mode and breach behavior and buffers inside
+     * their bounds. Every violation comes in one {@code ValidationError}.
+     */
+    private static void validateScalingPolicyOptions(ScalingPolicyOptions options) {
+        List<String> violations = new ArrayList<>();
+        if (options.metricAggregationType() != null
+                && !METRIC_AGGREGATION_TYPES.contains(options.metricAggregationType())) {
+            violations.add(SmithyValidationErrors.notInEnum(options.metricAggregationType(),
+                    "metricAggregationType", METRIC_AGGREGATION_TYPES));
+        }
+        List<ScalingPolicy.StepAdjustment> steps = options.stepAdjustments();
+        for (int i = 0; steps != null && i < steps.size(); i++) {
+            if (steps.get(i).getScalingAdjustment() == null) {
+                violations.add(SmithyValidationErrors.notNull(
+                        "stepAdjustments." + (i + 1) + ".member.scalingAdjustment"));
+            }
+        }
+        ScalingPolicy.PredictiveScalingConfiguration predictive = options.predictiveScalingConfiguration();
+        if (predictive != null) {
+            addPredictiveViolations(violations, predictive);
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+    }
+
+    private static void addPredictiveViolations(List<String> violations,
+                                                ScalingPolicy.PredictiveScalingConfiguration predictive) {
+        String prefix = "predictiveScalingConfiguration.";
+        List<ScalingPolicy.PredictiveScalingMetricSpecification> specifications = predictive.getMetricSpecifications();
+        if (specifications == null || specifications.isEmpty()) {
+            violations.add(SmithyValidationErrors.notNull(prefix + "metricSpecifications"));
+        } else {
+            for (int i = 0; i < specifications.size(); i++) {
+                if (specifications.get(i).getTargetValue() == null) {
+                    violations.add(SmithyValidationErrors.notNull(
+                            prefix + "metricSpecifications." + (i + 1) + ".member.targetValue"));
+                }
+            }
+        }
+        if (predictive.getMode() != null && !PREDICTIVE_MODES.contains(predictive.getMode())) {
+            violations.add(SmithyValidationErrors.notInEnum(predictive.getMode(), prefix + "mode", PREDICTIVE_MODES));
+        }
+        if (predictive.getMaxCapacityBreachBehavior() != null
+                && !PREDICTIVE_BREACH_BEHAVIORS.contains(predictive.getMaxCapacityBreachBehavior())) {
+            violations.add(SmithyValidationErrors.notInEnum(predictive.getMaxCapacityBreachBehavior(),
+                    prefix + "maxCapacityBreachBehavior", PREDICTIVE_BREACH_BEHAVIORS));
+        }
+        if (predictive.getSchedulingBufferTime() != null && predictive.getSchedulingBufferTime() < 0) {
+            violations.add(SmithyValidationErrors.valueTooSmall(prefix + "schedulingBufferTime",
+                    String.valueOf(predictive.getSchedulingBufferTime()), 0));
+        }
+        if (predictive.getMaxCapacityBuffer() != null) {
+            String outOfRange = SmithyValidationErrors.outOfRange(prefix + "maxCapacityBuffer",
+                    predictive.getMaxCapacityBuffer(), 0, 100);
+            if (outOfRange != null) {
+                violations.add(outOfRange);
             }
         }
     }

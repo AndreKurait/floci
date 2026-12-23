@@ -699,6 +699,18 @@
     "a": {"AdjustmentType": "ChangeInCapacity", "ScalingAdjustment": 1},
     "b": {"AdjustmentType": "ExactCapacity", "ScalingAdjustment": 0, "Cooldown": "77"}
   },
+  "GroupStepPolicy": {
+    "type": "AWS::AutoScaling::ScalingPolicy",
+    "fixed": {"AutoScalingGroupName": "@{Group}", "PolicyType": "StepScaling"},
+    "a": {"AdjustmentType": "ChangeInCapacity", "StepAdjustments": [{"MetricIntervalLowerBound": 0, "ScalingAdjustment": 1}]},
+    "b": {"AdjustmentType": "PercentChangeInCapacity", "MetricAggregationType": "Maximum", "MinAdjustmentMagnitude": 2, "StepAdjustments": [{"MetricIntervalLowerBound": 0, "MetricIntervalUpperBound": 20, "ScalingAdjustment": 10}, {"MetricIntervalLowerBound": 20, "ScalingAdjustment": 30}]}
+  },
+  "GroupPredictivePolicy": {
+    "type": "AWS::AutoScaling::ScalingPolicy",
+    "fixed": {"AutoScalingGroupName": "@{Group}", "PolicyType": "PredictiveScaling"},
+    "a": {"PredictiveScalingConfiguration": {"MetricSpecifications": [{"TargetValue": 40, "PredefinedMetricPairSpecification": {"PredefinedMetricType": "ASGCPUUtilization"}}]}},
+    "b": {"PredictiveScalingConfiguration": {"Mode": "ForecastOnly", "SchedulingBufferTime": 600, "MaxCapacityBreachBehavior": "IncreaseMaxCapacity", "MaxCapacityBuffer": 10, "MetricSpecifications": [{"TargetValue": 55, "PredefinedMetricPairSpecification": {"PredefinedMetricType": "ASGNetworkIn"}}]}}
+  },
   "DiscoveryService": {
     "type": "AWS::ServiceDiscovery::Service",
     "fixed": {"NamespaceId": {"Ref": "N"}, "Name": "s"},

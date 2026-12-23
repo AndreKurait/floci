@@ -802,6 +802,134 @@ class AutoScalingQueryHandlerTest {
         assertTrue(xml.contains("<TargetValue>55.5</TargetValue>"));
     }
 
+    private static AutoScalingQueryHandler handlerWithGroup(String groupName) {
+        AutoScalingService service = new AutoScalingService();
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        service.createAutoScalingGroup(REGION, groupName, null, "lt-current", null, "$Latest", null,
+                0, 3, 1, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+        return new AutoScalingQueryHandler(service);
+    }
+
+    private static String describePolicy(AutoScalingQueryHandler handler, String groupName, String policyName) {
+        MultivaluedHashMap<String, String> describeParams = new MultivaluedHashMap<>();
+        describeParams.add("AutoScalingGroupName", groupName);
+        describeParams.add("PolicyNames.member.1", policyName);
+        Response response = handler.handle("DescribePolicies", describeParams, REGION);
+        assertEquals(200, response.getStatus());
+        return (String) response.getEntity();
+    }
+
+    @Test
+    void stepScalingPolicyRoundTripsItsStepsAggregationAndMinimumMagnitude() {
+        AutoScalingQueryHandler handler = handlerWithGroup("step-asg");
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "step-asg");
+        params.add("PolicyName", "steps");
+        params.add("PolicyType", "StepScaling");
+        params.add("AdjustmentType", "PercentChangeInCapacity");
+        params.add("MetricAggregationType", "Maximum");
+        params.add("MinAdjustmentMagnitude", "2");
+        params.add("StepAdjustments.member.1.MetricIntervalLowerBound", "0");
+        params.add("StepAdjustments.member.1.MetricIntervalUpperBound", "10");
+        params.add("StepAdjustments.member.1.ScalingAdjustment", "10");
+        params.add("StepAdjustments.member.2.MetricIntervalLowerBound", "10");
+        params.add("StepAdjustments.member.2.ScalingAdjustment", "30");
+
+        assertEquals(200, handler.handle("PutScalingPolicy", params, REGION).getStatus());
+
+        String xml = describePolicy(handler, "step-asg", "steps");
+        assertTrue(xml.contains("<MetricAggregationType>Maximum</MetricAggregationType>"), xml);
+        assertTrue(xml.contains("<MinAdjustmentMagnitude>2</MinAdjustmentMagnitude>"), xml);
+        assertTrue(xml.contains("<StepAdjustments><member><MetricIntervalLowerBound>0.0</MetricIntervalLowerBound>"
+                + "<MetricIntervalUpperBound>10.0</MetricIntervalUpperBound>"
+                + "<ScalingAdjustment>10</ScalingAdjustment></member>"), xml);
+        assertTrue(xml.contains("<member><MetricIntervalLowerBound>10.0</MetricIntervalLowerBound>"
+                + "<ScalingAdjustment>30</ScalingAdjustment></member></StepAdjustments>"), xml);
+    }
+
+    @Test
+    void predictiveScalingPolicyRoundTripsItsConfiguration() {
+        AutoScalingQueryHandler handler = handlerWithGroup("predictive-asg");
+        String spec = "PredictiveScalingConfiguration.MetricSpecifications.member.";
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "predictive-asg");
+        params.add("PolicyName", "forecast");
+        params.add("PolicyType", "PredictiveScaling");
+        params.add("PredictiveScalingConfiguration.Mode", "ForecastOnly");
+        params.add("PredictiveScalingConfiguration.SchedulingBufferTime", "300");
+        params.add("PredictiveScalingConfiguration.MaxCapacityBreachBehavior", "IncreaseMaxCapacity");
+        params.add("PredictiveScalingConfiguration.MaxCapacityBuffer", "25");
+        params.add(spec + "1.TargetValue", "40");
+        params.add(spec + "1.PredefinedMetricPairSpecification.PredefinedMetricType", "ASGCPUUtilization");
+        params.add(spec + "2.TargetValue", "60.5");
+        params.add(spec + "2.PredefinedLoadMetricSpecification.PredefinedMetricType", "ALBRequestCountPerTarget");
+        params.add(spec + "2.PredefinedLoadMetricSpecification.ResourceLabel", "app/lb/1/targetgroup/tg/2");
+        String query = spec + "2.CustomizedScalingMetricSpecification.MetricDataQueries.member.1.";
+        params.add(query + "Id", "scaling");
+        params.add(query + "Label", "cpu");
+        params.add(query + "MetricStat.Stat", "Average");
+        params.add(query + "MetricStat.Metric.Namespace", "AWS/EC2");
+        params.add(query + "MetricStat.Metric.MetricName", "CPUUtilization");
+        params.add(query + "MetricStat.Metric.Dimensions.member.1.Name", "AutoScalingGroupName");
+        params.add(query + "MetricStat.Metric.Dimensions.member.1.Value", "predictive-asg");
+
+        assertEquals(200, handler.handle("PutScalingPolicy", params, REGION).getStatus());
+
+        String xml = describePolicy(handler, "predictive-asg", "forecast");
+        assertTrue(xml.contains("<PredictiveScalingConfiguration><MetricSpecifications><member>"
+                + "<TargetValue>40.0</TargetValue><PredefinedMetricPairSpecification>"
+                + "<PredefinedMetricType>ASGCPUUtilization</PredefinedMetricType>"
+                + "</PredefinedMetricPairSpecification></member>"), xml);
+        assertTrue(xml.contains("<PredefinedLoadMetricSpecification>"
+                + "<PredefinedMetricType>ALBRequestCountPerTarget</PredefinedMetricType>"
+                + "<ResourceLabel>app/lb/1/targetgroup/tg/2</ResourceLabel></PredefinedLoadMetricSpecification>"), xml);
+        assertTrue(xml.contains("<CustomizedScalingMetricSpecification><MetricDataQueries><member>"
+                + "<Id>scaling</Id><Label>cpu</Label><MetricStat><Metric><Namespace>AWS/EC2</Namespace>"
+                + "<MetricName>CPUUtilization</MetricName><Dimensions><member><Name>AutoScalingGroupName</Name>"
+                + "<Value>predictive-asg</Value></member></Dimensions></Metric><Stat>Average</Stat></MetricStat>"
+                + "</member></MetricDataQueries></CustomizedScalingMetricSpecification>"), xml);
+        assertTrue(xml.contains("</MetricSpecifications><Mode>ForecastOnly</Mode>"
+                + "<SchedulingBufferTime>300</SchedulingBufferTime>"
+                + "<MaxCapacityBreachBehavior>IncreaseMaxCapacity</MaxCapacityBreachBehavior>"
+                + "<MaxCapacityBuffer>25</MaxCapacityBuffer></PredictiveScalingConfiguration>"), xml);
+    }
+
+    @Test
+    void putScalingPolicyWithAnInvalidAggregationTypeIsAValidationError() {
+        AutoScalingQueryHandler handler = handlerWithGroup("bad-asg");
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "bad-asg");
+        params.add("PolicyName", "bad");
+        params.add("PolicyType", "StepScaling");
+        params.add("MetricAggregationType", "Median");
+
+        Response response = handler.handle("PutScalingPolicy", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"), body);
+        assertTrue(body.contains("metricAggregationType"), body);
+    }
+
+    @Test
+    void putScalingPolicyWithANonNumericStepBoundIsAValidationError() {
+        AutoScalingQueryHandler handler = handlerWithGroup("bound-asg");
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("AutoScalingGroupName", "bound-asg");
+        params.add("PolicyName", "bound");
+        params.add("PolicyType", "StepScaling");
+        params.add("StepAdjustments.member.1.MetricIntervalLowerBound", "lots");
+        params.add("StepAdjustments.member.1.ScalingAdjustment", "1");
+
+        Response response = handler.handle("PutScalingPolicy", params, REGION);
+
+        assertEquals(400, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Code>ValidationError</Code>"), body);
+        assertTrue(body.contains("StepAdjustments.member.1.MetricIntervalLowerBound"), body);
+    }
+
     @Test
     void createAutoScalingGroupWithMixedInstancesPolicyUsesAwsQueryXmlShape() {
         AutoScalingService service = new AutoScalingService();
