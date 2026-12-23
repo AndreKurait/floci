@@ -743,6 +743,17 @@ attachment cannot bypass the in-use check. A configuration already deleted canno
 Out-of-band deletion remains stack drift; this replacement behavior does not promise automatic
 recreation under a missing configuration's former custom name.
 
+## Stack tags on Auto Scaling groups
+
+As CloudFormation does, Floci gives an `AWS::AutoScaling::AutoScalingGroup` the tags
+`aws:cloudformation:stack-name`, `aws:cloudformation:stack-id` and `aws:cloudformation:logical-id`.
+The instances the group launches get them too, whatever `PropagateAtLaunch` the template's own tags
+have, so `DescribeAutoScalingGroups` reports them with `PropagateAtLaunch` `true`. A command, an SSM
+association or a filter can therefore select a stack's instances by
+`tag:aws:cloudformation:stack-name`. An update of the group writes the three again, so one that was
+removed comes back. Resources of other types do not get these tags, and only nested stacks get the
+tags of the stack itself.
+
 ## Auto Scaling Launch Template Resolution
 
 `AWS::AutoScaling::AutoScalingGroup` resolves its launch template through any of the shapes AWS
