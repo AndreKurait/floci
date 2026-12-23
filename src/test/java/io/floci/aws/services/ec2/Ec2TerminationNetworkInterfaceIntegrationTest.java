@@ -9,6 +9,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -189,6 +190,32 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
         assertTrue(client.describeSecurityGroups().securityGroups().stream()
                 .noneMatch(value -> group.equals(value.groupId())));
         assertTrue(pending.isEmpty());
+    }
+
+    /** A client that finds an interface available may delete it, although it would go with its instance anyway. */
+    @Test
+    void aFreedInterfaceThatWasThereBeforeItsInstanceCanBeDeleted() throws Exception {
+        Ec2Client client = client("935000000003", "us-east-1");
+        String subnet = client.describeSubnets().subnets().getFirst().subnetId();
+        String eni = client.createNetworkInterface(request -> request.subnetId(subnet)).networkInterface()
+                .networkInterfaceId();
+        String instance = client.runInstances(request -> request.imageId("ami-amazonlinux2023").instanceType("t3.micro")
+                .minCount(1).maxCount(1).networkInterfaces(InstanceNetworkInterfaceSpecification.builder()
+                        .networkInterfaceId(eni).deviceIndex(0).build())).instances().getFirst().instanceId();
+        String attachment = interfaces(client, eni).getFirst().attachment().attachmentId();
+        client.modifyNetworkInterfaceAttribute(request -> request.networkInterfaceId(eni)
+                .attachment(change -> change.attachmentId(attachment).deleteOnTermination(true)));
+
+        client.terminateInstances(request -> request.instanceIds(instance));
+        Ec2Exception inUse = assertThrows(Ec2Exception.class,
+                () -> client.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
+        assertEquals("InvalidParameterValue", inUse.awsErrorDetails().errorCode());
+
+        ending.get(instance).setInterfacesFreed(true);
+        assertEquals("available", interfaces(client, eni).getFirst().statusAsString());
+        client.deleteNetworkInterface(request -> request.networkInterfaceId(eni));
+        pending.remove(instance).run();
+        assertEquals(List.of(), interfaces(client, eni));
     }
 
     private Ec2Client client(String account, String region) {
