@@ -395,7 +395,10 @@ final class SamHttpApiAuth {
         return scheme;
     }
 
-    /** Has {@code operation} ask for what an event's own {@code Auth} asks for, besides what it asks for already. */
+    /**
+     * Has {@code operation} ask for what an event's own {@code Auth} asks for, besides what it asks for already. An
+     * empty requirement would let every caller in beside it, so it is left out.
+     */
     void guard(ObjectNode operation, Guard guard) {
         if (guard.isPublic()) {
             // SAM writes a requirement called NONE. An empty list is OpenAPI's own way to say it.
@@ -406,7 +409,9 @@ final class SamHttpApiAuth {
         if (SamTransformProcessor.isTruthy(existing) && !existing.isArray()) {
             throw invalid("Type of security must be a list");
         }
-        ArrayNode security = existing.isArray() ? (ArrayNode) existing : mapper.createArrayNode();
+        ArrayNode security = mapper.createArrayNode();
+        existing.valueStream().filter(requirement -> !requirement.isObject() || !requirement.isEmpty())
+                .forEach(security::add);
         security.addObject().set(guard.authorizer(), guard.scopes().deepCopy());
         operation.set("security", security);
     }
@@ -421,17 +426,17 @@ final class SamHttpApiAuth {
             return;
         }
         for (JsonNode path : body.path("paths")) {
-            for (ObjectNode pathItem : branches(path)) {
+            for (JsonNode pathItem : branches(path)) {
                 for (Map.Entry<String, JsonNode> entry : pathItem.properties()) {
                     Guard guard = ofDefault(entry.getKey());
                     if (guard.isPublic() || !entry.getValue().isObject()) {
                         continue;
                     }
-                    for (ObjectNode operation : branches(entry.getValue())) {
+                    for (JsonNode operation : branches(entry.getValue())) {
                         if (SamTransformProcessor.isTruthy(operation.path("x-amazon-apigateway-integration"))
                                 && !SamTransformProcessor.isTruthy(operation.path("security"))
                                 && !opened.contains(operation)) {
-                            guard(operation, guard);
+                            guard((ObjectNode) operation, guard);
                         }
                     }
                 }
@@ -439,24 +444,23 @@ final class SamHttpApiAuth {
         }
     }
 
-    /** What a path or operation may turn out to be: {@code node} itself, or both branches of an {@code Fn::If}. */
-    List<ObjectNode> branches(JsonNode node) {
-        List<JsonNode> written = new ArrayList<>();
+    /** What {@code node} may turn out to be: the node itself, or both branches of an {@code Fn::If}. */
+    List<JsonNode> branches(JsonNode node) {
+        List<JsonNode> branches = new ArrayList<>();
         if (node.path("Fn::If").isArray()) {
             for (int i = 1; i < node.path("Fn::If").size(); i++) {
                 if (!SamTransformProcessor.isNoValue(node.path("Fn::If").get(i))) {
-                    written.add(node.path("Fn::If").get(i));
+                    branches.add(node.path("Fn::If").get(i));
                 }
             }
         } else {
-            written.add(node);
+            branches.add(node);
         }
-        List<ObjectNode> branches = new ArrayList<>();
-        for (JsonNode branch : written) {
-            if (!(branch instanceof ObjectNode object) || CloudFormationTemplateEngine.callsIntrinsic(object)) {
-                throw invalid("'DefinitionBody' does not write every path and operation inline.");
+        for (JsonNode branch : branches) {
+            if (!branch.isObject() || CloudFormationTemplateEngine.callsIntrinsic(branch)) {
+                throw invalid("Unable to add events and Auth configuration because 'DefinitionBody' does not write "
+                        + "every path and operation inline.");
             }
-            branches.add(object);
         }
         return branches;
     }

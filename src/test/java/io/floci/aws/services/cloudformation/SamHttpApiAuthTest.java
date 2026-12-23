@@ -14,6 +14,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -143,27 +144,41 @@ class SamHttpApiAuthTest {
         assertFalse(resources.has("ApiLambdaAuthorizer"));
     }
 
-    /** What is written beside an {@code Fn::If} is lost, so each branch asks for the authorizer and has the function. */
     @Test
-    void everyBranchOfAConditionalOperationAsksForTheAuthorizerItsEventNames() throws Exception {
-        JsonNode body = expand("""
-                "Auth":{"Authorizers":{%s}},"DefinitionBody":{"openapi":"3.0.1","paths":{
-                  "/a":{"get":{"Fn::If":["On",{"summary":"on"},{"summary":"off"}]}},
-                  "/b":{"Fn::If":["On",{"get":{}},{"post":{}}]},
-                  "/c":{"get":{"Fn::If":["On",{},{"Ref":"AWS::NoValue"}]}}}}""".formatted(JWT),
-                event("A", "/a", "{\"Authorizer\":\"Jwt\"}"), event("B", "/b", "{\"Authorizer\":\"Jwt\"}"),
-                event("C", "/c", "{\"Authorizer\":\"Jwt\"}")).at("/Api/Properties/Body");
+    void everyFormOfAConditionalOperationAsksForTheAuthorizerItsEventNames() throws Exception {
+        JsonNode resources = expand("""
+                "Auth":{"Authorizers":{%s}},
+                "DefinitionBody":{"openapi":"3.0.1","paths":{
+                  "/operation":{"get":{"Fn::If":["On",{"summary":"on","security":[{}]},{"summary":"off"}]}},
+                  "/path":{"Fn::If":["On",{"GET":{"summary":"on"}},{"post":{}}]},
+                  "/absent":{"get":{"Fn::If":["On",{"summary":"on"},{"Ref":"AWS::NoValue"}]}}}}""".formatted(JWT),
+                event("Operation", "/operation", "{\"Authorizer\":\"Jwt\"}"),
+                event("Path", "/path", "{\"Authorizer\":\"Jwt\"}"),
+                event("Absent", "/absent", "{\"Authorizer\":\"Jwt\"}"));
 
-        assertEquals(1, body.at("/paths/~1a/get").size());
-        assertEquals("on", body.at("/paths/~1a/get/Fn::If/1/summary").asString());
-        for (String operation : List.of("/paths/~1a/get/Fn::If/1", "/paths/~1a/get/Fn::If/2",
-                "/paths/~1b/Fn::If/1/get", "/paths/~1b/Fn::If/2/get", "/paths/~1c/get/Fn::If/1")) {
-            assertEquals("[{\"Jwt\":[\"read\"]}]", body.at(operation + "/security").toString(), operation);
-            assertEquals("aws_proxy", body.at(operation + "/x-amazon-apigateway-integration/type").asString(),
-                    operation);
+        JsonNode paths = resources.at("/Api/Properties/Body/paths");
+        for (String form : List.of("/~1operation/get/Fn::If/1", "/~1operation/get/Fn::If/2", "/~1path/Fn::If/1/GET",
+                "/~1path/Fn::If/2/get", "/~1absent/get/Fn::If/1")) {
+            assertEquals("[{\"Jwt\":[\"read\"]}]", paths.at(form + "/security").toString(), form);
+            assertEquals("aws_proxy", paths.at(form + "/x-amazon-apigateway-integration/type").asString(), form);
         }
-        assertEquals("{\"Ref\":\"AWS::NoValue\"}", body.at("/paths/~1c/get/Fn::If/2").toString());
-        assertFalse(body.at("/paths/~1b/Fn::If/2/post").has("security"));
+        assertEquals("[\"Fn::If\"]", paths.at("/~1operation/get").propertyNames().toString());
+        assertEquals("AWS::NoValue", paths.at("/~1absent/get/Fn::If/2/Ref").asString());
+        resources.forEach(resource -> assertNotEquals("AWS::ApiGatewayV2::Route", resource.path("Type").asString()));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', nullValues = "null", value = {
+        "null | {\"Authorizer\":\"NONE\"}", "{\"Authorizer\":\"NONE\"} | null",
+        "{\"Authorizer\":\"Jwt\"} | {\"Authorizer\":\"NONE\"}",
+    })
+    void anEventMayNotOpenAnOperationForAnother(String first, String second) {
+        AwsException refused = assertThrows(AwsException.class, () -> expand("""
+                "Auth":{"Authorizers":{%s},"DefaultAuthorizer":"Jwt"},
+                "DefinitionBody":{"openapi":"3.0.1","paths":{"/a":{"get":{}}}}""".formatted(JWT),
+                event("First", "/a", first), event("Second", "/a", second)));
+        assertTrue(refused.getMessage().contains("Event with id [Second] is invalid. Authorizer 'NONE' would open"),
+                refused.getMessage());
     }
 
     @Test

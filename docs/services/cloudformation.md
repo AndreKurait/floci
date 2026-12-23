@@ -2114,6 +2114,8 @@ names, or else for the API's `DefaultAuthorizer`:
 - `AuthorizationScopes` of the event replace those of the authorizer.
 - The default also applies to every operation of the `DefinitionBody` that has an integration and no `security` of its
   own. As in SAM, it does not apply to `OPTIONS`.
+- An event merged into an operation or path written as `Fn::If` guards each of its forms. Other functions, and an
+  `Fn::If` inside another, fail the template there. So does `NONE` on an operation that another event does not open.
 - An authorizer that is not defined, `AWS_IAM` without `EnableIamAuthorizer`, and an `Auth` on an API with a
   `DefinitionUri` fail the template, as in SAM.
 - A Lambda authorizer needs a permission on its function. `EnableFunctionDefaultPermissions: true` adds it.
