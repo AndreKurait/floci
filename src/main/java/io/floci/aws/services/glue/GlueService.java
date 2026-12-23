@@ -1475,6 +1475,25 @@ public class GlueService {
         return table;
     }
 
+    /**
+     * The ARNs of the registry and the schema {@code table} takes its columns from, for a caller that reads the table
+     * as a role; empty for a table with no schema reference, or one whose schema version is not found.
+     */
+    public List<String> schemaReferenceArns(Table table) {
+        SchemaReference ref = schemaReferenceOf(table);
+        if (ref == null) {
+            return List.of();
+        }
+        try {
+            AwsArnUtils.Arn schema = AwsArnUtils.parse(resolveSchemaVersion(ref).getSchemaArn());
+            String registry = schema.resource().substring(GlueResourceType.SCHEMA.prefix().length()).split("/", 2)[0];
+            return List.of(AwsArnUtils.Arn.of("glue", schema.region(), schema.accountId(),
+                    GlueResourceType.REGISTRY.prefix() + registry).toString(), schema.toString());
+        } catch (AwsException e) {
+            return List.of();
+        }
+    }
+
     private SchemaVersion resolveSchemaVersion(SchemaReference ref) {
         boolean latest = ref.getSchemaVersionId() == null && ref.getSchemaVersionNumber() == null;
         return schemaRegistryService.getSchemaVersion(

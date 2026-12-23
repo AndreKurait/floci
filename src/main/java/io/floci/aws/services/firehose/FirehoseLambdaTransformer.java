@@ -47,6 +47,11 @@ import java.util.function.Consumer;
  * except the two {@code Lambda.InvalidReturnFormat} ones this class invents, for
  * a {@code result} AWS does not define and for {@code data} that is not base64.
  *
+ * Under IAM enforcement the function is invoked as the processor's role ({@link
+ * FirehoseDeliveryAccess#transformRefusal}). A batch whose role may not invoke it is
+ * handled as one whose invocation failed, without retries: the function does not run
+ * and every record goes to the error output.
+ *
  * This runs ahead of data format conversion, so a stream with both configured
  * converts what the transform returned.
  */
@@ -80,14 +85,17 @@ public class FirehoseLambdaTransformer {
     private final S3Service s3Service;
     private final ObjectMapper mapper;
     private final RegionResolver regionResolver;
+    private final FirehoseDeliveryAccess deliveryAccess;
 
     @Inject
     public FirehoseLambdaTransformer(LambdaService lambdaService, S3Service s3Service,
-                                     ObjectMapper mapper, RegionResolver regionResolver) {
+                                     ObjectMapper mapper, RegionResolver regionResolver,
+                                     FirehoseDeliveryAccess deliveryAccess) {
         this.lambdaService = lambdaService;
         this.s3Service = s3Service;
         this.mapper = mapper;
         this.regionResolver = regionResolver;
+        this.deliveryAccess = deliveryAccess;
     }
 
     /**
@@ -127,8 +135,12 @@ public class FirehoseLambdaTransformer {
             recordIds.add(UUID.randomUUID().toString());
         }
 
-        Invocation invocation = invoke(stream, functionArn, recordIds, records, deliveryTime,
-                numberOfRetries(processor) + 1);
+        String configuredRole = parameterValue(processor, "RoleArn");
+        Invocation invocation = deliveryAccess.transformRefusal(stream,
+                        configuredRole == null ? stream.processingRoleArn() : configuredRole, functionArn)
+                .map(refusal -> Invocation.failed(1, refusal.code(), refusal.message()))
+                .orElseGet(() -> invoke(stream, functionArn, recordIds, records, deliveryTime,
+                        numberOfRetries(processor) + 1));
 
         List<byte[]> delivered = new ArrayList<>(records.size());
         List<Map<String, String>> partitionKeys = new ArrayList<>(records.size());
@@ -224,12 +236,16 @@ public class FirehoseLambdaTransformer {
      * What one batch's invocation settled on: either a function-level failure every
      * record inherits, or the per-record results the function returned.
      */
-    private record Invocation(int attemptsMade, boolean functionError,
+    private record Invocation(int attemptsMade, Verdict failure,
                               Map<String, LambdaResult> results, Set<String> duplicatedIds) {
 
+        static Invocation failed(int attemptsMade, String errorCode, String errorMessage) {
+            return new Invocation(attemptsMade, Verdict.failed(errorCode, errorMessage), Map.of(), Set.of());
+        }
+
         Verdict verdictFor(String recordId) {
-            if (functionError) {
-                return Verdict.failed("Lambda.FunctionError", FUNCTION_ERROR_MESSAGE);
+            if (failure != null) {
+                return failure;
             }
             if (duplicatedIds.contains(recordId)) {
                 return Verdict.failed("Lambda.DuplicatedRecordId", DUPLICATED_RECORD_ID_MESSAGE);
@@ -300,7 +316,7 @@ public class FirehoseLambdaTransformer {
                         functionArn, attempt, maxAttempts, e.getMessage());
             }
         }
-        return new Invocation(maxAttempts, true, Map.of(), Set.of());
+        return Invocation.failed(maxAttempts, "Lambda.FunctionError", FUNCTION_ERROR_MESSAGE);
     }
 
     private byte[] buildPayload(DeliveryStreamDescription stream, List<String> recordIds,
@@ -351,7 +367,7 @@ public class FirehoseLambdaTransformer {
                 }
             }
         }
-        return new Invocation(attempt, false, results, duplicatedIds);
+        return new Invocation(attempt, null, results, duplicatedIds);
     }
 
     private JsonNode readRecords(byte[] responsePayload) {

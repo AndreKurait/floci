@@ -1,16 +1,21 @@
 package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.SchemaConfiguration;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.s3.S3ResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Duration;
 import java.util.List;
@@ -28,11 +33,14 @@ import java.util.Optional;
  * floci-duck, which converts a batch in Floci's staging bucket, gets a session that reaches only that batch's staging
  * objects. A delivery stream that reads a Kinesis stream reads it as the source's role, which has to trust Firehose as
  * the destination's role does, be allowed the Kinesis actions the developer guide's source-role policy lists, and be
- * allowed to use the stream's KMS key when the stream is encrypted. With IAM enforcement off nothing but a key KMS
- * cannot use is checked.
+ * allowed to use the stream's KMS key when the stream is encrypted. A Lambda transform is invoked as the processor's
+ * {@code RoleArn} and the Glue table of a converting stream is read as its schema's {@code RoleARN}, each checked the
+ * same way. With IAM enforcement off nothing but a key KMS cannot use is checked.
  */
 @ApplicationScoped
 public class FirehoseDeliveryAccess {
+
+    private static final Logger LOG = Logger.getLogger(FirehoseDeliveryAccess.class);
 
     static final String SERVICE = "firehose";
     /**
@@ -56,6 +64,10 @@ public class FirehoseDeliveryAccess {
         this.streamKeys = Objects.requireNonNull(streamKeys);
     }
 
+    /** A call a role may not make, with the error code and message Firehose reports for it. */
+    public record Refusal(String code, String message) {
+    }
+
     /** Whether IAM enforcement is on, so Firehose's writes are its roles'. */
     public boolean enforces() {
         return enforcement.enforces();
@@ -72,12 +84,9 @@ public class FirehoseDeliveryAccess {
         if (!enforcement.enforces()) {
             return;
         }
-        String account = stream.getAccountId();
         String objectArn = S3ResourceArns.object(AwsArnUtils.parse(stream.getDeliveryStreamARN()).partition(),
                 bucket, key);
-        Decision decision = roles.authorizeWithResourceKeys(SERVICE, roleArn == null ? "" : roleArn, "s3:PutObject",
-                objectArn, stream.getDeliveryStreamARN(), account, Map.of("sts:ExternalId", List.of(account)));
-        if (decision != Decision.ALLOW) {
+        if (!mayCall(stream, roleArn == null ? "" : roleArn, "s3:PutObject", objectArn)) {
             throw new IllegalStateException("Firehose cannot write s3://" + bucket + "/" + key + ": the role "
                     + roleArn + " does not let " + ServicePrincipals.of(SERVICE) + " perform s3:PutObject on "
                     + objectArn);
@@ -98,11 +107,8 @@ public class FirehoseDeliveryAccess {
         if (!enforcement.enforces()) {
             return;
         }
-        String account = stream.getAccountId();
         for (String action : SOURCE_ACTIONS) {
-            Decision decision = roles.authorizeWithResourceKeys(SERVICE, roleArn == null ? "" : roleArn, action,
-                    streamArn, stream.getDeliveryStreamARN(), account, Map.of("sts:ExternalId", List.of(account)));
-            if (decision != Decision.ALLOW) {
+            if (!mayCall(stream, roleArn == null ? "" : roleArn, action, streamArn)) {
                 throw new IllegalStateException("Firehose cannot read " + streamArn + ": the role " + roleArn
                         + " does not let " + ServicePrincipals.of(SERVICE) + " perform " + action + " on it");
             }
@@ -123,6 +129,90 @@ public class FirehoseDeliveryAccess {
             throw new IllegalStateException("Firehose cannot read " + streamArn + " as the role " + roleArn + ": "
                     + refusal.get());
         }
+    }
+
+    /**
+     * Why {@code roleArn}, the role of the stream's Lambda processor, may not invoke {@code functionArn} for
+     * {@code stream}, or nothing when it may: Firehose assumes the role, as it does an S3 destination's, and the role's
+     * policies, and the function's own policy when it is another account's, have to allow {@code lambda:InvokeFunction}
+     * on the function, version or alias the processor names. A function that does not exist is refused in the same
+     * words, so the answer does not tell whether it does. The codes and messages are the ones the Firehose developer
+     * guide lists for Lambda invocation errors ("Monitor Amazon Data Firehose using CloudWatch Logs").
+     */
+    public Optional<Refusal> transformRefusal(DeliveryStreamDescription stream, String roleArn, String functionArn) {
+        if (!enforcement.enforces()) {
+            return Optional.empty();
+        }
+        String role = roleArn == null ? "" : roleArn;
+        if (mayCall(stream, role, "lambda:InvokeFunction", functionArn)) {
+            return Optional.empty();
+        }
+        LOG.warnv("Firehose stream {0} may not invoke {1} as the role {2}", stream.getDeliveryStreamName(),
+                functionArn, role);
+        return Optional.of(mayAssume(stream, role)
+                ? new Refusal("Lambda.InvokeAccessDenied", "Access was denied. Ensure that the access policy allows "
+                        + "access to the Lambda function.")
+                : new Refusal("Lambda.AssumeRoleAccessDenied", "Access was denied. Ensure that the trust policy for "
+                        + "the provided IAM role allows Amazon Data Firehose to assume the role."));
+    }
+
+    /**
+     * Why the role of {@code schema} may not read its Glue table for {@code stream}, or nothing when it may: the role
+     * has to be allowed {@code glue:GetTable} on the catalog, the database and the table, the resources of the
+     * developer guide's policy for data format conversion. {@code region} is the Region the table is read in. The codes
+     * and messages are the guide's for data format conversion errors.
+     */
+    public Optional<Refusal> tableReadRefusal(DeliveryStreamDescription stream, SchemaConfiguration schema,
+                                              String region) {
+        if (!enforcement.enforces()) {
+            return Optional.empty();
+        }
+        List<String> resources = RequestResources.ofBody("glue:GetTable", JsonNodeFactory.instance.objectNode()
+                        .put("DatabaseName", schema.getDatabaseName()).put("Name", schema.getTableName()),
+                AwsRegions.partitionFor(region), region, stream.getAccountId(), null);
+        return glueRefusal(stream, schema, "glue:GetTable", resources);
+    }
+
+    /**
+     * As {@link #tableReadRefusal}, for the {@code glue:GetSchemaVersion} a table needs besides whose columns come from
+     * the Schema Registry, on {@code schemaResources}, the registry and the schema it takes them from.
+     */
+    public Optional<Refusal> registryReadRefusal(DeliveryStreamDescription stream, SchemaConfiguration schema,
+                                                 List<String> schemaResources) {
+        return enforcement.enforces() ? glueRefusal(stream, schema, "glue:GetSchemaVersion", schemaResources)
+                : Optional.empty();
+    }
+
+    private Optional<Refusal> glueRefusal(DeliveryStreamDescription stream, SchemaConfiguration schema, String action,
+                                          List<String> resources) {
+        String role = schema.getRoleArn() == null ? "" : schema.getRoleArn();
+        if (!resources.isEmpty() && resources.stream().allMatch(resource -> mayCall(stream, role, action, resource))) {
+            return Optional.empty();
+        }
+        LOG.warnv("Firehose stream {0} may not perform {1} on {2} as the role {3}", stream.getDeliveryStreamName(),
+                action, resources, role);
+        if (roles.roleMissing(role, stream.getAccountId())) {
+            return Optional.of(new Refusal("DataFormatConversion.InvalidGlueRole", "Invalid role. Please ensure that "
+                    + "the role specified in the data format conversion configuration exists."));
+        }
+        return Optional.of(new Refusal("DataFormatConversion.AccessDenied", mayAssume(stream, role)
+                ? "Access was denied when calling Glue. Please ensure that the role specified in the data format "
+                        + "conversion configuration has the necessary permissions."
+                : "Access was denied when assuming role. Please ensure that the role specified in the data format "
+                        + "conversion configuration has granted the Firehose service permission to assume it."));
+    }
+
+    /** Whether {@code role}, which Firehose assumes for {@code stream}, may perform {@code action} on the resource. */
+    private boolean mayCall(DeliveryStreamDescription stream, String role, String action, String resource) {
+        String account = stream.getAccountId();
+        return roles.authorizeWithResourceKeys(SERVICE, role, action, resource, stream.getDeliveryStreamARN(), account,
+                Map.of("sts:ExternalId", List.of(account))) == Decision.ALLOW;
+    }
+
+    private boolean mayAssume(DeliveryStreamDescription stream, String role) {
+        String account = stream.getAccountId();
+        return roles.mayAssume(SERVICE, role, stream.getDeliveryStreamARN(), account,
+                Map.of("sts:ExternalId", List.of(account)));
     }
 
     /**

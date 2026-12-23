@@ -461,6 +461,22 @@ class GlueServiceTest {
     }
 
     @Test
+    void theRegistryAndSchemaATableTakesItsColumnsFromAreNamedHoweverItRefersToThem() {
+        schemaRegistryService.createRegistry("r1", null, null, REGION);
+        schemaRegistryService.createSchema(new RegistryId("r1", null),
+                "users", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        String version = schemaRegistryService.getSchemaVersion(new SchemaId("r1", "users", null), null, null, true,
+                REGION).getSchemaVersionId();
+        List<String> sources = List.of("arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":registry/r1",
+                "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":schema/r1/users");
+
+        assertEquals(sources, glueService.schemaReferenceArns(tableReferencing("r1", "users", null, null)));
+        assertEquals(sources, glueService.schemaReferenceArns(tableReferencing("other", "name", null, version)));
+        assertEquals(List.of(), glueService.schemaReferenceArns(tableReferencing("r1", "deleted", null, null)));
+        assertEquals(List.of(), glueService.schemaReferenceArns(new Table()));
+    }
+
+    @Test
     void getTableWithValidSchemaReferenceReturnsDerivedColumns() {
         schemaRegistryService.createRegistry("r1", null, null, REGION);
         schemaRegistryService.createSchema(new RegistryId("r1", null),

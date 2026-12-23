@@ -16,6 +16,7 @@ import io.floci.aws.services.firehose.model.DeliveryStreamDescription.Serializer
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
+import io.floci.aws.services.glue.model.SchemaReference;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
@@ -38,6 +39,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -74,6 +76,7 @@ class FirehoseParquetConverterTest {
     private GlueService glueService;
     private FlociDuckClient duckClient;
     private S3Service s3Service;
+    private final FirehoseDeliveryAccess deliveryAccess = mock(FirehoseDeliveryAccess.class);
     private FirehoseParquetConverter converter;
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -83,8 +86,7 @@ class FirehoseParquetConverterTest {
         duckClient = mock(FlociDuckClient.class);
         s3Service = mock(S3Service.class);
         converter = new FirehoseParquetConverter(glueService, duckClient, s3Service, mapper,
-                new RegionResolver("us-east-1", "000000000000"), STAGING,
-                mock(FirehoseDeliveryAccess.class));
+                new RegionResolver("us-east-1", "000000000000"), STAGING, deliveryAccess);
         // The staged Parquet the sidecar would have written, read back at delivery.
         when(s3Service.getObject(eq(STAGING), anyString())).thenReturn(
                 new S3Object(STAGING, "staged.parquet", STAGED_PARQUET, "application/octet-stream"));
@@ -615,6 +617,42 @@ class FirehoseParquetConverterTest {
         JsonNode line = errorLines().get(0);
         assertEquals("DataFormatConversion.EntityNotFoundException", line.get("lastErrorCode").asString());
         assertEquals("Table not found: db.events", line.get("lastErrorMessage").asString());
+    }
+
+    @Test
+    void aTableTheSchemasRoleMayNotReadIsNotReadAndFailsTheWholeBatch() throws Exception {
+        when(deliveryAccess.tableReadRefusal(any(), any(), eq("us-east-1"))).thenReturn(Optional.of(
+                new FirehoseDeliveryAccess.Refusal("DataFormatConversion.AccessDenied", "Access was denied.")));
+
+        FirehoseParquetConverter.Outcome outcome = converter.deliver(stream(), BUCKET,
+                List.of(record("{\"ticker\": \"AAA\"}"), record("not json")), DELIVERY_TIME);
+
+        assertEquals(0, outcome.convertedRecords());
+        assertEquals(2, outcome.failedRecords());
+        verify(glueService, never()).getTable(anyString(), anyString());
+        for (JsonNode line : errorLines()) {
+            assertEquals("DataFormatConversion.AccessDenied", line.get("lastErrorCode").asString());
+            assertEquals("Access was denied.", line.get("lastErrorMessage").asString());
+        }
+    }
+
+    @Test
+    void columnsOfARegisteredSchemaAreUsedOnlyWhenTheRoleMayReadTheSchema() throws Exception {
+        Table table = table(new Column("ticker", "string"));
+        table.getStorageDescriptor().setSchemaReference(new SchemaReference());
+        List<String> sources = List.of("arn:aws:glue:us-east-1:000000000000:registry/r",
+                "arn:aws:glue:us-east-1:000000000000:schema/r/s");
+        when(glueService.getTable("db", "events")).thenReturn(table);
+        when(glueService.schemaReferenceArns(table)).thenReturn(sources);
+
+        assertEquals(1, converter.deliver(stream(), BUCKET, List.of(record("{\"ticker\": \"AAA\"}")), DELIVERY_TIME)
+                .convertedRecords());
+
+        when(deliveryAccess.registryReadRefusal(any(), any(), eq(sources))).thenReturn(Optional.of(
+                new FirehoseDeliveryAccess.Refusal("DataFormatConversion.AccessDenied", "Access was denied.")));
+        assertEquals(0, converter.deliver(stream(), BUCKET, List.of(record("{\"ticker\": \"AAA\"}")), DELIVERY_TIME)
+                .convertedRecords());
+        assertEquals("DataFormatConversion.AccessDenied", errorLines().get(0).get("lastErrorCode").asString());
     }
 
     @Test

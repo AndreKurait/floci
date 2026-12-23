@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -162,7 +163,10 @@ public class FirehoseParquetConverter {
 
         List<SchemaColumn> schema;
         try {
-            schema = resolveSchema(schemaConfig, SerDeRules.of(conversion));
+            schema = resolveSchema(stream, schemaConfig, SerDeRules.of(conversion));
+        } catch (SchemaRefusedException e) {
+            return failWholeBatch(stream, s3, bucket, records, deliveryTime, schemaConfig, e.refusal.code(),
+                    e.refusal.message());
         } catch (AwsException e) {
             return failWholeBatch(stream, s3, bucket, records, deliveryTime, schemaConfig,
                     "DataFormatConversion." + e.getErrorCode(), e.getMessage());
@@ -250,11 +254,12 @@ public class FirehoseParquetConverter {
      * CatalogId only flows into the error-output metadata; VersionId is not resolved (the live
      * table is always used).
      */
-    private List<SchemaColumn> resolveSchema(SchemaConfiguration schemaConfig, SerDeRules rules) {
+    private List<SchemaColumn> resolveSchema(DeliveryStreamDescription stream, SchemaConfiguration schemaConfig,
+                                             SerDeRules rules) {
         Table table = schemaConfig.getRegion() == null || schemaConfig.getRegion().isBlank()
-                ? glueService.getTable(schemaConfig.getDatabaseName(), schemaConfig.getTableName())
+                ? readTable(stream, schemaConfig)
                 : RequestScopes.callAs(regionResolver.getAccountId(), schemaConfig.getRegion(),
-                        () -> glueService.getTable(schemaConfig.getDatabaseName(), schemaConfig.getTableName()));
+                        () -> readTable(stream, schemaConfig));
         List<Column> columns = table.getStorageDescriptor() == null
                 ? null : table.getStorageDescriptor().getColumns();
         if (columns == null || columns.isEmpty()) {
@@ -280,6 +285,22 @@ public class FirehoseParquetConverter {
             schema.add(new SchemaColumn(name, type));
         }
         return schema;
+    }
+
+    /** Reads the Glue table in the current Region as the schema's role, which is checked before anything is read. */
+    private Table readTable(DeliveryStreamDescription stream, SchemaConfiguration schemaConfig) {
+        refuse(deliveryAccess.tableReadRefusal(stream, schemaConfig, regionResolver.getRegion()));
+        Table table = glueService.getTable(schemaConfig.getDatabaseName(), schemaConfig.getTableName());
+        if (table.getStorageDescriptor() != null && table.getStorageDescriptor().getSchemaReference() != null) {
+            refuse(deliveryAccess.registryReadRefusal(stream, schemaConfig, glueService.schemaReferenceArns(table)));
+        }
+        return table;
+    }
+
+    private static void refuse(Optional<FirehoseDeliveryAccess.Refusal> refusal) {
+        if (refusal.isPresent()) {
+            throw new SchemaRefusedException(refusal.get());
+        }
     }
 
     // ── per-record projection ────────────────────────────────────────────────
@@ -599,6 +620,16 @@ public class FirehoseParquetConverter {
     private static final class UnsupportedSchemaException extends RuntimeException {
         UnsupportedSchemaException(String message) {
             super(message);
+        }
+    }
+
+    /** The schema's role may not read what the schema is made of. */
+    private static final class SchemaRefusedException extends RuntimeException {
+        private final FirehoseDeliveryAccess.Refusal refusal;
+
+        SchemaRefusedException(FirehoseDeliveryAccess.Refusal refusal) {
+            super(refusal.message());
+            this.refusal = refusal;
         }
     }
 
