@@ -329,6 +329,7 @@ floci:
     opensearch:
       enabled: true
       mock: false                             # true = metadata only, no Docker (useful for CI)
+      endpoint-strategy: floci               # Endpoint shape: floci is <host>:<port>, aws is search-<name>-<id>.<region>.es.<dns-suffix>
       default-image: "opensearchproject/opensearch:2"
       proxy-base-port: 9400
       proxy-max-port: 9499

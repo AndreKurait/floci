@@ -44,7 +44,7 @@ class CloudFormationOpenSearchDomainIntegrationTest {
         assertEquals(arn, output(described, "Arn"));
         assertEquals(arn, output(described, "DomainArn"));
         String endpoint = output(described, "DomainEndpoint");
-        assertThat(endpoint, matchesPattern("search-cfn-domain-[0-9a-f]+\\.us-east-1\\.es\\.amazonaws\\.com"));
+        assertThat(endpoint, matchesPattern("search-cfn-domain-[0-9a-v]{26}\\.us-east-1\\.es\\.amazonaws\\.com"));
         openSearch().get("/2021-01-01/opensearch/domain/cfn-domain").then().statusCode(200)
                 .body("DomainStatus.Endpoint", equalTo(endpoint))
                 .body("DomainStatus.EngineVersion", equalTo("OpenSearch_2.17"))

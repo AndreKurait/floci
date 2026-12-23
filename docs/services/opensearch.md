@@ -18,6 +18,8 @@ Floci starts an **OpenSearch** Docker container per domain, choosing the image b
 
 The returned `Endpoint` contains the host and port without a scheme. Use `http://` when connecting to the local data plane.
 
+Floci also serves every domain on its own ports at the host AWS would give it, `search-<name>-<id>.<region>.es.amazonaws.com`, or `vpc-<name>-<id>.<region>.es.amazonaws.com` for a domain in a VPC, which answers workloads in its own VPC, in a VPC with a VPC endpoint to it, and in no VPC, such as on the host. Set `FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY=aws` to have `Endpoint` report that host, for clients that call `https://` and the endpoint they were given, or that compare or parse it. While only one account has a domain of that name in the Region, an address with another id leads to it too, so a client can keep the address of the domain it uses on AWS. The name has to lead to Floci: [`FLOCI_DNS_SPOOF_AWS_ENDPOINTS`](../configuration/environment-variables.md) resolves it for the containers Floci starts, and Floci's generated TLS certificate then names it. A request for a domain that is still starting, or for one in mock mode, gets `503`.
+
 OpenSearch 2.12+ requires an initial admin password even when the security plugin is disabled; Floci sets `OPENSEARCH_INITIAL_ADMIN_PASSWORD=FlociAdmin1!` automatically for those versions. The security plugin itself stays disabled, unless fine-grained access control is opted in (below).
 
 !!! note "Docker socket required"
@@ -134,6 +136,7 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 |---|---|---|
 | `FLOCI_SERVICES_OPENSEARCH_ENABLED` | `true` | Enable/disable the service |
 | `FLOCI_SERVICES_OPENSEARCH_MOCK` | `false` | `true` = metadata only (no Docker) |
+| `FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY` | `floci` | Shape of the `Endpoint` a domain reports. `floci` gives `<host>:<port>` of the domain's container or SigV4 front, over plain HTTP; `aws` gives the AWS form `search-<name>-<id>.<region>.es.<dns-suffix>` (`vpc-<name>-<id>…` for a domain in a VPC) |
 | `FLOCI_SERVICES_OPENSEARCH_DEFAULT_IMAGE` | *(unset)* | Optional fixed image used for every domain regardless of `EngineVersion`. Useful for private registry mirrors. When unset, images resolve per-version from the built-in version map. |
 | `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` | *(unset)* | Data volume for the spawned domain containers. An absolute path bind-mounts `<path>/<account-id>/<region>/<domain-name>` (nested under a `<namespace>` subdirectory when `FLOCI_DOCKER_RESOURCE_NAMESPACE` is set); any other value is a Docker volume name and each domain gets its own `<name>-<account-id>-<region>-<domain-name>` volume of it (`<name>-<namespace>-<account-id>-<region>-<domain-name>` when a resource namespace is set), so no two domains or namespaced deployments sharing a Docker daemon share a data directory. Storage named here is never removed on domain delete. When unset, each domain gets a Floci-managed volume. |
 | `FLOCI_SERVICES_OPENSEARCH_PROXY_BASE_PORT` | `9400` | Port range start for real mode |

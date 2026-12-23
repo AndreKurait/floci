@@ -3,6 +3,7 @@ package io.floci.aws.services.opensearch;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.HttpServerListener;
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
 import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.services.iam.IamService;
@@ -164,7 +165,7 @@ final class OpenSearchSecurityFront {
         }
     }
 
-    private void handle(HttpServerRequest request) {
+    void handle(HttpServerRequest request) {
         String declared = request.getHeader(HttpHeaders.CONTENT_LENGTH);
         if (declared != null && tooLarge(declared)) {
             refuseTooLarge(request);
@@ -215,8 +216,11 @@ final class OpenSearchSecurityFront {
      * hold for {@code es} in the domain's Region.
      */
     private String identityToken(HttpServerRequest request, Buffer body) {
+        // HTTP/2 names the host the client signed in :authority, and no Host header.
+        MultiMap headers = MultiMap.caseInsensitiveMultiMap().addAll(request.headers())
+                .set(HttpHeaders.HOST, RequestHost.of(request));
         String accessKeyId = authenticator.authenticate(new SigV4HttpRequestAuthenticator.Request(
-                request.method().name(), request.path(), request.query(), request.headers(), request.params(),
+                request.method().name(), request.path(), request.query(), headers, request.params(),
                 Digests.sha256Hex(body.getBytes())), SERVICE, region);
         if (accessKeyId == null) {
             return null;

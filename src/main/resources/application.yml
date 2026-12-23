@@ -1065,6 +1065,9 @@ floci:
     opensearch:
       enabled: true
       mock: false
+      # Endpoint shape. floci is <host>:<port> of the domain's container or SigV4 front,
+      # aws is search-<name>-<id>.<region>.es.<partition dns suffix>
+      endpoint-strategy: floci   # FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY
       # default-image: optional override; uncomment to lock every domain to a
       # single image (e.g. private registry mirror). When unset, the image is
       # picked from OpenSearchVersions.imageFor(EngineVersion).

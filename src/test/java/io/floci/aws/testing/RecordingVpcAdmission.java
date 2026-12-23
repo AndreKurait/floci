@@ -13,12 +13,15 @@ import java.util.function.Supplier;
 
 /**
  * Loopback listener addresses that keep what a listener asks of a resource in a VPC: who connects, and where the
- * resource is, empty when any VPC reaches it. Only such a resource admits a connection.
+ * resource is, empty when any VPC reaches it. Only such a resource admits a connection, and the one at
+ * {@link #peersVpc}.
  */
 public final class RecordingVpcAdmission extends HostListenerAddresses {
 
     public final List<String> peers = new CopyOnWriteArrayList<>();
     public final List<Optional<VpcResource>> resources = new CopyOnWriteArrayList<>();
+    /** Where every peer is; null, the default, for a VPC of no resource. */
+    public volatile VpcResource peersVpc;
 
     public RecordingVpcAdmission() {
         super(null, () -> "127.0.0.1", null, null, address -> false, Map::of, List::of);
@@ -47,7 +50,7 @@ public final class RecordingVpcAdmission extends HostListenerAddresses {
                 Optional<VpcResource> asked = Optional.ofNullable(resource.get());
                 peers.add(peer.getHostAddress());
                 resources.add(asked);
-                return asked.isEmpty();
+                return asked.isEmpty() || asked.get().equals(peersVpc);
             }
         };
     }

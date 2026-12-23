@@ -1,10 +1,10 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.OpenSearchServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -72,6 +72,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
+    private final EndpointStrategy endpointStrategy;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
     // check to its save, so a concurrent create of the same name is refused and starts no container.
@@ -95,11 +96,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
                              RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
-        this.domainStore = storageFactory.create("opensearch", "opensearch-domains.json",
-                new TypeReference<Map<String, Domain>>() {});
-        this.config = config;
-        this.regionResolver = regionResolver;
-        this.domainManager = domainManager;
+        this(storageFactory.create("opensearch", "opensearch-domains.json", new TypeReference<Map<String, Domain>>() {}),
+                config, regionResolver, domainManager);
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
@@ -108,6 +106,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         this.config = config;
         this.regionResolver = regionResolver;
         this.domainManager = domainManager;
+        this.endpointStrategy = config.services().opensearch().endpointStrategy();
     }
 
     @PostConstruct
@@ -205,9 +204,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             if (domain == null) {
                 return null;
             }
-            String region;
             try {
-                region = AwsArnUtils.parse(domain.getArn()).region();
+                AwsArnUtils.parse(domain.getArn());
             } catch (IllegalArgumentException e) {
                 LOG.warnv("Not restoring OpenSearch domain {0}: its ARN {1} cannot be parsed",
                         domain.getDomainName(), domain.getArn());
@@ -219,7 +217,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 domain.setProcessing(true);
                 domainStore.putForAccount(accountId, key, domain);
             }
-            return new RestoringDomain(accountId, key, region, domain, false, gate.enter(accountId));
+            return new RestoringDomain(accountId, key, domain, false, gate.enter(accountId));
         }
     }
 
@@ -229,10 +227,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
      * through, as during a restore. A domain whose container does not start is removed, so its name is free again, as
      * after a create that fails while the caller waits.
      */
-    private void startAfterImagePull(Domain domain, String accountId, String key, String region) {
+    private void startAfterImagePull(Domain domain, String accountId, String key) {
         restoringDomains.add(accountId + "/" + key);
         domainStore.putForAccount(accountId, key, domain);
-        RestoringDomain starting = new RestoringDomain(accountId, key, region, domain, true, gate.enter(accountId));
+        RestoringDomain starting = new RestoringDomain(accountId, key, domain, true, gate.enter(accountId));
         CompletableFuture.runAsync(() -> {
             try (ResetGate.Pass pass = starting.pass()) {
                 pass.call(() -> {
@@ -281,7 +279,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                     deletedNow = true;
                 } else if (Boolean.FALSE.equals(deletedNow)) {
                     restoringDomains.remove(restoring.lockKey());
-                    reportNoContainer(domain, restoring.region());
+                    reportNoContainer(domain);
                     storeRestored(restoring);
                 }
             }
@@ -297,7 +295,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 // Its restore ends here: from now on the poller reports it ready, and a delete removes the container.
                 restoringDomains.remove(restoring.lockKey());
                 if (!running) {
-                    reportNoContainer(domain, restoring.region());
+                    reportNoContainer(domain);
                 }
                 storeRestored(restoring);
                 return;
@@ -335,9 +333,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     }
 
     /** A domain with no container behind it, as {@link #createDomain} reports one with no Docker daemon reachable. */
-    private static void reportNoContainer(Domain domain, String region) {
+    private static void reportNoContainer(Domain domain) {
         domain.setProcessing(false);
-        domain.setEndpoint(synthesizedEndpoint(domain, region));
+        domain.setEndpoint(synthesizedEndpoint(domain));
     }
 
     /**
@@ -382,10 +380,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     }
 
     /**
-     * A domain the restore brings back, with the account, storage key and Region it is stored under. Its pass is held
-     * from the start of the restore, so that a reset waits for the domains not reached yet too.
+     * A domain the restore brings back, with the account and storage key it is stored under. Its pass is held from
+     * the start of the restore, so that a reset waits for the domains not reached yet too.
      */
-    private record RestoringDomain(String accountId, String key, String region, Domain domain, boolean created,
+    private record RestoringDomain(String accountId, String key, Domain domain, boolean created,
                                    ResetGate.Pass pass) {
         String lockKey() {
             return accountId + "/" + key;
@@ -489,16 +487,16 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             }
             if (config.services().opensearch().mock()) {
                 domain.setProcessing(false);
-                domain.setEndpoint(synthesizedEndpoint(domain, region));
+                domain.setEndpoint(synthesizedEndpoint(domain));
             } else if (domainManager.needsImagePull(domain)) {
                 domain.setProcessing(true);
-                startAfterImagePull(domain, accountId, storageKey(region, domainName), region);
+                startAfterImagePull(domain, accountId, storageKey(region, domainName));
                 return domain;
             } else {
                 domain.setProcessing(true);
                 if (!domainManager.tryStartDomain(domain)) {
                     domain.setProcessing(false);
-                    domain.setEndpoint(synthesizedEndpoint(domain, region));
+                    domain.setEndpoint(synthesizedEndpoint(domain));
                 }
             }
             domainStore.putForAccount(accountId, storageKey(region, domainName), domain);
@@ -515,18 +513,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
      * {@link OpenSearchDomainManager#tryStartDomain} returns false rather than rethrowing.
      *
      * <p>It reports an AWS-shaped endpoint in place of a blank one,
-     * {@code search-<domain>-<suffix>.<region>.es.<dnsSuffix>}, or {@code vpc-<domain>-...} for a domain in a
-     * VPC, taking the DNS suffix from the region's partition rather than assuming the commercial one, with the
-     * name suffix derived from the domain name so it survives a restart. A domain reporting {@code Processing false} alongside
+     * {@link OpenSearchDomainHost}. A domain reporting {@code Processing false} alongside
      * {@code Endpoint ""} describes a state AWS never returns, and a client that reads the endpoint
      * to address the domain gets an empty string to connect to.
      */
-    private static String synthesizedEndpoint(Domain domain, String region) {
-        String domainName = domain.getDomainName();
-        String suffix = Integer.toHexString(domainName.hashCode() & 0x7fffffff);
-        String prefix = domain.getVpcOptions() != null ? "vpc-" : "search-";
-        return prefix + domainName + "-" + suffix + "." + region + ".es."
-                + AwsRegions.dnsSuffixFor(region);
+    private static String synthesizedEndpoint(Domain domain) {
+        return OpenSearchDomainHost.of(domain);
     }
 
     public Domain describeDomain(String domainName, String region) {
@@ -550,11 +542,28 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
 
     /**
      * The {@code Endpoint} a domain's descriptions report, which on AWS names a host without a scheme: the client
-     * endpoint without its own, and blank while the domain has none.
+     * endpoint without its own, or the domain's host in AWS's form when {@code endpoint-strategy} asks for it, and
+     * blank while the domain has none.
      */
     public String endpointHost(Domain domain) {
         String endpoint = clientEndpoint(domain);
-        return endpoint != null ? endpoint.replaceFirst("(?i)^https?://", "") : "";
+        if (endpoint == null || endpoint.isEmpty()) {
+            return "";
+        }
+        return endpointStrategy == EndpointStrategy.AWS ? OpenSearchDomainHost.of(domain)
+                : endpoint.replaceFirst("(?i)^https?://", "");
+    }
+
+    /**
+     * The domain a request's host names, in any account. The only domain of that name in the Region is it whatever the
+     * id, so an address copied from AWS, whose id no one can know beforehand, leads to the domain Floci serves in its
+     * place; the id decides between two accounts' domains.
+     */
+    Optional<Domain> findDomainByHost(OpenSearchDomainHost host) {
+        List<Domain> named = allDomains().stream()
+                .filter(domain -> !domain.isDeleted() && host.namesOneLike(domain)).toList();
+        return named.size() == 1 ? Optional.of(named.getFirst())
+                : named.stream().filter(host::hasIdOf).findFirst();
     }
 
     /**
