@@ -1,6 +1,9 @@
 package io.floci.aws.services.sagemaker;
 
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.model.AuthConfig;
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -8,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.core.docker.ContainerDetector;
@@ -20,21 +24,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -179,6 +191,213 @@ class SageMakerTrainingRunnerTest {
         assertEquals(!iamEnforced, env.getValue().contains("AWS_SESSION_TOKEN=test"), env.getValue().toString());
         assertEquals(iamEnforced, env.getValue().contains("AWS_EC2_METADATA_DISABLED=true"), env.getValue().toString());
         runner.stopManagedContainers();
+    }
+
+    // Catches: a closed account's training containers stay up, or another account's, another Floci's, an endpoint's or
+    // an unlabelled container goes with them.
+    @Test
+    void purgingAnAccountRemovesItsTrainingContainersOnly() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        fixture.run(fixture.job(ACCOUNT));
+        String owner = ContainerStorageHelper.ownerIdentity(fixture.config);
+        Container unlabelled = mock(Container.class);
+        when(unlabelled.getId()).thenReturn("unlabelled");
+        when(unlabelled.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "sagemaker"));
+        fixture.listing(List.of(
+                container("own", ACCOUNT, owner, "training"),
+                container("of-another-account", "111111111111", owner, "training"),
+                container("of-another-floci", ACCOUNT, "another-floci/1", "training"),
+                container("endpoint", ACCOUNT, owner, "endpoint"),
+                unlabelled));
+
+        fixture.runner.purgeAccount(ACCOUNT);
+
+        verify(fixture.lifecycle).removeIfExistsStrict("own", true);
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("of-another-account"), anyBoolean());
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("of-another-floci"), anyBoolean());
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("endpoint"), anyBoolean());
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(eq("unlabelled"), anyBoolean());
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: the labels a run gives its container are not the ones a purge looks for, so nothing is ever removed.
+    @Test
+    void aContainerATrainingRunLabelledIsTheOneAPurgeOfItsAccountRemoves() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        fixture.run(fixture.job(ACCOUNT));
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(fixture.specBuilder).withLabels(labels.capture());
+        Container created = mock(Container.class);
+        when(created.getId()).thenReturn("created");
+        when(created.getLabels()).thenReturn(labels.getValue());
+        fixture.listing(List.of(created));
+
+        fixture.runner.purgeAccount(ACCOUNT);
+
+        verify(fixture.lifecycle).removeIfExistsStrict("created", true);
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: a container that stays after the purge is taken for removed, so the purge is never tried again.
+    @Test
+    void aContainerThatCannotBeRemovedFailsThePurgeUntilItIsGone() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        fixture.run(fixture.job(ACCOUNT));
+        fixture.listing(List.of(container("left", ACCOUNT, ContainerStorageHelper.ownerIdentity(fixture.config),
+                "training")));
+        doThrow(new IllegalStateException("daemon busy")).doNothing().when(fixture.lifecycle)
+                .removeIfExistsStrict("left", true);
+
+        assertThrows(IllegalStateException.class, () -> fixture.runner.purgeAccount(ACCOUNT));
+        fixture.runner.purgeAccount(ACCOUNT);
+
+        verify(fixture.lifecycle, times(2)).removeIfExistsStrict("left", true);
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: a purge while a training job's container is being created is taken for finished, and the run goes on
+    // to train in a container nothing will remove.
+    @Test
+    void aPurgeWhileATrainingJobIsRunningFailsAndTheRunBringsUpNothingMore() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        fixture.listing(List.of());
+        AtomicReference<IllegalStateException> purgeFailure = new AtomicReference<>();
+        when(fixture.lifecycle.create(any())).thenAnswer(creating -> {
+            try {
+                fixture.runner.purgeAccount(ACCOUNT);
+            } catch (IllegalStateException expected) {
+                // This run is still going, so the purge has to fail and be tried again.
+                purgeFailure.set(expected);
+            }
+            return "container-id";
+        });
+        TrainingJobResource job = fixture.job(ACCOUNT);
+
+        fixture.run(job);
+
+        assertNotNull(purgeFailure.get());
+        assertEquals("Failed", job.trainingJobStatus);
+        assertTrue(job.failureReason.contains("closed"), job.failureReason);
+        verify(fixture.lifecycle).stopAndRemove("container-id", null);
+        verify(fixture.lifecycle, never()).startCreated(any(), any());
+        fixture.runner.purgeAccount(ACCOUNT);
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: the purge of one account fails, or waits, because another account's training job is running.
+    @Test
+    void aPurgeOfAnotherAccountLeavesATrainingRunAlone() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        AtomicReference<IllegalStateException> purgeFailure = new AtomicReference<>();
+        when(fixture.lifecycle.create(any())).thenAnswer(creating -> {
+            try {
+                fixture.runner.purgeAccount("111111111111");
+            } catch (IllegalStateException failed) {
+                purgeFailure.set(failed);
+            }
+            throw new IllegalStateException("stop after the purge");
+        });
+
+        fixture.run(fixture.job(ACCOUNT));
+
+        assertNull(purgeFailure.get());
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: a training job handed over after its account's purge starts a container nothing will ever remove.
+    @Test
+    void aTrainingJobOfAPurgedAccountStartsNoContainerUntilTheNextReset() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
+        fixture.runner.purgeAccount(ACCOUNT);
+        TrainingJobResource late = fixture.job(ACCOUNT);
+
+        fixture.run(late);
+
+        assertEquals("Failed", late.trainingJobStatus);
+        verify(fixture.lifecycle, never()).create(any());
+        fixture.runner.stopManagedContainers();
+        fixture.runner.afterReset();
+        fixture.run(fixture.job(ACCOUNT));
+        verify(fixture.lifecycle).create(any());
+        fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: a purge in a deployment that runs no training jobs asks for Docker, and never finishes without it.
+    @Test
+    void purgingAnAccountThatRanNoTrainingJobAsksNothingOfDocker() {
+        PurgeFixture fixture = new PurgeFixture();
+
+        fixture.runner.purgeAccount(ACCOUNT);
+
+        verifyNoInteractions(fixture.docker);
+    }
+
+    private static final String ACCOUNT = "000000000000";
+
+    private static Container container(String id, String accountId, String owner, String component) {
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getLabels()).thenReturn(Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, "sagemaker",
+                ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId,
+                ContainerStorageHelper.COMPONENT_LABEL, component));
+        return container;
+    }
+
+    /** A runner over fakes, whose Docker client lists the containers a test sets. */
+    private static final class PurgeFixture {
+        private final DockerClient docker = mock(DockerClient.class);
+        private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        private final ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        private final SageMakerService service = mock(SageMakerService.class);
+        private final SageMakerTrainingRunner runner;
+
+        private PurgeFixture() {
+            ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+            when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
+            when(lifecycle.getDockerClient()).thenReturn(docker);
+            runner = new SageMakerTrainingRunner(containerBuilder, lifecycle, mock(ContainerLogStreamer.class), config,
+                    mock(ContainerDetector.class), mock(S3Service.class), JacksonConfig.jsonMapper(),
+                    mock(SageMakerGpuResolver.class));
+        }
+
+        private TrainingJobResource job(String accountId) {
+            TrainingJobResource job = new TrainingJobResource();
+            job.trainingJobName = "purged";
+            job.region = "us-east-1";
+            job.accountId = accountId;
+            job.algorithmSpecification = Map.of("TrainingImage", "example/train:1");
+            return job;
+        }
+
+        // A listing of its own: the client is a plain mock, so the command a test sets is what every listing gets.
+        private void listing(List<Container> containers) {
+            ListContainersCmd command = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(command.exec()).thenReturn(containers);
+            when(docker.listContainersCmd()).thenReturn(command);
+        }
+
+        /** Runs the job and waits until its run has ended, which is just after it publishes its outcome. */
+        private void run(TrainingJobResource job) throws InterruptedException {
+            CountDownLatch reported = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                reported.countDown();
+                return true;
+            }).when(service).updateTrainingJob(job);
+            runner.runAsync(job, service);
+            assertTrue(reported.await(5, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (runner.isRunning(job.accountId)) {
+                assertTrue(System.nanoTime() < deadline, "the run did not end");
+                Thread.sleep(5);
+            }
+        }
     }
 
     private static TrainingJobResource pullingJob() {

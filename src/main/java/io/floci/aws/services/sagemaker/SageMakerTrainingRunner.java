@@ -5,8 +5,10 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -46,9 +48,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
-public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
+public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SageMakerTrainingRunner.class);
     private static final String LOG_GROUP = "/aws/sagemaker/TrainingJobs";
+    private static final String SERVICE = "sagemaker";
+    private static final String COMPONENT = "training";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -66,6 +70,13 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     // waitForExit() is polling, and the container disappearing (NotFoundException, exit code 1)
     // must not be relabeled a training failure.
     private final Set<String> stopRequested = ConcurrentHashMap.newKeySet();
+    // The runs in progress, from their start to their end. A purge of their account cannot finish while one is, as it
+    // could bring up a container after the purge looked for them.
+    private final Set<TrainingRun> runs = ConcurrentHashMap.newKeySet();
+    // The accounts this process ran a training job for, the only ones that can have a container to remove.
+    private final Set<String> accountsWithRuns = ConcurrentHashMap.newKeySet();
+    // The accounts that were purged: a job of one of theirs brings up nothing until the next reset.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     /** Authorizes private ECR image pulls; null only where a test builds the runner without enforcement. */
     private final SageMakerImagePullService imagePulls;
@@ -103,9 +114,24 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
     }
 
     private void run(TrainingJobResource job, SageMakerService service, long backoffMillis) {
+        // Recorded before the purged flag is read: a purge sees this run or this run sees the purge.
+        TrainingRun run = new TrainingRun(job.accountId);
+        runs.add(run);
+        if (job.accountId != null) {
+            accountsWithRuns.add(job.accountId);
+        }
+        try {
+            runJob(job, service, backoffMillis);
+        } finally {
+            runs.remove(run);
+        }
+    }
+
+    private void runJob(TrainingJobResource job, SageMakerService service, long backoffMillis) {
         String containerId = null;
         Closeable logs = null;
         try {
+            requireNotPurged(job);
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
             String name = ContainerStorageHelper.dockerName(config, "sagemaker-training-" + job.trainingJobName);
             lifecycleManager.removeIfExists(name);
@@ -116,8 +142,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                     .withHostDockerInternalOnLinux()
                     .withEmbeddedDns()
                     .withLogRotation()
-                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "sagemaker", job.trainingJobName, job.accountId, job.region))
+                    .withLabels(labels(job))
                     .inVpcOf(job.accountId, job.region, null, SageMakerEndpointManager.subnetIds(job.vpcConfig));
             SageMakerEndpointManager.applyEntrypoint(builder, job.algorithmSpecification, "train");
             // Throws when the requested instance type asks for hardware this host cannot
@@ -127,6 +152,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             ContainerSpec spec = builder.build();
             containerId = createContainer(job, spec);
             containers.put(job.trainingJobName, containerId);
+            requireNotPurged(job);
             job.containerId = containerId;
             copyTrainingInput(containerId, job, backoffMillis);
             lifecycleManager.startCreated(containerId, spec);
@@ -184,6 +210,19 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
     }
 
+    private Map<String, String> labels(TrainingJobResource job) {
+        Map<String, String> labels = ContainerStorageHelper.ownedIdentityLabels(
+                config, SERVICE, job.trainingJobName, job.accountId, job.region);
+        labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
+        return labels;
+    }
+
+    private void requireNotPurged(TrainingJobResource job) {
+        if (job.accountId != null && purgedAccounts.contains(job.accountId)) {
+            throw new IllegalStateException("The account of the training job was closed");
+        }
+    }
+
     /**
      * Creates the container, pulling a private ECR image with the credentials of the job's execution role when IAM
      * enforcement is on; any other image is created as before.
@@ -211,7 +250,32 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 id -> lifecycleManager.stopAndRemove(id, null),
                 "Could not stop every SageMaker training container");
         containers.clear();
+        accountsWithRuns.clear();
+        purgedAccounts.clear();
         executor.shutdownNow();
+    }
+
+    /**
+     * Removes the training containers Floci started for the account, found by the labels it put on them, so another
+     * account's containers and ones Floci did not start stay. A run that finds its container gone ends within a poll,
+     * and one that has yet to create its container creates none, which only a later purge can tell, so a run still in
+     * progress fails the purge until it has ended.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        if (accountsWithRuns.contains(accountId)) {
+            new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
+        }
+        if (isRunning(accountId)) {
+            throw new IllegalStateException("Training jobs of the account are still running");
+        }
+        accountsWithRuns.remove(accountId);
+    }
+
+    /** Whether a run of a training job of the account is in progress. */
+    boolean isRunning(String accountId) {
+        return runs.stream().anyMatch(run -> accountId.equals(run.accountId));
     }
 
     @Override
@@ -440,5 +504,14 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
         String detail = sb.toString().trim();
         return detail.isBlank() ? "Container exited with code " + exitCode : detail;
+    }
+
+    /** One run of a training job, which counts on its own however alike two runs are. */
+    private static final class TrainingRun {
+        private final String accountId;
+
+        private TrainingRun(String accountId) {
+            this.accountId = accountId;
+        }
     }
 }
