@@ -231,7 +231,7 @@ class CloudFormationParallelCreateServiceTest {
     }
 
     @Test
-    void aCreateRefusedDuringShutdownStillRollsBackTheRunningOnes() throws Exception {
+    void aShutdownStartsNoFurtherCreateAndRollsBackTheRunningOnes() throws Exception {
         CountDownLatch last = new CountDownLatch(1);
         Future<?> create = start("""
                 Resources:
@@ -241,17 +241,17 @@ class CloudFormationParallelCreateServiceTest {
                   Second:
                     Type: AWS::Lambda::Function
                     Properties: {Description: finishLast}
-                  Refused:
+                  Later:
                     Type: AWS::Lambda::Function
                     DependsOn: First
                 """, 2, last);
         service.stop();
         release.countDown();
-        await().atMost(10, TimeUnit.SECONDS).until(() -> events(stack(STACK)).contains("Refused:CREATE_IN_PROGRESS"));
         last.countDown();
         create.get(10, TimeUnit.SECONDS);
         Stack stack = stack(STACK);
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
+        assertFalse(events(stack).contains("Later:CREATE_IN_PROGRESS"), () -> events(stack).toString());
         assertEquals(2, deleted.size());
     }
 
