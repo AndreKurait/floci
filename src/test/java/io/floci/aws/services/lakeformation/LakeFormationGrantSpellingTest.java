@@ -1,13 +1,16 @@
 package io.floci.aws.services.lakeformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
 import io.floci.aws.services.lakeformation.model.DataLakeSettings;
+import io.floci.aws.services.lakeformation.model.GrantPermissionsRequest;
 import io.floci.aws.services.lakeformation.model.PrincipalResourcePermissions;
 import io.floci.aws.services.lakeformation.model.Resource;
 import io.floci.aws.services.lakeformation.model.TableResource;
+import io.floci.aws.services.lakeformation.model.TableWildcard;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -15,6 +18,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -99,6 +103,56 @@ class LakeFormationGrantSpellingTest {
         storage.revokePermissions(REGION, ACCOUNT, select(null, "sales", "items"));
         assertTrue(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
         assertEquals(2, grants.keys().size());
+    }
+
+    @Test
+    void aRevokeOfTheWildcardTakesEveryWildcardGrantAndNoTablesGrant() {
+        storage.grantPermissions(REGION, ACCOUNT, wildcard("sales", null));
+        storage.grantPermissions(REGION, ACCOUNT, wildcard("Sales", "ALL_TABLES"));
+        storage.grantPermissions(REGION, ACCOUNT, select(null, "sales", "null"));
+        assertEquals(2, grants.keys().size());
+        assertTrue(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
+
+        storage.revokePermissions(REGION, ACCOUNT, wildcard("sales", "ALL_TABLES"));
+        assertFalse(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
+        assertTrue(authorizer.canSelect(ACCOUNT, ROLE, "sales", "null"));
+    }
+
+    @Test
+    void aRevokeOfTheWildcardTakesAGrantAnEarlierVersionKeptUnderTheTablesNameBesideIt() {
+        grants.put(REGION + ":" + ACCOUNT + ":" + ROLE + ":table:sales:orders", wildcard("sales", "orders"));
+        assertTrue(authorizer.canSelect(ACCOUNT, ROLE, "sales", "items"));
+
+        storage.revokePermissions(REGION, ACCOUNT, wildcard("sales", null));
+        assertFalse(authorizer.canSelect(ACCOUNT, ROLE, "sales", "items"));
+        assertTrue(grants.keys().isEmpty());
+    }
+
+    @Test
+    void aGrantNamesOneTableOrEveryTableOfItsDatabase() {
+        LakeFormationService service = new LakeFormationService(storage, new RegionResolver(REGION, ACCOUNT));
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.grantPermissions(REGION, request(wildcard("sales", "orders")))).getErrorCode());
+        assertEquals("InvalidInputException", assertThrows(AwsException.class,
+                () -> service.grantPermissions(REGION, request(select(null, "sales", null)))).getErrorCode());
+        assertTrue(grants.keys().isEmpty());
+
+        service.grantPermissions(REGION, request(wildcard("sales", "ALL_TABLES")));
+        assertTrue(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
+    }
+
+    private static GrantPermissionsRequest request(PrincipalResourcePermissions permissions) {
+        GrantPermissionsRequest request = new GrantPermissionsRequest();
+        request.setPrincipal(permissions.getPrincipal());
+        request.setResource(permissions.getResource());
+        request.setPermissions(permissions.getPermissions());
+        return request;
+    }
+
+    private static PrincipalResourcePermissions wildcard(String database, String nameBesideIt) {
+        PrincipalResourcePermissions permissions = select(null, database, nameBesideIt);
+        permissions.getResource().getTable().setTableWildcard(new TableWildcard());
+        return permissions;
     }
 
     private static PrincipalResourcePermissions select(String catalogId, String database, String table) {

@@ -39,6 +39,7 @@ import io.floci.aws.services.lakeformation.model.RemoveLFTagsFromResourceRespons
 import io.floci.aws.services.lakeformation.model.ResourceInfo;
 import io.floci.aws.services.lakeformation.model.RevokePermissionsRequest;
 import io.floci.aws.services.lakeformation.model.RevokePermissionsResponse;
+import io.floci.aws.services.lakeformation.model.TableResource;
 import io.floci.aws.services.lakeformation.model.UpdateLFTagRequest;
 import io.floci.aws.services.lakeformation.model.UpdateLFTagResponse;
 import io.floci.aws.services.lakeformation.model.UpdateResourceRequest;
@@ -50,6 +51,9 @@ import java.util.List;
 
 @ApplicationScoped
 public class LakeFormationService {
+
+    /** The table name a wildcard grant is listed with, as the Terraform AWS provider reads AWS's answers. */
+    private static final String ALL_TABLES = "ALL_TABLES";
 
     private final LakeFormationStorage storage;
     private final RegionResolver regionResolver;
@@ -183,6 +187,7 @@ public class LakeFormationService {
         if (request.getPermissions() == null || request.getPermissions().isEmpty()) {
             throw new AwsException("InvalidInputException", "Permissions is required", 400);
         }
+        requireOneScope(request.getResource().getTable());
         String catalogId = request.getCatalogId() != null ? request.getCatalogId() : regionResolver.getAccountId();
         
         if (request.getPermissionsWithGrantOption() != null) {
@@ -202,6 +207,25 @@ public class LakeFormationService {
         
         storage.grantPermissions(region, catalogId, p);
         return new GrantPermissionsResponse();
+    }
+
+    /**
+     * Refuses a grant on a table resource naming neither a table nor every table of its database, "At least one of
+     * TableResource$Name or TableResource$TableWildcard is required", and one naming a table beside the wildcard, which
+     * would give every table of the database under one table's name. AWS documents no answer to the latter; Floci does
+     * not guess which was meant. {@link #ALL_TABLES} names every table, so a listed resource passed back is taken.
+     */
+    private static void requireOneScope(TableResource table) {
+        if (table == null) {
+            return;
+        }
+        if (table.getName() == null && table.getTableWildcard() == null) {
+            throw new AwsException("InvalidInputException", "Table Name or TableWildcard is required", 400);
+        }
+        if (table.getName() != null && table.getTableWildcard() != null && !ALL_TABLES.equals(table.getName())) {
+            throw new AwsException("InvalidInputException", "A table resource takes a Name or a TableWildcard, not both",
+                    400);
+        }
     }
 
     public RevokePermissionsResponse revokePermissions(String region, RevokePermissionsRequest request) {
