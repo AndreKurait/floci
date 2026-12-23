@@ -1212,6 +1212,16 @@ the tag `lambda:createdBy: SAM`. Its outputs are read with `Fn::GetAtt: [App, Ou
 can use SAM too. Floci has no AWS Serverless Application Repository: an application whose `Location` is an
 `ApplicationId` and `SemanticVersion` creates nothing and logs a warning.
 
+## SAM connectors
+
+An [`AWS::Serverless::Connector`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-connector.html),
+or a member of a resource's `Connectors`, lets its source read or write its destination with the policies of the
+[connector reference](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/reference-sam-connector.html):
+a managed policy `<Connector>Policy` on the source's or destination's role, a `<Connector>TopicPolicy` or
+`<Connector>QueuePolicy`, or a Lambda permission `<Connector>WriteLambdaPermission`. For a list of destinations
+each ends in `Destination<Index>`. As in SAM, a pair of resource types or a permission that the reference doesn't
+have fails the template, and so does a role that isn't in the template unless `RoleName` names it.
+
 ## SAM function events
 
 Each event of an `AWS::Serverless::Function` adds what SAM adds for its
