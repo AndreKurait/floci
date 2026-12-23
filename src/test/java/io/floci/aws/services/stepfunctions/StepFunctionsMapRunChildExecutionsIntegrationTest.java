@@ -479,6 +479,28 @@ class StepFunctionsMapRunChildExecutionsIntegrationTest {
         assertEquals("SUCCEEDED", waitForTerminalState(execArn).jsonPath().getString("status"));
     }
 
+    @Test
+    @Order(23)
+    void theChildrenOfADeletedStateMachineAreNotFoundEvenOnceItIsMadeAgainUnderItsName() throws Exception {
+        String definition = mapDefinition("STANDARD", "", "{\"Echo\": {\"Type\": \"Pass\", \"End\": true}}", "Echo");
+        String arn = createStateMachine(PARENT + "-deleted", definition);
+        String execArn = startExecution(arn, "{}");
+        assertEquals("SUCCEEDED", waitForTerminalState(execArn).jsonPath().getString("status"));
+        String run = mapRunArnFromHistory(execArn);
+        String list = "{\"mapRunArn\": \"" + run + "\"}";
+        String childArn = children(listExecutions(list)).get(0).path("executionArn").asString();
+        String body = "{\"executionArn\": \"" + childArn + "\"}";
+        assertEquals("SUCCEEDED", describeExecution(childArn).jsonPath().getString("status"));
+
+        sfn("DeleteStateMachine", "{\"stateMachineArn\": \"" + arn + "\"}").then().statusCode(200);
+        createStateMachine(PARENT + "-deleted", definition);
+
+        assertExecutionDoesNotExist(sfn("DescribeExecution", body));
+        assertExecutionDoesNotExist(sfn("GetExecutionHistory", body));
+        assertExecutionDoesNotExist(sfn("StopExecution", body));
+        assertEquals(0, children(listExecutions(list)).size());
+    }
+
     // ──────────────────────────── Helpers ────────────────────────────
 
     private static Response sfn(String operation, String body) {

@@ -1589,9 +1589,24 @@ public class StepFunctionsService
         return execution;
     }
 
-    /** The child execution of a Distributed Map run that the request's account owns, in the request's Region. */
+    /**
+     * The child execution of a Distributed Map run that the request's account owns, in the request's Region, while the
+     * state machine whose Map ran it is the one stored.
+     */
     private Optional<MapRunChildren.Child> mapRunChild(String executionArn) {
-        return mapRunChildren.find(executionArn).filter(this::ownedByRequest);
+        return mapRunChildren.find(executionArn).filter(this::ownedByRequest).filter(this::ofCurrentStateMachine);
+    }
+
+    /**
+     * Whether the state machine whose Map ran the child is the one stored now, as {@link #visibleExecution} asks of
+     * any other execution: a state machine that was deleted, or made again under its name, keeps none of the children
+     * of its predecessor, and gives them none of its tags.
+     */
+    private boolean ofCurrentStateMachine(MapRunChildren.Child child) {
+        return AccountAwareStorageBackend.readInAccount(stateMachineStore, child.accountId(), child.stateMachineArn())
+                .filter(owner -> Objects.equals(owner.getIncarnationId(),
+                        child.execution().getStateMachineIncarnationId()))
+                .isPresent();
     }
 
     private boolean ownedByRequest(MapRunChildren.Child child) {
@@ -1832,6 +1847,7 @@ public class StepFunctionsService
         List<ExecutionSnapshot> matching = redrivenOnly ? List.of()
                 : mapRunChildren.childrenOf(mapRunArn).stream()
                         .filter(this::ownedByRequest)
+                        .filter(this::ofCurrentStateMachine)
                         .map(child -> new ExecutionSnapshot(child.execution(), child.execution().getStatus()))
                         .filter(snapshot -> statusFilter == null || statusFilter.equals(snapshot.status()))
                         .toList();
@@ -2653,6 +2669,7 @@ public class StepFunctionsService
      */
     MapRunChildren.Child startMapRunChild(String mapRunArn, Execution child, StateMachine stateMachine,
                                           boolean express) {
+        child.setStateMachineIncarnationId(stateMachine.getIncarnationId());
         if (stateMachine.getEncryptionConfiguration() != null) {
             child.setStateMachineConfiguration(
                     ExecutionConfiguration.capture(stateMachine, stateMachine.getStateMachineArn()));
@@ -2798,6 +2815,7 @@ public class StepFunctionsService
                     .map(execution -> stateMachineTags(account, execution.getStateMachineArn(), null))
                     .or(() -> mapRunChildren.find(arn)
                             .filter(child -> child.accountId().equals(account))
+                            .filter(this::ofCurrentStateMachine)
                             .map(child -> stateMachineTags(account, child.stateMachineArn(), null)))
                     .orElse(Map.of());
         }
