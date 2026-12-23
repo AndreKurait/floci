@@ -1150,7 +1150,13 @@ class MwaaServiceTest {
 
             UpdateEnvironmentRequest newPath = new UpdateEnvironmentRequest();
             newPath.setPluginsS3Path("plugins-2.zip");
-            assertNull(realModeService.updateEnvironment("moved-plugins-env", newPath).getPluginsS3ObjectVersion());
+            CountDownLatch release = blockUpdateBeforeItStarts();
+            try {
+                assertNull(realModeService.updateEnvironment("moved-plugins-env", newPath)
+                        .getPluginsS3ObjectVersion());
+            } finally {
+                release.countDown();
+            }
         }
 
         @Test
@@ -1167,11 +1173,16 @@ class MwaaServiceTest {
             UpdateEnvironmentRequest newBucket = new UpdateEnvironmentRequest();
             newBucket.setSourceBucketArn("arn:aws:s3:::my-other-bucket");
             newBucket.setRequirementsS3ObjectVersion("v4");
-            Environment updated = realModeService.updateEnvironment("moved-bucket-env", newBucket);
+            CountDownLatch release = blockUpdateBeforeItStarts();
+            try {
+                Environment updated = realModeService.updateEnvironment("moved-bucket-env", newBucket);
 
-            assertNull(updated.getPluginsS3ObjectVersion());
-            assertEquals("v4", updated.getRequirementsS3ObjectVersion());
-            assertNull(updated.getStartupScriptS3ObjectVersion());
+                assertNull(updated.getPluginsS3ObjectVersion());
+                assertEquals("v4", updated.getRequirementsS3ObjectVersion());
+                assertNull(updated.getStartupScriptS3ObjectVersion());
+            } finally {
+                release.countDown();
+            }
         }
 
         @Test
@@ -2739,6 +2750,19 @@ class MwaaServiceTest {
             await().atMost(10, TimeUnit.SECONDS).until(() -> environmentStore
                     .getForAccount("000000000000", "us-east-1/deleted-update-env").isEmpty());
             verify(environmentManager).stopEnvironment(any());
+        }
+
+        /**
+         * Holds an update's background part at its first step until the returned latch is released. With these mocks
+         * it then fails and puts the old settings back into the environment the update returned.
+         */
+        private CountDownLatch blockUpdateBeforeItStarts() {
+            CountDownLatch release = new CountDownLatch(1);
+            Mockito.doAnswer(invocation -> {
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+                return null;
+            }).when(proxyManager).stopProxy(any());
+            return release;
         }
 
         /** Holds the restore's restart, once it has begun, until the returned latch is released. */
