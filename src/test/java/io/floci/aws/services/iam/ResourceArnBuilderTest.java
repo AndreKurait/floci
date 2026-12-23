@@ -2230,19 +2230,19 @@ class ResourceArnBuilderTest {
 
     /**
      * An ARN a member names that fits its own type's format and a narrower one the table gives as lying within it is
-     * the narrower type's, not checked as the member's own: an endpoint group's ARN named as an accelerator, and an AWS
-     * managed RAM permission's named as a customer managed one, leave the request checked on {@code *}, while the
-     * member's own type's ARN is checked on itself.
+     * the narrower type's, not checked as the member's own: a Rekognition model version's ARN named as a project, and
+     * an AWS managed RAM permission's named as a customer managed one, leave the request checked on {@code *}, while
+     * the member's own type's ARN is checked on itself.
      */
     @Test
     void anArnOfANarrowerTypeIsNotCheckedAsTheMembersOwn() {
-        String accelerator = "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd";
-        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "\"}");
-        assertEquals(List.of(accelerator), builder.buildResources("globalaccelerator",
-                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
-        setJsonBody("{\"AcceleratorArn\":\"" + accelerator + "/listener/0123abcd/endpoint-group/0123456789ab\"}");
-        assertEquals(List.of("*"), builder.buildResources("globalaccelerator",
-                "globalaccelerator:DescribeAccelerator", ctx, "us-west-2", ACCOUNT, "aws"));
+        String project = "arn:aws:rekognition:us-east-1:000000000000:project/parts";
+        setJsonBody("{\"ProjectArn\":\"" + project + "/1700000000000\"}");
+        assertEquals(List.of(project + "/1700000000000"), builder.buildResources("rekognition",
+                "rekognition:DeleteProject", ctx, "us-east-1", ACCOUNT, "aws"));
+        setJsonBody("{\"ProjectArn\":\"" + project + "/version/first/1700000000000\"}");
+        assertEquals(List.of("*"), builder.buildResources("rekognition",
+                "rekognition:DeleteProject", ctx, "us-east-1", ACCOUNT, "aws"));
 
         when(ctx.getMethod()).thenReturn("POST");
         request("/updatepermission");
@@ -2270,6 +2270,24 @@ class ResourceArnBuilderTest {
                 setJsonBody("{\"executionArn\":\"" + arn + "\"}");
                 assertEquals(List.of(arn),
                         builder.buildResources("states", "states:" + operation, ctx, "us-east-1", ACCOUNT, "aws"));
+            }
+        }
+    }
+
+    /**
+     * A Global Accelerator listener's ARN and an endpoint group's extend the accelerator's, and the tag operations take
+     * all three: each is checked on the ARN given, not on {@code *}.
+     */
+    @Test
+    void theTagActionsOfGlobalAcceleratorAreCheckedOnAListenerAndAnEndpointGroup() {
+        String accelerator = "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd";
+        String listener = accelerator + "/listener/0123abcd";
+        String endpointGroup = listener + "/endpoint-group/0123456789ab";
+        for (String operation : List.of("TagResource", "UntagResource", "ListTagsForResource")) {
+            for (String arn : List.of(accelerator, listener, endpointGroup)) {
+                setJsonBody("{\"ResourceArn\":\"" + arn + "\"}");
+                assertEquals(List.of(arn), builder.buildResources("globalaccelerator",
+                        "globalaccelerator:" + operation, ctx, "us-west-2", ACCOUNT, "aws"));
             }
         }
     }
