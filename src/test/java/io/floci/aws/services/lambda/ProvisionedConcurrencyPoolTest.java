@@ -937,7 +937,7 @@ class ProvisionedConcurrencyPoolTest {
         List<Environment> added = List.of(launched(), launched());
         assertStatus("IN_PROGRESS", 3, 1, 0);
         added.forEach(environment -> environment.initialized.complete(null));
-        ready();
+        awaitAvailable(2);
 
         assertStatus("READY", 3, 3, 2);
         assertTrue(pool.release(first.handle, false));
@@ -951,7 +951,7 @@ class ProvisionedConcurrencyPoolTest {
         put(3);
         List<Environment> environments = List.of(launched(), launched(), launched());
         environments.forEach(environment -> environment.initialized.complete(null));
-        ready();
+        awaitAvailable(3);
         ContainerHandle used = pool.acquire(version, "live");
         ContainerHandle alsoUsed = pool.acquire(version, "live");
 
@@ -974,7 +974,7 @@ class ProvisionedConcurrencyPoolTest {
 
         put(1);
         environments.getFirst().initialized.complete(null);
-        ready();
+        awaitAvailable(1);
         environments.forEach(environment -> environment.initialized.complete(null));
         await().atMost(Duration.ofSeconds(5)).until(() -> stops(environments) == 2);
 
@@ -992,6 +992,7 @@ class ProvisionedConcurrencyPoolTest {
         if (limit > 0) {
             launched().initialized.complete(null);
         }
+        awaitAvailable(1);
         ready();
 
         new LambdaCapacityAdjuster(pool, new RegionResolver(REGION, ACCOUNT))
