@@ -38,7 +38,6 @@ import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 /**
  * The EC2 Instance Connect Endpoint data plane: {@code wss://<endpoint DnsName>/openTunnel}, the
@@ -308,8 +307,8 @@ public class InstanceConnectTunnelHandler {
         if (!SigV4RequestValidator.containsHeader(signed.signedHeaders(), "host")) {
             throw new Refusal(403, "X-Amz-SignedHeaders must include host");
         }
-        String secret = LEGACY_ACCESS_KEY_ID.equals(scope.accessKeyId()) ? LEGACY_SECRET_KEY
-                : iamService.findSecretKey(scope.accessKeyId(), sessionToken).orElse(null);
+        String secret = (LEGACY_ACCESS_KEY_ID.equals(scope.accessKeyId()) ? SigV4RequestValidator.legacySecretKey(iamService)
+                : iamService.findSecretKey(scope.accessKeyId(), sessionToken)).orElse(null);
         if (secret == null) {
             throw new Refusal(403, "The security token included in the request is invalid.");
         }

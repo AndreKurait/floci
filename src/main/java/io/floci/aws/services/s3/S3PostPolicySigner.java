@@ -12,7 +12,6 @@ import java.util.HexFormat;
 import java.util.Optional;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 /**
  * SigV4 verification for presigned POST policy documents. Mirrors the credential/secret-key
@@ -30,7 +29,7 @@ final class S3PostPolicySigner {
 
     static Optional<String> resolveSecretKey(IamService iamService, String accessKeyId, String sessionToken) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            return Optional.of(LEGACY_SECRET_KEY);
+            return SigV4RequestValidator.legacySecretKey(iamService);
         }
         if (iamService != null) {
             // S3's own signature check: a session minted for a backend's S3 calls verifies here, and nowhere else.

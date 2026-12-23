@@ -57,7 +57,6 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 /**
  * Verifies header and query SigV4 signatures on every request outside S3
@@ -599,7 +598,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
      */
     private Optional<String> resolveSecretKey(String accessKeyId, String sessionToken, String signingService) {
         if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            return Optional.of(LEGACY_SECRET_KEY);
+            return SigV4RequestValidator.legacySecretKey(iamService);
         }
         return iamService.findSecretKeyForVerification(accessKeyId, sessionToken, signingService);
     }

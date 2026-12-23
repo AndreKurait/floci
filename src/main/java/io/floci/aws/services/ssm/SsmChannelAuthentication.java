@@ -81,7 +81,7 @@ public class SsmChannelAuthentication {
             if (SessionTokenCheck.of(iam, scope.accessKeyId(), token) != SessionTokenCheck.VALID) {
                 throw denied("Invalid session token.");
             }
-            String secret = localTest ? "test" : iam.findSecretKey(scope.accessKeyId(), token)
+            String secret = (localTest ? SigV4RequestValidator.legacySecretKey(iam) : iam.findSecretKey(scope.accessKeyId(), token))
                     .orElseThrow(() -> denied("Invalid signing credential."));
             try {
                 String canonicalHeaders = SigV4Canonicalization.canonicalHeaders(signed.signedHeaders(),

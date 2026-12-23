@@ -26,7 +26,6 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
-import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
 
 /** Authenticates the signed HTTP requests that enter the message gateway outside JAX-RS. */
 @ApplicationScoped
@@ -116,8 +115,8 @@ public class ChannelAuthentication {
             throw denied();
         }
         return RequestScopes.callAs(callerAccount, region, () -> {
-            String secret = legacy ? LEGACY_SECRET_KEY : iamService.findSecretKey(key, claim.sessionToken())
-                    .orElseThrow(ChannelAuthentication::denied);
+            String secret = (legacy ? SigV4RequestValidator.legacySecretKey(iamService)
+                    : iamService.findSecretKey(key, claim.sessionToken())).orElseThrow(ChannelAuthentication::denied);
             verify(request, EMPTY_BODY, claim, secret);
             iamEnforcement.authorizeRequestParameters(AccountResolver.SIGV4_SCHEME + " Credential="
                     + claim.signature().credential(), "ssmmessages:OpenDataChannel", sessionArn, request::getParam);

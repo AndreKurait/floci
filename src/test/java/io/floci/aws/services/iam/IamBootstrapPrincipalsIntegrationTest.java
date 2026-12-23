@@ -15,11 +15,17 @@ import software.amazon.awssdk.services.cloudformation.model.CloudFormationExcept
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.StsException;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -102,6 +108,27 @@ class IamBootstrapPrincipalsIntegrationTest {
             } finally {
                 cfn.deleteStack(request -> request.stackName(name));
             }
+        }
+    }
+
+    @Test
+    void publishedTestKeyIsRefusedWhereverASignatureIsChecked() throws Exception {
+        try (StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.EU_WEST_1)
+                     .credentialsProvider(credentials("test", "test")).build();
+             S3Client s3 = s3("test", "test");
+             S3Presigner presigner = S3Presigner.builder().endpointOverride(endpoint).region(Region.EU_WEST_1)
+                     .credentialsProvider(credentials("test", "test"))
+                     .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build()) {
+            StsException refused = assertThrows(StsException.class, sts::getCallerIdentity);
+            assertEquals(403, refused.statusCode());
+            assertEquals("InvalidClientTokenId", refused.awsErrorDetails().errorCode());
+            assertEquals("InvalidAccessKeyId",
+                    assertThrows(S3Exception.class, s3::listBuckets).awsErrorDetails().errorCode());
+            URI link = presigner.presignGetObject(request -> request.signatureDuration(Duration.ofMinutes(5))
+                    .getObjectRequest(object -> object.bucket("any").key("any"))).url().toURI();
+            HttpResponse<String> answer = HttpClient.newHttpClient()
+                    .send(HttpRequest.newBuilder(link).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(403, answer.statusCode(), answer.body());
         }
     }
 
