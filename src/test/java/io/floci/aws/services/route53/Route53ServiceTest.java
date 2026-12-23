@@ -13,6 +13,7 @@ import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
@@ -199,6 +200,10 @@ class Route53ServiceTest {
     }
 
     private Route53Service newService(String nameserverSuffix) {
+        return newService(nameserverSuffix, (logGroupArn, hostedZoneId) -> { });
+    }
+
+    private Route53Service newService(String nameserverSuffix, Route53QueryLogDestinations destinations) {
         StorageFactory storageFactory = Mockito.mock(StorageFactory.class);
         Mockito.when(storageFactory.create(Mockito.anyString(), Mockito.anyString(), Mockito.any()))
                 .thenAnswer(invocation -> {
@@ -224,7 +229,7 @@ class Route53ServiceTest {
         Ec2Service ec2Service = Mockito.mock(Ec2Service.class);
         RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
 
-        return new Route53Service(storageFactory, config, regionResolver, ec2Service);
+        return new Route53Service(storageFactory, config, regionResolver, ec2Service, destinations);
     }
 
     @Test
@@ -1035,5 +1040,107 @@ class Route53ServiceTest {
         assertEquals(Map.of(), stored.storedTags("arn:aws:route53:::healthchecksource/src-1"));
         assertEquals(Map.of(), stored.storedTags("arn:aws:route53:::hostedzone/"));
         assertEquals(Map.of(), stored.storedTags("arn:aws:s3:::hostedzone/" + zone));
+    }
+
+    private static final String LOG_GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:/aws/route53/example";
+
+    @Test
+    void queryLoggingConfigIsStoredReadListedAndDeleted() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("logged.example.com.", "logged", null, null).zone().getId();
+
+        QueryLoggingConfig created = service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN);
+
+        assertAll(
+                () -> assertEquals(zoneId, created.getHostedZoneId()),
+                () -> assertEquals(LOG_GROUP_ARN, created.getCloudWatchLogsLogGroupArn()),
+                () -> assertEquals(created.getId(), service.getQueryLoggingConfig(created.getId()).getId()),
+                () -> assertEquals(created.getId(), service.findQueryLoggingConfig(zoneId).orElseThrow().getId()),
+                () -> assertThat(service.pageQueryLoggingConfigs(zoneId, null, 100).items(), hasSize(1)));
+
+        service.deleteQueryLoggingConfig(created.getId());
+
+        assertAll(
+                () -> assertTrue(service.findQueryLoggingConfig(zoneId).isEmpty()),
+                () -> assertEquals("NoSuchQueryLoggingConfig", assertThrows(AwsException.class,
+                        () -> service.getQueryLoggingConfig(created.getId())).getErrorCode()),
+                () -> assertEquals("NoSuchQueryLoggingConfig", assertThrows(AwsException.class,
+                        () -> service.deleteQueryLoggingConfig(created.getId())).getErrorCode()));
+    }
+
+    @Test
+    void queryLoggingConfigOfAZoneThatHasOneIsRefused() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("twice.example.com.", "twice", null, null).zone().getId();
+        service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN + "-other"));
+
+        assertEquals("QueryLoggingConfigAlreadyExists", error.getErrorCode());
+        assertEquals(409, error.getHttpStatus());
+    }
+
+    @Test
+    void queryLoggingConfigOfAMissingZoneIsRefused() {
+        Route53Service service = newService();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createQueryLoggingConfig("ZMISSING", LOG_GROUP_ARN));
+
+        assertEquals("NoSuchHostedZone", error.getErrorCode());
+    }
+
+    @Test
+    void queryLoggingConfigStoresNothingWhenTheDestinationRefuses() {
+        List<String> asked = new ArrayList<>();
+        Route53Service service = newService(".", (logGroupArn, hostedZoneId) -> {
+            asked.add(logGroupArn + "@" + hostedZoneId);
+            throw new AwsException("InsufficientCloudWatchLogsResourcePolicy", "refused", 400);
+        });
+        String zoneId = service.createHostedZone("refused.example.com.", "refused", null, null).zone().getId();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN));
+
+        assertEquals("InsufficientCloudWatchLogsResourcePolicy", error.getErrorCode());
+        assertEquals(List.of(LOG_GROUP_ARN + "@" + zoneId), asked);
+        assertTrue(service.findQueryLoggingConfig(zoneId).isEmpty());
+    }
+
+    @Test
+    void deletingAZoneDeletesItsQueryLoggingConfig() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("gone.example.com.", "gone", null, null).zone().getId();
+        String configId = service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN).getId();
+
+        service.deleteHostedZone(zoneId);
+
+        assertEquals("NoSuchQueryLoggingConfig", assertThrows(AwsException.class,
+                () -> service.getQueryLoggingConfig(configId)).getErrorCode());
+    }
+
+    @Test
+    void queryLoggingConfigsPageInIdOrderAndFilterByZone() {
+        Route53Service service = newService();
+        String first = service.createHostedZone("one.example.com.", "one", null, null).zone().getId();
+        String second = service.createHostedZone("two.example.com.", "two", null, null).zone().getId();
+        String third = service.createHostedZone("three.example.com.", "three", null, null).zone().getId();
+        service.createQueryLoggingConfig(first, LOG_GROUP_ARN);
+        service.createQueryLoggingConfig(second, LOG_GROUP_ARN);
+        service.createQueryLoggingConfig(third, LOG_GROUP_ARN);
+
+        Route53Pagination.Page<QueryLoggingConfig> page = service.pageQueryLoggingConfigs(null, null, 2);
+        Route53Pagination.Page<QueryLoggingConfig> rest = service.pageQueryLoggingConfigs(null, page.nextMarker(), 2);
+
+        assertAll(
+                () -> assertThat(page.items(), hasSize(2)),
+                () -> assertTrue(page.isTruncated()),
+                () -> assertThat(rest.items(), hasSize(1)),
+                () -> assertFalse(rest.isTruncated()),
+                () -> assertEquals(List.of(second), service.pageQueryLoggingConfigs(second, null, 100).items().stream()
+                        .map(QueryLoggingConfig::getHostedZoneId).toList()),
+                () -> assertEquals("NoSuchHostedZone", assertThrows(AwsException.class,
+                        () -> service.pageQueryLoggingConfigs("ZMISSING", null, 100)).getErrorCode()));
     }
 }

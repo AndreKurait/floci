@@ -10,6 +10,7 @@ import io.floci.aws.services.route53.model.ChangeInfo;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
@@ -20,6 +21,7 @@ import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -31,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1838,6 +1841,104 @@ class Route53CfnProvisionerTest {
         verify(service).createHostedZone(eq("old.example.test"), any(), any(), any(), eq("N2"));
         assertEquals("ZNEW", resource.getPhysicalId());
         assertTrue(owner.hasReplacementUpdate(resource));
+    }
+
+    private static final String LOG_GROUP_A = "arn:aws:logs:us-east-1:000000000000:log-group:/aws/route53/a";
+    private static final String LOG_GROUP_B = "arn:aws:logs:us-east-1:000000000000:log-group:/aws/route53/b";
+
+    private static String loggedZone(String logGroupArn) {
+        return "{\"Name\":\"old.example.test\",\"QueryLoggingConfig\":{\"CloudWatchLogsLogGroupArn\":\""
+                + logGroupArn + "\"}}";
+    }
+
+    @Test
+    void hostedZoneStartsQueryLoggingWhenCreated() throws Exception {
+        Route53Service service = mock(Route53Service.class);
+        HostedZone created = new HostedZone("ZNEW", "old.example.test.", "dns-stack/Zone", null, (VpcAssociation) null);
+        when(service.createHostedZone(any(), any(), any(), any()))
+                .thenReturn(new Route53Service.CreateZoneResult(created, null));
+        when(service.getAssignedNameServers(any())).thenReturn(List.of("ns-1.example"));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Zone");
+        resource.setResourceType(ZONE);
+
+        new Route53CfnProvisioner(service).provision(resource, MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+                new ProvisionContext(zoneEngine(), "us-east-1", "000000000000", "dns-stack"));
+
+        verify(service).createQueryLoggingConfig("ZNEW", LOG_GROUP_A);
+        verify(service, never()).deleteQueryLoggingConfig(any());
+    }
+
+    @Test
+    void hostedZoneThatCannotStartQueryLoggingIsDeletedAgain() throws Exception {
+        Route53Service service = mock(Route53Service.class);
+        HostedZone created = new HostedZone("ZNEW", "old.example.test.", "dns-stack/Zone", null, (VpcAssociation) null);
+        when(service.createHostedZone(any(), any(), any(), any()))
+                .thenReturn(new Route53Service.CreateZoneResult(created, null));
+        when(service.getAssignedNameServers(any())).thenReturn(List.of("ns-1.example"));
+        doThrow(new AwsException("InsufficientCloudWatchLogsResourcePolicy", "refused", 400)).when(service)
+                .createQueryLoggingConfig("ZNEW", LOG_GROUP_A);
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Zone");
+        resource.setResourceType(ZONE);
+
+        AwsException error = assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(
+                resource, MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+                new ProvisionContext(zoneEngine(), "us-east-1", "000000000000", "dns-stack")));
+
+        assertEquals("InsufficientCloudWatchLogsResourcePolicy", error.getErrorCode());
+        verify(service).deleteHostedZone("ZNEW");
+    }
+
+    @Test
+    void hostedZoneUpdateStartsQueryLoggingWhenTheTemplateAddsIt() throws Exception {
+        Route53Service service = serviceWithOldZone();
+
+        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+                zoneUpdateContext("{\"Name\":\"old.example.test\"}"));
+
+        verify(service).createQueryLoggingConfig("ZOLD", LOG_GROUP_A);
+        verify(service, never()).deleteQueryLoggingConfig(any());
+    }
+
+    @Test
+    void hostedZoneUpdateReplacesTheLogGroupTheTemplateChanges() throws Exception {
+        Route53Service service = serviceWithOldZone();
+        when(service.findQueryLoggingConfig("ZOLD"))
+                .thenReturn(Optional.of(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A)));
+
+        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_B)),
+                zoneUpdateContext(loggedZone(LOG_GROUP_A)));
+
+        InOrder order = Mockito.inOrder(service);
+        order.verify(service).deleteQueryLoggingConfig("q-1");
+        order.verify(service).createQueryLoggingConfig("ZOLD", LOG_GROUP_B);
+    }
+
+    @Test
+    void hostedZoneUpdateLeavesQueryLoggingAloneWhenTheLogGroupStays() throws Exception {
+        Route53Service service = serviceWithOldZone();
+        when(service.findQueryLoggingConfig("ZOLD"))
+                .thenReturn(Optional.of(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A)));
+
+        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+                zoneUpdateContext(loggedZone(LOG_GROUP_A)));
+
+        verify(service, never()).createQueryLoggingConfig(any(), any());
+        verify(service, never()).deleteQueryLoggingConfig(any());
+    }
+
+    @Test
+    void hostedZoneUpdateLeavesQueryLoggingAloneWhenTheTemplateNoLongerDeclaresIt() throws Exception {
+        Route53Service service = serviceWithOldZone();
+        when(service.findQueryLoggingConfig("ZOLD"))
+                .thenReturn(Optional.of(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A)));
+
+        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree("{\"Name\":\"old.example.test\"}"),
+                zoneUpdateContext(loggedZone(LOG_GROUP_A)));
+
+        verify(service, never()).createQueryLoggingConfig(any(), any());
+        verify(service, never()).deleteQueryLoggingConfig(any());
     }
 
     @Test

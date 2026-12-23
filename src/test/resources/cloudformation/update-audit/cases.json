@@ -158,6 +158,13 @@
     "a": {"VPCs": [{"VPCId": "@{Vpc}", "VPCRegion": "us-east-1"}]},
     "b": {"VPCs": [{"VPCId": {"Ref": "V"}, "VPCRegion": "us-east-1"}]}
   },
+  "HostedZoneQueryLogging": {
+    "type": "AWS::Route53::HostedZone",
+    "fixed": {"Name": "{S}.example."},
+    "extra": {"GA": {"Type": "AWS::Logs::LogGroup"}, "GB": {"Type": "AWS::Logs::LogGroup"}},
+    "a": {"QueryLoggingConfig": {"CloudWatchLogsLogGroupArn": {"Fn::GetAtt": ["GA", "Arn"]}}},
+    "b": {"QueryLoggingConfig": {"CloudWatchLogsLogGroupArn": {"Fn::GetAtt": ["GB", "Arn"]}}}
+  },
   "Subnet": {
     "type": "AWS::EC2::Subnet",
     "fixed": {"VpcId": {"Ref": "V"}, "CidrBlock": "10.6.1.0/24"},

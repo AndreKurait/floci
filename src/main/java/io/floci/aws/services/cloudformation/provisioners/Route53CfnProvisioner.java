@@ -13,6 +13,7 @@ import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -1042,6 +1044,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
         JsonNode resolved = ctx.engine().resolveNode(props);
         String comment = JsonNodes.asText(resolved.path("HostedZoneConfig").path("Comment"), null);
+        String queryLogGroupArn = JsonNodes.asText(resolved.path("QueryLoggingConfig").path("CloudWatchLogsLogGroupArn"), null);
         List<VpcAssociation> vpcs = parseVpcs(resolved.path("VPCs"));
         String declaredDelegationSet = ctx.resolveOptional(props, "DelegationSetId");
         String delegationSetId = isSet(declaredDelegationSet) ? declaredDelegationSet : null;
@@ -1122,6 +1125,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().put("Id", id);
             resource.getAttributes().put("NameServers",
                     String.join(",", route53Service.getAssignedNameServers(id)));
+            if (isSet(queryLogGroupArn)) {
+                logQueries(id, queryLogGroupArn);
+            }
 
             List<Map<String, String>> tags = parseTags(resolved.path("HostedZoneTags"));
             Set<String> keys = tags.stream().map(tag -> tag.get("Key")).collect(Collectors.toSet());
@@ -1132,6 +1138,20 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             }
         });
         ReplacementCleanup.record(resource, ctx, attributesBefore, replacing);
+    }
+
+    /**
+     * Gives the zone the log group its DNS queries go to. A zone has one query logging configuration, so a changed log
+     * group replaces it, and one the template no longer declares is left alone, as a comment or a network no template
+     * declared is. The log group is checked as the service's own call checks it.
+     */
+    private void logQueries(String zoneId, String logGroupArn) {
+        Optional<QueryLoggingConfig> held = route53Service.findQueryLoggingConfig(zoneId);
+        if (held.isPresent() && logGroupArn.equals(held.get().getCloudWatchLogsLogGroupArn())) {
+            return;
+        }
+        held.ifPresent(config -> route53Service.deleteQueryLoggingConfig(config.getId()));
+        route53Service.createQueryLoggingConfig(zoneId, logGroupArn);
     }
 
     /**

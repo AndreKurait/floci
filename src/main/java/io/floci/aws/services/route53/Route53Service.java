@@ -18,6 +18,7 @@ import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
@@ -70,6 +71,8 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private final StorageBackend<String, ChangeInfo> changeStore;
     private final StorageBackend<String, Map<String, String>> tagStore;
     private final StorageBackend<String, List<VpcAssociation>> vpcAuthorizationStore;
+    private final StorageBackend<String, QueryLoggingConfig> queryLoggingStore;
+    private final Route53QueryLogDestinations queryLogDestinations;
     private final List<String> nameServers;
     private final List<Boolean> configuredNameServerSlots;
     private final String defaultAccountId;
@@ -82,9 +85,15 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private final Map<String, Integer> publicZoneNameCounts = new ConcurrentHashMap<>();
     private final Map<String, List<PublicAliasZone>> publicAliasZones = new ConcurrentHashMap<>();
 
-    @Inject
+    /** For a caller that has no CloudWatch Logs behind it: any log group is taken as a destination for query logs. */
     public Route53Service(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                           Ec2Service ec2Service) {
+        this(factory, config, regionResolver, ec2Service, (logGroupArn, hostedZoneId) -> { });
+    }
+
+    @Inject
+    public Route53Service(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
+                          Ec2Service ec2Service, Route53QueryLogDestinations queryLogDestinations) {
         this.zoneStore = factory.create("route53", "route53-zones.json",
                 new TypeReference<Map<String, HostedZone>>() {});
         this.delegationSetStore = factory.create("route53", "route53-delegation-sets.json",
@@ -99,6 +108,9 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.vpcAuthorizationStore = factory.create("route53", "route53-vpc-association-authorizations.json",
                 new TypeReference<Map<String, List<VpcAssociation>>>() {});
+        this.queryLoggingStore = factory.create("route53", "route53-query-logging-configs.json",
+                new TypeReference<Map<String, QueryLoggingConfig>>() {});
+        this.queryLogDestinations = queryLogDestinations;
 
         EmulatorConfig.Route53ServiceConfig r53 = config.services().route53();
         List<Optional<String>> configuredNames = List.of(
@@ -356,6 +368,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         recordStore.delete(id);
         tagStore.delete(Route53ResourceType.HOSTED_ZONE.prefix() + id);
         vpcAuthorizationStore.delete(id);
+        findQueryLoggingConfig(id).ifPresent(config -> queryLoggingStore.delete(config.getId()));
         zoneNameCounts(zone.isPrivateZone()).computeIfPresent(lowerName(zone.getName()),
                 (k, v) -> v > 1 ? v - 1 : null);
         publicAliasZones.computeIfPresent(normalizeRecordName(zone.getName()), (name, zones) -> {
@@ -787,6 +800,57 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         hc.setHealthCheckVersion(hc.getHealthCheckVersion() + 1);
         healthCheckStore.put(id, hc);
         return hc;
+    }
+
+    // ── Query logging ─────────────────────────────────────────────────────────
+
+    /**
+     * Starts sending the DNS queries of a hosted zone to a CloudWatch Logs log group. A zone has at most one
+     * configuration ({@code QueryLoggingConfigAlreadyExists}), and the log group must be one Route 53 can write to
+     * ({@link Route53QueryLogDestinations}).
+     */
+    public synchronized QueryLoggingConfig createQueryLoggingConfig(String hostedZoneId, String logGroupArn) {
+        getHostedZoneOwnedByCaller(hostedZoneId);
+        if (findQueryLoggingConfig(hostedZoneId).isPresent()) {
+            throw new AwsException("QueryLoggingConfigAlreadyExists",
+                    "A query logging configuration already exists for the hosted zone " + hostedZoneId + ".", 409);
+        }
+        queryLogDestinations.requireDeliverable(logGroupArn, hostedZoneId);
+        QueryLoggingConfig config = new QueryLoggingConfig(UUID.randomUUID().toString(), hostedZoneId, logGroupArn);
+        queryLoggingStore.put(config.getId(), config);
+        return config;
+    }
+
+    public QueryLoggingConfig getQueryLoggingConfig(String id) {
+        return queryLoggingStore.get(id).orElseThrow(() ->
+                new AwsException("NoSuchQueryLoggingConfig",
+                        "No query logging configuration found with ID: " + id, 404));
+    }
+
+    /** The query logging configuration of a hosted zone, empty while it has none. */
+    public Optional<QueryLoggingConfig> findQueryLoggingConfig(String hostedZoneId) {
+        return queryLoggingStore.scan(k -> true).stream()
+                .filter(config -> hostedZoneId.equals(config.getHostedZoneId()))
+                .findFirst();
+    }
+
+    public synchronized void deleteQueryLoggingConfig(String id) {
+        getQueryLoggingConfig(id);
+        queryLoggingStore.delete(id);
+    }
+
+    /** One page of the configurations, those of one hosted zone when {@code hostedZoneId} names it. */
+    Route53Pagination.Page<QueryLoggingConfig> pageQueryLoggingConfigs(String hostedZoneId, String nextToken,
+                                                                       int maxResults) {
+        if (hostedZoneId != null && !hostedZoneId.isEmpty()) {
+            getHostedZoneOwnedByCaller(hostedZoneId);
+        }
+        List<QueryLoggingConfig> all = new ArrayList<>(queryLoggingStore.scan(k -> true).stream()
+                .filter(config -> hostedZoneId == null || hostedZoneId.isEmpty()
+                        || hostedZoneId.equals(config.getHostedZoneId()))
+                .toList());
+        all.sort(Comparator.comparing(QueryLoggingConfig::getId));
+        return Route53Pagination.page(all, nextToken, maxResults, QueryLoggingConfig::getId);
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────

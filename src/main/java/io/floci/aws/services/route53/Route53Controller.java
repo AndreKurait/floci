@@ -13,6 +13,7 @@ import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
@@ -48,6 +49,7 @@ public class Route53Controller {
     private static final String XML = "application/xml";
 
     private static final Set<String> CHANGE_ACTIONS = Set.of("CREATE", "DELETE", "UPSERT");
+    private static final int QUERY_LOGGING_PAGE_LIMIT = 100;
     /** Where a change batch's elements sit below the request's root, as Route 53's schema nests them. */
     private static final String CHANGES = "ChangeBatch/Changes";
     private static final String CHANGE = CHANGES + "/Change";
@@ -697,6 +699,118 @@ public class Route53Controller {
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    // ── Query logging ─────────────────────────────────────────────────────────
+
+    @POST
+    @Path("/queryloggingconfig")
+    public Response createQueryLoggingConfig(String body) {
+        try {
+            String hostedZoneId = XmlParser.extractFirst(body, "HostedZoneId", null);
+            String logGroupArn = XmlParser.extractFirst(body, "CloudWatchLogsLogGroupArn", null);
+            if (hostedZoneId == null || hostedZoneId.isBlank() || logGroupArn == null || logGroupArn.isBlank()) {
+                throw new AwsException("InvalidInput", "HostedZoneId and CloudWatchLogsLogGroupArn are required.", 400);
+            }
+            QueryLoggingConfig config = service.createQueryLoggingConfig(trimHostedZonePrefix(hostedZoneId), logGroupArn);
+            String xml = new XmlBuilder()
+                    .start("CreateQueryLoggingConfigResponse", NS)
+                    .raw(xmlQueryLoggingConfig(config))
+                    .end("CreateQueryLoggingConfigResponse")
+                    .build();
+            return Response.created(URI.create("/2013-04-01/queryloggingconfig/" + config.getId()))
+                    .type(XML)
+                    .entity(xml)
+                    .build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/queryloggingconfig/{Id}")
+    public Response getQueryLoggingConfig(@PathParam("Id") String id) {
+        try {
+            String xml = new XmlBuilder()
+                    .start("GetQueryLoggingConfigResponse", NS)
+                    .raw(xmlQueryLoggingConfig(service.getQueryLoggingConfig(id)))
+                    .end("GetQueryLoggingConfigResponse")
+                    .build();
+            return Response.ok(xml, XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @DELETE
+    @Path("/queryloggingconfig/{Id}")
+    public Response deleteQueryLoggingConfig(@PathParam("Id") String id) {
+        try {
+            service.deleteQueryLoggingConfig(id);
+            return Response.ok("", XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/queryloggingconfig")
+    public Response listQueryLoggingConfigs(@QueryParam("hostedzoneid") String hostedZoneId,
+                                            @QueryParam("nexttoken") String nextToken,
+                                            @QueryParam("maxresults") String maxResults) {
+        try {
+            Route53Pagination.Page<QueryLoggingConfig> page = service.pageQueryLoggingConfigs(
+                    trimHostedZonePrefix(hostedZoneId), nextToken, pageSize(maxResults));
+            XmlBuilder xml = new XmlBuilder()
+                    .start("ListQueryLoggingConfigsResponse", NS)
+                    .start("QueryLoggingConfigs");
+            for (QueryLoggingConfig config : page.items()) {
+                xml.raw(xmlQueryLoggingConfig(config));
+            }
+            xml.end("QueryLoggingConfigs");
+            if (page.isTruncated()) {
+                xml.elem("NextToken", page.nextMarker());
+            }
+            xml.end("ListQueryLoggingConfigsResponse");
+            return Response.ok(xml.build(), XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    /** {@code maxresults} is a count of 1 to 100, 100 when absent. */
+    private static int pageSize(String maxResults) {
+        if (maxResults == null || maxResults.isBlank()) {
+            return QUERY_LOGGING_PAGE_LIMIT;
+        }
+        int value;
+        try {
+            value = Integer.parseInt(maxResults.trim());
+        } catch (NumberFormatException e) {
+            value = 0;
+        }
+        if (value < 1 || value > QUERY_LOGGING_PAGE_LIMIT) {
+            throw new AwsException("InvalidInput", "maxresults must be a number from 1 to "
+                    + QUERY_LOGGING_PAGE_LIMIT + ".", 400);
+        }
+        return value;
+    }
+
+    /** A hosted zone id may come with the {@code /hostedzone/} prefix Route 53 returns it with in some responses. */
+    private static String trimHostedZonePrefix(String hostedZoneId) {
+        String prefix = "/" + Route53ResourceType.HOSTED_ZONE.prefix();
+        return hostedZoneId != null && hostedZoneId.startsWith(prefix) ? hostedZoneId.substring(prefix.length())
+                : hostedZoneId;
+    }
+
+    private String xmlQueryLoggingConfig(QueryLoggingConfig config) {
+        return new XmlBuilder()
+                .start("QueryLoggingConfig")
+                .elem("Id", config.getId())
+                .elem("HostedZoneId", config.getHostedZoneId())
+                .elem("CloudWatchLogsLogGroupArn", config.getCloudWatchLogsLogGroupArn())
+                .end("QueryLoggingConfig")
+                .build();
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────

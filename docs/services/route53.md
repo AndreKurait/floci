@@ -33,6 +33,10 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `DeleteHealthCheck` | `DELETE /2013-04-01/healthcheck/{HealthCheckId}` |
 | `ListHealthChecks` | `GET /2013-04-01/healthcheck` |
 | `UpdateHealthCheck` | `POST /2013-04-01/healthcheck/{HealthCheckId}` |
+| `CreateQueryLoggingConfig` | `POST /2013-04-01/queryloggingconfig`. One configuration per hosted zone; the log group must exist in the caller's account and, with IAM enforcement on, a CloudWatch Logs resource policy must allow `route53.amazonaws.com` to write to it. |
+| `GetQueryLoggingConfig` | `GET /2013-04-01/queryloggingconfig/{Id}` |
+| `DeleteQueryLoggingConfig` | `DELETE /2013-04-01/queryloggingconfig/{Id}` |
+| `ListQueryLoggingConfigs` | `GET /2013-04-01/queryloggingconfig`. Filters by `hostedzoneid`; paginates with `maxresults` / `nexttoken`. |
 | `ListTagsForResource` | `GET /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `ChangeTagsForResource` | `POST /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `GetAccountLimit` | `GET /2013-04-01/accountlimit/{Type}` |
@@ -54,6 +58,7 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 - Health check IDs are plain UUIDs without a prefix.
 - `CreateHealthCheck` with a `CallerReference` already in use returns that health check when the settings match, so an SDK retry succeeds, and fails with `HealthCheckAlreadyExists` when they differ. A deleted health check's reference can be reused at once; AWS keeps refusing it for some days.
 - Tags are supported for both `hostedzone` and `healthcheck` resource types.
+- Query logging configurations are stored and returned, and are deleted with their hosted zone. Floci does not deliver query logs, and does not require the log group to be in `us-east-1`.
 - A hosted zone is private when `CreateHostedZone` carries a `<VPC>` element; `HostedZoneConfig.PrivateZone` is response-only.
 - `AssociateVPCWithHostedZone` rejects public zones with `PublicZoneVPCAssociation`, and `DisassociateVPCFromHostedZone` rejects removing the last VPC with `LastVPCAssociation`.
 - Associating a VPC that is already attached to another zone with the same name fails with `ConflictingDomainExists`.
