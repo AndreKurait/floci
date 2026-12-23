@@ -162,6 +162,7 @@ import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnPr
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.S3TablesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleGroupCfnProvisioner;
@@ -267,6 +268,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopySe
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.scheduler.SchedulerService;
@@ -339,6 +341,7 @@ final class CfnProvisionerFixture {
         private S3Service s3Service;
         private PreSignedUrlGenerator presigner;
         private S3VectorsService s3VectorsService;
+        private S3TablesService s3TablesService;
         private SnsService snsService;
         private SesService sesService;
         private SesConfigurationSetService sesConfigurationSetService;
@@ -512,6 +515,9 @@ final class CfnProvisionerFixture {
             if (s3VectorsService != null) {
                 discovered.add(new S3VectorsCfnProvisioner(s3VectorsService, mock(S3VectorsLogging.class),
                         mock(CfnOperationCaller.class)));
+            }
+            if (s3TablesService != null) {
+                discovered.add(new S3TablesCfnProvisioner(s3TablesService));
             }
             if (s3Service != null) {
                 discovered.add(new S3CfnProvisioner(s3Service));
@@ -872,6 +878,11 @@ final class CfnProvisionerFixture {
 
         public Builder s3Vectors(S3VectorsService v) {
             this.s3VectorsService = v;
+            return this;
+        }
+
+        public Builder s3Tables(S3TablesService v) {
+            this.s3TablesService = v;
             return this;
         }
 

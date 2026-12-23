@@ -58,7 +58,8 @@ class WafV2WebAclSettingsTest {
 
         WebAcl updated = service.getWebAcl("REGIONAL", created.getId(), "web");
         assertEquals("{\"Mode\":\"CROSS_REGION\"}", updated.getAnalyticsConfig());
-        assertNull(updated.getApplicationConfig());
+        // "If you omit ApplicationConfig from the request, all existing entries in the web ACL are retained."
+        assertEquals(APPLICATION, updated.getApplicationConfig());
         assertEquals("{\"CurrencyMode\":\"REAL\"}", updated.getMonetizationConfig());
         assertEquals("{\"ALBLowReputationMode\":\"ALWAYS_ON\"}", updated.getOnSourceDDoSProtectionConfig());
     }

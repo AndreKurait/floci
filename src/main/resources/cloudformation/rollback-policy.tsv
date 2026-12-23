@@ -253,6 +253,8 @@ AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
 AWS::S3::Bucket	own
 AWS::S3::BucketPolicy	replay
+AWS::S3Tables::Namespace	own
+AWS::S3Tables::TableBucket	own
 AWS::S3Vectors::Index	own
 AWS::S3Vectors::VectorBucket	own
 AWS::S3Vectors::VectorBucketPolicy	own

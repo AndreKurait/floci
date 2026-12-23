@@ -34,7 +34,7 @@ class CloudFormationWafV2WebAclSettingsIntegrationTest {
 
     private static final String SETTINGS_TWO = """
             "AnalyticsConfig": {"Mode": "CROSS_REGION"},
-            "ApplicationConfig": {"Attributes": [{"Name": "app", "Values": ["two"]}]},
+            "ApplicationConfig": {"Attributes": [{"Name": "app", "Values": ["one"]}]},
             "MonetizationConfig": {"CurrencyMode": "REAL"},
             "OnSourceDDoSProtectionConfig": {"ALBLowReputationMode": "ALWAYS_ON"},
             """;
@@ -67,7 +67,7 @@ class CloudFormationWafV2WebAclSettingsIntegrationTest {
         getWebAcl(name, id)
             .statusCode(200)
             .body("WebACL.AnalyticsConfig.Mode", equalTo("CROSS_REGION"))
-            .body("WebACL.ApplicationConfig.Attributes[0].Values[0]", equalTo("two"))
+            .body("WebACL.ApplicationConfig.Attributes[0].Values[0]", equalTo("one"))
             .body("WebACL.MonetizationConfig.CurrencyMode", equalTo("REAL"))
             .body("WebACL.OnSourceDDoSProtectionConfig.ALBLowReputationMode", equalTo("ALWAYS_ON"));
 
@@ -76,7 +76,8 @@ class CloudFormationWafV2WebAclSettingsIntegrationTest {
         getWebAcl(name, id)
             .statusCode(200)
             .body("WebACL.AnalyticsConfig", nullValue())
-            .body("WebACL.ApplicationConfig", nullValue())
+            // UpdateWebACL keeps the entries of a request that leaves them out.
+            .body("WebACL.ApplicationConfig.Attributes[0].Values[0]", equalTo("one"))
             .body("WebACL.MonetizationConfig", nullValue())
             .body("WebACL.OnSourceDDoSProtectionConfig", nullValue());
 

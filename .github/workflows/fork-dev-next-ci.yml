@@ -186,6 +186,7 @@ jobs:
       - run: make iam-authorized-actions-check
       - run: make cfn-property-types-check
       - run: make cfn-handler-permissions-check
+      - run: make cloudcontrol-handler-requests-check
       - run: make slr-test
       - run: make slr-check
 

@@ -156,6 +156,7 @@ public class WafV2Service {
         WebAcl existing = require(webAclStore, scope, id, name);
         checkLock(existing.getLockToken(), lockToken);
         requireWebAclSettings(changes);
+        checkApplicationConfigUnchanged(existing.getApplicationConfig(), changes.getApplicationConfig());
         existing.setDescription(changes.getDescription());
         existing.setDefaultAction(changes.getDefaultAction());
         existing.setRules(changes.getRules());
@@ -166,10 +167,12 @@ public class WafV2Service {
         existing.setTokenDomains(changes.getTokenDomains());
         existing.setAssociationConfig(changes.getAssociationConfig());
         existing.setDataProtectionConfig(changes.getDataProtectionConfig());
-        existing.setAnalyticsConfig(changes.getAnalyticsConfig());
-        existing.setApplicationConfig(changes.getApplicationConfig());
-        existing.setMonetizationConfig(changes.getMonetizationConfig());
         existing.setOnSourceDDoSProtectionConfig(changes.getOnSourceDDoSProtectionConfig());
+        if (changes.getApplicationConfig() != null) {
+            existing.setApplicationConfig(changes.getApplicationConfig());
+        }
+        existing.setMonetizationConfig(changes.getMonetizationConfig());
+        existing.setAnalyticsConfig(changes.getAnalyticsConfig());
         existing.setCapacity(computeCapacity(changes.getRules()));
         return rotate(existing, webAclStore);
     }
@@ -229,6 +232,15 @@ public class WafV2Service {
         if (text == null || !ATTRIBUTE_PATTERN.matcher(text).matches()) {
             throw invalidParameter("APPLICATION_CONFIG", member + "=" + text,
                     "must be 1 to 64 letters, digits, underscores or hyphens.");
+        }
+    }
+
+    /** UpdateWebACL keeps an omitted ApplicationConfig and refuses one that changes the stored entries. */
+    private void checkApplicationConfigUnchanged(String stored, String requested) {
+        if (stored != null && requested != null
+                && !parseConfig(stored).equals(parseConfig(requested))) {
+            throw new AwsException("WAFInvalidParameterException",
+                    "ApplicationConfig entries must match the existing values.", 400);
         }
     }
 

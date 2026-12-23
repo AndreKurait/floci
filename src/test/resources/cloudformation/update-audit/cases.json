@@ -985,5 +985,11 @@
     "fixed": {"AccountName": "{S}", "Email": "{S}@example.com"},
     "a": {"ParentIds": ["@{OuOneId}"], "Tags": [{"Key": "kept", "Value": "1"}]},
     "b": {}
+  },
+  "TableBucket": {
+    "type": "AWS::S3Tables::TableBucket",
+    "fixed": {"TableBucketName": "{S}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"EncryptionConfiguration": {"SSEAlgorithm": "aws:kms", "KMSKeyArn": "@{KeyAArn}"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   }
 }
