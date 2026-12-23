@@ -4,9 +4,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
-import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
@@ -137,7 +137,7 @@ public class PipesTargetInvoker {
             requireKeyAllowed(pipe, targetArn);
             invokeKinesis(targetArn, payload, region, tp, event);
         } else if (AwsArnUtils.isArnFor(targetArn, "events")) {
-            invokeEventBridge(targetArn, payload, region, tp, event);
+            invokeEventBridge(pipe, payload, tp, event);
         } else if (AwsArnUtils.isArnFor(targetArn, "states")) {
             invokeStepFunctions(targetArn, payload, region);
         } else {
@@ -332,9 +332,14 @@ public class PipesTargetInvoker {
                 + constraint, 400);
     }
 
-    private void invokeEventBridge(String arn, String payload, String region, JsonNode tp, String event) {
-        String busName = AwsArnUtils.resourceIfArnFor(arn, "events", EventBridgeResourceType.EVENT_BUS.stem()).orElse(arn);
-        String ebRegion = AwsArnUtils.regionOrDefault(arn, region);
+    /**
+     * Sends the event to the bus the pipe's target names, in the pipe's account and Region: the EventBridge User Guide
+     * ("Amazon EventBridge Pipes targets") gives as a target an "Event bus in the same account and Region", so the
+     * entry fails for a bus whose ARN is of another.
+     */
+    private void invokeEventBridge(Pipe pipe, String payload, JsonNode tp, String event) {
+        String arn = pipe.getTarget();
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(pipe.getArn());
         String source = "aws.pipes";
         String detailType = "PipeForwarded";
         if (tp != null) {
@@ -348,13 +353,14 @@ public class PipesTargetInvoker {
             }
         }
         Map<String, Object> entry = Map.of(
-                "EventBusName", busName,
+                "EventBusName", arn,
                 "Source", source,
                 "DetailType", detailType,
                 "Detail", payload
         );
 
-        EventBridgeService.PutEventsResult result = eventBridgeService.putEvents(List.of(entry), ebRegion);
+        EventBridgeService.PutEventsResult result = RequestScopes.callAs(owner.accountId(), owner.region(),
+                () -> eventBridgeService.putEvents(List.of(entry), owner.region()));
 
         if (result != null && result.failedCount() > 0) {
             String details = result.entries().stream()

@@ -723,7 +723,7 @@ class PipesTargetInvokerTest {
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
         verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
         Map<String, Object> entry = captor.getValue().get(0);
-        assertEquals("my-bus", entry.get("EventBusName"));
+        assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/my-bus", entry.get("EventBusName"));
         assertEquals("registration-service", entry.get("Source"));
         assertEquals("USER_REGISTRATION_COMPLETED", entry.get("DetailType"));
         assertEquals("{\"user\": \"123\"}", entry.get("Detail"));
@@ -738,7 +738,7 @@ class PipesTargetInvokerTest {
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
         verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
         Map<String, Object> entry = captor.getValue().get(0);
-        assertEquals("default", entry.get("EventBusName"));
+        assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/default", entry.get("EventBusName"));
         assertEquals("aws.pipes", entry.get("Source"));
         assertEquals("PipeForwarded", entry.get("DetailType"));
     }

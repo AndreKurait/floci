@@ -1,5 +1,11 @@
 package io.floci.aws.services.eventbridge;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.pipes.PipesTargetInvoker;
+import io.floci.aws.services.pipes.model.Pipe;
+import io.floci.aws.services.scheduler.ScheduleInvoker;
+import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
@@ -26,6 +32,7 @@ import software.amazon.awssdk.services.eventbridge.model.Target;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.function.BiConsumer;
 
@@ -64,6 +71,12 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
 
     @Inject
     SqsService sqsService;
+
+    @Inject
+    ScheduleInvoker scheduler;
+
+    @Inject
+    PipesTargetInvoker pipes;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -282,6 +295,61 @@ class EventBridgeCrossAccountBusIamIntegrationTest {
             there.deleteEventBus(r -> r.name(bus));
         }
         assertUnchanged(callerRoot, callersQueue);
+    }
+
+    /** The schedule's role needs the bus's policy to allow it, as a request of that role would. */
+    @Test
+    void aScheduleSendsToAnotherAccountsBusWhereItsPolicyAllowsTheRole() throws Exception {
+        Schedule schedule = JacksonConfig.jsonMapper().readValue("""
+                {"name":"s","groupName":"default","accountId":"%s",
+                 "arn":"arn:aws:scheduler:us-east-1:%s:schedule/default/s",
+                 "target":{"arn":"%s","roleArn":"%s","eventBridgeParameters":{"detailType":"t","source":"cross"}}}
+                """.formatted(CALLER, CALLER, busArn, roleOf("scheduler.amazonaws.com")), Schedule.class);
+
+        AwsException refusal = assertThrows(AwsException.class, () -> scheduler.invoke(schedule, Instant.now()));
+
+        assertEquals("AccessDeniedException", refusal.getErrorCode());
+        assertTrue(refusal.getMessage().contains("no resource-based policy allows the events:PutEvents action"),
+                refusal.getMessage());
+        assertUnchanged(owner, ownersQueue);
+
+        allowOnBus("\"events:PutEvents\"", "");
+        scheduler.invoke(schedule, Instant.now());
+
+        assertEquals(CALLER, ownersQueue.awaitJson(Duration.ofSeconds(10)).path("account").asString());
+        assertUnchanged(callerRoot, callersQueue);
+    }
+
+    /** Pipes has a bus "in the same account and Region" as a target, so no policy of another account's bus matters. */
+    @Test
+    void aPipeSendsToNoBusOfAnotherAccount() throws Exception {
+        allowOnBus("\"events:*\"", "");
+        Pipe pipe = new Pipe();
+        pipe.setName("p");
+        pipe.setAccountId(CALLER);
+        pipe.setArn("arn:aws:pipes:us-east-1:" + CALLER + ":pipe/p");
+        pipe.setTargetParameters(JacksonConfig.jsonMapper().readTree(
+                "{\"EventBridgeEventBusParameters\":{\"Source\":\"cross\",\"DetailType\":\"t\"}}"));
+        pipe.setTarget(busArn);
+
+        assertThrows(RuntimeException.class, () -> pipes.invoke(pipe, "{}", "us-east-1"));
+
+        assertUnchanged(owner, ownersQueue);
+        assertUnchanged(callerRoot, callersQueue);
+
+        pipe.setTarget(busArn.replace(OWNER, CALLER));
+        pipes.invoke(pipe, "{}", "us-east-1");
+
+        assertEquals(CALLER, callersQueue.awaitJson(Duration.ofSeconds(10)).path("account").asString());
+        assertUnchanged(owner, ownersQueue);
+    }
+
+    /** A role of the caller's account that {@code service} may assume and that may do anything in EventBridge. */
+    private String roleOf(String service) {
+        return EnforcementFixtures.createRole(cleanup, RestAssured.port, CALLER, "/", "cross-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                 "Action":"sts:AssumeRole"}]}""".formatted(service),
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "events:*", "*")));
     }
 
     private SqsTestQueue busWithARule(EventBridgeClient client, String account) {
