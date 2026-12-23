@@ -15,14 +15,18 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
@@ -41,6 +45,8 @@ class CloudFormationMovedValueIntegrationTest {
 
     private CloudFormationClient cfn;
     private DynamoDbClient dynamoDb;
+    private SqsClient sqs;
+    private String templateBucket;
     private String suffix;
     private final List<String> stacks = new ArrayList<>();
 
@@ -54,6 +60,7 @@ class CloudFormationMovedValueIntegrationTest {
     void setUp() {
         cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
         dynamoDb = AwsTestClients.create(DynamoDbClient.builder(), "test", Region.US_EAST_1);
+        sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1);
         suffix = Long.toString(System.nanoTime(), 36);
     }
 
@@ -64,8 +71,16 @@ class CloudFormationMovedValueIntegrationTest {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
         } finally {
-            cfn.close();
-            dynamoDb.close();
+            try {
+                if (templateBucket != null) {
+                    given().when().delete("/" + templateBucket + "/child.json");
+                    given().when().delete("/" + templateBucket);
+                }
+            } finally {
+                cfn.close();
+                dynamoDb.close();
+                sqs.close();
+            }
         }
     }
 
@@ -165,6 +180,68 @@ class CloudFormationMovedValueIntegrationTest {
         assertEquals(Kind.CHANGED, main.kindOf("RedrivePolicy"),
                 "an export is read now, so nothing stored says it is the one the resource already has");
         assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
+    }
+
+    private static String nestedDlqTemplate(String queueName) {
+        return """
+                {
+                  "Resources": {"Dlq": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%s"}}},
+                  "Outputs": {"DlqArn": {"Value": {"Fn::GetAtt": ["Dlq", "Arn"]}}}
+                }
+                """.formatted(queueName);
+    }
+
+    private String nestedParentTemplate() {
+        return """
+                {
+                  "Resources": {
+                    "Child": {
+                      "Type": "AWS::CloudFormation::Stack",
+                      "Properties": {"TemplateURL": "http://localhost/%s/child.json"}
+                    },
+                    "Main": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {
+                        "QueueName": "main-%s",
+                        "VisibilityTimeout": "30",
+                        "RedrivePolicy": {
+                          "deadLetterTargetArn": {"Fn::GetAtt": ["Child", "Outputs.DlqArn"]},
+                          "maxReceiveCount": 3
+                        }
+                      }
+                    }
+                  }
+                }
+                """.formatted(templateBucket, suffix);
+    }
+
+    private void uploadChildTemplate(String queueName) {
+        given().contentType("application/json").body(nestedDlqTemplate(queueName))
+                .when().put("/" + templateBucket + "/child.json").then().statusCode(200);
+    }
+
+    @Test
+    void aDependentOfANestedStackOutputReadsItAsChangedWhenTheOutputMoved() {
+        record();
+        String stack = stack("moved-nested");
+        String queue = "nested-dlq-" + suffix;
+        templateBucket = "moved-nested-templates-" + suffix;
+        given().when().put("/" + templateBucket).then().statusCode(200);
+        uploadChildTemplate(queue + "-v1");
+        CfnStackWaits.createStack(cfn, stack, nestedParentTemplate(), "CREATE_COMPLETE");
+
+        uploadChildTemplate(queue + "-v2");
+        CfnStackWaits.updateStack(cfn, stack, nestedParentTemplate(), "UPDATE_COMPLETE");
+
+        PropertyChanges main = lastUpdate("Main", stack);
+        assertEquals(Kind.CHANGED, main.kindOf("RedrivePolicy"),
+                "the same text, but the nested stack's output is the replacement's");
+        assertEquals(Kind.UNCHANGED, main.kindOf("VisibilityTimeout"));
+        assertEquals(Kind.UNCHANGED, main.kindOf("QueueName"));
+        String url = sqs.getQueueUrl(r -> r.queueName("main-" + suffix)).queueUrl();
+        String redrive = sqs.getQueueAttributes(r -> r.queueUrl(url).attributeNames(QueueAttributeName.REDRIVE_POLICY))
+                .attributes().get(QueueAttributeName.REDRIVE_POLICY);
+        assertTrue(redrive.contains(queue + "-v2"), "the queue still redrives to " + redrive);
     }
 
     private static String tableTemplate(String keyParameterName) {
