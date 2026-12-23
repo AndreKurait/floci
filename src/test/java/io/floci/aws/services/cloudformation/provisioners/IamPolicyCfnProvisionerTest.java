@@ -16,7 +16,10 @@ import java.util.HashMap;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -133,6 +136,101 @@ class IamPolicyCfnProvisionerTest {
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(r, "us-east-1"));
         assertEquals("AccessDenied", failure.getErrorCode());
+    }
+
+    @Test
+    void aRollbackPutsBackWhatTheUpdateWroteAndTakesOffWhatItAdded() throws Exception {
+        StackResource r = updatedResource("app-policy", "web-role\nold-role");
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn("web-before");
+        when(iam.getRolePolicy("old-role", "app-policy")).thenReturn("old-before");
+        provisioner.provision(r, props("""
+                {"PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["web-role", "new-role"]}
+                """), ctx("app-policy"));
+        assertEquals("web-role\nnew-role", r.getAttributes().get("InlineRoleTargets"));
+
+        // Catches: a rollback that left the document the update wrote, left the policy on a principal the
+        // update added, or did not put back the one the update took it off, which changes who may do what.
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).restoreRolePolicy("web-role", "app-policy", "web-before");
+        verify(iam).restoreRolePolicy("old-role", "app-policy", "old-before");
+        verify(iam).deleteRolePolicy("new-role", "app-policy");
+        assertEquals("app-policy", r.getPhysicalId());
+        assertEquals("web-role\nold-role", r.getAttributes().get("InlineRoleTargets"));
+        assertNull(r.getAttributes().get(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aRollbackOfARenamePutsTheOldNameBackAndTakesTheNewOneOff() throws Exception {
+        StackResource r = updatedResource("app-policy", "web-role");
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn("web-before");
+        provisioner.provision(r, props("""
+                {"PolicyName": "renamed-policy",
+                 "PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["web-role"]}
+                """), ctx("app-policy"));
+        assertEquals("renamed-policy", r.getPhysicalId());
+
+        // Catches: a rollback that kept the renamed policy on the role and lost the one it had.
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).deleteRolePolicy("web-role", "renamed-policy");
+        verify(iam).restoreRolePolicy("web-role", "app-policy", "web-before");
+        assertEquals("app-policy", r.getPhysicalId());
+        assertEquals("web-role", r.getAttributes().get("InlineRoleTargets"));
+    }
+
+    @Test
+    void aRollbackThatCannotRestoreOnePrincipalStillTriesTheOthersAndKeepsTheSnapshot() throws Exception {
+        StackResource r = updatedResource("app-policy", "web-role\nold-role");
+        when(iam.getRolePolicy("web-role", "app-policy")).thenReturn("web-before");
+        when(iam.getRolePolicy("old-role", "app-policy")).thenReturn("old-before");
+        provisioner.provision(r, props("""
+                {"PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["web-role"]}
+                """), ctx("app-policy"));
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(iam).restoreRolePolicy("web-role", "app-policy", "web-before");
+
+        // Catches: a rollback that stopped at the first failure and left the other principals changed, or
+        // dropped the snapshot so the stack could not try again.
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("AccessDenied", failure.getErrorCode());
+        verify(iam).restoreRolePolicy("old-role", "app-policy", "old-before");
+        assertTrue(r.getAttributes().containsKey(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("web-role", r.getAttributes().get("InlineRoleTargets"));
+    }
+
+    @Test
+    void aResourceWithoutASnapshotHasNothingToRollBack() {
+        StackResource r = updatedResource("app-policy", "web-role");
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        verify(iam, never()).deleteRolePolicy(any(), any());
+    }
+
+    @Test
+    void aCompletedUpdateSpendsTheSnapshot() throws Exception {
+        StackResource r = updatedResource("app-policy", "web-role");
+        provisioner.provision(r, props("""
+                {"PolicyDocument": {"Version": "2012-10-17", "Statement": []},
+                 "Roles": ["web-role"]}
+                """), ctx("app-policy"));
+        assertTrue(r.getAttributes().containsKey(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR));
+
+        provisioner.completeUpdate(r);
+
+        assertFalse(r.getAttributes().containsKey(CfnRollback.IAM_POLICY_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    private static StackResource updatedResource(String policyName, String roleTargets) {
+        StackResource r = resource();
+        r.setPhysicalId(policyName);
+        r.getAttributes().put("InlineRoleTargets", roleTargets);
+        return r;
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
