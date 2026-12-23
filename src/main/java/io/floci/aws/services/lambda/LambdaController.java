@@ -633,6 +633,9 @@ public class LambdaController {
         if (esm.getDocumentDbConfig() != null) {
             node.set("DocumentDBEventSourceConfig", objectMapper.valueToTree(esm.getDocumentDbConfig()));
         }
+        if (esm.getQueues() != null) {
+            node.set("Queues", objectMapper.valueToTree(esm.getQueues()));
+        }
         if (esm.getKmsKeyArn() != null) {
             node.put("KMSKeyArn", esm.getKmsKeyArn());
         }

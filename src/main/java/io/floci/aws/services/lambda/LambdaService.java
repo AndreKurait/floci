@@ -2450,6 +2450,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisionedPollers);
         KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
         Map<String, String> documentDb = EventSourceMappingSettings.documentDb(request, eventSourceArn);
+        List<String> queues = EventSourceMappingSettings.queues(request, eventSourceArn);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
@@ -2497,6 +2498,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setSystemLogLevel(systemLogLevel);
         esm.setKafkaConfig(kafkaConfig);
         esm.setDocumentDbConfig(documentDb);
+        esm.setQueues(queues);
         esm.setFunctionResponseTypes(functionResponseTypes);
         esm.setBisectBatchOnFunctionError(bisectBatchOnFunctionError);
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
@@ -3183,6 +3185,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         Map<String, String> documentDb = EventSourceMappingSettings.documentDb(request, esm.getEventSourceArn());
         if (documentDb != null) {
             changes.add(m -> m.setDocumentDbConfig(documentDb));
+        }
+        // UpdateEventSourceMapping has no Queues, but CloudFormation gives a change of it "No interruption", as of Topics.
+        List<String> queues = EventSourceMappingSettings.queues(request, esm.getEventSourceArn());
+        if (queues != null) {
+            changes.add(m -> m.setQueues(queues));
         }
         if (request.containsKey("MetricsConfig")) {
             MetricsConfig metricsConfig = parseMetricsConfig(request);

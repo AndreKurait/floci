@@ -151,9 +151,11 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             }
         }
 
-        List<String> topics = ctx.resolveStringList(props, "Topics");
-        if (!topics.isEmpty()) {
-            req.put("Topics", topics);
+        for (String name : List.of("Topics", "Queues")) {
+            List<String> names = ctx.resolveStringList(props, name);
+            if (!names.isEmpty()) {
+                req.put(name, names);
+            }
         }
 
         if (props != null && props.has("SourceAccessConfigurations") && !props.get("SourceAccessConfigurations").isNull()) {

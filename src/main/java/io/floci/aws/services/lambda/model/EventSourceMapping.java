@@ -35,6 +35,7 @@ public class EventSourceMapping {
     private String systemLogLevel;
     private KafkaEventSourceConfig kafkaConfig;
     private Map<String, String> documentDbConfig;
+    private List<String> queues;
     private String kmsKeyArn;
     private Boolean bisectBatchOnFunctionError;
     private Integer maximumRetryAttempts;
@@ -138,6 +139,10 @@ public class EventSourceMapping {
     /** The {@code DocumentDBEventSourceConfig} of a DocumentDB source, or {@code null} when none was given. */
     public Map<String, String> getDocumentDbConfig() { return documentDbConfig; }
     public void setDocumentDbConfig(Map<String, String> documentDbConfig) { this.documentDbConfig = documentDbConfig; }
+
+    /** The queue of an Amazon MQ source, or {@code null} when none was given. */
+    public List<String> getQueues() { return queues; }
+    public void setQueues(List<String> queues) { this.queues = queues; }
 
     /** The customer managed key of the filter criteria, or {@code null} for none. */
     public String getKmsKeyArn() { return kmsKeyArn; }

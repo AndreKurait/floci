@@ -29,6 +29,7 @@ final class EventSourceMappingSettings {
     private static final int MAX_COLLECTION_NAME_LENGTH = 57;
     private static final Pattern COLLECTION_NAME =
             Pattern.compile("(^(?!(system\\x2e)))(^[_a-zA-Z0-9])([^$]*)");
+    private static final int MAX_QUEUE_NAME_LENGTH = 1000;
     private static final List<String> FULL_DOCUMENTS = List.of("UpdateLookup", "Default");
     private static final Set<String> SYSTEM_LOG_LEVELS = Set.of("DEBUG", "INFO", "WARN");
 
@@ -40,9 +41,9 @@ final class EventSourceMappingSettings {
         if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !LambdaService.isStreamSource(eventSourceArn)
                 && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "cluster")
                 && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "vpc-connection")
-                && !isDocumentDb(eventSourceArn)) {
-            throw invalid("Only SQS, Kinesis, DynamoDB Streams, Amazon MSK, and Amazon DocumentDB event sources are "
-                    + "supported.");
+                && !isDocumentDb(eventSourceArn) && !isBroker(eventSourceArn)) {
+            throw invalid("Only SQS, Kinesis, DynamoDB Streams, Amazon MSK, Amazon MQ, and Amazon DocumentDB event "
+                    + "sources are supported.");
         }
     }
 
@@ -51,9 +52,13 @@ final class EventSourceMappingSettings {
         return AwsArnUtils.isArnFor(eventSourceArn, "rds", "cluster");
     }
 
+    static boolean isBroker(String eventSourceArn) {
+        return AwsArnUtils.isArnFor(eventSourceArn, "mq", "broker");
+    }
+
     /** Whether Lambda signs in to the source with credentials of its own, which a mapping then names. */
     static boolean takesSourceAccess(String eventSourceArn) {
-        return isKafkaSource(eventSourceArn) || isDocumentDb(eventSourceArn);
+        return isKafkaSource(eventSourceArn) || isDocumentDb(eventSourceArn) || isBroker(eventSourceArn);
     }
 
     static boolean isKafkaSource(String eventSourceArn) {
@@ -161,6 +166,27 @@ final class EventSourceMappingSettings {
             LambdaService.validatePattern(name, path, pattern);
             documentDb.put(member, name);
         }
+    }
+
+    /** The one queue an Amazon MQ mapping consumes, or {@code null} when the request names none. */
+    static List<String> queues(Map<String, Object> request, String eventSourceArn) {
+        Object requested = request.get("Queues");
+        if (requested == null) {
+            return null;
+        }
+        if (!(requested instanceof List<?> list) || !list.stream().allMatch(String.class::isInstance)) {
+            throw new AwsException("SerializationException", "Queues must be a list of strings or null", 400);
+        }
+        if (!isBroker(eventSourceArn)) {
+            throw invalid("Queues is only supported for Amazon MQ event source mappings");
+        }
+        if (list.size() != 1) {
+            throw invalid("Queues must hold exactly one queue");
+        }
+        String queue = (String) list.getFirst();
+        LambdaService.validateNonEmpty(queue, "queues.member", false);
+        LambdaService.validateMaxLength(queue, "queues.member", MAX_QUEUE_NAME_LENGTH);
+        return List.of(queue);
     }
 
     static String text(Map<String, Object> structure, String member, String path) {

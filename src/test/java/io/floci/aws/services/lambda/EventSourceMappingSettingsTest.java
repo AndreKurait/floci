@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -24,6 +25,7 @@ class EventSourceMappingSettingsTest {
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String MSK = "arn:aws:kafka:us-east-1:000000000000:cluster/c/abcd1234-5678";
     private static final String DOCUMENT_DB = "arn:aws:rds:us-east-1:000000000000:cluster:docs";
+    private static final String BROKER = "arn:aws:mq:us-east-1:000000000000:broker:shop:b-1234";
     private static final String STREAM = "arn:aws:kinesis:us-east-1:000000000000:stream/s";
     /** A self-managed Kafka mapping has no event source ARN. */
     private static final String SELF_MANAGED_KAFKA = null;
@@ -158,6 +160,35 @@ class EventSourceMappingSettingsTest {
 
     private static Map<String, String> documentDb(String source, String config) {
         return EventSourceMappingSettings.documentDb(request("DocumentDBEventSourceConfig", config), source);
+    }
+
+    // ─────────── Queues ───────────
+
+    @Test
+    void anAmazonMqMappingConsumesOneQueue() {
+        assertEquals(List.of("orders"), queues(BROKER, "['orders']"));
+        assertEquals(List.of("q".repeat(1000)), queues(BROKER, "['" + "q".repeat(1000) + "']"));
+        assertNull(queues(BROKER, "null"));
+        assertNull(queues(QUEUE, "null"));
+
+        assertRefused("Queues must hold exactly one queue", () -> queues(BROKER, "['a','b']"));
+        assertRefused("Queues must hold exactly one queue", () -> queues(BROKER, "[]"));
+        assertRefused("Queues is only supported for Amazon MQ event source mappings", () -> queues(MSK, "['a']"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "[''] | ValidationException",
+        "\"orders\" | SerializationException",
+        "[1] | SerializationException",
+    })
+    void aQueueIsAName(String queues, String code) {
+        assertEquals(code, assertThrows(AwsException.class, () -> queues(BROKER, queues)).getErrorCode());
+        assertThrows(AwsException.class, () -> queues(BROKER, "['" + "q".repeat(1001) + "']"));
+    }
+
+    private static List<String> queues(String source, String queues) {
+        return EventSourceMappingSettings.queues(request("Queues", queues), source);
     }
 
     // ─────────── Helpers ───────────

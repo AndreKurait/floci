@@ -108,6 +108,18 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
                 mapping().getMap("DocumentDBEventSourceConfig"));
     }
 
+    @Test
+    void aStackMapsAnAmazonMqBrokerAndChangesItsQueueInPlace() {
+        String source = "\"EventSourceArn\": \"arn:aws:mq:us-east-1:" + ACCOUNT + ":broker:shop:b-1234\"";
+        create(source + ", \"Queues\": [\"orders\"]");
+        String uuid = mapping().getString("UUID");
+        assertEquals(List.of("orders"), mapping().getList("Queues"));
+
+        update(source + ", \"Queues\": [\"returns\"]", "UPDATE_COMPLETE");
+        assertEquals(List.of("returns"), mapping().getList("Queues"));
+        assertEquals(uuid, mapping().getString("UUID"));
+    }
+
     private void create(String properties) {
         CfnStackWaits.createStack(client, stack, template(properties), "CREATE_COMPLETE");
     }

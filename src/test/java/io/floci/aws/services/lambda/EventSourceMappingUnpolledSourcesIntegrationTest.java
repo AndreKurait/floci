@@ -194,6 +194,29 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
                     equalTo(Map.of("DatabaseName", "shop", "FullDocument", "UpdateLookup")));
     }
 
+    // ─────────── Amazon MQ ───────────
+
+    @Test
+    void anAmazonMqBrokerIsMappedWithItsQueue() {
+        String broker = "arn:aws:mq:" + REGION + ":" + ACCOUNT + ":broker:shop:b-1234";
+        String uuid = create("""
+                "EventSourceArn": "%s", "Queues": ["orders"],
+                "SourceAccessConfigurations": [
+                  {"Type": "BASIC_AUTH", "URI": "arn:aws:secretsmanager:eu-west-2:%s:secret:s"},
+                  {"Type": "VIRTUAL_HOST", "URI": "/"}]
+                """.formatted(broker, ACCOUNT))
+            .statusCode(202)
+            .extract().path("UUID");
+
+        update(uuid, "{\"BatchSize\": 5}").statusCode(202);
+        read(uuid)
+            .body("EventSourceArn", equalTo(broker))
+            .body("Queues", contains("orders"))
+            .body("BatchSize", equalTo(5))
+            .body("SourceAccessConfigurations.Type", contains("BASIC_AUTH", "VIRTUAL_HOST"));
+        create("\"EventSourceArn\": \"" + broker + "\", \"Queues\": [\"orders\", \"returns\"]").statusCode(400);
+    }
+
     // ─────────── Helpers ───────────
 
     private ValidatableResponse create(String members) {
