@@ -606,12 +606,22 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * as usual, rather than stopping the same containers again beside it. The stopper takes no new
      * stop until {@link #afterReset()} replaces it. The wait is no longer than stopping those tasks
      * here would have taken: each stop is bounded by its containers' stop timeouts and Docker's API
-     * timeout, and they run side by side.
+     * timeout, and they run side by side. A limit for a shutdown holds for them as well.
      */
     private void drainTaskStopper() {
         ExecutorService current = taskStopper;
         current.shutdown();
         try {
+            int longestStop = config.services().ecs().maxShutdownStopTimeoutSeconds();
+            if (longestStop > 0) {
+                taskHandles.values().forEach(handle -> handle.limitStopTimeouts(longestStop));
+                // Docker keeps to the time it was given for a stop that has begun, so that one is cut short here.
+                List<String> stopping = taskHandles.values().stream()
+                        .flatMap(handle -> handle.getStopping().stream()).toList();
+                if (!stopping.isEmpty() && !current.awaitTermination(longestStop, TimeUnit.SECONDS)) {
+                    stopping.forEach(containerManager::killIfStillRunning);
+                }
+            }
             current.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -6847,10 +6857,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             containerIds.put(container.getName(), dockerId);
         }
         Map<String, Integer> stopTimeouts = new LinkedHashMap<>();
+        Map<String, Set<String>> dependents = Map.of();
         Set<String> taskVolumeNames = Set.of();
         try {
             TaskDefinition definition = resolveTaskDefinitionOrThrow(task.getTaskDefinitionArn(), region);
             taskVolumeNames = containerManager.taskVolumeNames(task, definition);
+            dependents = containerManager.dependents(definition);
             for (ContainerDefinition container : definition.getContainerDefinitions()) {
                 if (container.getStopTimeout() != null) {
                     stopTimeouts.put(container.getName(), container.getStopTimeout());
@@ -6862,6 +6874,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsTaskHandle recovered = new EcsTaskHandle(task.getTaskArn(), containerIds, Map.of(),
                 null, task.getNetworkInterfaceId(), region, stopTimeouts, taskVolumeNames);
+        recovered.recordDependents(dependents);
         // A bridge task with aliases ran its Service Connect proxy in a helper of its own, which goes with it.
         recovered.recordServiceConnectHelper(task.getNetworkInterfaceId() == null
                 && task.getServiceConnectAliases() != null && !task.getServiceConnectAliases().isEmpty());

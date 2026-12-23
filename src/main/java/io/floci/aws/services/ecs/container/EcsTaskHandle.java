@@ -5,8 +5,10 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
@@ -34,6 +36,12 @@ public class EcsTaskHandle {
     private final Set<String> taskVolumeNames;
     /** Per-container {@code stopTimeout}, so teardown waits as long as the task definition asked. */
     private final Map<String, Integer> stopTimeouts;
+    /** The longest grace period any container gets from now on, whatever its {@code stopTimeout}. */
+    private volatile int longestStopTimeout = Integer.MAX_VALUE;
+    /** Docker ids of the containers Docker is stopping at the moment. */
+    private final Set<String> stopping = ConcurrentHashMap.newKeySet();
+    /** By container name, the containers that depend on it and have to end before it is stopped. */
+    private Map<String, Set<String>> dependents = Map.of();
     /**
      * When each container finished, read during teardown. Docker forgets a container once it is
      * removed, so the time has to be kept here for the caller that stamps the task's containers.
@@ -128,10 +136,39 @@ public class EcsTaskHandle {
         return !taskVolumeNames.isEmpty();
     }
 
-    /** The container's {@code stopTimeout} in seconds, or {@link #DEFAULT_STOP_TIMEOUT_SECONDS}. */
+    /**
+     * The container's {@code stopTimeout} in seconds, or {@link #DEFAULT_STOP_TIMEOUT_SECONDS}, but no more than
+     * {@link #limitStopTimeouts} allows.
+     */
     public int stopTimeoutFor(String containerName) {
-        Integer configured = stopTimeouts.get(containerName);
-        return configured != null ? configured : DEFAULT_STOP_TIMEOUT_SECONDS;
+        return Math.min(stopTimeouts.getOrDefault(containerName, DEFAULT_STOP_TIMEOUT_SECONDS), longestStopTimeout);
+    }
+
+    /** Shortens every longer grace period to {@code seconds}, for the stops that have not begun yet. */
+    public void limitStopTimeouts(int seconds) {
+        longestStopTimeout = seconds;
+    }
+
+    void recordStopping(String dockerId, boolean isStopping) {
+        if (isStopping) {
+            stopping.add(dockerId);
+        } else {
+            stopping.remove(dockerId);
+        }
+    }
+
+    /** Docker ids of the containers whose grace period is running. */
+    public Set<String> getStopping() {
+        return Set.copyOf(stopping);
+    }
+
+    public void recordDependents(Map<String, Set<String>> dependentsByContainer) {
+        dependents = Map.copyOf(dependentsByContainer);
+    }
+
+    /** The containers of this task that have to end before {@code containerName} is stopped. */
+    List<String> dependentsOf(String containerName) {
+        return dependents.getOrDefault(containerName, Set.of()).stream().filter(containerIds::containsKey).toList();
     }
 
     /** Notes when a container finished. A null is ignored, so a failed read leaves no entry. */
