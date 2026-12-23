@@ -94,6 +94,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     private static final long DOCKER_SUBNETS_REFRESH_NANOS = 5_000_000_000L;
     private static final long MAX_REQUEST_BODY_BYTES = 4096;
     private static final String INSTANCE_TAGS_PREFIX = "/meta-data/tags/instance/";
+    /** Where the gate leaves the host outside EC2 whose container sent the request. */
+    private static final String HOST = MetadataHost.class.getName();
     private static final Set<String> METADATA_VERSIONS = Set.of(
             "1.0", "2007-01-19", "2007-03-01", "2007-08-29", "2007-10-10", "2007-12-15",
             "2008-02-01", "2008-09-01", "2009-04-04", "2011-01-01", "2011-05-01", "2012-01-12",
@@ -208,6 +210,14 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     @Inject
     void hostListeners(HostListenerAddresses addresses) {
         this.admission = addresses == null ? ConnectionAdmission.ALL : addresses;
+    }
+
+    /** The containers that stand for hosts outside EC2; null outside CDI unless a test sets its own. */
+    private volatile MetadataHosts hosts;
+
+    @Inject
+    void hosts(MetadataHosts hosts) {
+        this.hosts = hosts;
     }
 
     /** Signs the identity documents; one of its own outside CDI. */
@@ -769,7 +779,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             case "/meta-data/iam/info" -> credentials.profile(instance).isPresent()
                     || synthesizedProfiles.contains(instance) && instance.getIamInstanceProfileArn() != null
                     && !credentials.holdsProfile(instance);
-            case "/meta-data/iam/security-credentials/" -> credentials.role(instance).isPresent();
+            case "/meta-data/iam/security-credentials/" -> instance instanceof MetadataHost host
+                    ? !hosts.roleNames(host).isEmpty() : credentials.role(instance).isPresent();
             case "/meta-data/tags/instance/" ->
                     "enabled".equals(instance.effectiveMetadataOptions().getInstanceMetadataTags());
             default -> true;
@@ -1127,12 +1138,13 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         if (inst == null) {
             return;
         }
-        Optional<IamRole> role = credentials.role(inst);
-        if (role.isEmpty()) {
+        List<String> roles = inst instanceof MetadataHost host ? hosts.roleNames(host)
+                : credentials.role(inst).stream().map(IamRole::getRoleName).toList();
+        if (roles.isEmpty()) {
             ctx.response().setStatusCode(404).end();
             return;
         }
-        ctx.response().putHeader("content-type", "text/plain").end(role.get().getRoleName());
+        ctx.response().putHeader("content-type", "text/plain").end(String.join("\n", roles));
     }
 
     private void handleCredentials(RoutingContext ctx) {
@@ -1145,6 +1157,17 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         String token = ctx.request().getHeader("x-aws-ec2-metadata-token");
         RoleDelivery delivery = token != null && !token.isBlank()
                 ? RoleDelivery.IMDS_V2 : RoleDelivery.IMDS_V1;
+        if (inst instanceof MetadataHost host) {
+            Optional<MetadataHosts.Answer> answer = hosts.credentials(host, ctx.pathParam("role"), delivery);
+            if (answer.isEmpty()) {
+                ctx.response().setStatusCode(404).end();
+                return;
+            }
+            ctx.response().putHeader("content-type", "application/json").end(answer.get().credentials() != null
+                    ? credentialsJson(answer.get().credentials())
+                    : refusedRoleJson(ctx.pathParam("role"), answer.get().refusedService()));
+            return;
+        }
         Optional<SessionCredential> result = credentials.get(inst, ctx.pathParam("role"), delivery, Instant.now());
         if (result.isEmpty()) {
             ctx.response().setStatusCode(404).end();
@@ -1195,6 +1218,18 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     /** The account that launched the instance; instances persisted before it was recorded belong to the default one. */
     private String ownerAccount(Instance inst) {
         return inst.getOwnerId() != null ? inst.getOwnerId() : config.defaultAccountId();
+    }
+
+    /**
+     * The document in place of a role's credentials when its trust policy does not let the service take it: a "Code" of
+     * "AssumeRoleUnauthorizedAccess", for which the IAM User Guide says "Amazon EC2 does not have permission to assume
+     * the role"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_iam-ec2.html#troubleshoot_iam-ec2_errors-info-doc).
+     */
+    private static String refusedRoleJson(String roleName, String servicePrincipal) {
+        return new JsonObject().put("Code", "AssumeRoleUnauthorizedAccess")
+                .put("Message", servicePrincipal + " cannot assume the role " + roleName + ".")
+                .put("LastUpdated", now()).encode();
     }
 
     private static String credentialsJson(SessionCredential session) {
@@ -1304,6 +1339,10 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
     // ── Instance resolution ───────────────────────────────────────────────────
 
     private Instance resolveInstanceByIp(RoutingContext ctx) {
+        MetadataHost host = ctx.get(HOST);
+        if (host != null) {
+            return host;
+        }
         Instance instance = containerIpToInstance.get(callerAddress(ctx));
         return instance != null && credentialsRevoked.contains(instance) ? null : instance;
     }
@@ -1329,13 +1368,28 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         // drops what is left.
         ctx.request().pause();
         String remoteIp = callerAddress(ctx);
-        if (pendingContainers.isEmpty() || containerIpToInstance.containsKey(remoteIp)) {
+        if (containerIpToInstance.containsKey(remoteIp) || pendingContainers.isEmpty() && hosts == null) {
             enforceResolvedMetadataOptions(ctx);
             return;
         }
-        // Matching a pending ECS container inspects it through Docker: off the event loop.
-        vertx.<Instance>executeBlocking(() -> instanceForAddress(remoteIp), false)
-                .onComplete(ignored -> enforceResolvedMetadataOptions(ctx));
+        // Matching a pending ECS container, or a container Floci did not start, asks Docker: off the event loop.
+        vertx.<Instance>executeBlocking(() -> {
+            Instance pending = instanceForAddress(remoteIp);
+            return pending != null || hosts == null ? pending : hostAt(ctx.request().remoteAddress().host());
+        }, false).onComplete(found -> {
+            if (found.succeeded() && found.result() instanceof MetadataHost host) {
+                ctx.put(HOST, host);
+            }
+            enforceResolvedMetadataOptions(ctx);
+        });
+    }
+
+    /**
+     * The host outside EC2 whose container the request comes from: its own address alone tells, so a relay, whose caller
+     * a header names, is none.
+     */
+    private MetadataHost hostAt(String peer) {
+        return forwarders.containsKey(peer) ? null : hosts.at(peer).orElse(null);
     }
 
     private void enforceResolvedMetadataOptions(RoutingContext ctx) {
@@ -1381,7 +1435,7 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             SessionToken session = tokens.get(token);
             if (session != null && !credentialsRevoked.contains(session.instance())
                     && !session.isExpiredAt(clock.instant())) {
-                if (!Objects.equals(inst.getInstanceId(), session.instance().getInstanceId())) {
+                if (!isIssuedTo(session.instance(), inst)) {
                     ctx.response().setStatusCode(401).end();
                     return null;
                 }
@@ -1394,6 +1448,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
             return null;
         }
         return inst;
+    }
+
+    /** Whether {@code holder} is what a token was issued to. A host outside EC2 is its container, whatever ID it gives itself. */
+    private static boolean isIssuedTo(Instance holder, Instance caller) {
+        return holder instanceof MetadataHost || caller instanceof MetadataHost ? holder == caller
+                : Objects.equals(caller.getInstanceId(), holder.getInstanceId());
     }
 
     /**
@@ -1502,7 +1562,8 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         return "Instance not found: no EC2 instance is registered for source IP " + remoteIp + ". "
                 + "IMDS only serves containers launched through EC2 RunInstances; "
                 + "registering a container as an SSM managed instance does not register it with IMDS. "
-                + "Launch the container with RunInstances first, then register its SSM agent.";
+                + "Launch the container with RunInstances first, then register its SSM agent. "
+                + "A container Floci did not start gets the roles its label " + MetadataHosts.LABEL + " names.";
     }
 
     /**

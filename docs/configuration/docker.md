@@ -440,6 +440,8 @@ The same key set is used by Floci's GCP, Azure and OCI emulators, each with its 
 
 ### Internal Labels
 
+One label is yours to set, on containers you run yourself: `io.floci.host` names the roles such a container takes from the [instance metadata service](../services/ec2.md#containers-floci-did-not-start).
+
 Floci also stamps bookkeeping labels it reads back itself: which Floci deployment owns a container or network, which process run created an ECS container, and which containers belong to the security-group sandbox. Each key Floci used before it adopted the `io.floci.*` namespace is still written next to its new key with the same value, and read when the new key is missing, so resources created by an earlier version keep being found. *Legacy: still written, prefer the new key.*
 
 | Label | Legacy alias | On | Value |

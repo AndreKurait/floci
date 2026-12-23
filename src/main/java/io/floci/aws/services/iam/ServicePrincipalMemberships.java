@@ -230,10 +230,13 @@ public class ServicePrincipalMemberships {
     }
 
     /**
-     * The condition keys that a member brings. Each begins with the service principal's own name, which has a dot, so
-     * that no file can set a key of AWS's own such as {@code aws:SourceArn}.
+     * The condition keys that {@code context} says {@code servicePrincipal} sends with its requests. Each begins with
+     * the service principal's own name, which has a dot, so that none can be a key of AWS's own such as
+     * {@code aws:SourceArn}.
+     *
+     * @throws IllegalArgumentException when it holds anything else
      */
-    private static Map<String, List<String>> conditionKeys(String servicePrincipal, JsonNode context) {
+    public static Map<String, List<String>> conditionKeys(String servicePrincipal, JsonNode context) {
         if (!context.isObject() || context.isEmpty() || servicePrincipal.indexOf('.') < 0) {
             throw new IllegalArgumentException(
                     "A service principal with condition keys must have a name with a dot and at least one key");

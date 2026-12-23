@@ -1213,7 +1213,7 @@ Guests with an instance profile receive endpoint and region settings without Flo
 
 ### IMDS and SSM managed instances
 
-IMDS only knows about containers that Floci itself launched through `RunInstances`. That launch is what installs the link-local `169.254.169.254` proxy inside the container and maps the container's IP to its instance record. A restarted container (`StopInstances` then `StartInstances`) has a new network namespace, so once the instance is `running` `StartInstances` sets the proxy up again. An instance under security-group enforcement keeps its helper container's namespace; `StartInstances` attempts to migrate an older TCP/80 listener before starting the workload.
+IMDS only knows about containers that Floci itself launched through `RunInstances`, and about those that [stand for a host](#containers-floci-did-not-start). That launch is what installs the link-local `169.254.169.254` proxy inside the container and maps the container's IP to its instance record. A restarted container (`StopInstances` then `StartInstances`) has a new network namespace, so once the instance is `running` `StartInstances` sets the proxy up again. An instance under security-group enforcement keeps its helper container's namespace; `StartInstances` attempts to migrate an older TCP/80 listener before starting the workload.
 
 The EC2 IMDS helper routes guest-originated TCP requests for `169.254.169.254:80` with one
 comment-owned `nat OUTPUT` DNAT rule in the guest's network namespace. It does not
@@ -1231,6 +1231,48 @@ The EKS and pod-identity installer requirements and package lists are also uncha
 Registering a container with SSM is independent of this: an SSM agent that calls `UpdateInstanceInformation` becomes a managed instance, but that does not create an EC2 instance record, does not install the IMDS proxy, and does not register the container with IMDS. From such a container, `curl http://169.254.169.254/...` fails outright (no proxy), and a request sent straight to the host IMDS port returns `404` with a message explaining that no EC2 instance is registered for the source IP. Floci also logs a warning when an SSM agent registers from a container that is not backed by a Floci EC2 instance.
 
 To get a container that both answers IMDS (including instance profile credentials) and executes `SendCommand` directly, launch it with `RunInstances` first, then register that same container's SSM agent as a managed instance. Do not register an arbitrary or pre-existing container directly with SSM and expect IMDS to work. See [SSM](ssm.md#run-command-execution) for the SendCommand side of this.
+
+### Containers Floci did not start
+
+A container you run yourself, for example with Docker Compose, can stand for a host that has a role on AWS: an EC2
+instance with an instance profile, a container task with a task role, or a host outside EC2 to which another service hands
+a role's credentials. Name the role in the label `io.floci.host`, and IMDS gives the container sessions of it, so the
+container holds no access key:
+
+```yaml
+services:
+  web:
+    image: example/web
+    environment:
+      AWS_EC2_METADATA_SERVICE_ENDPOINT: http://floci:9169
+      AWS_REGION: eu-west-1
+    labels:
+      io.floci.host: >-
+        {"accountId": "111122223333", "region": "eu-west-1", "instanceId": "i-0123456789abcdef0", "roles": [
+          {"arn": "arn:aws:iam::111122223333:role/web-InstanceRole-*", "servicePrincipal": "ec2.amazonaws.com"}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `accountId`, `region` | The account and Region the host is in |
+| `instanceId` | The instance ID IMDS answers with, and the name of its sessions of EC2's roles |
+| `roles[].arn` | A role of that account. The last character may be `*`, for the end a CloudFormation stack gives a role's name; it has to leave one role |
+| `roles[].servicePrincipal` | The service that hands out the role's credentials: `ec2.amazonaws.com` for an instance profile, `ecs-tasks.amazonaws.com` for a task role, or another service's principal |
+| `roles[].sessionName` | The name of the role's sessions, `instanceId` when it is missing. Not for `ec2.amazonaws.com`, which names them after the instance |
+| `roles[].context` | Condition keys that service would send, such as `{"hosts.example.internal:fleet": ["blue"]}`. Each has to begin with the service principal's name and a colon |
+
+`/latest/meta-data/iam/security-credentials/` lists the role names, one per line, and the credentials last one hour, as an
+instance's do. The role's trust policy decides: when it does not let the service principal assume the role, IMDS answers
+with `"Code": "AssumeRoleUnauthorizedAccess"` and no credentials. The container has no link-local route to IMDS, so point
+its SDK at Floci with `AWS_EC2_METADATA_SERVICE_ENDPOINT`. Its other metadata is what the label says: instance ID, account,
+Region, Availability Zone and private address.
+
+IMDS tells these containers apart by the address their connection comes from, which it looks up in Docker for every
+request. A header such as `X-Forwarded-For` never counts, a container that got another one's address gets its own role,
+and an address that no labelled container has gets nothing. The container has to reach Floci on a Docker network they
+share: through a published port it comes from the network's gateway and is refused. The label counts only where you set
+it on the container. On a container Floci started, such as an ECS task whose definition or image carries it, and on one
+whose image carries it, it is ignored with a warning.
 
 ### Cluster Node Instances
 

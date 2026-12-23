@@ -758,9 +758,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // The definition's own dockerLabels, as ECS applies them; then the labels the ECS
                 // agent sets, which override a duplicate there as on ECS; then Floci's ownership
                 // labels, which win on a key conflict: reconciliation and teardown find their
-                // containers by those, and a task must not be able to hide from or adopt them.
+                // containers by those, and a task must not be able to hide from or adopt them. Of that namespace a
+                // definition sets no other label either.
                 if (def.getDockerLabels() != null) {
-                    specBuilder.withLabels(def.getDockerLabels());
+                    specBuilder.withLabels(ContainerStorageHelper.workloadLabels(def.getDockerLabels()));
                 }
                 specBuilder
                         .withLabels(EcsAgentLabels.forDocker(task, taskDef, def.getName()))
