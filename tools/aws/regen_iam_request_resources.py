@@ -235,7 +235,8 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   else, holds no ARN alone;
 - a member documented as a name or an ARN of another type than the one whose variable it fills ("The short name or
   full Amazon Resource Name (ARN) of the cluster", "The Amazon Resource Name (ARN) or short name of the cluster",
-  "the cluster name or ARN": an ECS service's `cluster`) may give that type's ARN (`arnOf`), as a pattern taking
+  "the cluster name or ARN": an ECS service's `cluster`; "You can also provide the Amazon Resource Name (ARN) of the
+  table in this parameter": the table of a DynamoDB index) may give that type's ARN (`arnOf`), as a pattern taking
   one does;
 - a list element's id field beside a field of its stem holding the target's type, an enum whose one value is a
   type the action acts on, fills that type's last variable no member fills (ECS's `PutAttributes`:
@@ -332,7 +333,9 @@ script: each item of a transaction is checked as the action the transactions pag
 `TableName` names (`item_resources`: `TransactItems[].Put.TableName` as `dynamodb:PutItem`), and each PartiQL
 statement as the action the PartiQL page gives its verb, on the table or index it names, which the reader asks the
 service's parser for (`statement_resources`, `statement`, `verb`, `names`); an operation checked so records the
-actions (`actions`) and is checked on each element of a list apart. A top-level map keyed by a shape named after a type,
+actions (`actions`) and is checked on each element of a list apart. A third page of it gives the policy that allows
+queries on a secondary index, which names the index and not its table, so a request naming an index is checked on the
+index alone (`with_index_alone`, `when`). A top-level map keyed by a shape named after a type,
 held by a member named as the type's one variable elsewhere, names that type by its keys (`with_map_keys`:
 BatchGetItem's `RequestItems{}`).
 IAM's user guide and API reference are granted the same way, its identifiers page and the API reference page of each
@@ -696,8 +699,9 @@ PATH_SOURCES: dict[str, Path] = {
 # developer guide gives the action each PartiQL statement's verb and each transaction item's kind is checked as ("To
 # read items using PartiQL for DynamoDB, you must have dynamodb:PartiQLSelect permission on the table or index";
 # "Permissions for Put, Update, Delete, and Get actions are governed by the permissions used for the underlying
-# PutItem, UpdateItem, DeleteItem, and GetItem operations"); tools/aws/fetch_dynamodb_permissions.py vendors those
-# pages and `item_resources` and `statement_resources` read them. And granted for IAM: its identifiers give each
+# PutItem, UpdateItem, DeleteItem, and GetItem operations"), and the policy that "allows queries on a secondary index",
+# which names the index alone; tools/aws/fetch_dynamodb_permissions.py vendors those pages and `item_resources`,
+# `statement_resources` and `with_index_alone` read them. And granted for IAM: its identifiers give each
 # type's ARN with a name and its path ("arn:aws:iam::account:user/user-name-with-path"; "If you use the IAM API or AWS
 # Command Line Interface (AWS CLI) to create IAM resources, you can add an optional path") and its API reference what
 # an operation acts on where its request does not say ("If you do not specify a user name, IAM determines the user name
@@ -2332,7 +2336,8 @@ def with_absent_account(resources: list[dict], formats: dict[str, str], accounts
 # --------------------------------------------------------------------------- #
 # Words that end a type's name in a member's documentation: "The name of the pipeline to start".
 DOC_STOP = {"to", "that", "you", "for", "which", "created", "from", "in", "of", "about", "whose", "with", "on",
-            "belonging", "being", "the", "a", "an", "is", "are", "and", "or", "by", "used", "will", "should", "can", ""}
+            "belonging", "being", "containing", "the", "a", "an", "is", "are", "and", "or", "by", "used", "will",
+            "should", "can", ""}
 # "The name of the pipeline", "Specifies the name or the CloudTrail ARN of the trail", "The ID of the delivery", "The URL of
 # the queue".
 DOC_NAMES_RE = re.compile(r"^(?:specifies )?(?:the |a |an )?(?:unique )?(?:name|id|identifier|url)"
@@ -3622,6 +3627,10 @@ DOC_ARN_OR_NAME_RE = re.compile(r"^(?:the |a |an )?(?:full )?(?:arn|amazon resou
 # Or naming the type before them, anywhere in the documentation: "This can either be the cluster name or ARN".
 DOC_TYPE_NAME_OR_ARN_RE = re.compile(r"\bthe (?P<phrase>[a-z][a-z -]*?) name or (?:the )?(?:full )?"
                                      r"(?:arn|amazon resource name \(arn\))\b")
+# Or saying it takes the ARN too, past the name: "You can also provide the Amazon Resource Name (ARN) of the table in
+# this parameter."
+DOC_ALSO_ARN_RE = re.compile(r"\byou can also provide the (?:arn|amazon resource name \(arn\)) of the "
+                             r"(?P<phrase>[a-z][a-z -]*?) in this parameter\b")
 # Or listing the two, the thing the member names leading its documentation: "The web function to retrieve. You can
 # specify either of the following: The function name, for example my-function. The function ARN."
 DOC_EITHER_NAME_OR_ARN_RE = re.compile(r"\byou can specify either of the following: (?:the )?[a-z][a-z -]*? name\b"
@@ -3677,16 +3686,18 @@ def _documented_name_or_arn(documentation: str | None, located: bool = False) ->
     """The resource type word of the ARN a member's documentation says it holds instead of a name: `cluster` for "The
     short name or full Amazon Resource Name (ARN) of the cluster that hosts the service", or with its `of` left out
     ("(ARN)the cluster"), the two the other way round ("The Amazon Resource Name (ARN) or short name of the
-    cluster"), or the type before them ("This can either be the cluster name or ARN"); for a member a REST request
-    carries in its path or query, those, or the two listed after the thing the documentation leads with ("The web
-    function to retrieve. You can specify either of the following: The function name ... The function ARN" names a
-    `web-function`); None for any other."""
+    cluster"), the type before them ("This can either be the cluster name or ARN"), or the ARN as another way to name
+    it ("You can also provide the Amazon Resource Name (ARN) of the table in this parameter"); for a member a REST
+    request carries in its path or query, those, or the two listed after the thing the documentation leads with ("The
+    web function to retrieve. You can specify either of the following: The function name ... The function ARN" names
+    a `web-function`); None for any other."""
     lead = _lead(documentation)
     if located and DOC_EITHER_NAME_OR_ARN_RE.search(_lead_text(documentation)):
         match = DOC_LEAD_THING_RE.match(lead)
     else:
         match = DOC_NAME_OR_ARN_RE.match(lead) or DOC_ARN_OR_NAME_RE.match(lead) \
-            or DOC_TYPE_NAME_OR_ARN_RE.search(_lead_text(documentation))
+            or DOC_TYPE_NAME_OR_ARN_RE.search(_lead_text(documentation)) \
+            or DOC_ALSO_ARN_RE.search(_lead_text(documentation))
     if not match:
         return None
     words = []
@@ -5560,6 +5571,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             if each:
                 resources = each
                 actions = {action: known[action] for action in dict.fromkeys(row["action"] for row in each)}
+        if source is not None and "index" in source:
+            resources = with_index_alone(resources, source["index"], formats)
         if source is not None and "arns" in source:
             name = operation.split(":", 1)[1]
 
@@ -8111,6 +8124,27 @@ def statement_resources(operation: str, source: dict, known: dict[str, list[str]
                          "verb": action.split(":", 1)[1][len(shape_name) - 9:].upper(), "names": names,
                          "action": action})
     return rows
+
+
+def with_index_alone(resources: list[dict], policy: dict, formats: dict[str, str]) -> list[dict]:
+    """The resources, a request naming an index checked on the index and not on its table: the vendored developer
+    guide's policy that "allows queries on a secondary index" grants the index's ARN alone (`policy`), so the resource
+    of a type whose format the index's continues (`table/${TableName}`, `table/${TableName}/index/${IndexName}`) is
+    named only when the request leaves out the member that names the index. The guide says it of Query; AWS, recorded,
+    refuses SearchVectors and DescribeContributorInsights on the index's ARN as well (the issues 20261111T103332Z and
+    20261209T085408Z of https://github.com/aws/aws-emulator/tree/main/issues/things-that-now-work), so it is read for
+    every operation whose request names one."""
+    index = max((kind for kind, arn in formats.items()
+                 if all(format_pattern(arn).fullmatch(granted) for granted in policy["resources"])),
+                key=lambda kind: len(VARIABLE_RE.findall(formats[kind])))
+    named = [resource["fill"] for resource in resources if resource.get("type") == index]
+    found = []
+    for resource in resources:
+        holder = formats.get(resource.get("type"), "")
+        own = {member: [None] for fill in named for variable, member in fill.items()
+               if formats[index].startswith(f"{holder}/") and variable not in VARIABLE_RE.findall(holder)}
+        found.append(dict(resource, when=own) if own else resource)
+    return found
 
 
 def _name_words(phrase: str) -> list[str]:

@@ -19,6 +19,15 @@ TRANSACTIONS = ('<html><body><p>You can use AWS Identity and Access Management (
                 '<code class="code">GetItem</code> operations. For the <code class="code">ConditionCheck</code> '
                 'action, you can use the <code class="code">dynamodb:ConditionCheckItem</code> permission in IAM '
                 'policies.</p><p>The following are examples.</p></body></html>')
+CONDITIONS = ('<html><body><p>The following permissions policy limits access.</p><pre class="programlisting">'
+              '<code class="json "><span>{</span>"Statement":[<span>{</span>"Action":["dynamodb:GetItem"],'
+              '"Resource":["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores"]}]}</code></pre>'
+              '<p>The following permissions policy allows queries on a secondary index (<code class="code">TopIndex'
+              '</code>) by using a key.</p><p>To require it, the policy also has a condition.</p><dl><dd>'
+              '<pre class="programlisting"><div class="code-btn-container"></div><!--DEBUG: cli (json)-->'
+              '<code class="json "><span>{</span>\n   "Statement":[\n      <span>{</span>"Action":["dynamodb:Query"],'
+              '"Resource":["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopIndex"]}\n   ]\n}</code>'
+              '</pre></dd></dl></body></html>')
 
 
 def test_the_partiql_page_gives_each_required_permission_with_its_action():
@@ -40,6 +49,12 @@ def test_the_transactions_page_gives_each_sentence_with_its_kinds_and_actions():
                  "policies.", "code": ["ConditionCheck", "dynamodb:ConditionCheckItem"]}]
 
 
+def test_the_conditions_page_gives_the_actions_and_resources_of_its_index_policy():
+    read = f.read_index(CONDITIONS)
+    assert read["actions"] == ["dynamodb:Query"]
+    assert read["resources"] == ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopIndex"]
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no list"):
         f.read_partiql("<html><body></body></html>")
@@ -47,9 +62,14 @@ def test_a_page_whose_layout_changed_is_refused():
         f.read_partiql(PARTIQL.replace('<code class="code">dynamodb:PartiQLDelete</code>', "dynamodb:PartiQLDelete"))
     with pytest.raises(ValueError, match="no paragraph"):
         f.read_transactions("<html><body><p>Nothing here.</p></body></html>")
+    with pytest.raises(ValueError, match="no policy"):
+        f.read_index("<html><body><p>Nothing here.</p></body></html>")
+    with pytest.raises(ValueError, match="2 statements"):
+        f.read_index(CONDITIONS.replace("TopIndex\"]}", "TopIndex\"]}, <span>{</span>}"))
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    vendored = f.build(PARTIQL, TRANSACTIONS)
-    assert not f.stale(vendored, PARTIQL, TRANSACTIONS)
-    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"))
+    vendored = f.build(PARTIQL, TRANSACTIONS, CONDITIONS)
+    assert not f.stale(vendored, PARTIQL, TRANSACTIONS, CONDITIONS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), CONDITIONS)
+    assert f.stale(vendored, PARTIQL, TRANSACTIONS, CONDITIONS.replace("/index/TopIndex", ""))
