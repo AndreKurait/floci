@@ -1992,7 +1992,9 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void anAttachIsCheckedOnTheKeysTheVolumeHoldsThatAttachVolumeLists() {
-        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        String key = admin("kms").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "TrentService.CreateKey").body("{}")
+                .post("/").then().statusCode(200).extract().path("KeyMetadata.Arn");
         String volume = admin("ec2").formParam("Action", "CreateVolume").formParam("Version", "2016-11-15")
                 .formParam("AvailabilityZone", REGION + "a").formParam("Size", "8").formParam("VolumeType", "gp3")
                 .formParam("Encrypted", "true").formParam("KmsKeyId", key)
