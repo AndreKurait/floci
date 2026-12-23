@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,11 +70,23 @@ class AppConfigDeploymentCfnProvisionerTest {
         assertEquals("7", provisioner.publicPhysicalId(resource.getPhysicalId()));
         assertEquals("7", resource.getAttributes().get("DeploymentNumber"));
         assertEquals("COMPLETE", resource.getAttributes().get("State"));
-        assertEquals(List.of(Duration.ofSeconds(1), Duration.ofSeconds(1)), waits);
+        assertEquals(List.of(Duration.ofMillis(50), Duration.ofMillis(100)), waits);
         assertEquals(List.of("DEPLOYING (0.0%)", "BAKING (100.0%)"),
                 events.stream().map(StackEvent::getResourceStatusReason).toList());
         assertTrue(events.stream().allMatch(event -> "CREATE_IN_PROGRESS".equals(event.getResourceStatus())));
         verify(service, never()).stopDeployment("app0001", "env0001", 7, true);
+    }
+
+    @Test
+    void looksAtALongDeploymentEverySecond() {
+        startReturns("DEPLOYING");
+        Deployment deploying = deployment("DEPLOYING");
+        when(service.getDeployment("app0001", "env0001", 7)).thenReturn(deploying, deploying, deploying, deploying,
+                deploying, deploying, deploying, deployment("COMPLETE"));
+
+        provisioner.provision(resource(), JSON.valueToTree(properties()), context);
+
+        assertEquals(Stream.of(50, 100, 200, 400, 800, 1000, 1000).map(Duration::ofMillis).toList(), waits);
     }
 
     @ParameterizedTest
