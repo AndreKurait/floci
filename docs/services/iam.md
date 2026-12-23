@@ -7032,8 +7032,9 @@ is an emulator credential, not a real AWS access key. Give the SDK caller the sa
 using its normal credentials-provider mechanism. Mount the file read-only, owned by the Floci
 runtime user, with mode `0600` or `0400`. Symlinks, group/other permissions, non-regular files,
 unknown fields, duplicate identities, invalid partitions, and malformed input refuse startup.
-The file is bounded to 64 KiB and 32 principals, including the bytes read after opening it without
-following a symbolic link. Accepted partition spellings are stored as canonical partition IDs.
+The file is bounded to 64 KiB, enough for about 250 administrators, including the bytes read after
+opening it without following a symbolic link. Accepted partition spellings are stored as canonical
+partition IDs.
 JSON parsing errors do not echo its contents.
 
 The whole configuration and all existing identity conflicts are validated before seeding.
