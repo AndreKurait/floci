@@ -256,6 +256,7 @@ AWS::Logs::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Logs::SubscriptionFilter	LogsSubscriptionFilterCfnProvisioner
 AWS::MWAA::Environment	MwaaCfnProvisioner
 AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
+AWS::OpenSearchService::Domain	OpenSearchCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner
 AWS::Organizations::Organization	OrganizationsCfnProvisioner
 AWS::Organizations::OrganizationalUnit	OrganizationsCfnProvisioner

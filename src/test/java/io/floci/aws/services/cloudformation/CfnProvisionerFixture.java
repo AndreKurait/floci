@@ -166,6 +166,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnP
 import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.OpenSearchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
@@ -292,6 +293,7 @@ import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminService;
+import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.rds.RdsService;
@@ -466,6 +468,7 @@ final class CfnProvisionerFixture {
         private ElastiCacheMemcachedService elastiCacheMemcachedService;
         private ElastiCacheServerlessService elastiCacheServerlessService;
         private MwaaService mwaaService;
+        private OpenSearchService openSearchService;
         private RedshiftService redshiftService;
         private RedshiftServerlessService redshiftServerlessService;
         private CloudMapService cloudMapService;
@@ -918,6 +921,9 @@ final class CfnProvisionerFixture {
             if (mwaaService != null) {
                 discovered.add(new MwaaCfnProvisioner(mwaaService, mock(MwaaEnvironmentKeys.class),
                         mock(CfnOperationCaller.class)));
+            }
+            if (openSearchService != null) {
+                discovered.add(new OpenSearchCfnProvisioner(openSearchService));
             }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
@@ -1395,6 +1401,11 @@ final class CfnProvisionerFixture {
 
         public Builder mwaaService(MwaaService s) {
             this.mwaaService = s;
+            return this;
+        }
+
+        public Builder openSearchService(OpenSearchService s) {
+            this.openSearchService = s;
             return this;
         }
 

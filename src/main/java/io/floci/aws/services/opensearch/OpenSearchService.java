@@ -529,6 +529,15 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * The {@code Endpoint} a domain's descriptions report, which on AWS names a host without a scheme: the client
+     * endpoint without its own, and blank while the domain has none.
+     */
+    public String endpointHost(Domain domain) {
+        String endpoint = clientEndpoint(domain);
+        return endpoint != null ? endpoint.replaceFirst("(?i)^https?://", "") : "";
+    }
+
+    /**
      * Whether the domain's node runs the Security plugin, or will once it starts: decided, as its start decides it,
      * from what the domain kept at creation, so it is known while its image still downloads.
      */

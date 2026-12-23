@@ -90,6 +90,7 @@ RESOURCE_TYPES = [
     'AWS::Lambda::ResourcePolicy',
     'AWS::MWAA::Environment',
     'AWS::ObservabilityAdmin::TelemetryEnrichment',
+    'AWS::OpenSearchService::Domain',
     'AWS::SES::ConfigurationSetEventDestination',
     'AWS::SQS::QueuePolicy',
     'AWS::SSM::PatchBaseline',

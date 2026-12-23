@@ -132,6 +132,7 @@ AWS::Lambda::WebFunctionRevision
 AWS::Logs::LogStream
 AWS::MWAA::Environment
 AWS::ObservabilityAdmin::TelemetryEnrichment
+AWS::OpenSearchService::Domain
 AWS::Organizations::Organization
 AWS::Organizations::OrganizationalUnit
 AWS::Organizations::Policy

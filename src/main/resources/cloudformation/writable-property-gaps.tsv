@@ -133,6 +133,17 @@ AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native
 AWS::Logs::SubscriptionFilter	RoleArn	explicitly rejected; native subscription filters do not support this property
 AWS::MWAA::Environment	IdentityCenterConfiguration	accepted and ignored, as Floci's Amazon MWAA API does not store it
 AWS::MWAA::Environment	Teams	accepted and ignored, as Floci's Amazon MWAA API does not store it
+AWS::OpenSearchService::Domain	AIMLOptions	accepted and ignored
+AWS::OpenSearchService::Domain	AcceptedWarnings	accepted and ignored
+AWS::OpenSearchService::Domain	AutomatedSnapshotPauseOptions	accepted and ignored
+AWS::OpenSearchService::Domain	CognitoOptions	accepted and ignored
+AWS::OpenSearchService::Domain	DeploymentStrategyOptions	accepted and ignored
+AWS::OpenSearchService::Domain	EngineMode	accepted and ignored
+AWS::OpenSearchService::Domain	IdentityCenterOptions	accepted and ignored
+AWS::OpenSearchService::Domain	LogPublishingOptions	accepted and ignored
+AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored
+AWS::OpenSearchService::Domain	SnapshotOptions	accepted and ignored
+AWS::OpenSearchService::Domain	UseCase	accepted and ignored
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored
