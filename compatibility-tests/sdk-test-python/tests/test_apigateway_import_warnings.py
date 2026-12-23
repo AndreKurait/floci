@@ -17,10 +17,12 @@ def client(aws_config):
         api.close()
 
 
-def definition(title, warning=True, any_method=False):
-    operation = {"responses": {"200": {"description": "ok"}}}
+def definition(title, warning=True, any_method=False, **members):
+    """A definition with one method, the operation's other members given. The warning is about a response schema that does not exist."""
+    response = {"description": "ok"}
     if warning:
-        operation["security"] = "not-an-array"
+        response["content"] = {"application/json": {"schema": {"$ref": "#/components/schemas/Missing"}}}
+    operation = {"responses": {"200": response}, **members}
     return json.dumps({
         "openapi": "3.0.1", "info": {"title": title, "version": "1.0"},
         "paths": {"/p": {"x-amazon-apigateway-any-method" if any_method else "get": operation}},
@@ -32,7 +34,7 @@ def test_lenient_import_returns_warnings(client, any_method):
     imported = client.import_rest_api(
         body=definition(f"warn-{uuid.uuid4().hex}", any_method=any_method))
     try:
-        assert any("security" in warning for warning in imported["warnings"])
+        assert imported["warnings"]
         readback = client.get_rest_api(restApiId=imported["id"])
         assert readback["warnings"] == imported["warnings"]
     finally:
@@ -44,6 +46,17 @@ def test_strict_import_creates_nothing(client, any_method):
     title = f"reject-{uuid.uuid4().hex}"
     with pytest.raises(ClientError) as error:
         client.import_rest_api(body=definition(title, any_method=any_method), failOnWarnings=True)
+    assert error.value.response["Error"]["Code"] == "BadRequestException"
+    assert title not in [api["name"] for api in client.get_rest_apis(limit=500)["items"]]
+
+
+@pytest.mark.parametrize("fail_on_warnings", [False, True])
+@pytest.mark.parametrize("any_method", [False, True])
+def test_security_that_is_not_an_array_is_an_error_not_a_warning(client, any_method, fail_on_warnings):
+    title = f"refused-{uuid.uuid4().hex}"
+    with pytest.raises(ClientError) as error:
+        client.import_rest_api(body=definition(title, warning=False, any_method=any_method, security="not-an-array"),
+                               failOnWarnings=fail_on_warnings)
     assert error.value.response["Error"]["Code"] == "BadRequestException"
     assert "security" in error.value.response["Error"]["Message"]
     assert title not in [api["name"] for api in client.get_rest_apis(limit=500)["items"]]
@@ -71,7 +84,7 @@ def test_lenient_overwrite_returns_warnings_then_clean_import_clears_them(client
     try:
         updated = client.put_rest_api(restApiId=api_id, mode="overwrite", failOnWarnings=False,
                                      body=definition("warning"))
-        assert any("security" in warning for warning in updated["warnings"])
+        assert updated["warnings"]
         client.put_rest_api(restApiId=api_id, mode="overwrite", failOnWarnings=True,
                             body=definition("clean", warning=False))
         assert not client.get_rest_api(restApiId=api_id).get("warnings")
