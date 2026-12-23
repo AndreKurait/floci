@@ -74,10 +74,20 @@ public class VpcResources implements SubnetVpcs, ContainerVpcSource {
             vpc = vpcs.iterator().next();
         }
         if (!inAnyAccount) {
-            return ec2.holdsVpc(accountId, region, vpc) ? new VpcNetworkOwner(accountId, region, vpc)
-                    : VpcNetworkOwner.UNKNOWN;
+            return ec2.holdsVpc(accountId, region, vpc) && holdsEach(accountId, region, vpc, subnets)
+                    ? new VpcNetworkOwner(accountId, region, vpc) : VpcNetworkOwner.UNKNOWN;
         }
         return new VpcNetworkOwner(ec2.accountHoldingVpc(accountId, region, vpc).orElse(accountId), region, vpc);
+    }
+
+    /**
+     * Whether each of {@code subnets} is one of {@code accountId}'s in {@code vpcId}. A service may take a request that
+     * names a VPC with a subnet of another, and a workload is in neither then.
+     */
+    private boolean holdsEach(String accountId, String region, String vpcId, List<String> subnets) {
+        List<Subnet> found = ec2.subnetsNamed(accountId, region, subnets);
+        return found.size() == Set.copyOf(subnets).size()
+                && found.stream().allMatch(subnet -> vpcId.equals(subnet.getVpcId()));
     }
 
     /** A resource of {@code accountId} in {@code region} whose service does not record which of its VPCs it is in. */

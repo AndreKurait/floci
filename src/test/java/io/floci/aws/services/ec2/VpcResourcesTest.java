@@ -109,6 +109,19 @@ class VpcResourcesTest {
         assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(ACCOUNT, REGION, "vpc-gone", List.of()));
     }
 
+    // Catches: a build let into the VPC its project names, though the project's subnet is in another.
+    @Test
+    void aWorkloadThatNamesAVpcWithSubnetsOfAnotherIsInNeither() {
+        String second = service.createVpc(REGION, "10.62.0.0/16", false).getVpcId();
+        String otherSubnet = service.createSubnet(REGION, second, "10.62.1.0/24", REGION + "a").getSubnetId();
+
+        assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(ACCOUNT, REGION, vpc, List.of(otherSubnet)));
+        assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(ACCOUNT, REGION, vpc, List.of(subnet, otherSubnet)));
+        assertSame(VpcNetworkOwner.UNKNOWN, resources.vpcOf(ACCOUNT, REGION, vpc, List.of("subnet-gone")));
+        assertEquals(owner(vpc), resources.vpcOf(ACCOUNT, REGION, vpc, List.of(subnet, subnet)));
+        assertEquals(owner(second), resources.vpcOf(ACCOUNT, REGION, second, List.of(otherSubnet)));
+    }
+
     // Catches: a warning for each connection to a resource whose subnet group is gone.
     @Test
     void aMissingSubnetGroupIsWarnedOfOnceForEachResource() {
