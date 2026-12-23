@@ -612,7 +612,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // caller in ContainerLauncher only logs a warning and silently launches without the layer's
     // content mounted, which was previously the only signal at all for a bad ARN, even a typo
     // caught at attach time on real AWS. A layer deleted *after* being attached stays with the
-    // functions that have it.
+    // functions that have it, and so does a layer another account shared with them when its owner
+    // deletes it or takes the permission back (LambdaLayerService#keepForHolders).
     //
     // An ARN naming another account or another partition is answered on the live service by the
     // layer's resource policy: a public layer resolves, and everything else is
