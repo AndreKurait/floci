@@ -2,6 +2,7 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.EbsKeyUsers;
@@ -21,6 +22,7 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.MutableClock;
@@ -86,6 +88,8 @@ class EksAutoModeComputeTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
+    private static final String CLUSTER_ROLE_ARN = "arn:aws:iam::000000000000:role/ClusterServiceRole";
+    private static final String NODE_ROLE_ARN = "arn:aws:iam::000000000000:role/auto-node";
     /** The time a pass at {@link MutableClock}'s start stamps on a condition that changes. */
     private static final String PASS_TIME = "2026-01-01T00:00:00Z";
     /** A time before the tests' passes. */
@@ -114,9 +118,10 @@ class EksAutoModeComputeTest {
     private final IamService iam = mock(IamService.class);
     private final Ec2InstanceTypeCatalog instanceTypes = mock(Ec2InstanceTypeCatalog.class);
     private final EksService eksService = mock(EksService.class);
+    private final ServiceRoleCallAuthorizer roleAuthorizer = mock(ServiceRoleCallAuthorizer.class);
     private final MutableClock clock = new MutableClock();
     private final EksAutoModeCompute compute = new EksAutoModeCompute(eksService, clusterManager, ec2,
-            iam, instanceTypes, mock(EmulatorConfig.class), clock);
+            iam, instanceTypes, mock(EmulatorConfig.class), roleAuthorizer, clock);
     private final Map<String, String> lists = new HashMap<>(Map.of("pods", PENDING_POD,
             "nodepools", POOLS, "nodeclasses", NODE_CLASSES, "nodes", "{\"items\": []}", "daemonsets",
             "{\"items\": []}", "nodeclaims", "{\"items\": []}", "csr", "{\"items\": []}", "pdb", "{\"items\": []}"));
@@ -150,6 +155,8 @@ class EksAutoModeComputeTest {
         large.memoryMib = 4096;
         large.supportedArchitectures = List.of("x86_64");
         when(instanceTypes.instanceTypes()).thenReturn(List.of(large));
+        when(roleAuthorizer.heldRoleArn("000000000000", "auto-node")).thenReturn(Optional.of(NODE_ROLE_ARN));
+        mayPassTheNodeRole(Decision.ALLOW);
         when(iam.listInstanceProfiles(anyString())).thenReturn(List.of());
         when(iam.createInstanceProfile(anyString(), anyString())).thenAnswer(inv -> new InstanceProfile("AIPA1",
                 inv.getArgument(0), inv.getArgument(1), "arn:aws:iam::000000000000:instance-profile"
@@ -504,6 +511,60 @@ class EksAutoModeComputeTest {
                 && "sh".equals(cmd[0]) && cmd[2].contains("\"kind\":\"NodeClaim\"")
                 && cmd[2].contains("\"name\":\"" + claim + "\"")), anyInt());
         verifyClaimMarkedLaunched(claim);
+    }
+
+    // Catches: a NodeClass that puts any role of the account on its nodes, where the cluster role may not pass it.
+    @Test
+    void aNodeClassesRoleTheClusterRoleMayNotPassGetsNoNode() {
+        mayPassTheNodeRole(Decision.DENY);
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(iam, never()).createInstanceProfile(anyString(), anyString());
+        verify(iam, never()).addRoleToInstanceProfile(anyString(), anyString());
+        verifyNoInstanceLaunched();
+    }
+
+    // Catches: a NodeClass's running nodes given a role it was changed to, before the launch it is for is refused.
+    @Test
+    void aNodeClassesRunningNodesKeepTheirRoleWhenItsNewOneMayNotBePassed() {
+        theNodeClassHasAProfileHolding("earlier-node");
+        mayPassTheNodeRole(Decision.DENY);
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(iam, never()).removeRoleFromInstanceProfile(anyString(), anyString());
+        verify(iam, never()).addRoleToInstanceProfile(anyString(), anyString());
+        verifyNoInstanceLaunched();
+    }
+
+    // Catches: a NodeClass's running nodes losing their role to a name that is no role of the cluster's account.
+    @Test
+    void aNodeClassNamingNoRoleOfTheAccountGetsNoNode() {
+        theNodeClassHasAProfileHolding("earlier-node");
+        when(roleAuthorizer.heldRoleArn("000000000000", "auto-node")).thenReturn(Optional.empty());
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verify(iam, never()).removeRoleFromInstanceProfile(anyString(), anyString());
+        verifyNoInstanceLaunched();
+    }
+
+    private void mayPassTheNodeRole(Decision decision) {
+        when(roleAuthorizer.authorizePassRole("eks", CLUSTER_ROLE_ARN, NODE_ROLE_ARN, "ec2.amazonaws.com",
+                "arn:aws:eks:us-east-1:000000000000:cluster/prod", "000000000000")).thenReturn(decision);
+    }
+
+    /** The instance profile a launch made for the NodeClass, now holding {@code role}. */
+    private void theNodeClassHasAProfileHolding(String role) {
+        compute.reconcile(cluster("prod"), REGION);
+        ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
+        verify(iam).createInstanceProfile(name.capture(), eq("/eks/us-east-1/prod/"));
+        InstanceProfile profile = new InstanceProfile("AIPA1", name.getValue(), "/eks/us-east-1/prod/",
+                "arn:aws:iam::000000000000:instance-profile/eks/us-east-1/prod/" + name.getValue());
+        profile.setRoleNames(new ArrayList<>(List.of(role)));
+        when(iam.listInstanceProfiles("/eks/us-east-1/prod/")).thenReturn(List.of(profile));
+        clearInvocations(iam, ec2);
     }
 
     /**
@@ -962,7 +1023,7 @@ class EksAutoModeComputeTest {
     void registrationWindowUsesTheSameClockAsEc2(long ageSeconds) {
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
         EksAutoModeCompute controlled = new EksAutoModeCompute(eksService, clusterManager, ec2,
-                iam, instanceTypes, mock(EmulatorConfig.class), Clock.fixed(now, ZoneOffset.UTC));
+                iam, instanceTypes, mock(EmulatorConfig.class), roleAuthorizer, Clock.fixed(now, ZoneOffset.UTC));
         Instance instance = new Instance();
         instance.setInstanceId("i-awaiting-registration");
         instance.setInstanceType("c7a.large");
@@ -2160,7 +2221,6 @@ class EksAutoModeComputeTest {
     @Test
     void anInstancesVolumesUseTheirKeysAsTheClustersRole() {
         Cluster cluster = cluster("prod");
-        cluster.setRoleArn("arn:aws:iam::000000000000:role/ClusterServiceRole");
         List<Optional<Caller>> users = new ArrayList<>();
         Instance launched = new Instance();
         launched.setInstanceId("i-1");
@@ -2506,7 +2566,8 @@ class EksAutoModeComputeTest {
         cluster.setContainerId("k3s-1");
         cluster.setEndpoint("https://" + name + ".example");
         cluster.setCertificateAuthority(new CertificateAuthority("Q0E="));
-        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"), "arn:aws:iam::000000000000:role/auto-node"));
+        cluster.setRoleArn(CLUSTER_ROLE_ARN);
+        cluster.setComputeConfig(new ComputeConfig(true, List.of("general-purpose"), NODE_ROLE_ARN));
         return cluster;
     }
 }

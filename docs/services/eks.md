@@ -595,6 +595,14 @@ launches nodes on AWS. Floci checks every 10 seconds.
   tags Auto Mode sets (measured): `eks:eks-cluster-name` and `aws:eks:cluster-name`, `eks:kubernetes-node-pool-name`,
   `eks:kubernetes-node-class-name`, `kubernetes.io/cluster/<cluster>: owned` and `aws:ec2:managed-launch: eks-auto`.
   AWS's instance also carries its EC2 Fleet's and launch template's IDs, which Floci doesn't have.
+- **Role.** A NodeClass names its nodes' role in `role`, by its name, as whoever writes it chooses, and Auto Mode makes
+  no role itself: the `default` NodeClass has the node role of `computeConfig`. The cluster role launches the nodes, so
+  with IAM enforcement on it needs `iam:PassRole` on the NodeClass's role, passed to `ec2.amazonaws.com`, which
+  `AmazonEKSComputePolicy` gives it for every role. Without it, or when the account has no role of that name, the pool
+  launches no node, Floci's log says why, and the NodeClass's running nodes keep their role. A node of another role
+  than `computeConfig`'s joins once that role has an `EC2` access entry of its own
+  (see [Access-entry management](#access-entry-management)). Of the launch's own calls, such as `ec2:RunInstances`,
+  the cluster role's permissions aren't checked.
 - **Data volume.** Beside the image's root volume, the instance gets the NodeClass's `ephemeralStorage` as its data
   volume at `/dev/xvdb`, as Auto Mode's launch templates map it (measured): an encrypted gp3 volume of its `size`
   (rounded up to whole GiB), `iops` and `throughput` (80 GiB, 3000 and 125 when unset), with its `kmsKeyID` when
