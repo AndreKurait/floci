@@ -140,6 +140,12 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     private long peerRefreshFailures;
     private RuntimeException lastPeerRefreshFailure;
     private Arrival currentArrival;
+    /**
+     * How often a policy pass goes over all namespaces before it gives up and quarantines them. It ends once a round changes
+     * nothing, and a launch needs three. A rule change edits its group at once, also while a pass runs, and only then waits
+     * for a pass of its own, so each one can add a round.
+     */
+    private static final int MAX_ROUNDS = 20;
     /** A registration burst waits at most this long for its own policies before peers refresh. */
     private static final long COALESCE_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final long ADMISSION_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(5);
@@ -2048,7 +2054,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
         List<String> vpcResolvers = vpcResolvers();
         List<SecurityGroupNftCompiler.EmulatorOrigin> origins = emulatorOrigins();
         List<SelfAddress> self = selfAddresses();
-        for (int round = 0; round < 3; round++) {
+        for (int round = 0; round < MAX_ROUNDS; round++) {
             List<SecurityGroupNftCompiler.Endpoint> peers = peerEndpoints();
             // Read once per round, as the peers are: VPC routing holds its monitor across Docker I/O, so a
             // read per target made one pass wait behind each routing reconciliation in turn, with this
