@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaAlias;
@@ -8,7 +9,10 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -35,13 +39,19 @@ import java.util.Set;
  *
  * <p>Stack updates re-provision every resource in the template, so this is idempotent. The previous
  * statement is captured and removed before the replacement is added, since AddPermission rejects a
- * duplicate Sid, and it goes back if the replacement is rejected.
+ * duplicate Sid, and it goes back if the replacement is rejected. When the update goes on and a later
+ * resource fails, the statement it took off is kept in {@link CfnRollback#LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR}
+ * with the physical id the permission had, and {@link #rollbackUpdate} takes the statement the update added off its
+ * function, puts the removed one back on its own, and names the earlier id again.
  */
 @ApplicationScoped
 public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String PERMISSION = "AWS::Lambda::Permission";
     private static final String URL = "AWS::Lambda::Url";
+    private static final String SNAPSHOT = CfnRollback.LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR;
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final TypeReference<Map<String, Object>> STATEMENT = new TypeReference<>() { };
     // The optional AWS::Lambda::Permission string properties, which share their names with the
     // AddPermission members that become the statement's conditions.
     private static final List<String> PERMISSION_CONDITION_PROPERTIES = List.of(
@@ -112,9 +122,75 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * Takes the statement a failed update's permission added off its function, puts the statement the
+     * update had removed back on its own function, which can be another one when {@code FunctionName}
+     * changed, and names the physical id the permission had before the update. A restore that fails keeps
+     * the snapshot, so the rollback can be run again.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode snapshot = PERMISSION.equals(resource.getResourceType())
+                ? CfnRollback.updateSnapshot(resource, SNAPSHOT) : null;
+        if (snapshot == null) {
+            return CfnResourceProvisioner.super.rollbackUpdate(resource);
+        }
+        String region = CfnRollback.snapshotText(snapshot, "region");
+        RuntimeException removalFailure = null;
+        try {
+            delete(PERMISSION, resource.getPhysicalId(), region);
+        } catch (RuntimeException e) {
+            removalFailure = e;
+        }
+        JsonNode removed = snapshot.path("removed");
+        if (removed.isObject()) {
+            try {
+                lambdaService.restorePermissionStatement(region, CfnRollback.snapshotText(removed, "functionName"),
+                        MAPPER.convertValue(removed.path("statement"), STATEMENT));
+            } catch (RuntimeException restoreFailure) {
+                if (removalFailure != null) {
+                    restoreFailure.addSuppressed(removalFailure);
+                }
+                throw restoreFailure;
+            }
+        }
+        if (removalFailure != null) {
+            throw removalFailure;
+        }
+        resource.setPhysicalId(CfnRollback.snapshotText(snapshot, "priorId"));
+        resource.getAttributes().remove(SNAPSHOT);
+        return true;
+    }
+
+    private static void saveSnapshot(StackResource r, String region, String priorPhysicalId,
+                                     RemovedStatement removed) {
+        ObjectNode snapshot = MAPPER.createObjectNode()
+                .put("region", region)
+                .put("priorId", priorPhysicalId);
+        if (removed != null) {
+            snapshot.putObject("removed")
+                    .put("functionName", removed.functionName())
+                    .set("statement", MAPPER.valueToTree(removed.statement()));
+        }
+        r.getAttributes().put(SNAPSHOT, snapshot.toString());
+    }
+
     private void provisionPermission(StackResource r, JsonNode props, ProvisionContext ctx) {
         String functionName = ctx.resolveOptional(props, "FunctionName");
         String statementId = r.getLogicalId();
+        r.getAttributes().remove(SNAPSHOT);
         Map<String, Object> request = new HashMap<>();
         request.put("StatementId", statementId);
         request.put("Action", ctx.resolveOptional(props, "Action"));
@@ -133,8 +209,13 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
         // AddPermission does not reject the duplicate Sid. The old physical id carries the
         // function the statement was originally attached to. AddPermission rejects a duplicate
         // Sid, so the new statement cannot simply be added first — instead the old one is
-        // captured before removal and put back if the replacement is rejected.
-        RemovedStatement removed = removePreviousStatement(r.getPhysicalId(), ctx.region());
+        // captured before removal and put back if the replacement is rejected. Every property is
+        // resolved before this, so a template that cannot be resolved leaves the statement on.
+        String priorPhysicalId = r.getPhysicalId();
+        RemovedStatement removed = removePreviousStatement(priorPhysicalId, ctx.region());
+        if (priorPhysicalId != null) {
+            saveSnapshot(r, ctx.region(), priorPhysicalId, removed);
+        }
         try {
             lambdaService.addPermission(ctx.region(), functionName, null, request);
         } catch (RuntimeException failure) {

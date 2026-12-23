@@ -131,6 +131,14 @@ public final class CfnRollback {
     public static final String SNS_TOPIC_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociSnsTopicPolicyUpdateSnapshot";
 
     /**
+     * Holds the physical id a Lambda permission had before an update and the statement the update took
+     * off its function, so a failed stack update can put it back. Written by
+     * {@code LambdaAddressingCfnProvisioner} once the statement is off and spent by its
+     * {@code rollbackUpdate}.
+     */
+    public static final String LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR = "__FlociLambdaPermissionUpdateSnapshot";
+
+    /**
      * Holds the targets an EventBridge rule carried before the update in flight reconciled them,
      * with the rule name, bus and region needed to address them again, so a failed stack update can
      * put them back. Written by {@code EventsCfnProvisioner} before its first target call and spent

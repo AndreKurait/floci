@@ -109,6 +109,96 @@ class LambdaAddressingCfnProvisionerTest {
     }
 
     @Test
+    void aTemplateThatCannotBeResolvedLeavesThePreviousStatementOn() {
+        // Catches: the previous statement taken off the function before the new one's properties were resolved,
+        // so an update that failed there left the function with no statement and nothing recorded to put it back
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolve(any())).thenAnswer(inv -> {
+            JsonNode node = inv.getArgument(0);
+            String text = node == null ? null : JsonNodes.asText(node);
+            if ("unresolvable".equals(text)) {
+                throw new IllegalStateException("cannot resolve");
+            }
+            return text;
+        });
+        ProvisionContext unresolvable = new ProvisionContext(engine, REGION, "000000000000", "test-stack");
+        StackResource r = resource();
+        r.setPhysicalId("app-fn|InvokePermission");
+
+        assertThrows(IllegalStateException.class,
+                () -> provisioner.provision(r, props("app-fn").put("Principal", "unresolvable"), unresolvable));
+
+        verify(lambda, never()).removePermission(anyString(), anyString(), any(), anyString());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aRollbackPutsTheRemovedStatementBackOnItsOwnFunction() {
+        Map<String, Object> existing = existingStatement();
+        when(lambda.getPolicy(REGION, "app-fn", null))
+                .thenReturn(Map.of("policy", Map.of("Statement", List.of(existing))));
+        StackResource r = resource();
+        r.setPhysicalId("app-fn|InvokePermission");
+        provisioner.provision(r, props("other-fn"), ctx());
+        assertEquals("other-fn|InvokePermission", r.getPhysicalId());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        // Catches: a rollback that left the statement the update granted on the new function, put the
+        // previous one back on the wrong function, or left the physical id naming the function the update chose
+        verify(lambda).removePermission(REGION, "other-fn", null, "InvokePermission");
+        ArgumentCaptor<Map<String, Object>> restored = ArgumentCaptor.captor();
+        verify(lambda).restorePermissionStatement(eq(REGION), eq("app-fn"), restored.capture());
+        assertEquals(existing, restored.getValue());
+        assertEquals("app-fn|InvokePermission", r.getPhysicalId());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aRollbackOfAPermissionWhoseStatementWasAlreadyGoneOnlyRemovesTheNewOne() {
+        StackResource r = resource();
+        r.setPhysicalId("app-fn|InvokePermission");
+        provisioner.provision(r, props("other-fn"), ctx());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(lambda).removePermission(REGION, "other-fn", null, "InvokePermission");
+        verify(lambda, never()).restorePermissionStatement(anyString(), anyString(), anyMap());
+        assertEquals("app-fn|InvokePermission", r.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackThatCannotPutTheStatementBackKeepsTheSnapshotToTryAgain() {
+        when(lambda.getPolicy(REGION, "app-fn", null))
+                .thenReturn(Map.of("policy", Map.of("Statement", List.of(existingStatement()))));
+        StackResource r = resource();
+        r.setPhysicalId("app-fn|InvokePermission");
+        provisioner.provision(r, props("other-fn"), ctx());
+        doThrow(new AwsException("ResourceNotFoundException", "function is gone", 404))
+                .when(lambda).restorePermissionStatement(anyString(), anyString(), anyMap());
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        // Catches: a snapshot spent before the restore succeeded, which a second rollback then cannot finish
+        assertTrue(r.getAttributes().containsKey(CfnRollback.LAMBDA_PERMISSION_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("other-fn|InvokePermission", r.getPhysicalId());
+    }
+
+    @Test
+    void aPermissionWithoutASnapshotHasNothingToRollBack() {
+        assertFalse(provisioner.rollbackUpdate(resource()));
+    }
+
+    private static Map<String, Object> existingStatement() {
+        Map<String, Object> existing = new LinkedHashMap<>();
+        existing.put("Sid", "InvokePermission");
+        existing.put("Effect", "Allow");
+        existing.put("Principal", Map.of("Service", "s3.amazonaws.com"));
+        existing.put("Action", "lambda:InvokeFunction");
+        return existing;
+    }
+
+    @Test
     void everyConditionPropertyReachesAddPermission() {
         // Catches: a template's PrincipalOrgID, FunctionUrlAuthType, EventSourceToken or
         // InvokedViaFunctionUrl dropped, which widens the statement to every caller its principal names
