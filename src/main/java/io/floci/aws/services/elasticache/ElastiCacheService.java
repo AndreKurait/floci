@@ -77,6 +77,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -1223,14 +1224,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         // Every account's records, each written back under the account that owns it: there is no
         // request context at boot, so the plain scan and put see and write the default account only,
         // leaving other accounts' groups without a data plane and their ports free for the next create.
-        // Records stored before account prefixing are moved under the default account first, as
-        // get() would on first read. Restored in place, they would come back on every boot and
-        // outlive a delete, which only removes the prefixed key.
-        String defaultAccountId = regionResolver.getDefaultAccountId();
-        groups.migrateLegacyEntries(defaultAccountId, key -> !key.contains("/"),
-                ReplicationGroup::getReplicationGroupId, group -> true);
-        cacheClusters.migrateLegacyEntries(defaultAccountId, key -> !key.contains("/"),
-                CacheCluster::getCacheClusterId, cluster -> true);
         List<AccountEntry<ReplicationGroup>> clusterModeToRestore = new ArrayList<>();
         List<AccountEntry<ReplicationGroup>> singleNodeToRestore = new ArrayList<>();
         List<AccountEntry<CacheCluster>> cacheClustersToRestore = new ArrayList<>();
@@ -4670,12 +4663,14 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     /**
-     * Moves the parameter groups stored before they were keyed by Region from their bare name onto the default
-     * Region's key: they recorded no Region, and every Region saw them. Every other Region where one of the account's
-     * replication groups or cache clusters names one gets a copy of its own, so it still finds it there.
+     * Gives what was saved before accounts to its owners ({@link #registerLegacyOwners}), then moves the parameter
+     * groups stored before they were keyed by Region from their bare name onto the default Region's key: they recorded
+     * no Region, and every Region saw them. Every other Region where one of the account's replication groups or cache
+     * clusters names one gets a copy of its own, so it still finds it there.
      */
     @PostConstruct
-    void migrateLegacyParameterGroups() {
+    void migrateLegacyRecords() {
+        registerLegacyOwners();
         // Built only if a group is still stored under its bare name.
         Supplier<Map<String, Set<String>>> regionsUsing = new MemoizedSupplier<>(this::parameterGroupUses);
         parameterGroups.migrateLegacyEntriesToRegions(key -> !key.contains(PARAMETER_GROUP_KEY_SEPARATOR),
@@ -4685,6 +4680,64 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                 StorageJson::copy);
     }
 
+    /**
+     * Gives what was saved before stores kept accounts apart to the account its ARN names, and a snapshot's data to
+     * the snapshot's. A parameter group and a subnet group name no account: each goes to the one account whose caches
+     * name it and that has none of that name itself, so those caches still find it, and stays the default account's
+     * otherwise. The other ElastiCache services read these same stores after this bean's restore at startup.
+     */
+    private void registerLegacyOwners() {
+        groups.registerLegacyOwner(group -> accountOf(group.getArn()));
+        Function<CacheCluster, String> ownerOfCluster =
+                cluster -> AwsArnUtils.accountOrDefault(cluster.getArn(), cluster.getOwnerAccountId());
+        cacheClusters.registerLegacyOwner(ownerOfCluster);
+        AccountAwareStorageBackend.registerLegacyOwner(memcachedClusters, ownerOfCluster);
+        users.registerLegacyOwner(user -> accountOf(user.getArn()));
+        userGroups.registerLegacyOwner(group -> accountOf(group.getArn()));
+        serverlessCaches.registerLegacyOwner(cache ->
+                AwsArnUtils.accountOrDefault(cache.getArn(), cache.getAccountId()));
+        Function<ElastiCacheSnapshot, String> ownerOfSnapshot = snapshot -> accountOf(snapshot.getArn());
+        AccountAwareStorageBackend.moveLegacyFollowers(snapshots, ownerOfSnapshot, snapshotArchives,
+                (name, snapshot) -> name);
+        snapshots.registerLegacyOwner(ownerOfSnapshot);
+        parameterGroups.registerLegacyOwner(group -> accountMissing(parameterGroups, group.getName(),
+                ReplicationGroup::getCacheParameterGroupName, CacheCluster::getCacheParameterGroupName));
+        subnetGroups.registerLegacyOwner(group -> accountMissing(subnetGroups, group.getName(),
+                ReplicationGroup::getCacheSubnetGroupName, CacheCluster::getCacheSubnetGroupName));
+    }
+
+    private static String accountOf(String arn) {
+        return AwsArnUtils.accountOrDefault(arn, null);
+    }
+
+    /** The one account whose caches name the group {@code name} and that has no such group of its own, or null. */
+    private String accountMissing(AccountAwareStorageBackend<?> named, String name,
+                                  Function<ReplicationGroup, String> namedByGroup,
+                                  Function<CacheCluster, String> namedByCluster) {
+        Set<String> accounts = new HashSet<>();
+        for (AccountEntry<ReplicationGroup> group : groups.scanAllAccountEntries(k -> true)) {
+            if (Objects.equals(name, namedByGroup.apply(group.value()))) {
+                accounts.add(group.accountId());
+            }
+        }
+        for (AccountEntry<CacheCluster> cluster : allCacheClusters()) {
+            if (Objects.equals(name, namedByCluster.apply(cluster.value()))) {
+                accounts.add(cluster.accountId());
+            }
+        }
+        accounts.removeIf(account -> named.keysForAccount(account).stream()
+                .anyMatch(key -> key.equals(name) || key.endsWith(PARAMETER_GROUP_KEY_SEPARATOR + name)));
+        return accounts.size() == 1 ? accounts.iterator().next() : null;
+    }
+
+    /** Every account's Redis, Valkey and Memcached cache clusters. */
+    private List<AccountEntry<CacheCluster>> allCacheClusters() {
+        List<AccountEntry<CacheCluster>> clusters = new ArrayList<>(cacheClusters.scanAllAccountEntries(k -> true));
+        clusters.addAll(AccountAwareStorageBackend.entriesInEveryAccount(memcachedClusters,
+                regionResolver.getDefaultAccountId(), k -> true));
+        return clusters;
+    }
+
     /** The Regions where each account's replication groups and cache clusters name each group, by account and name. */
     private Map<String, Set<String>> parameterGroupUses() {
         Map<String, Set<String>> uses = new HashMap<>();
@@ -4692,11 +4745,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             recordParameterGroupUse(uses, group.accountId(), group.value().getCacheParameterGroupName(),
                     group.value().getArn());
         }
-        List<AccountEntry<CacheCluster>> clusters = new ArrayList<>(cacheClusters.scanAllAccountEntries(k -> true));
-        if (memcachedClusters instanceof AccountAwareStorageBackend<CacheCluster> memcached) {
-            clusters.addAll(memcached.scanAllAccountEntries(k -> true));
-        }
-        for (AccountEntry<CacheCluster> cluster : clusters) {
+        for (AccountEntry<CacheCluster> cluster : allCacheClusters()) {
             recordParameterGroupUse(uses, cluster.accountId(), cluster.value().getCacheParameterGroupName(),
                     cluster.value().getArn());
         }

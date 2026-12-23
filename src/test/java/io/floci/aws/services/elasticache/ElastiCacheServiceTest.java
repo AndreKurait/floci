@@ -1665,8 +1665,10 @@ class ElastiCacheServiceTest {
         for (int boot = 1; boot <= 2; boot++) {
             ElastiCacheContainerManager containers = mock(ElastiCacheContainerManager.class);
             stubSingleNodeContainer(containers);
-            serviceWith(storageFactory, containers, mock(ElastiCacheProxyManager.class),
-                    mock(ValkeyClusterFormation.class)).restorePersistedRuntime().join();
+            ElastiCacheService restarted = serviceWith(storageFactory, containers,
+                    mock(ElastiCacheProxyManager.class), mock(ValkeyClusterFormation.class));
+            restarted.migrateLegacyRecords();
+            restarted.restorePersistedRuntime().join();
             verify(containers, times(1)).tryStart(eq("grp"), anyString(), any());
             verify(containers, times(1)).tryStart(eq("cc"), anyString(), any());
         }

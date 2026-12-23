@@ -39,7 +39,7 @@ class ElastiCacheParameterGroupLegacyKeysTest {
         group.setCacheParameterGroupName("used");
         groups.put("in-frankfurt", group);
 
-        fixture.service.migrateLegacyParameterGroups();
+        fixture.service.migrateLegacyRecords();
 
         assertEquals(Set.of("us-east-1::used", "us-east-1::unused", "eu-central-1::used"),
                 parameterGroups.keysForAccount(ACCOUNT));
