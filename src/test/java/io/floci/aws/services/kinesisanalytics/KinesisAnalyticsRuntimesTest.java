@@ -13,13 +13,27 @@ class KinesisAnalyticsRuntimesTest {
 
     @Test
     void imageForMapsRuntimeToFlinkTag() {
-        assertEquals("apache/flink:1.18", KinesisAnalyticsRuntimes.imageFor("FLINK-1_18"));
-        assertEquals("apache/flink:1.19", KinesisAnalyticsRuntimes.imageFor("FLINK-1_19"));
-        assertEquals("apache/flink:1.20", KinesisAnalyticsRuntimes.imageFor("FLINK-1_20"));
+        assertPinnedTag("apache/flink:1.18", KinesisAnalyticsRuntimes.imageFor("FLINK-1_18"));
+        assertPinnedTag("apache/flink:1.19", KinesisAnalyticsRuntimes.imageFor("FLINK-1_19"));
+        assertPinnedTag("apache/flink:1.20", KinesisAnalyticsRuntimes.imageFor("FLINK-1_20"));
         // Flink 2.x line
-        assertEquals("apache/flink:2.0", KinesisAnalyticsRuntimes.imageFor("FLINK-2_0"));
-        assertEquals("apache/flink:2.2", KinesisAnalyticsRuntimes.imageFor("FLINK-2_2"));
-        assertEquals("apache/flink:2.3", KinesisAnalyticsRuntimes.imageFor("FLINK-2_3"));
+        assertPinnedTag("apache/flink:2.0", KinesisAnalyticsRuntimes.imageFor("FLINK-2_0"));
+        assertPinnedTag("apache/flink:2.2", KinesisAnalyticsRuntimes.imageFor("FLINK-2_2"));
+        assertPinnedTag("apache/flink:2.3", KinesisAnalyticsRuntimes.imageFor("FLINK-2_3"));
+    }
+
+    @Test
+    void everyRuntimeImageIsPinnedByTagAndDigest() {
+        for (String runtime : KinesisAnalyticsRuntimes.supportedRuntimes()) {
+            String image = KinesisAnalyticsRuntimes.imageFor(runtime);
+            assertTrue(image.matches("apache/flink:[0-9.]+@sha256:[0-9a-f]{64}"), runtime + " -> " + image);
+        }
+    }
+
+    private static void assertPinnedTag(String tagReference, String image) {
+        String prefix = tagReference + "@sha256:";
+        assertTrue(image.startsWith(prefix) && image.length() == prefix.length() + 64,
+                "expected " + tagReference + " pinned by a sha256 digest, got " + image);
     }
 
     @Test
@@ -54,9 +68,9 @@ class KinesisAnalyticsRuntimesTest {
                 KinesisAnalyticsRuntimes.resolveImage(
                         Optional.of("registry.example.com/flink:pinned"), "FLINK-1_18"));
         // Blank/absent override falls back to the runtime map.
-        assertEquals("apache/flink:1.19",
+        assertPinnedTag("apache/flink:1.19",
                 KinesisAnalyticsRuntimes.resolveImage(Optional.empty(), "FLINK-1_19"));
-        assertEquals("apache/flink:1.19",
+        assertPinnedTag("apache/flink:1.19",
                 KinesisAnalyticsRuntimes.resolveImage(Optional.of("  "), "FLINK-1_19"));
     }
 

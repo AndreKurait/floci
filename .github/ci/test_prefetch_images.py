@@ -282,20 +282,33 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
                 self.assertIn(image, self.pulled(calls))
                 self.assertNotIn("prefetch skipped: " + service + "." + key, log)
 
-    def test_opensearch_checks_pull_the_default_engine_image_with_its_digest(self):
-        source = (ROOT / "src/main/java/io/floci/aws/services/opensearch/OpenSearchVersions.java").read_text()
-        default = re.search(r'DEFAULT_VERSION = "([^"]+)"', source).group(1)
-        image = re.search(r'put\("' + re.escape(default) + r'", "([^"]+)"', source).group(1)
-        self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
+    def shard_with_source(self, class_name, source):
+        """The shard run in a root that also holds one main source file the script reads."""
         with tempfile.TemporaryDirectory(prefix="digest-prefetch-test-") as directory:
             root = Path(directory)
-            catalog = root / "src/main/java/io/floci/aws/services/opensearch"
-            catalog.mkdir(parents=True)
-            shutil.copyfile(ROOT / "src/main/java/io/floci/aws/services/opensearch/OpenSearchVersions.java",
-                            catalog / "OpenSearchVersions.java")
-            calls, log = run_shard(root, "OpenSearchDomainRestartNightlyIntegrationTest")
+            (root / source).parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / source, root / source)
+            return run_shard(root, class_name)
+
+    def catalog_image(self, source, default_pattern):
+        text = (ROOT / source).read_text()
+        default = re.search(default_pattern, text).group(1)
+        return re.search(r'put\("' + re.escape(default) + r'", "([^"]+)"', text).group(1)
+
+    def test_opensearch_checks_pull_the_default_engine_image_with_its_digest(self):
+        source = "src/main/java/io/floci/aws/services/opensearch/OpenSearchVersions.java"
+        image = self.catalog_image(source, r'DEFAULT_VERSION = "([^"]+)"')
+        self.assertRegex(image, r"@sha256:[0-9a-f]{64}$")
+        calls, log = self.shard_with_source("OpenSearchDomainRestartNightlyIntegrationTest", source)
         self.assertIn(image, self.pulled(calls))
         self.assertNotIn("prefetch skipped: OpenSearch default image", log)
+
+    def test_flink_restart_check_pulls_the_runtime_image_with_its_digest(self):
+        source = "src/main/java/io/floci/aws/services/kinesisanalytics/KinesisAnalyticsRuntimes.java"
+        image = self.catalog_image(source, r'(FLINK-1_20)')
+        self.assertRegex(image, r"^apache/flink:1\.20@sha256:[0-9a-f]{64}$")
+        calls, _ = self.shard_with_source("KinesisAnalyticsFlinkRestartNightlyIntegrationTest", source)
+        self.assertIn(image, self.pulled(calls))
 
     def test_unrelated_shard_pulls_neither_pinned_image(self):
         calls, _ = self.shard("UnrelatedUnitTest")

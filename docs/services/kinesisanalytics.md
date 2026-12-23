@@ -252,6 +252,10 @@ The set mirrors the runtimes AWS Managed Service for Apache Flink offers; `FLINK
 are not offered by AWS and are rejected. The SQL (`SQL-1_0`) and Studio (`ZEPPELIN-FLINK-*`) runtimes
 have no plain Flink image and are also rejected with `InvalidArgumentException`.
 
+Each image is pinned to the digest of its tag, so a runtime always starts the image Floci was tested with.
+The `apache/flink` 1.15, 1.18 and 1.19 images are published for amd64 only, so on arm64 hosts Docker runs
+them under emulation. `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` replaces the images as you set it.
+
 ## Configuration
 
 | Variable | Default | Description |
