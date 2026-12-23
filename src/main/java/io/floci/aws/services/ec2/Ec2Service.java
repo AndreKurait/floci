@@ -431,6 +431,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final StorageBackend<String, Snapshot> snapshots;
     private final StorageBackend<String, LaunchTemplate> launchTemplates;
     private final StorageBackend<String, VpcEndpoint> vpcEndpoints;
+    /**
+     * The endpoints that DeleteVpcEndpoints has answered for while their packet routes and PrivateLink frontends are
+     * still being removed, under their account and the key they had in {@link #vpcEndpoints}. DescribeVpcEndpoints
+     * reports them as {@code deleting}, a repeated deletion succeeds and a policy still reads their tags. For
+     * everything else they are gone.
+     */
+    private final Map<String, VpcEndpoint> deletingVpcEndpoints = new ConcurrentHashMap<>();
     private final StorageBackend<String, NatGateway> natGateways;
     private final StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints;
     private final StorageBackend<String, SpotInstanceRequest> spotInstanceRequests;
@@ -3077,6 +3084,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         seededAccountRegions.clear();
         purgedAccounts.clear();
+        deletingVpcEndpoints.clear();
         gpuDeviceHolds.forgetAll();
         if (instanceRoutes != null) {
             instanceRoutes.clear();
@@ -13044,17 +13052,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void syncPrivateLink(String account, VpcEndpoint endpoint) {
-        if (privateLinkServices != null && privateLinkServices.isResolvable()
-                && "Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
-                && endpoint.getServiceName().contains("vpce-svc-")) {
-            // CDI Instance shares a name with the EC2 instance model imported above.
-            jakarta.enterprise.inject.Instance<ElbV2VpcNetworkManager> networks =
-                    CDI.current().select(ElbV2VpcNetworkManager.class);
-            if (networks.isResolvable()) {
-                RequestScopes.runAs(account, endpoint.getRegion(), () ->
-                        networks.get().reconcilePrivateLink(account, endpoint, privateLinkServices.get()));
-            }
+        privateLinkNetworks(endpoint).ifPresent(networks -> RequestScopes.runAs(account, endpoint.getRegion(), () ->
+                networks.reconcilePrivateLink(account, endpoint, privateLinkServices.get())));
+    }
+
+    /** What gives the endpoint its PrivateLink frontends, or empty for one that has none. */
+    private Optional<ElbV2VpcNetworkManager> privateLinkNetworks(VpcEndpoint endpoint) {
+        if (privateLinkServices == null || !privateLinkServices.isResolvable()
+                || !"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
+                || !endpoint.getServiceName().contains("vpce-svc-")) {
+            return Optional.empty();
         }
+        // CDI Instance shares a name with the EC2 instance model imported above.
+        jakarta.enterprise.inject.Instance<ElbV2VpcNetworkManager> networks =
+                CDI.current().select(ElbV2VpcNetworkManager.class);
+        return networks.isResolvable() && networks.get().frontendsEnabled()
+                ? Optional.of(networks.get()) : Optional.empty();
     }
 
     /**
@@ -13374,7 +13387,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public List<VpcEndpoint> describeVpcEndpoints(String region, List<String> endpointIds,
                                                   Map<String, List<String>> filters) {
-        return describeVpcEndpoints(region, endpointIds, filterList(filters));
+        return describeVpcEndpoints(region, endpointIds, filterList(filters), false);
     }
 
     /**
@@ -13386,17 +13399,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "ip-address-type", "route-table-id", "service-name", "service-region", "subnet-id", "tag-key", "tag-value",
             "vpc-endpoint-id", "vpc-endpoint-state", "vpc-endpoint-type", "vpc-id");
 
+    /** DescribeVpcEndpoints, which also reports the endpoints a DeleteVpcEndpoints has yet to finish with. */
     List<VpcEndpoint> describeVpcEndpoints(String region, List<String> endpointIds,
                                            List<Map.Entry<String, List<String>>> filters) {
+        return describeVpcEndpoints(region, endpointIds, filters, true);
+    }
+
+    private List<VpcEndpoint> describeVpcEndpoints(String region, List<String> endpointIds,
+                                                   List<Map.Entry<String, List<String>>> filters, boolean withDeleting) {
         ensureDefaultResources(region);
         requireSupportedFilters(filterNames(filters), DESCRIBE_VPC_ENDPOINTS_FILTER_NAMES);
-        if (!endpointIds.isEmpty()) {
-            for (String endpointId : endpointIds) {
-                getRequiredVpcEndpoint(region, endpointId);
+        Map<String, VpcEndpoint> endpoints = new LinkedHashMap<>();
+        vpcEndpoints.scan(k -> true).stream()
+                .filter(endpoint -> endpoint.getRegion().equals(region))
+                .forEach(endpoint -> endpoints.put(endpoint.getVpcEndpointId(), endpoint));
+        if (withDeleting) {
+            // Read after the store, which an endpoint leaves only once it is here.
+            String prefix = containerKey(region, "");
+            deletingVpcEndpoints.forEach((key, endpoint) -> {
+                if (key.startsWith(prefix)) {
+                    endpoints.put(endpoint.getVpcEndpointId(), endpoint);
+                }
+            });
+        }
+        for (String endpointId : endpointIds) {
+            if (!endpoints.containsKey(endpointId)) {
+                throw vpcEndpointNotFound(endpointId);
             }
         }
-        return vpcEndpoints.scan(k -> true).stream()
-                .filter(endpoint -> endpoint.getRegion().equals(region))
+        return endpoints.values().stream()
                 .filter(endpoint -> endpointIds.isEmpty() || endpointIds.contains(endpoint.getVpcEndpointId()))
                 .filter(endpoint -> matchesFilters(endpoint, filters, region))
                 .collect(Collectors.toList());
@@ -13408,18 +13439,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public List<VpcEndpoint> deleteVpcEndpoints(String region, List<String> endpointIds) {
         ensureDefaultResources(region);
+        List<VpcEndpoint> deleted;
         // Checked and deleted under one hold of the topology lock, which every endpoint deletion takes first, so a
         // concurrent one can't remove an endpoint between the check and the deletion and leave the rest deleted.
         synchronized (attachmentTopologyLock(region)) {
             for (String endpointId : endpointIds) {
                 getRequiredVpcEndpoint(region, endpointId);
             }
-            VpcEndpointDeletion deletion = deleteEachVpcEndpoint(region, endpointIds);
-            if (!deletion.notFound().isEmpty()) {
-                throw vpcEndpointNotFound(deletion.notFound().getFirst());
-            }
-            return deletion.deleted();
+            deleted = takeVpcEndpoints(region, endpointIds, false).deleted();
         }
+        removeFromNetwork(region, deleted);
+        return deleted;
     }
 
     /** The endpoints a {@code DeleteVpcEndpoints} request deleted, and the IDs it named that don't exist. */
@@ -13432,7 +13462,42 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public VpcEndpointDeletion deleteEachVpcEndpoint(String region, List<String> endpointIds) {
         ensureDefaultResources(region);
-        List<VpcEndpoint> deleted = new ArrayList<>();
+        VpcEndpointDeletion deletion = takeVpcEndpoints(region, endpointIds, false);
+        removeFromNetwork(region, deletion.deleted());
+        return deletion;
+    }
+
+    /**
+     * {@link #deleteEachVpcEndpoint} for DeleteVpcEndpoints, which doesn't wait for the network. While others change
+     * too, a pass over the packet routes can take longer than a client waits for its answer. The client then repeats
+     * the call, so an endpoint that is still being deleted counts as deleted, not as unknown.
+     */
+    VpcEndpointDeletion startVpcEndpointDeletion(String region, List<String> endpointIds) {
+        ensureDefaultResources(region);
+        VpcEndpointDeletion deletion = takeVpcEndpoints(region, endpointIds, true);
+        List<VpcEndpoint> endpoints = deletion.deleted();
+        if (packetRouting() == null && endpoints.stream().allMatch(endpoint -> privateLinkNetworks(endpoint).isEmpty())) {
+            removeFromNetwork(region, endpoints);
+        } else if (!endpoints.isEmpty()) {
+            String account = callerAccountId();
+            Thread.ofVirtual().name("vpc-endpoint-deletion-" + endpoints.getFirst().getVpcEndpointId()).start(() -> {
+                try {
+                    RequestScopes.runAs(account, region, () -> removeFromNetwork(region, endpoints));
+                } catch (RuntimeException failure) {
+                    LOG.errorv(failure, "Could not remove VPC endpoints {0} from the network; they can be deleted again",
+                            endpoints.stream().map(VpcEndpoint::getVpcEndpointId).toList());
+                }
+            });
+        }
+        return deletion;
+    }
+
+    /**
+     * Takes each endpoint named that exists out of the stores and reports the rest; {@link #removeFromNetwork} does what
+     * is left. With {@code seen}, an endpoint can still be seen as {@code deleting} until then.
+     */
+    private VpcEndpointDeletion takeVpcEndpoints(String region, List<String> endpointIds, boolean seen) {
+        List<VpcEndpoint> taken = new ArrayList<>();
         List<String> notFound = new ArrayList<>();
         // An ID named twice is deleted once, not then reported as not found.
         for (String endpointId : new LinkedHashSet<>(endpointIds)) {
@@ -13440,25 +13505,54 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 synchronized (lockFor(key(region, endpointId))) {
                     VpcEndpoint endpoint = vpcEndpoints.get(key(region, endpointId)).orElse(null);
                     if (endpoint == null) {
-                        notFound.add(endpointId);
+                        if (!deletingVpcEndpoints.containsKey(containerKey(region, endpointId))) {
+                            notFound.add(endpointId);
+                        }
                         continue;
                     }
-                    endpoint.setState("deleted");
-                    syncPrivateLink(callerAccountId(), endpoint);
+                    endpoint.setState("deleting");
+                    if (seen) {
+                        deletingVpcEndpoints.put(containerKey(region, endpointId), endpoint);
+                    }
                     vpcEndpoints.delete(key(region, endpointId));
                     removeTags(region, endpointId);
-                    deleted.add(endpoint);
+                    taken.add(endpoint);
                 }
             }
         }
-        // A route that targeted an endpoint stays in its table as a blackhole, as one does for a deleted gateway.
-        Set<String> deletedIds = deleted.stream().map(VpcEndpoint::getVpcEndpointId).collect(Collectors.toSet());
-        if (!deletedIds.isEmpty()) {
-            blackholeRoutes(region, route -> deletedIds.contains(route.getGatewayId()));
+        return new VpcEndpointDeletion(taken, notFound);
+    }
+
+    /**
+     * Removes the PrivateLink frontends and the packet routes of endpoints that are out of the stores. When that fails
+     * they come back in state {@code failed}, so that they can be deleted again, but not at the shutdown, which removes
+     * the rest.
+     */
+    private void removeFromNetwork(String region, List<VpcEndpoint> endpoints) {
+        if (endpoints.isEmpty()) {
+            return;
         }
-        notifyPacketTopologyChanged(deleted.stream().filter(Ec2Service::routesPackets).map(VpcEndpoint::getVpcId)
-                .toList());
-        return new VpcEndpointDeletion(deleted, notFound);
+        try {
+            endpoints.forEach(endpoint -> syncPrivateLink(callerAccountId(), endpoint));
+            // A route that targeted an endpoint stays in its table as a blackhole, as one does for a deleted gateway.
+            Set<String> ids = endpoints.stream().map(VpcEndpoint::getVpcEndpointId).collect(Collectors.toSet());
+            blackholeRoutes(region, route -> ids.contains(route.getGatewayId()));
+            notifyPacketTopologyChanged(endpoints.stream().filter(Ec2Service::routesPackets).map(VpcEndpoint::getVpcId)
+                    .toList());
+            endpoints.forEach(endpoint -> endpoint.setState("deleted"));
+        } catch (RuntimeException failure) {
+            for (VpcEndpoint endpoint : shuttingDown.get() ? List.<VpcEndpoint>of() : endpoints) {
+                endpoint.setState("failed");
+                if (!endpoint.getTags().isEmpty()) {
+                    putTags(region, endpoint.getVpcEndpointId(), new ArrayList<>(endpoint.getTags()));
+                }
+                vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
+            }
+            throw failure;
+        } finally {
+            endpoints.forEach(endpoint ->
+                    deletingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId())));
+        }
     }
 
     /**
@@ -20262,12 +20356,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The tags currently on one resource in {@code region}, as CreateTags and DeleteTags maintain them. */
     public List<Tag> resourceTags(String region, String resourceId) {
-        return List.copyOf(tagsOf(region, resourceId).orElse(List.of()));
+        return List.copyOf(tagsOf(region, resourceId)
+                .or(() -> tagsOfDeletingEndpoint(callerAccountId(), region, resourceId)).orElse(List.of()));
     }
 
     /** The tags currently on one resource in the account and Region its ARN names. */
     public List<Tag> resourceTags(String accountId, String region, String resourceId) {
-        return List.copyOf(tagsOf(accountId, region, resourceId).orElse(List.of()));
+        return List.copyOf(tagsOf(accountId, region, resourceId)
+                .or(() -> tagsOfDeletingEndpoint(accountId, region, resourceId)).orElse(List.of()));
+    }
+
+    /** A policy that allows the deletion of endpoints with a certain tag allows its repetition too. */
+    private Optional<List<Tag>> tagsOfDeletingEndpoint(String accountId, String region, String resourceId) {
+        return Optional.ofNullable(deletingVpcEndpoints.get(accountId + "::" + key(region, resourceId)))
+                .map(VpcEndpoint::getTags);
     }
 
     /** Stored instance tags in the ARN's account, without adopting defaults or borrowing the caller's state. */

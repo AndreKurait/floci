@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -15,14 +16,19 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -76,6 +82,63 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         verify(routing, times(2)).reconcile();
         service.deleteVpcEndpoints(REGION, List.of(endpoint.getVpcEndpointId()));
         verify(routing, times(3)).reconcile();
+    }
+
+    /**
+     * A pass can take longer than a client of DeleteVpcEndpoints waits, so the call doesn't wait for it. Until it ends
+     * the endpoint is {@code deleting}, a policy still reads its tags and the call can be repeated.
+     */
+    @Test
+    void deletingAnEndpointDoesNotWaitForTheRoutes() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String id = taggedEndpoint(service);
+        CountDownLatch passing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            passing.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(routing).reconcile();
+        try {
+            assertEquals(List.of(), service.startVpcEndpointDeletion(REGION, List.of(id)).notFound());
+
+            assertTrue(passing.await(5, TimeUnit.SECONDS));
+            List<Map.Entry<String, List<String>>> team = List.of(Map.entry("tag:Team", List.of("network")));
+            assertEquals("deleting", service.describeVpcEndpoints(REGION, List.of(id), team).getFirst().getState());
+            assertEquals("network", service.resourceTags(ACCOUNT, REGION, id).getFirst().getValue());
+            assertEquals(List.of("vpce-0123456789abcdef0"),
+                    service.startVpcEndpointDeletion(REGION, List.of(id, "vpce-0123456789abcdef0")).notFound());
+            assertEquals(List.of(), service.describeVpcEndpoints(REGION, List.of(), Map.of()), "routes to it are gone");
+        } finally {
+            release.countDown();
+        }
+        await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
+        assertEquals(List.of(), service.resourceTags(ACCOUNT, REGION, id));
+        assertEquals(List.of(id), service.startVpcEndpointDeletion(REGION, List.of(id)).notFound());
+        verify(routing, times(2)).reconcile();
+    }
+
+    @Test
+    void anEndpointTheNetworkKeepsComesBackAsFailedAndCanBeDeletedAgain() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String id = taggedEndpoint(service);
+        doThrow(new IllegalStateException("Docker is busy")).doNothing().when(routing).reconcile();
+
+        service.startVpcEndpointDeletion(REGION, List.of(id));
+
+        await().until(() -> service.describeVpcEndpoints(REGION, List.of(), Map.of()).stream()
+                .anyMatch(endpoint -> "failed".equals(endpoint.getState())));
+        assertEquals("network", service.resourceTags(ACCOUNT, REGION, id).getFirst().getValue());
+        service.startVpcEndpointDeletion(REGION, List.of(id));
+        await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
+    }
+
+    private static String taggedEndpoint(Ec2Service service) {
+        String vpc = service.createVpc(REGION, "10.195.0.0/16", false).getVpcId();
+        return service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".s3", "Gateway", List.of(),
+                List.of(), List.of(), null, null, List.of(new Tag("Team", "network"))).getVpcEndpointId();
     }
 
     /**
