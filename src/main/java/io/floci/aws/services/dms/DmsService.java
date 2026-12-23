@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -61,7 +62,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class DmsService implements Resettable {
+public class DmsService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DmsService.class);
 
@@ -1492,6 +1493,12 @@ public class DmsService implements Resettable {
     @Override
     public synchronized void beforeReset() {
         taskRunner.cancelAll();
+    }
+
+    /** Cancels the runs of the account's tasks, so none moves data or writes to storage once the account is gone. */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        taskRunner.cancelAccount(accountId);
     }
 
     @Override

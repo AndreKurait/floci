@@ -988,6 +988,28 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void purgingAnAccountEndsItsRunsAloneAndTheyRecordNothingMore() {
+        String task = createTask("closed", "full-load", sourceArn);
+        List<Boolean> stopRequested = new ArrayList<>();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            service.purgeAccount("999999999999");
+            stopRequested.add(run.stopRequested());
+            service.purgeAccount(ACCOUNT_ID);
+            stopRequested.add(run.stopRequested());
+            run.tableCompleted(ORDERS, 5);
+        };
+
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals(List.of(false, true), stopRequested);
+        assertFalse(runner.isActive(task));
+        assertEquals("running", status(task));
+        assertEquals("Full load", tableStatistics(task, null).getFirst().path("TableState").asString());
+    }
+
+    @Test
     void restartResumesALoadAndSettlesAStoppingTask() {
         String loading = createTask("interrupted", "full-load", sourceArn);
         String stopping = createTask("was-stopping", "full-load", sourceArn);
