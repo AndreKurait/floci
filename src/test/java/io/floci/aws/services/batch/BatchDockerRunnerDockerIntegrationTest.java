@@ -53,6 +53,7 @@ class BatchDockerRunnerDockerIntegrationTest {
         job.setJobName("docker-env-" + suffix);
         job.setJobDefinitionName("docker-env-test");
         job.setJobQueueName("docker-env-test-queue");
+        job.setAccountId(config.defaultAccountId());
         job.setRegion(config.defaultRegion());
         job.setContainerImage(IMAGE);
         job.setResolvedCommand(List.of("sh", "-c", """
