@@ -152,6 +152,22 @@ class DynamoDbExportIamIntegrationTest extends DynamoDbS3IamTestSupport {
         assertEquals(Set.of("AES256 null"), encryption(encrypted));
     }
 
+    @Test
+    void aBucketPolicyCanAskForTheEncryption() {
+        String bucket = emptyBucket(ACCOUNT);
+        String key = kmsKey();
+        AwsCredentials caller = user(DYNAMODB, WRITE, statement("Allow", "kms:GenerateDataKey", key),
+                statement("Allow", "kms:Decrypt", key));
+        bucketPolicy(ACCOUNT, bucket, requires(bucket, "s3:x-amz-server-side-encryption", "aws:kms"),
+                requires(bucket, "s3:x-amz-server-side-encryption-aws-kms-key-id", key));
+
+        assertNothingWritten(caller, bucket, null, "s3:PutObject on resource");
+        assertRefused(export(caller, bucket, null, S3SseAlgorithm.AES256, null), "s3:PutObject on resource");
+        assertEquals(List.of(), keys(ACCOUNT, bucket));
+        ExportDescription done = export(caller, bucket, null, S3SseAlgorithm.KMS, key);
+        assertEquals(ExportStatus.COMPLETED, done.exportStatus(), done.failureMessage());
+    }
+
     private Set<String> encryption(String bucket) {
         return s3(ACCOUNT, s3 -> keys(ACCOUNT, bucket).stream()
                 .map(key -> s3.headObject(r -> r.bucket(bucket).key(key)))

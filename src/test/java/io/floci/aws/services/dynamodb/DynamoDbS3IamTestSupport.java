@@ -68,6 +68,12 @@ abstract class DynamoDbS3IamTestSupport {
                 + "\",\"Resource\":\"" + resource + "\"}";
     }
 
+    /** A statement refusing every write to the bucket that does not give the S3 condition key {@code value}. */
+    static String requires(String bucket, String conditionKey, String value) {
+        return "{\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:PutObject\",\"Resource\":\"" + object(bucket, "*")
+                + "\",\"Condition\":{\"StringNotEquals\":{\"" + conditionKey + "\":\"" + value + "\"}}}";
+    }
+
     static String object(String bucket, String key) {
         return "arn:aws:s3:::" + bucket + "/" + key;
     }

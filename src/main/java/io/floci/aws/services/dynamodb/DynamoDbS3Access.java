@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3ConditionKeys;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
@@ -39,10 +40,11 @@ public class DynamoDbS3Access {
     private static final String DYNAMODB = ServicePrincipals.of("dynamodb");
     private static final String LIST_BUCKET = "s3:ListBucket";
     private static final String GET_OBJECT = "s3:GetObject";
+    private static final String PUT_OBJECT = "s3:PutObject";
     /** The actions an export needs on each object it writes. */
-    static final List<String> EXPORT = List.of("s3:PutObject", "s3:AbortMultipartUpload", "s3:PutObjectAcl");
+    static final List<String> EXPORT = List.of(PUT_OBJECT, "s3:AbortMultipartUpload", "s3:PutObjectAcl");
     /** The actions a bulk operation needs on its manifest and its reports. */
-    static final List<String> BULK_OUTPUT = List.of("s3:PutObject", "s3:AbortMultipartUpload");
+    static final List<String> BULK_OUTPUT = List.of(PUT_OBJECT, "s3:AbortMultipartUpload");
 
     private final IamEnforcementFilter enforcement;
     private final RoleResourceAccessAuthorizer roleAccess;
@@ -89,8 +91,11 @@ public class DynamoDbS3Access {
         /** Opens the object, once the caller may read it. */
         S3Service.ObjectRead open(String bucket, String key);
 
-        /** Runs {@code write}, which writes the object, once the caller may perform each of {@code actions} on it. */
-        <T> T write(List<String> actions, String bucket, String key, Supplier<T> write);
+        /**
+         * Runs {@code write}, which writes the object encrypted as {@code encryption} says, once the caller may perform
+         * each of {@code actions} on it.
+         */
+        <T> T write(List<String> actions, String bucket, String key, PutObjectOptions encryption, Supplier<T> write);
     }
 
     /** Does whatever is asked, as with IAM enforcement off. */
@@ -111,7 +116,8 @@ public class DynamoDbS3Access {
             }
 
             @Override
-            public <T> T write(List<String> actions, String bucket, String key, Supplier<T> write) {
+            public <T> T write(List<String> actions, String bucket, String key, PutObjectOptions encryption,
+                               Supplier<T> write) {
                 return write.get();
             }
         };
@@ -158,11 +164,16 @@ public class DynamoDbS3Access {
             return read(bucket, key);
         }
 
+        /** A policy may ask for the encryption, which the write names, as it may of a PutObject the caller sends. */
         @Override
-        public <T> T write(List<String> actions, String bucket, String key, Supplier<T> write) {
+        public <T> T write(List<String> actions, String bucket, String key, PutObjectOptions encryption,
+                           Supplier<T> write) {
             String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);
+            Map<String, List<String>> named = conditions.withFoundResourceArns(PUT_OBJECT,
+                    S3ObjectActions.encryptionConditions(encryption.getServerSideEncryption(),
+                            encryption.getSseKmsKeyId()), null, s3.findBucketRegion(bucket).orElse(null));
             for (String action : actions) {
-                require(action, object, Map.of());
+                require(action, object, PUT_OBJECT.equals(action) ? named : Map.of());
             }
             return asCaller(write);
         }

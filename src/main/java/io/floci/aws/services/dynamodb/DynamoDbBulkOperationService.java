@@ -879,7 +879,7 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     private void putObject(Job job, String bucket, String key, byte[] data, String contentType,
                            PutObjectOptions options) {
-        job.s3Access().write(DynamoDbS3Access.BULK_OUTPUT, bucket, key,
+        job.s3Access().write(DynamoDbS3Access.BULK_OUTPUT, bucket, key, options,
                 () -> s3Service.putObject(bucket, key, data, contentType, Map.of(), options));
     }
 
