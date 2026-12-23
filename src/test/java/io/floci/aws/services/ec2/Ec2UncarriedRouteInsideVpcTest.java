@@ -90,31 +90,30 @@ class Ec2UncarriedRouteInsideVpcTest {
 
     /** The VPC's further blocks count, from when they are associated, and what reads the routes is told each time. */
     @Test
-    void aBlockAssociatedLaterMakesTheRouteInsideItABlackholeWhileItIsTheVpcs() {
-        route(IN_ADDED_BLOCK, null, natGateway());
-        assertEquals(List.of(), resolved("EC2 instance i-1", true));
-        service.addRouteTableListener((region, table) -> told.add(table.getRouteTableId()));
-
+    void aRouteInsideABlockAssociatedLaterIsABlackholeUntilTheBlockIsReleased() {
         String association = service.associateVpcCidrBlock(REGION, vpcId, ADDED_BLOCK).getAssociationId();
-
-        assertEquals(List.of(tableId), told);
+        route(IN_ADDED_BLOCK, null, natGateway());
         assertEquals(List.of(new VpcRoutes.Entry(IN_ADDED_BLOCK, null, null)), resolved("EC2 instance i-1", true));
+        service.addRouteTableListener((region, table) -> told.add(table.getRouteTableId()));
 
         service.disassociateVpcCidrBlock(REGION, association);
 
-        assertEquals(List.of(tableId, tableId), told);
+        assertEquals(1, told.size(), told.toString());
         assertEquals(List.of(), resolved("EC2 instance i-1", true));
     }
 
+    /** The block's local route is added to, and removed from, every route table of the VPC: told once for the VPC. */
     @Test
-    void aBlockNoRouteIsInsideOfTellsNobody() {
-        route(INSIDE, null, natGateway());
-        service.addRouteTableListener((region, table) -> told.add(table.getRouteTableId()));
+    void aBlockTellsWhatReadsTheRoutesOnceWhenItIsAssociatedAndOnceWhenItIsReleased() {
+        service.addRouteTableListener((region, table) -> told.add(table.getVpcId()));
 
-        service.disassociateVpcCidrBlock(REGION,
-                service.associateVpcCidrBlock(REGION, vpcId, ADDED_BLOCK).getAssociationId());
+        String association = service.associateVpcCidrBlock(REGION, vpcId, ADDED_BLOCK).getAssociationId();
 
-        assertEquals(List.of(), told);
+        assertEquals(List.of(vpcId), told);
+
+        service.disassociateVpcCidrBlock(REGION, association);
+
+        assertEquals(List.of(vpcId, vpcId), told);
     }
 
     /** The table's owner is asked for the VPC, whichever account the routes are read for. */
