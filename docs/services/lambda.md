@@ -784,10 +784,10 @@ configuration (`lambda/aws-managed-layers.tsv` lists each region's owner account
 CloudWatch Lambda Insights documentation). Lambda Insights attaches and mounts nothing. The AWS AppConfig agent
 (`AWS-AppConfig-Extension`, also `-Arm64`) is served on the function's `localhost:2772`, or the port its
 `AWS_APPCONFIG_EXTENSION_HTTP_PORT` names, by a small relay container in the function's network namespace. The relay
-forwards to Floci the way the function's SDK reaches it: over HTTPS when Floci serves TLS, with Floci's certificate
-verified against the CA bundle every container is given. With TLS off, the agent's requests to Floci, its token
-included, are unencrypted on the Docker network, as every workload's requests to Floci are. Floci answers `GET /applications/{application}/environments/{environment}/configurations/{profile}`
-for the function's own account and region, with `flag=` selection on a feature flag profile. A layer of one of
+leads to the function's Runtime API connection, which only that function can use, so the agent answers in every VPC,
+whatever its routes and endpoints allow. As the Runtime API's, its requests are not encrypted on the Docker network.
+Floci answers `GET /applications/{application}/environments/{environment}/configurations/{profile}` for the function's
+own account and region, with `flag=` selection on a feature flag profile. A layer of one of
 these names in any other account or region is refused as every other account's layer is. The agent's multi-account
 retrieval (`AWS_APPCONFIG_EXTENSION_ROLE_ARN`), prefetch list and poll interval are not modelled: each request reads
 the deployed configuration. Under IAM enforcement the agent reads as the function's execution role session, as the

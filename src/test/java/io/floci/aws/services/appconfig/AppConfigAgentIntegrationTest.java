@@ -1,22 +1,25 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appconfig.AppConfigClient;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
-import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a function with the AWS AppConfig agent layer reads from {@code localhost:2772}: the deployed configuration of
@@ -32,11 +35,10 @@ class AppConfigAgentIntegrationTest {
             """;
 
     @Inject
-    AppConfigAgentRegistry registry;
+    AppConfigAgent agent;
 
     private AppConfigClient client;
     private String account;
-    private String token;
     private final String name = "agent-" + UUID.randomUUID();
     private String application;
 
@@ -51,7 +53,6 @@ class AppConfigAgentIntegrationTest {
                 .growthType("LINEAR").replicateTo("NONE")).id();
         deploy(environment, strategy, "flags", "AWS.AppConfig.FeatureFlags", FLAGS);
         deploy(environment, strategy, "settings", "AWS.Freeform", "{\"limit\":7}");
-        token = registry.register(account, "us-east-1", null, null);
     }
 
     private void deploy(String environment, String strategy, String profileName, String type, String content) {
@@ -65,51 +66,42 @@ class AppConfigAgentIntegrationTest {
                 .deploymentStrategyId(strategy));
     }
 
-    @AfterEach
-    void forgetTheFunction() {
-        registry.unregister(token);
+    private AppConfigAgent.Answer get(String functionAccount, String profile, String... flags) {
+        return agent.get(new AppConfigAgent.Scope(functionAccount, "us-east-1", null, null), name, "prod", profile,
+                List.of(flags), null);
     }
 
-    private String path(String profile) {
-        return "/_floci/appconfig-agent/" + token + "/applications/" + name + "/environments/prod/configurations/" + profile;
+    private JsonNode read(String profile, String... flags) {
+        AppConfigAgent.Answer answer = get(account, profile, flags);
+        String body = new String(answer.body(), StandardCharsets.UTF_8);
+        assertEquals(200, answer.status(), body);
+        assertEquals(Map.of("Content-Type", "application/json", "Configuration-Version", "1"), answer.headers());
+        return JacksonConfig.jsonMapper().readTree(body);
     }
 
     @Test
     void aDeployedConfigurationIsReturnedAsStored() {
-        given().when().get(path("settings")).then().statusCode(200)
-                .contentType("application/json").body("limit", equalTo(7));
+        assertEquals("{\"limit\":7}", read("settings").toString());
     }
 
     @Test
     void aFeatureFlagProfileGivesEveryFlagAndASingleFlagOnItsOwn() {
-        given().when().get(path("flags")).then().statusCode(200)
-                .body("checkout.enabled", equalTo(true)).body("checkout.color", equalTo("blue"))
-                .body("beta.enabled", equalTo(false));
-        given().when().get(path("flags") + "?flag=checkout").then().statusCode(200)
-                .body("enabled", equalTo(true)).body("color", equalTo("blue"));
-        given().when().get(path("flags") + "?flag=checkout&flag=beta").then().statusCode(200)
-                .body("checkout.color", equalTo("blue")).body("beta.enabled", equalTo(false));
-        given().when().get(path("flags") + "?flag=checkout%3Dcolor").then().statusCode(200)
-                .body("color", equalTo("blue"));
+        JsonNode all = read("flags");
+        assertTrue(all.at("/checkout/enabled").asBoolean());
+        assertEquals("blue", all.at("/checkout/color").asString());
+        assertFalse(all.at("/beta/enabled").asBoolean());
+
+        assertEquals(all.get("checkout"), read("flags", "checkout"));
+        assertEquals(all, read("flags", "checkout", "beta"));
+        assertEquals("{\"color\":\"blue\"}", read("flags", "checkout=color").toString());
     }
 
     @Test
-    void anUnknownFlagOrConfigurationIsNotFound() {
-        given().when().get(path("flags") + "?flag=missing").then().statusCode(404)
-                .body(containsString("missing"));
-        given().when().get(path("no-such-profile")).then().statusCode(404);
-    }
-
-    @Test
-    void aTokenThatServesNoFunctionIsRefusedAndAnotherAccountsConfigurationIsNotReachable() {
-        given().when().get("/_floci/appconfig-agent/" + "0".repeat(32) + "/applications/" + name
-                + "/environments/prod/configurations/settings").then().statusCode(404);
-        String otherAccount = registry.register("000000000000", "us-east-1", null, null);
-        try {
-            given().when().get("/_floci/appconfig-agent/" + otherAccount + "/applications/" + name
-                    + "/environments/prod/configurations/settings").then().statusCode(404);
-        } finally {
-            registry.unregister(otherAccount);
-        }
+    void anUnknownFlagOrConfigurationAndAnotherAccountsAreNotFound() {
+        AppConfigAgent.Answer unknownFlag = get(account, "flags", "missing");
+        assertEquals(404, unknownFlag.status());
+        assertTrue(new String(unknownFlag.body(), StandardCharsets.UTF_8).contains("missing"));
+        assertEquals(404, get(account, "no-such-profile").status());
+        assertEquals(404, get("000000000000", "settings").status());
     }
 }

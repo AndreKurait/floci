@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.runtime;
 
+import io.floci.aws.services.appconfig.AppConfigAgent;
 import io.floci.aws.services.lambda.TimelineInvocationTimer;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.PendingInvocation;
@@ -99,6 +100,35 @@ class RuntimeApiServerTest {
         } finally {
             selected.stop().get(5, TimeUnit.SECONDS);
         }
+    }
+
+    /** A function's environment gets the AppConfig agent's answers here once it has the agent, and nothing before. */
+    @Test
+    @Timeout(15)
+    void theAppConfigAgentAnswersOnTheRuntimeApi() throws Exception {
+        AppConfigAgent agent = mock(AppConfigAgent.class);
+        AppConfigAgent.Scope function = new AppConfigAgent.Scope("111122223333", "us-east-1", null, null);
+        when(agent.get(function, "my app", "prod", "limits", List.of("checkout=color", "beta"), "application/json"))
+                .thenReturn(new AppConfigAgent.Answer(200, Map.of("Content-Type", "application/json",
+                        "Configuration-Version", "3"), "{\"limit\":7}".getBytes(StandardCharsets.UTF_8)));
+        when(agent.get(function, "broken", "prod", "limits", List.of(), "application/json"))
+                .thenThrow(new IllegalStateException("not readable"));
+        String path = "/applications/my%20app/environments/prod/configurations/limits?flag=checkout%3Dcolor&flag=beta";
+
+        assertEquals(404, agentRequest(path).statusCode());
+        server.serveAppConfigAgent(agent, function);
+
+        HttpResponse<String> answered = agentRequest(path);
+        assertEquals("200 {\"limit\":7}", answered.statusCode() + " " + answered.body());
+        assertEquals("application/json", answered.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("3", answered.headers().firstValue("Configuration-Version").orElseThrow());
+        assertEquals(500, agentRequest("/applications/broken/environments/prod/configurations/limits").statusCode());
+    }
+
+    private HttpResponse<String> agentRequest(String path) throws Exception {
+        return httpClient.send(HttpRequest.newBuilder().uri(URI.create("http://127.0.0.1:" + port + path))
+                .header("Accept", "application/json").timeout(Duration.ofSeconds(5)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

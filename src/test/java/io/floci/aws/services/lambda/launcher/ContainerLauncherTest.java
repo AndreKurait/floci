@@ -692,8 +692,7 @@ class ContainerLauncherTest {
 
     /**
      * A function with the AppConfig agent layer has its relay started once its container runs, before the readiness
-     * probe; a launch that then fails stops the relay with the container, so neither the relay container nor the
-     * token it is served under outlives the failed launch.
+     * probe; a launch that then fails stops the relay with the container.
      */
     @Test
     void aLaunchThatFailsAfterTheAppConfigAgentRelayStartedStopsTheRelay() {
@@ -702,8 +701,7 @@ class ContainerLauncherTest {
         LambdaFunction function = imageFunction();
         function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
         AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
-        AppConfigAgentRelay.Relay relay = new AppConfigAgentRelay.Relay("relay-1", "token-1");
-        when(relays.start(eq("container-123"), any(), any(), any(), any(), any(), any(), any())).thenReturn(relay);
+        when(relays.start(any(), eq("container-123"), any(), any(), any(), any())).thenReturn("relay-1");
         launcher.appConfigAgentRelay = relays;
         ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
         ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
@@ -713,7 +711,7 @@ class ContainerLauncherTest {
         ExecStartCmd start = mock(ExecStartCmd.class, RETURNS_SELF);
         when(dockerClient.execStartCmd("probe-exec")).thenReturn(start);
         when(start.exec(any())).thenAnswer(call -> {
-            verify(relays).start(eq("container-123"), any(), any(), any(), any(), any(), any(), any());
+            verify(relays).start(any(), eq("container-123"), any(), any(), any(), any());
             ResultCallback<Frame> callback = call.getArgument(0);
             callback.onStart(mock(Closeable.class));
             callback.onComplete();
@@ -725,43 +723,15 @@ class ContainerLauncherTest {
 
         assertThrows(IllegalStateException.class, () -> launcher.launch(function));
 
-        verify(relays).stop(relay);
+        verify(relays).stop("relay-1");
         verify(lifecycleManager).stopAndRemoveStrict(eq("container-123"), any());
     }
 
-    /**
-     * The AppConfig agent's relay reaches Floci by the transport the function's SDK gets: over HTTPS with TLS on, so the
-     * function's agent token never crosses the Docker network in cleartext, and over plain HTTP with TLS off.
-     */
+    /** The agent's relay runs beside the function, in a VPC too, and takes the way the function's runtime has to Floci. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void theAppConfigAgentRelayReachesFlociByTheSdksTransport(boolean tls) {
-        when(config.tls().enabled()).thenReturn(tls);
-        when(config.services().lambda().containerReadinessCommand()).thenReturn(Optional.of("probe"));
-        when(config.services().lambda().containerReadinessTimeoutSeconds()).thenReturn(10);
-        LambdaFunction function = imageFunction();
-        function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
-        AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
-        launcher.appConfigAgentRelay = relays;
-        ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
-        when(dockerClient.execCreateCmd("container-123")).thenReturn(create);
-        when(create.exec()).thenThrow(new IllegalStateException("readiness probe unavailable"));
-
-        assertThrows(IllegalStateException.class, () -> launcher.launch(function));
-
-        ArgumentCaptor<String> endpoint = ArgumentCaptor.forClass(String.class);
-        verify(relays).start(eq("container-123"), any(), any(), any(), any(), any(), endpoint.capture(), any());
-        assertTrue(endpoint.getValue().startsWith(tls ? "https://" : "http://"), endpoint.getValue());
-    }
-
-    /** In a protected VPC namespace Floci's own address is out of reach, so the relay calls AppConfig as the function does. */
-    @ParameterizedTest
-    @CsvSource({"10.0.0.2, https://appconfigdata.us-east-1.amazonaws.com", ", https://"})
-    void inAVpcTheAppConfigAgentRelayCallsTheAwsNameWhenFlociResolvesIt(String resolver, String expected) {
-        when(config.tls().enabled()).thenReturn(true);
-        lenient().when(config.network().vpcRouting().enabled()).thenReturn(true);
-        lenient().when(config.network().vpcRouting().publicAwsApi()).thenReturn(true);
-        LambdaVpcNetworkManager.Attachment network = protectedNetwork(resolver);
+    void theAppConfigAgentsRelayLeadsToTheFunctionsRuntimeApi(boolean inVpc) {
+        String namespace = inVpc ? protectedNetwork("10.0.0.2").helperId() : "container-123";
         LambdaFunction function = imageFunction();
         function.setLayers(List.of("arn:aws:lambda:us-east-1:027255383542:layer:AWS-AppConfig-Extension:356"));
         AppConfigAgentRelay relays = mock(AppConfigAgentRelay.class);
@@ -769,10 +739,7 @@ class ContainerLauncherTest {
 
         launcher.launch(function);
 
-        ArgumentCaptor<String> endpoint = ArgumentCaptor.forClass(String.class);
-        verify(relays).start(eq("container-123"), eq(network.helperId()), any(), any(), any(), any(), endpoint.capture(), any());
-        assertTrue(endpoint.getValue().startsWith(expected), endpoint.getValue());
-        assertEquals(resolver != null, endpoint.getValue().contains("amazonaws.com"), endpoint.getValue());
+        verify(relays).start(any(), eq("container-123"), eq(namespace), eq(runtimeApiServer), eq("127.0.0.1"), any());
     }
 
     @Test
@@ -2476,7 +2443,7 @@ class ContainerLauncherTest {
         launcher.launchProvisioned(fn);
 
         verify(lifecycleManager).startCreated(eq("container-123"), any());
-        verify(relays, times(relaysStarted)).start(eq("container-123"), any(), any(), any(), any(), any(), any(), any());
+        verify(relays, times(relaysStarted)).start(any(), eq("container-123"), any(), any(), any(), any());
         verify(layerService, never()).resolveLayerByArnForAccount(anyString(), anyString(), anyString());
     }
 

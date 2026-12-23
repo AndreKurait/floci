@@ -56,7 +56,7 @@ CONSUMERS=(
     's3:/services/cur/Cur(DailyEmissionAccountIsolation|NonDefaultAccountEmission)DockerNightlyIntegrationTest$'
     # A function reaches the AppConfig agent through the Lambda launcher's relay, and this check drives it only
     # through the Lambda API.
-    'lambda:/services/appconfig/AppConfigAgentTlsDockerNightlyIntegrationTest$'
+    'lambda:/services/appconfig/AppConfigAgentDockerNightlyIntegrationTest$'
     # Which VPCs reach an internal load balancer and a cache, made through their APIs.
     'elbv2:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
     'elasticache:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
