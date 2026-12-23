@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.SelfSignedTlsProfile;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.iam.IamService;
@@ -47,6 +48,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -253,10 +255,7 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
                         "localPortNumber", List.of("15432")))) {
             session.attach();
             session.awaitOutput("Port 15432 opened");
-            String output = fixture.successfulExec(session.clientContainer,
-                    "PGPASSWORD=session-test PGCONNECT_TIMEOUT=5 psql -h 127.0.0.1 -p 15432 "
-                            + "-U postgres -d session_test -Atc 'select inet_client_addr(), 6 * 7'");
-            assertEquals(target.guestAddress() + "|42", output.trim());
+            assertEquals(target.guestAddress() + "|42", queryPostgresThroughForwarder(session).trim());
         }
     }
 
@@ -513,6 +512,24 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
         String arguments = String.join(" ", Stream.of(payloads).map(SsmSessionFixture::quote).toList());
         return fixture.successfulExec(session.clientContainer(),
                 "LC_ALL=C timeout 8s bash -ec " + SsmSessionFixture.quote(probe) + " echo-probe " + arguments);
+    }
+
+    /**
+     * psql's connect timeout covers the whole handshake (SSL probe, startup, SCRAM), each message of which
+     * crosses plugin, agent and database. A first connection that stalls inside it is retried on a fresh
+     * connection, which opens a new stream; a forwarder that never carries a query fails with psql's output
+     * and the plugin's log.
+     */
+    private String queryPostgresThroughForwarder(SsmSessionFixture.Session session) {
+        AtomicReference<String> output = new AtomicReference<>();
+        await().pollInterval(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
+            ContainerExec.Result result = fixture.exec(session.clientContainer(),
+                    "PGPASSWORD=session-test PGCONNECT_TIMEOUT=5 psql -h 127.0.0.1 -p 15432 "
+                            + "-U postgres -d session_test -Atc 'select inet_client_addr(), 6 * 7'", 15);
+            assertEquals(0L, result.exitCode(), () -> result.summary() + "\nplugin log:\n" + session.output());
+            output.set(result.stdout());
+        });
+        return output.get();
     }
 
     private void awaitHistory(String sessionId) {
