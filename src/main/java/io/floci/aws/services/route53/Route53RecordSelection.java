@@ -18,6 +18,7 @@ final class Route53RecordSelection {
         long totalWeight = 0;
         for (ResourceRecordSet record : matching) {
             if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null
+                    || record.getGeoLocation() != null || record.getCidrRoutingConfig() != null
                     || record.getAliasTarget() != null && record.getAliasTarget().isEvaluateTargetHealth()
                             && (matching.size() != 1 || record.getWeight() != null
                             || record.getSetIdentifier() != null || Boolean.TRUE.equals(record.getMultiValueAnswer()))) {

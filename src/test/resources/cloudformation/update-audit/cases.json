@@ -238,6 +238,12 @@
     "a": {"Weight": 1},
     "b": {"Weight": 9}
   },
+  "RecordSetGeolocation": {
+    "type": "AWS::Route53::RecordSet",
+    "fixed": {"HostedZoneId": "@{Zone}", "Name": "{S}.audit.example.", "Type": "A", "SetIdentifier": "s", "TTL": "60", "ResourceRecords": ["192.0.2.1"]},
+    "a": {"GeoLocation": {"CountryCode": "US"}},
+    "b": {"GeoLocation": {"ContinentCode": "EU"}}
+  },
   "RecordSetGroup": {
     "type": "AWS::Route53::RecordSetGroup",
     "fixed": {"HostedZoneId": "@{Zone}"},

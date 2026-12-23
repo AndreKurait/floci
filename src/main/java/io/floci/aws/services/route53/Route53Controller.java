@@ -7,7 +7,9 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.DelegationSet;
+import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
@@ -55,6 +57,10 @@ public class Route53Controller {
     private static final Set<String> RECORD_SET_TEXT = Set.of("Name", "Type", "TTL", "SetIdentifier",
             "MultiValueAnswer", "Weight", "Region", "Failover", "HealthCheckId");
     private static final Set<String> ALIAS_TARGET_TEXT = Set.of("HostedZoneId", "DNSName", "EvaluateTargetHealth");
+    private static final String GEO_LOCATION = RECORD_SET + "/GeoLocation";
+    private static final Set<String> GEO_LOCATION_TEXT = Set.of("ContinentCode", "CountryCode", "SubdivisionCode");
+    private static final String CIDR_ROUTING_CONFIG = RECORD_SET + "/CidrRoutingConfig";
+    private static final Set<String> CIDR_ROUTING_CONFIG_TEXT = Set.of("CollectionId", "LocationName");
 
     @Inject
     Route53Service service;
@@ -922,6 +928,14 @@ public class Route53Controller {
         if (rrs.getSetIdentifier() != null) xml.elem("SetIdentifier", rrs.getSetIdentifier());
         if (rrs.getWeight() != null) xml.elem("Weight", rrs.getWeight());
         if (rrs.getRegion() != null) xml.elem("Region", rrs.getRegion());
+        if (rrs.getGeoLocation() != null) {
+            GeoLocation geo = rrs.getGeoLocation();
+            xml.start("GeoLocation")
+               .elem("ContinentCode", geo.getContinentCode())
+               .elem("CountryCode", geo.getCountryCode())
+               .elem("SubdivisionCode", geo.getSubdivisionCode())
+               .end("GeoLocation");
+        }
         if (rrs.getFailover() != null) xml.elem("Failover", rrs.getFailover());
         if (rrs.getMultiValueAnswer() != null) {
             xml.elem("MultiValueAnswer", rrs.getMultiValueAnswer());
@@ -943,6 +957,13 @@ public class Route53Controller {
                .end("AliasTarget");
         }
         if (rrs.getHealthCheckId() != null) xml.elem("HealthCheckId", rrs.getHealthCheckId());
+        if (rrs.getCidrRoutingConfig() != null) {
+            CidrRoutingConfig cidr = rrs.getCidrRoutingConfig();
+            xml.start("CidrRoutingConfig")
+               .elem("CollectionId", cidr.getCollectionId())
+               .elem("LocationName", cidr.getLocationName())
+               .end("CidrRoutingConfig");
+        }
         xml.end("ResourceRecordSet");
         return xml.build();
     }
@@ -1137,9 +1158,13 @@ public class Route53Controller {
             ResourceRecordSet currentRrs = null;
             List<ResourceRecord> currentRecords = null;
             AliasTarget currentAlias = null;
+            GeoLocation currentGeo = null;
+            CidrRoutingConfig currentCidr = null;
             Set<String> changeRead = new HashSet<>();
             Set<String> recordSetRead = new HashSet<>();
             Set<String> aliasRead = new HashSet<>();
+            Set<String> geoRead = new HashSet<>();
+            Set<String> cidrRead = new HashSet<>();
 
             while (r.hasNext()) {
                 int event = r.next();
@@ -1188,6 +1213,38 @@ public class Route53Controller {
                                 readOnce(recordSetRead, name);
                                 currentAlias = new AliasTarget();
                                 aliasRead.clear();
+                            } else if ("GeoLocation".equals(name)) {
+                                readOnce(recordSetRead, name);
+                                currentGeo = new GeoLocation();
+                                geoRead.clear();
+                            } else if ("CidrRoutingConfig".equals(name)) {
+                                readOnce(recordSetRead, name);
+                                currentCidr = new CidrRoutingConfig();
+                                cidrRead.clear();
+                            }
+                        }
+                        case GEO_LOCATION -> {
+                            if (GEO_LOCATION_TEXT.contains(name)) {
+                                readOnce(geoRead, name);
+                                String text = r.getElementText();
+                                switch (name) {
+                                    case "ContinentCode" -> currentGeo.setContinentCode(text);
+                                    case "CountryCode" -> currentGeo.setCountryCode(text);
+                                    default -> currentGeo.setSubdivisionCode(text);
+                                }
+                                continue;
+                            }
+                        }
+                        case CIDR_ROUTING_CONFIG -> {
+                            if (CIDR_ROUTING_CONFIG_TEXT.contains(name)) {
+                                readOnce(cidrRead, name);
+                                String text = r.getElementText();
+                                if ("CollectionId".equals(name)) {
+                                    currentCidr.setCollectionId(text);
+                                } else {
+                                    currentCidr.setLocationName(text);
+                                }
+                                continue;
                             }
                         }
                         case RESOURCE_RECORD -> {
@@ -1219,6 +1276,12 @@ public class Route53Controller {
                             if ("AliasTarget".equals(name)) {
                                 currentRrs.setAliasTarget(currentAlias);
                                 currentAlias = null;
+                            } else if ("GeoLocation".equals(name)) {
+                                currentRrs.setGeoLocation(currentGeo);
+                                currentGeo = null;
+                            } else if ("CidrRoutingConfig".equals(name)) {
+                                currentRrs.setCidrRoutingConfig(currentCidr);
+                                currentCidr = null;
                             }
                         }
                         case CHANGE -> {

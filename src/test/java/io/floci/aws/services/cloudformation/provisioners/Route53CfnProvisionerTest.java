@@ -849,6 +849,54 @@ class Route53CfnProvisionerTest {
     }
 
     @Test
+    void recordSetCarriesItsGeolocationCidrRoutingAndComment() {
+        Route53Service service = mock(Route53Service.class);
+        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode();
+        props.put("HostedZoneId", "Z1").put("Name", "geo.example.test.").put("Type", "A").put("TTL", "60")
+                .put("SetIdentifier", "eu").put("Comment", "move the europe answer");
+        props.putArray("ResourceRecords").add("192.0.2.9");
+        props.putObject("GeoLocation").put("ContinentCode", "EU").put("CountryCode", "DE")
+                .put("SubdivisionCode", "BY");
+        props.putObject("CidrRoutingConfig").put("CollectionId", "col-1").put("LocationName", "office");
+
+        ResourceRecordSet rrs = provisionedRecord(service, props, "move the europe answer");
+
+        assertEquals("EU", rrs.getGeoLocation().getContinentCode());
+        assertEquals("DE", rrs.getGeoLocation().getCountryCode());
+        assertEquals("BY", rrs.getGeoLocation().getSubdivisionCode());
+        assertEquals("col-1", rrs.getCidrRoutingConfig().getCollectionId());
+        assertEquals("office", rrs.getCidrRoutingConfig().getLocationName());
+    }
+
+    @Test
+    void recordSetWithoutACommentNamesTheStackAndTheResource() {
+        Route53Service service = mock(Route53Service.class);
+        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode();
+        props.put("HostedZoneId", "Z1").put("Name", "plain.example.test.").put("Type", "A").put("TTL", "60");
+        props.putArray("ResourceRecords").add("192.0.2.9");
+
+        ResourceRecordSet rrs = provisionedRecord(service, props, "CloudFormation dns-stack/Record");
+
+        assertNull(rrs.getGeoLocation());
+        assertNull(rrs.getCidrRoutingConfig());
+    }
+
+    /** The record the provisioner wrote for {@code props}, after checking the change batch's comment. */
+    private static ResourceRecordSet provisionedRecord(Route53Service service, JsonNode props, String comment) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Record");
+        resource.setResourceType("AWS::Route53::RecordSet");
+
+        new Route53CfnProvisioner(service).provision(resource, props,
+                new ProvisionContext(zoneEngine(), "us-east-1", "000000000000", "dns-stack"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(service).changeResourceRecordSets(eq("Z1"), captor.capture(), eq(comment));
+        return (ResourceRecordSet) captor.getValue().get(0).get("rrs");
+    }
+
+    @Test
     void recordSetWithANonNumericWeightIsRejected() {
         assertRecordSetRejected("{\"HostedZoneId\":\"Z1\",\"Name\":\"a.example.com\",\"Type\":\"A\","
                 + "\"SetIdentifier\":\"a\",\"Weight\":\"heavy\"}");

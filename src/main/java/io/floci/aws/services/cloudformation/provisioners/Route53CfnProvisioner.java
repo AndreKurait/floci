@@ -8,6 +8,8 @@ import io.floci.aws.services.route53.Route53ResourceType;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
+import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
@@ -138,7 +140,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         String snapshot = ctx.isUpdate()
                 ? recordSnapshotOf(ctx, priorAttributes, zoneId, name, type, setIdentifier) : null;
         route53Service.changeResourceRecordSets(zoneId, List.of(change(sameIdentity ? "UPSERT" : "CREATE", rrs)),
-                "CloudFormation " + ctx.stackName() + "/" + resource.getLogicalId());
+                ctx.resolveOrDefault(props, "Comment",
+                        "CloudFormation " + ctx.stackName() + "/" + resource.getLogicalId()));
         if (snapshot != null) {
             resource.getAttributes().put(RECORD_UPDATE_ATTR, snapshot);
         }
@@ -292,6 +295,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         rrs.setRegion(ctx.resolveOrDefault(props, "Region", null));
         rrs.setFailover(ctx.resolveOrDefault(props, "Failover", null));
         rrs.setHealthCheckId(ctx.resolveOrDefault(props, "HealthCheckId", null));
+        rrs.setGeoLocation(parseGeoLocation(props, ctx));
+        rrs.setCidrRoutingConfig(parseCidrRoutingConfig(props, ctx));
         String weight = ctx.resolveOrDefault(props, "Weight", null);
         if (weight != null) {
             try {
@@ -786,6 +791,29 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         target.setHostedZoneId(JsonNodes.asText(node.path("HostedZoneId"), null));
         target.setEvaluateTargetHealth(JsonNodes.asBoolean(node.path("EvaluateTargetHealth"), false));
         return target;
+    }
+
+    private GeoLocation parseGeoLocation(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolveNode(props != null ? props.get("GeoLocation") : null);
+        if (node == null || node.isNull() || !node.isObject()) {
+            return null;
+        }
+        GeoLocation location = new GeoLocation();
+        location.setContinentCode(JsonNodes.asText(node.path("ContinentCode"), null));
+        location.setCountryCode(JsonNodes.asText(node.path("CountryCode"), null));
+        location.setSubdivisionCode(JsonNodes.asText(node.path("SubdivisionCode"), null));
+        return location;
+    }
+
+    private CidrRoutingConfig parseCidrRoutingConfig(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolveNode(props != null ? props.get("CidrRoutingConfig") : null);
+        if (node == null || node.isNull() || !node.isObject()) {
+            return null;
+        }
+        CidrRoutingConfig config = new CidrRoutingConfig();
+        config.setCollectionId(JsonNodes.asText(node.path("CollectionId"), null));
+        config.setLocationName(JsonNodes.asText(node.path("LocationName"), null));
+        return config;
     }
 
     /**

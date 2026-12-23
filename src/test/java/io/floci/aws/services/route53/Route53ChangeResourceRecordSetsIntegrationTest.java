@@ -448,7 +448,54 @@ class Route53ChangeResourceRecordSetsIntegrationTest {
                 Arguments.of("Action", "<Action>CREATE</Action><Action>DELETE</Action>", recordSet),
                 Arguments.of("ResourceRecordSet", "<Action>CREATE</Action><ResourceRecordSet>"
                         + "<Name>other.repeated.example.com.</Name><Type>A</Type>" + A_RECORDS
-                        + "</ResourceRecordSet>", recordSet));
+                        + "</ResourceRecordSet>", recordSet),
+                Arguments.of("CountryCode", "<Action>CREATE</Action>", recordSet
+                        + "<GeoLocation><CountryCode>US</CountryCode><CountryCode>CA</CountryCode></GeoLocation>"),
+                Arguments.of("LocationName", "<Action>CREATE</Action>", recordSet
+                        + "<CidrRoutingConfig><LocationName>a</LocationName><LocationName>b</LocationName>"
+                        + "</CidrRoutingConfig>"));
+    }
+
+    /** A geolocation or CIDR routing record is stored with its location, listed with it, and deleted only as written. */
+    @Test
+    void geoLocationAndCidrRoutingConfigAreStoredListedAndMatchedOnDelete() {
+        String zoneId = createZone("geo-routing.example.com.", "ref-geo-routing");
+        String geo = "<Name>geo.geo-routing.example.com.</Name><Type>A</Type><SetIdentifier>eu</SetIdentifier>"
+                + "<GeoLocation><ContinentCode>EU</ContinentCode><CountryCode>DE</CountryCode>"
+                + "<SubdivisionCode>BY</SubdivisionCode></GeoLocation>" + A_RECORDS;
+        String cidr = "<Name>cidr.geo-routing.example.com.</Name><Type>A</Type><SetIdentifier>office</SetIdentifier>"
+                + "<CidrRoutingConfig><CollectionId>col-1</CollectionId><LocationName>office</LocationName>"
+                + "</CidrRoutingConfig>" + A_RECORDS;
+        given().contentType(XML)
+                .body(changeBatch("<Action>CREATE</Action>", geo))
+                .when().post("/2013-04-01/hostedzone/" + zoneId + "/rrset")
+                .then().statusCode(200);
+        given().contentType(XML)
+                .body(changeBatch("<Action>CREATE</Action>", cidr))
+                .when().post("/2013-04-01/hostedzone/" + zoneId + "/rrset")
+                .then().statusCode(200);
+
+        given().get("/2013-04-01/hostedzone/" + zoneId + "/rrset")
+                .then().statusCode(200)
+                .body(containsString("<SetIdentifier>eu</SetIdentifier><GeoLocation><ContinentCode>EU</ContinentCode>"
+                        + "<CountryCode>DE</CountryCode><SubdivisionCode>BY</SubdivisionCode></GeoLocation>"))
+                .body(containsString("<CidrRoutingConfig><CollectionId>col-1</CollectionId>"
+                        + "<LocationName>office</LocationName></CidrRoutingConfig>"));
+
+        given().contentType(XML)
+                .body(changeBatch("<Action>DELETE</Action>", geo.replace("<CountryCode>DE</CountryCode>", "")))
+                .when().post("/2013-04-01/hostedzone/" + zoneId + "/rrset")
+                .then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidChangeBatch"));
+        given().contentType(XML)
+                .body(changeBatch("<Action>DELETE</Action>", geo))
+                .when().post("/2013-04-01/hostedzone/" + zoneId + "/rrset")
+                .then().statusCode(200);
+
+        given().get("/2013-04-01/hostedzone/" + zoneId + "/rrset")
+                .then().statusCode(200)
+                .body(not(containsString("<GeoLocation>")))
+                .body(containsString("<CidrRoutingConfig>"));
     }
 
     /** One change, {@code change} holding its elements before the record set, which holds {@code recordSet}. */

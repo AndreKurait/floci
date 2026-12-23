@@ -12,7 +12,9 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.DelegationSet;
+import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
@@ -1113,7 +1115,8 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     private static PublicAlias publicAliasTarget(ResourceRecordSet record) {
-        if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null) {
+        if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null
+                || record.getGeoLocation() != null || record.getCidrRoutingConfig() != null) {
             return UNRESOLVED_PUBLIC_ALIAS;
         }
         AliasTarget alias = record.getAliasTarget();
@@ -1584,8 +1587,18 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 && Objects.equals(a.getFailover(), b.getFailover())
                 && Objects.equals(a.getHealthCheckId(), b.getHealthCheckId())
                 && Objects.equals(a.getMultiValueAnswer(), b.getMultiValueAnswer())
+                && geoLocationsMatch(a.getGeoLocation(), b.getGeoLocation())
+                && cidrRoutingConfigsMatch(a.getCidrRoutingConfig(), b.getCidrRoutingConfig())
                 && aliasTargetsMatch(a.getAliasTarget(), b.getAliasTarget())
                 && recordValuesMatch(a.getRecords(), b.getRecords());
+    }
+
+    private static boolean geoLocationsMatch(GeoLocation a, GeoLocation b) {
+        return a == null || b == null ? a == b : a.sameAs(b);
+    }
+
+    private static boolean cidrRoutingConfigsMatch(CidrRoutingConfig a, CidrRoutingConfig b) {
+        return a == null || b == null ? a == b : a.sameAs(b);
     }
 
     private static boolean aliasTargetsMatch(AliasTarget a, AliasTarget b) {

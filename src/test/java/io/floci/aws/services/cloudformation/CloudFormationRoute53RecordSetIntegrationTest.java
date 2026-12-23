@@ -767,6 +767,65 @@ class CloudFormationRoute53RecordSetIntegrationTest {
     }
 
     @Test
+    void geolocationRecordKeepsItsLocationAndCommentThroughAnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "r53-geo-" + suffix;
+        String zoneName = suffix + ".cfn-geo-it.example.test";
+
+        createStack(stackName, geolocationTemplate(zoneName, suffix, "\"CountryCode\": \"US\"", "first answer"));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+        try {
+            String zone = parameterValue("/r53-geo/" + suffix + "/zone");
+            String created = listResourceRecordSets(zone);
+            assertTrue(created.contains("<SetIdentifier>us</SetIdentifier><GeoLocation>"
+                    + "<CountryCode>US</CountryCode></GeoLocation>"), created);
+            Mockito.verify(route53Service).changeResourceRecordSets(eq(zone), anyList(), eq("first answer"));
+
+            updateStack(stackName, geolocationTemplate(zoneName, suffix, "\"ContinentCode\": \"EU\"",
+                    "second answer"));
+            assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            String updated = listResourceRecordSets(zone);
+            assertTrue(updated.contains("<SetIdentifier>us</SetIdentifier><GeoLocation>"
+                    + "<ContinentCode>EU</ContinentCode></GeoLocation>"), updated);
+            assertFalse(updated.contains("<CountryCode>US</CountryCode>"), updated);
+            Mockito.verify(route53Service).changeResourceRecordSets(eq(zone), anyList(), eq("second answer"));
+        } finally {
+            deleteStack(stackName);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    private static String geolocationTemplate(String zoneName, String suffix, String location, String comment) {
+        return """
+                {
+                  "Resources": {
+                    "Zone": {
+                      "Type": "AWS::Route53::HostedZone",
+                      "Properties": {"Name": "%1$s"}
+                    },
+                    "Geo": {
+                      "Type": "AWS::Route53::RecordSet",
+                      "Properties": {
+                        "HostedZoneId": {"Ref": "Zone"},
+                        "Name": "www.%1$s.",
+                        "Type": "A",
+                        "TTL": "60",
+                        "SetIdentifier": "us",
+                        "Comment": "%4$s",
+                        "GeoLocation": {%3$s},
+                        "ResourceRecords": ["192.0.2.10"]
+                      }
+                    },
+                    "ZoneParam": {
+                      "Type": "AWS::SSM::Parameter",
+                      "Properties": {"Name": "/r53-geo/%2$s/zone", "Type": "String", "Value": {"Ref": "Zone"}}
+                    }
+                  }
+                }
+                """.formatted(zoneName, suffix, location, comment);
+    }
+
+    @Test
     void requestIntervalChangeReplacesTheCheckAndDeletesTheOldOneOnceTheUpdateCommits() {
         String stackName = "r53-hc-replace-" + Long.toString(System.nanoTime(), 36);
         createStack(stackName, healthCheckTemplate(30, false, false));

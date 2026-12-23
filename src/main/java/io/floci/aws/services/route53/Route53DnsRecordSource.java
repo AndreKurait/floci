@@ -240,6 +240,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         AliasTarget alias = record.getAliasTarget();
         if (record.getSetIdentifier() != null || record.getWeight() != null || record.getRegion() != null
                 || record.getFailover() != null || record.getHealthCheckId() != null
+                || record.getGeoLocation() != null || record.getCidrRoutingConfig() != null
                 || Boolean.TRUE.equals(record.getMultiValueAnswer())
                 || record.getTtl() != null
                 || record.getRecords() != null && !record.getRecords().isEmpty()) {
@@ -293,6 +294,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                 if (set.getSetIdentifier() != null || set.getAliasTarget() != null
                         || set.getWeight() != null || set.getRegion() != null
                         || set.getFailover() != null || set.getHealthCheckId() != null
+                        || set.getGeoLocation() != null || set.getCidrRoutingConfig() != null
                         || set.getRecords() == null) {
                     return DnsAnswer.refused();
                 }
