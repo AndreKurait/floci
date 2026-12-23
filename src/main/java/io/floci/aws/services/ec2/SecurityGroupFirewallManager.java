@@ -2518,7 +2518,7 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
             return lastSelfAddresses;
         } catch (RuntimeException e) {
             // A transient inspect failure must not move admission to an address Floci does not dial from.
-            LOG.warnv("Could not inspect Floci's own networks, keeping the last answer: {0}", e.getMessage());
+            LOG.warnv("Could not inspect Floci''s own networks, keeping the last answer: {0}", e.getMessage());
             return lastSelfAddresses;
         }
     }
