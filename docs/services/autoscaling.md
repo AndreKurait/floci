@@ -657,7 +657,9 @@ Two settings spare such a client the wait. The request then answers later, after
 what AWS does**, so both are off by default:
 
 - `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES=true`: `UpdateAutoScalingGroup` answers once the group has its
-  desired number of instances in service. A stack that updates a group doesn't wait for that.
+  desired number of instances in service. A stack that updates a group doesn't wait for that. An update that makes the
+  group smaller waits until the instances it removes are terminated, so a client that sets the capacity to 0 before it
+  deletes the group can take longer with this setting than without.
 - `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES=true`: `DeleteAutoScalingGroup` with `ForceDelete=true`
   answers once the instances are terminated and their network interfaces are gone.
 
