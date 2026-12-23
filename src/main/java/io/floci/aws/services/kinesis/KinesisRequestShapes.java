@@ -7,7 +7,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 
 /** Request constraints vendored from botocore by regen_kinesis_shapes.py. */
-final class KinesisRequestShapes {
+public final class KinesisRequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/kinesis-request-shapes.json", "Kinesis request shapes",
@@ -47,7 +47,7 @@ final class KinesisRequestShapes {
     private KinesisRequestShapes() {
     }
 
-    static void check(String operation, JsonNode request) {
+    public static void check(String operation, JsonNode request) {
         CHECK.check(operation, request);
     }
 

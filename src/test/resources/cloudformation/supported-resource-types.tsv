@@ -190,6 +190,7 @@ AWS::KMS::Alias	KmsCfnProvisioner
 AWS::KMS::Key	KmsCfnProvisioner
 AWS::Kinesis::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Kinesis::Stream	KinesisCfnProvisioner
+AWS::Kinesis::StreamConsumer	KinesisStreamConsumerCfnProvisioner
 AWS::KinesisFirehose::DeliveryStream	FirehoseCfnProvisioner
 AWS::Lambda::Alias	LambdaVersionAliasCfnProvisioner
 AWS::Lambda::CodeSigningConfig	LambdaCodeSigningConfigCfnProvisioner
