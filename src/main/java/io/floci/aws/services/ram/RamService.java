@@ -108,6 +108,20 @@ public class RamService implements StoredResourceArns {
                 new TypeReference<Map<String, Boolean>>() {});
         invitations = storageFactory.create("ram", "ram-resource-share-invitations.json",
                 new TypeReference<Map<String, ResourceShareInvitation>>() {});
+        registerLegacyOwners();
+    }
+
+    /**
+     * An entry saved before accounts kept their own, under a key with no account prefix, belongs to the account that
+     * holds it now: a share to the account its ARN names, which owns it, and an invitation to the account it was sent
+     * to, as {@link #putInvitation} keeps it, not to the sender whose account its ARN names. The organization
+     * setting names no account and stays the default account's.
+     */
+    private void registerLegacyOwners() {
+        AccountAwareStorageBackend.registerLegacyOwner(shares,
+                share -> AwsArnUtils.accountOrDefault(share.getResourceShareArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(invitations, ResourceShareInvitation::receiverAccountId);
+        AccountAwareStorageBackend.registerLegacyOwner(settings, enabled -> null);
     }
 
     public boolean enableSharingWithAwsOrganization() {
