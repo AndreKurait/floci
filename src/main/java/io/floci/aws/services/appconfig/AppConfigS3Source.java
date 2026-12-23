@@ -105,6 +105,8 @@ public class AppConfigS3Source {
     private void authorize(ConfigurationProfile profile, String action, String resource,
                            Map<String, List<String>> resourceContext) {
         Map<String, List<String>> context = new HashMap<>(resourceContext);
+        // AppConfig makes this call itself, over TLS as AWS's services are reached, however its own caller connected:
+        // https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/sec_protect_data_transit_encrypt.html
         context.put("aws:SecureTransport", List.of("true"));
         context.put("aws:RequestedRegion", List.of(regions.getRegion()));
         if (authorizer.authorizeWithoutSourceContextWithResourceKeys("appconfig", profile.getRetrievalRoleArn(),
