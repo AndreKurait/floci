@@ -306,7 +306,7 @@ public class MarketplaceService implements Resettable {
     public ObjectNode putResourcePolicy(JsonNode request, String region) {
         validateRegion(region);
         String arn = text(request, "ResourceArn", true);
-        ensureResource(arn);
+        ensureEntity(arn);
         String policy = text(request, "Policy", true);
         try {
             mapper.readTree(policy);
@@ -318,8 +318,9 @@ public class MarketplaceService implements Resettable {
     }
 
     /**
-     * The resource policy of the entity or change set {@code arn} names, read in the account the ARN names, whichever
-     * account asks; empty for another ARN or one with no policy.
+     * The resource policy of the entity {@code arn} names, read in the account the ARN names, whichever account asks;
+     * empty for another ARN or one with no policy. A change set's ARN has one only if it was stored before the
+     * resource policy calls refused that ARN.
      */
     public Optional<String> storedResourcePolicy(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "aws-marketplace")) {
@@ -368,7 +369,7 @@ public class MarketplaceService implements Resettable {
         if (arn == null || arn.isBlank()) {
             throw validation("ResourceArn is required.");
         }
-        ensureResource(arn);
+        ensureEntity(arn);
         JsonNode policy = resourcePolicies.get(arn).orElseThrow(() -> notFound("Resource policy", arn));
         return mapper.createObjectNode().put("Policy", JsonNodes.asText(policy));
     }
@@ -378,7 +379,7 @@ public class MarketplaceService implements Resettable {
         if (arn == null || arn.isBlank()) {
             throw validation("ResourceArn is required.");
         }
-        ensureResource(arn);
+        ensureEntity(arn);
         if (resourcePolicies.get(arn).isEmpty()) {
             throw notFound("Resource policy", arn);
         }
@@ -801,13 +802,27 @@ public class MarketplaceService implements Resettable {
     }
 
     private void ensureResource(String arn) {
-        boolean exists = entities.scan(key -> true).stream()
-                .anyMatch(entity -> arn.equals(JsonNodes.asText(entity.path("EntityArn"))))
-                || changeSets.scan(key -> true).stream()
+        boolean exists = isEntity(arn) || changeSets.scan(key -> true).stream()
                 .anyMatch(changeSet -> arn.equals(JsonNodes.asText(changeSet.path("ChangeSetArn"))));
         if (!exists) {
             throw notFound("Resource", arn);
         }
+    }
+
+    /**
+     * The resource policy calls take an entity: the catalog's authorization reference lists no change set for
+     * PutResourcePolicy, GetResourcePolicy or DeleteResourcePolicy, so a change set's ARN answers as an ARN of no
+     * resource does. Its tags go by that ARN, which {@link #ensureResource} accepts.
+     */
+    private void ensureEntity(String arn) {
+        if (!isEntity(arn)) {
+            throw notFound("Resource", arn);
+        }
+    }
+
+    private boolean isEntity(String arn) {
+        return entities.scan(key -> true).stream()
+                .anyMatch(entity -> arn.equals(JsonNodes.asText(entity.path("EntityArn"))));
     }
 
     private static ArrayNode requireArray(JsonNode node, String field) {

@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -100,6 +101,50 @@ class MarketplaceServiceTest {
         assertEquals(Optional.empty(), service.storedEntityArn(open.replace("000000000000", "111111111111")));
         assertEquals(Optional.empty(), service.storedEntityArn(open.replace(":aws-marketplace:", ":sqs:")));
         assertEquals(Optional.empty(), service.storedEntityArn(open.replace(id, "prod-none")));
+    }
+
+    /**
+     * Catches: a resource policy put on, read from and deleted from a change set. The resource policy calls take an
+     * entity, so a change set's ARN answers as an ARN of no resource does, and nothing is stored under it. Its tags
+     * still go by that ARN, which the tag calls take.
+     */
+    @Test
+    void theResourcePolicyCallsRefuseAChangeSetArnAndTheTagCallsTakeIt() throws Exception {
+        JsonNode started = service.startChangeSet(mapper.readTree("""
+                {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
+                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}],
+                "ChangeSetTags":[{"Key":"team","Value":"data"}]}
+                """), "us-east-1");
+        String changeSet = JsonNodes.asText(started.path("ChangeSetArn"));
+        JsonNode described = service.describeChangeSet("AWSMarketplace", JsonNodes.asText(started.path("ChangeSetId")),
+                "us-east-1");
+        String entity = JsonNodes.asText(described.path("ChangeSet").get(0).path("EntityArn"));
+
+        assertNotFound(() -> service.putResourcePolicy(putRequest(changeSet), "us-east-1"));
+        assertNotFound(() -> service.getResourcePolicy(changeSet, "us-east-1"));
+        assertNotFound(() -> service.deleteResourcePolicy(changeSet, "us-east-1"));
+        assertEquals(Optional.empty(), service.storedResourcePolicy(changeSet));
+
+        service.putResourcePolicy(putRequest(entity), "us-east-1");
+        assertTrue(JsonNodes.asText(service.getResourcePolicy(entity, "us-east-1").path("Policy"))
+                .contains("2012-10-17"));
+        service.deleteResourcePolicy(entity, "us-east-1");
+        assertEquals(Optional.empty(), service.storedResourcePolicy(entity));
+
+        service.catalogTagResource(mapper.readTree("{\"ResourceArn\":\"" + changeSet
+                + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}"), "us-east-1");
+        assertEquals(Map.of("team", "web"), service.storedTags(changeSet));
+    }
+
+    private JsonNode putRequest(String arn) throws Exception {
+        return mapper.readTree("{\"ResourceArn\":\"" + arn
+                + "\",\"Policy\":\"{\\\"Version\\\":\\\"2012-10-17\\\"}\"}");
+    }
+
+    private static void assertNotFound(Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals("ResourceNotFoundException", refused.getErrorCode());
+        assertEquals(404, refused.getHttpStatus());
     }
 
     @Test
