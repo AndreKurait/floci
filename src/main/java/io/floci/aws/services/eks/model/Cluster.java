@@ -108,6 +108,14 @@ public class Cluster {
     private boolean explicitVersion;
 
     /**
+     * The Kubernetes version the cluster was created with, once an update has changed {@code version}: the one its
+     * k3s runs, which no update changes. Persisted for a restart, and left out of every response by EksController.
+     */
+    @JsonProperty("k3sVersion")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String k3sVersion;
+
+    /**
      * Resolved Docker container/volume name for this cluster's k3s resources. In-memory only
      * (never part of the AWS response shape): assigned when the container is started, or
      * re-resolved deterministically from surviving Docker resources on restore.
@@ -350,6 +358,12 @@ public class Cluster {
     public String getPodCidr() { return podCidr; }
     public void setPodCidr(String podCidr) { this.podCidr = podCidr; }
 
+    public String getK3sVersion() { return k3sVersion; }
+    public void setK3sVersion(String k3sVersion) { this.k3sVersion = k3sVersion; }
+
+    /** The Kubernetes version the cluster's k3s runs, which is not {@code version} once an update changed that. */
+    public String runningVersion() { return k3sVersion != null ? k3sVersion : version; }
+
     public boolean isExplicitVersion() { return explicitVersion; }
     public void setExplicitVersion(boolean explicitVersion) { this.explicitVersion = explicitVersion; }
 
@@ -385,6 +399,7 @@ public class Cluster {
         c.podCidr = this.podCidr;
         c.finalizePending = this.finalizePending;
         c.explicitVersion = this.explicitVersion;
+        c.k3sVersion = this.k3sVersion;
         c.dockerName = this.dockerName;
         c.dockerNameRegion = this.dockerNameRegion;
         c.nodeInstanceType = this.nodeInstanceType;

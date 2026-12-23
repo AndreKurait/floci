@@ -2753,15 +2753,16 @@ public class EksClusterManager
     /**
      * Resolves the k3s container image for a cluster.
      * Uses imageTemplate if configured, otherwise maps explicitly requested Kubernetes versions
-     * to stable k3s images, falling back to the configured defaultImage when no version was requested.
+     * to stable k3s images, falling back to the configured defaultImage when no version was requested. A cluster
+     * whose version was updated keeps the image it was created with, also when its container is made again.
      */
     String resolveClusterImage(Cluster cluster) {
         String configuredDefault = config.services().eks().defaultImage();
         boolean hasExplicitVersion = cluster != null
-                && (cluster.isExplicitVersion()
-                        || (cluster.getVersion() != null && !EksService.DEFAULT_K8S_VERSION.equals(cluster.getVersion())));
+                && (cluster.isExplicitVersion() || (cluster.runningVersion() != null
+                        && !EksService.DEFAULT_K8S_VERSION.equals(cluster.runningVersion())));
         if (hasExplicitVersion) {
-            String version = cluster.getVersion();
+            String version = cluster.runningVersion();
             if (config.services().eks().imageTemplate().isPresent()) {
                 String template = config.services().eks().imageTemplate().get();
                 return template.contains("%s") ? String.format(template, version) : template;
@@ -4628,8 +4629,8 @@ public class EksClusterManager
      * the Deployments, and so does one whose catalog has no worker image.
      */
     boolean autoModeNodesServeClusterDns(Cluster cluster) {
-        return nodeIsAutoMode(cluster) && imageCatalog != null && cluster.getVersion() != null
-                && servesClusterDns(autoModeWorkerImages(imageCatalog, cluster.getVersion()));
+        return nodeIsAutoMode(cluster) && imageCatalog != null && cluster.runningVersion() != null
+                && servesClusterDns(autoModeWorkerImages(imageCatalog, cluster.runningVersion()));
     }
 
     static boolean servesClusterDns(Map<String, CatalogImage> workerImages) {
@@ -6415,7 +6416,7 @@ public class EksClusterManager
 
     /** Resolve both worker-capable architectures once for a reconciliation pass. */
     Map<String, CatalogImage> autoModeWorkerImages(Cluster cluster) {
-        return autoModeWorkerImages(imageCatalog, cluster.getVersion());
+        return autoModeWorkerImages(imageCatalog, cluster.runningVersion());
     }
 
     /** Use the same worker image selection in the manager and its compute fixture. */

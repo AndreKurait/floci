@@ -6552,6 +6552,24 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void aClusterWhoseVersionWasUpdatedKeepsItsImageAcrossARestart() {
+            // Catches: a restart that starts a newer or an older k3s on the data volume of the one before.
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
+            Cluster updated = new Cluster();
+            updated.setVersion("1.31");
+            updated.setExplicitVersion(true);
+            updated.setK3sVersion(updated.runningVersion());
+            updated.setVersion("1.32");
+            assertPinnedK3sImage("rancher/k3s:v1.31.5-k3s1", manager.resolveClusterImage(
+                    mapper.readValue(mapper.writeValueAsString(updated), Cluster.class)));
+
+            Cluster unversioned = new Cluster();
+            unversioned.setK3sVersion("1.29");
+            unversioned.setVersion("1.30");
+            assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(unversioned));
+        }
+
+        @Test
         void resolveClusterImageUsesConfiguredImageTemplate() {
             when(eks.imageTemplate()).thenReturn(Optional.of("internal.registry.io/k3s:v%s-custom"));
 

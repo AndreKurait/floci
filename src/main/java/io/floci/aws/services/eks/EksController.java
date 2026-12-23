@@ -26,6 +26,7 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpdateNodegroupConfigRequest;
 import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
@@ -208,7 +209,8 @@ public class EksController {
             cluster = cluster.copy();
             cluster.setEndpoint(reported);
         }
-        if (cluster == null || (!cluster.isExplicitVersion() && cluster.getNodeInstanceType() == null
+        if (cluster == null || (!cluster.isExplicitVersion() && cluster.getK3sVersion() == null
+                && cluster.getNodeInstanceType() == null
                 && cluster.getNodePrivateIp() == null && cluster.getNodeSubnetId() == null
                 && cluster.getNodePodPrefixes() == null
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
@@ -220,6 +222,7 @@ public class EksController {
         Cluster response = cluster.copy();
         response.setDockerNameRegion(null);
         response.setExplicitVersion(false);
+        response.setK3sVersion(null);
         response.setNodeInstanceType(null);
         response.setNodePrivateIp(null);
         response.setNodeSubnetId(null);
@@ -559,6 +562,13 @@ public class EksController {
             case "serviceIpv4Cidr" -> JsonNodes.asText(value).equals(current.getServiceIpv4Cidr());
             default -> false;
         };
+    }
+
+    @POST
+    @Path("/clusters/{name}/updates")
+    public Response updateClusterVersion(@PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.updateClusterVersion(name,
+                bound("UpdateClusterVersion", body, UpdateClusterVersionRequest.class)))).build();
     }
 
     @GET

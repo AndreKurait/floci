@@ -35,6 +35,7 @@ import tools.jackson.databind.SerializationFeature;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -436,9 +437,12 @@ public class EksAddonService {
                 new StoredUpdate(update, addonName == null ? null : addonName.trim(), request));
     }
 
-    /** As above, for an update made to the node group {@code nodegroupArn}; {@code kept} is null for a stack's. */
-    public Update recordNodegroupUpdate(Cluster cluster, String nodegroupArn, String type, List<UpdateParam> params,
-                                        KeptRequest kept) {
+    /**
+     * As above, for an update made to the node group {@code nodegroupArn}, or to the cluster when it is null;
+     * {@code kept} is null for a stack's.
+     */
+    public Update recordUpdateOf(Cluster cluster, String nodegroupArn, String type, List<UpdateParam> params,
+                                 KeptRequest kept) {
         return store(cluster, type, params, update -> new StoredUpdate(update, null, null, nodegroupArn, kept));
     }
 
@@ -471,6 +475,17 @@ public class EksAddonService {
             throw new AwsException("InvalidParameterException", TOKEN_REUSED, 400);
         }
         return earlier.map(StoredUpdate::update);
+    }
+
+    /** The cluster's newest update of its Kubernetes version, up or back; empty when no update changed it. */
+    public Optional<Update> lastVersionChange(Cluster cluster) {
+        String p = prefix(cluster);
+        return updatesStorage.scan(k -> k.startsWith(p)).stream()
+                .filter(stored -> stored.addonName() == null && stored.nodegroupArn() == null)
+                .map(StoredUpdate::update)
+                .filter(update -> EksClusterVersions.UPGRADE.equals(update.type())
+                        || EksClusterVersions.ROLLBACK.equals(update.type()))
+                .max(Comparator.comparingDouble(Update::createdAt));
     }
 
     /** The update an earlier UpdateClusterConfig with this {@code clientRequestToken} made, with its request. */

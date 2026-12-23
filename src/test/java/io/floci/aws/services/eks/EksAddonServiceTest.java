@@ -509,7 +509,7 @@ class EksAddonServiceTest {
         Fixture fixture = fixture();
         List<String> made = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
-            made.add(fixture.service.recordNodegroupUpdate(fixture.cluster, "arn:ng", "ConfigUpdate", List.of(), null)
+            made.add(fixture.service.recordUpdateOf(fixture.cluster, "arn:ng", "ConfigUpdate", List.of(), null)
                     .id());
         }
         assertEquals(made, fixture.service.listUpdateIds(fixture.cluster, null, "arn:ng", null, null).items());

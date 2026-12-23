@@ -40,6 +40,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `CreateCluster` | Create a new EKS cluster |
 | `DescribeCluster` | Describe a cluster by name |
 | `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection, zonal shift, hybrid node networks, control plane tier or EKS Auto Mode |
+| `UpdateClusterVersion` | Change the Kubernetes version a cluster reports, up or back by one minor version |
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
 | `CreateAccessEntry` | Create STANDARD, EC2_LINUX or EC2 (EKS Auto Mode) access-entry metadata |
@@ -62,7 +63,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `ListAddons` | List addon names installed in a cluster with pagination |
 | `UpdateAddon` | Update addon configuration, version, or service account role |
 | `ListUpdates` | List the ids of the updates made to a cluster, one add-on or one node group, oldest first, with pagination |
-| `DescribeUpdate` | Describe an update of an addon, a node group or a cluster's configuration |
+| `DescribeUpdate` | Describe an update of an addon, a node group or a cluster's configuration or version |
 | `DeleteAddon` | Delete an addon from a cluster |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
 | `CreateNodegroup` | Create node group metadata for a cluster |
@@ -1521,6 +1522,26 @@ Floci supports standard AWS EKS Kubernetes versions (`1.xx`, 1.28 and above). Kn
 
 Each mapped image, `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` and the two storage images above carry the digest of the tag's multi-arch index, so a node runs the same image on amd64 and arm64 until you change the setting. A version that is not mapped resolves to its tag alone.
 
+#### Updating a cluster's version
+
+`UpdateClusterVersion` changes the version the cluster reports. The k3s the cluster runs is not changed: it keeps the
+image the cluster was created with, also when its container is made again after a restart. `kubectl version` and the
+features of the Kubernetes API therefore stay those of the first version, and so do the images of EKS Auto Mode's
+nodes. New node groups and the default add-on versions follow the version the cluster reports.
+
+The update is `Successful` at once, and `ListUpdates` and `DescribeUpdate` return it with the type `VersionUpdate`, or
+`VersionRollback` for a way back. A repeat of the request with the same `clientRequestToken` returns the first one's
+update.
+
+- **Up** goes by one minor version, with every managed node group on the cluster's present version. `force` does not
+  pass over a node group that is behind.
+- **Back** goes by one minor version, within seven days of the upgrade it undoes, so not below the version the cluster
+  was created with. A node group on a newer version than the one asked for is refused with `InvalidStateException`
+  unless `force` is `true`, and a cluster with the upgrade policy `STANDARD` does not go back to a version in extended
+  support.
+- `rollbackConfig.timeoutMinutes` is 120 to 10080. No rollback in Floci takes that long, so it changes nothing else.
+- Floci has no cluster insights, so an upgrade is never refused for one.
+
 When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:v1.36.0-k3s1` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
 
 You can specify standard EKS `version` and `kubernetesNetworkConfig.serviceIpv4Cidr` when creating a cluster:
@@ -2000,6 +2021,5 @@ eks.deleteCluster(r -> r.name("my-cluster"));
 
 The following EKS features are not yet supported:
 
-- `UpdateClusterVersion`
 - `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection`, `zonalShiftConfig`, `remoteNetworkConfig`, `controlPlaneScalingConfig` and the EKS Auto Mode members
 - Identity provider configs

@@ -527,8 +527,9 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     @Test
-    void anEksNodegroupsUpdatesAreCheckedOnTheNodegroup() {
-        // Catches: a node group update made or read with a grant on another node group.
+    void anEksUpdateIsCheckedOnTheNodegroupOrClusterItIsMadeTo() {
+        // Catches: a node group update made or read with a grant on another node group, and a cluster's version
+        // changed with a grant on a node group.
         String user = user("route-eks-ng");
         String name = "route-ng-" + suffix();
         String base = "/clusters/" + name + "/node-groups";
@@ -550,6 +551,11 @@ class IamRestRouteEnforcementIntegrationTest {
             as(user, "eks").body(route[2]).post(base + "/ng-0" + route[1]).then().statusCode(200);
         }
         String updates = "/clusters/" + name + "/updates";
+        String cluster = arns[0].replace(":nodegroup/", ":cluster/").replaceAll("/ng-0/.*", "");
+        policy(user, allow("eks:UpdateClusterVersion", arns[0]));
+        refused(as(user, "eks").body("{\"version\":\"1.30\"}").post(updates).then(), "eks:UpdateClusterVersion");
+        policy(user, allow("eks:UpdateClusterVersion", cluster));
+        as(user, "eks").body("{\"version\":\"1.30\"}").post(updates).then().statusCode(200);
         List<String> ids = eks().queryParam("nodegroupName", "ng-0").get(updates).then().statusCode(200)
                 .extract().path("updateIds");
         String[][] reads = {{"eks:ListUpdates", updates}, {"eks:DescribeUpdate", updates + "/" + ids.getFirst()}};

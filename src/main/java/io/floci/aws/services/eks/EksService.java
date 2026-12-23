@@ -73,6 +73,7 @@ import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpdateLabelsPayload;
 import io.floci.aws.services.eks.model.UpdateNodegroupConfigRequest;
 import io.floci.aws.services.eks.model.UpdateNodegroupVersionRequest;
@@ -1363,6 +1364,51 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return defaultPublicAccessCidrs(network == null ? null : network.getIpFamily());
     }
 
+    /**
+     * UpdateClusterVersion, up by one minor version or back ({@link EksClusterVersions}). The cluster reports the new
+     * version at once, and its k3s keeps the one it runs ({@link Cluster#runningVersion()}).
+     */
+    public Update updateClusterVersion(String name, UpdateClusterVersionRequest request) {
+        String key = clusterKey(requireClusterInRequestRegion(name));
+        if (request == null || request.version() == null || request.version().isBlank()) {
+            throw new AwsException("InvalidParameterException", "version is required", 400);
+        }
+        if (request.rollbackConfig() != null && !request.rollbackConfig().valid()) {
+            throw new AwsException("InvalidParameterException",
+                    "rollbackConfig.timeoutMinutes must be between 120 and 10080", 400);
+        }
+        EksAddonService.KeptRequest kept = EksAddonService.KeptRequest.of("UpdateClusterVersion",
+                request.clientRequestToken(), request);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = requireClusterInRequestRegion(name);
+            EksAddonService.requireActiveCluster(cluster);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, null, kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            String type = EksClusterVersions.requireUpdate(cluster, request.version(),
+                    Boolean.TRUE.equals(request.force()), listNodeGroupsForCluster(key, accountId),
+                    addons.lastVersionChange(cluster), Instant.now());
+            List<Update> made = new ArrayList<>();
+            saveClusterIfNotDeleting(accountId, key, current -> {
+                current.setK3sVersion(current.runningVersion());
+                current.setVersion(request.version());
+                made.add(addons.recordUpdateOf(current, null, type,
+                        List.of(new UpdateParam("Version", request.version()),
+                                new UpdateParam("PlatformVersion", current.getPlatformVersion())), kept));
+            });
+            if (made.isEmpty()) {
+                throw clusterNotFound(name);
+            }
+            if (!config.services().eks().mock()) {
+                LOG.infov("EKS cluster {0} reports Kubernetes version {1} from now on; its k3s stays as it was created",
+                        name, request.version());
+            }
+            return made.getFirst();
+        }
+    }
+
     private static final Map<String, Integer> AUTHENTICATION_MODE_RANK =
             Map.of("CONFIG_MAP", 0, "API_AND_CONFIG_MAP", 1, "API", 2);
 
@@ -2043,7 +2089,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * it a version in standard support, while Floci reports {@link #DEFAULT_K8S_VERSION} for it.
      */
     private static boolean inStandardSupport(Cluster cluster) {
-        return !cluster.isExplicitVersion() || EksVersionCalendar.inStandardSupport(cluster.getVersion(), Instant.now());
+        return (!cluster.isExplicitVersion() && cluster.getK3sVersion() == null)
+                || EksVersionCalendar.inStandardSupport(cluster.getVersion(), Instant.now());
     }
 
     private static final List<String> EGRESS_MODES = List.of("AWS_MANAGED", "CUSTOMER_ROUTED", "CUSTOMER_ISOLATED");
@@ -3197,11 +3244,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         List<Update> updates = new ArrayList<>();
         if (settings != null) {
-            updates.add(addons.recordNodegroupUpdate(cluster, nodeGroup.getNodegroupArn(), "ConfigUpdate",
+            updates.add(addons.recordUpdateOf(cluster, nodeGroup.getNodegroupArn(), "ConfigUpdate",
                     EksNodegroupUpdateParams.of(settings), kept));
         }
         if (version != null) {
-            updates.add(addons.recordNodegroupUpdate(cluster, nodeGroup.getNodegroupArn(), "VersionUpdate",
+            updates.add(addons.recordUpdateOf(cluster, nodeGroup.getNodegroupArn(), "VersionUpdate",
                     versionParams, kept));
         }
         return updates;
@@ -3311,19 +3358,13 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (version.equals(nodeGroup.getVersion()) || version.equals(cluster.getVersion())) {
             return;
         }
-        int minor = minorVersion(version);
-        if (minor < 0 || minor > minorVersion(cluster.getVersion())
-                || minor < minorVersion(nodeGroup.getVersion()) - 1) {
+        int minor = EksClusterVersions.minor(version);
+        if (minor < 0 || minor > EksClusterVersions.minor(cluster.getVersion())
+                || minor < EksClusterVersions.minor(nodeGroup.getVersion()) - 1) {
             throw new AwsException("InvalidParameterException", "Nodegroup " + nodeGroup.getNodegroupName()
                     + " can't be updated from Kubernetes version " + nodeGroup.getVersion() + " to " + version
                     + ": it goes up to its cluster's, " + cluster.getVersion() + ", or back by one minor version", 400);
         }
-    }
-
-    /** The minor version of a Kubernetes version EKS names, such as 31 for 1.31; -1 for anything else. */
-    private static int minorVersion(String version) {
-        Matcher matcher = K8S_VERSION_PATTERN.matcher(version == null ? "" : version);
-        return matcher.matches() ? Integer.parseInt(matcher.group(1)) : -1;
     }
 
     private void requireSameLaunchTemplate(String region, Nodegroup nodeGroup, Object requested) {

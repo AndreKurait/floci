@@ -137,7 +137,7 @@ class EksAutoModeComputeTest {
         when(clusterManager.imageCatalog()).thenReturn(imageCatalog);
         when(clusterManager.autoModeWorkerImages(any(Cluster.class))).thenAnswer(inv -> {
             Cluster cluster = inv.getArgument(0);
-            return EksClusterManager.autoModeWorkerImages(imageCatalog, cluster.getVersion());
+            return EksClusterManager.autoModeWorkerImages(imageCatalog, cluster.runningVersion());
         });
         when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of());
         when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(

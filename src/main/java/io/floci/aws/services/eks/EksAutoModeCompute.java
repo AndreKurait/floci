@@ -790,7 +790,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
         CatalogImage image = workerImages.get(architecture);
         if (image == null) {
             throw new IllegalStateException("the image catalog has no worker-capable EKS optimized "
-                    + "Amazon Linux 2023 " + architecture + " image for Kubernetes " + cluster.getVersion());
+                    + "Amazon Linux 2023 " + architecture + " image for Kubernetes " + cluster.runningVersion());
         }
         String imageId = image.imageId;
         // A cluster deleted since the pass began keeps nothing this pass would make.
