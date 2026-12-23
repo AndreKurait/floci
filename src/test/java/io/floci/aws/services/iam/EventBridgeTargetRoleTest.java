@@ -192,7 +192,7 @@ class EventBridgeTargetRoleTest {
         iamService.putRolePolicy("delivery", "anything", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"events:PutRule","Resource":"*"}]}""");
 
-        assertRefused(BUS, role);
+        assertRefused(BUS, role, "AccessDeniedException");
     }
 
     // Catches: a role of the target's account taken in place of one of the rule's.
@@ -228,7 +228,7 @@ class EventBridgeTargetRoleTest {
         AwsException refusal = assertThrows(AwsException.class,
                 () -> invoker.invokeManagedTarget(target(target, null), EVENT, "us-east-1", RULE));
 
-        assertEquals("AccessDeniedException", refusal.getErrorCode());
+        assertEquals("FailedToAssumeRole", refusal.getErrorCode());
         assertEquals(List.of(), delivered());
     }
 
@@ -242,11 +242,16 @@ class EventBridgeTargetRoleTest {
         assertDelivered(target);
     }
 
+    /** Refused for a role EventBridge cannot assume. */
     private void assertRefused(String target, String roleArn) {
+        assertRefused(target, roleArn, "FailedToAssumeRole");
+    }
+
+    private void assertRefused(String target, String roleArn, String code) {
         AwsException refusal = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target(target, roleArn), EVENT, "us-east-1", RULE));
 
-        assertEquals("AccessDeniedException", refusal.getErrorCode());
+        assertEquals(code, refusal.getErrorCode());
         assertEquals(List.of(), delivered());
     }
 

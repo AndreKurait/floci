@@ -145,7 +145,7 @@ class EventBridgeCrossTenantTargetsTest {
     void anotherAccountsBusIsNotSentToWithoutARole() {
         allowPutEventsOnTheOtherBus();
 
-        assertTrue(refused(target(OTHER_BUS, null)).getMessage().contains("has no RoleArn"));
+        assertTrue(notAssumed(target(OTHER_BUS, null)).getMessage().contains("has no RoleArn"));
 
         verify(eventBridgeService, never()).putEvents(anyList(), anyString(), anyString());
     }
@@ -217,7 +217,7 @@ class EventBridgeCrossTenantTargetsTest {
 
     @Test
     void aStreamIsNotWrittenToWithoutARole() {
-        assertTrue(refused(target(STREAM, null)).getMessage().contains("has no RoleArn"));
+        assertTrue(notAssumed(target(STREAM, null)).getMessage().contains("has no RoleArn"));
 
         verify(kinesisService, never()).putRecordForAccount(any(), any(), any(), any(), any());
     }
@@ -241,7 +241,7 @@ class EventBridgeCrossTenantTargetsTest {
 
     @Test
     void aStateMachineIsNotStartedWithoutARole() {
-        assertTrue(refused(target(MACHINE, null)).getMessage().contains("has no RoleArn"));
+        assertTrue(notAssumed(target(MACHINE, null)).getMessage().contains("has no RoleArn"));
 
         verify(stepFunctionsService, never()).startExecution(any(), any(), any(), any());
     }
@@ -255,7 +255,7 @@ class EventBridgeCrossTenantTargetsTest {
                 null, 3600, null).getArn();
         iamService.putRolePolicy("untrusted", "start", allow("states:StartExecution", MACHINE));
 
-        refused(target(MACHINE, untrusted));
+        notAssumed(target(MACHINE, untrusted));
 
         verify(stepFunctionsService, never()).startExecution(any(), any(), any(), any());
     }
@@ -422,15 +422,24 @@ class EventBridgeCrossTenantTargetsTest {
     }
 
     private AwsException refused(Target target) {
+        return refused(target, "AccessDeniedException");
+    }
+
+    /** The refusal of a target with no role EventBridge can assume, which goes by a code of its own. */
+    private AwsException notAssumed(Target target) {
+        return refused(target, "FailedToAssumeRole");
+    }
+
+    private AwsException refused(Target target, String code) {
         AwsException refusal = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target, EVENT, "us-east-1", RULE));
-        assertEquals("AccessDeniedException", refusal.getErrorCode());
+        assertEquals(code, refusal.getErrorCode());
         assertEquals(403, refusal.getHttpStatus());
         return refusal;
     }
 
     private void assertNotOfTheRulesPartition(Target target) {
-        AwsException refusal = refused(target);
+        AwsException refusal = notAssumed(target);
         assertTrue(refusal.getMessage().contains("The role " + target.getRoleArn() + " is not of the rule's partition"),
                 refusal.getMessage());
     }

@@ -34,8 +34,9 @@ import java.util.Optional;
  * own policy too ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). A role of another partition than the rule's
  * is refused. The EventBridge user guide gives the role as the target's {@code RoleArn}, says "This execution role must
  * be in the same account as the event bus", and that "EventBridge now requires all new cross account event bus targets
- * to add IAM roles". A refusal is an {@code AccessDeniedException}, which a delivery does not retry. With enforcement
- * off every delivery is allowed, as before.
+ * to add IAM roles". A refusal is an {@code AccessDeniedException}, or for a role EventBridge may not assume
+ * {@link TargetDispatcher#FAILED_TO_ASSUME_ROLE}, neither of which a delivery retries. With enforcement off every
+ * delivery is allowed, as before.
  *
  * <p>The guide gives a resource-based policy for a few kinds of target ({@link IamAuthorizedActions#ruleTargets}); a
  * rule reaches a target of any other kind only as its role, so such a target needs one the rule's account has and
@@ -132,7 +133,8 @@ public class EventBridgeTargetAccess {
      * {@code ruleArn} of {@code ruleAccount}, its {@code aws:SourceArn} and {@code aws:SourceAccount}, on a target of
      * the rule's partition.
      *
-     * @throws AwsException {@code AccessDeniedException} when neither allows the delivery
+     * @throws AwsException {@link TargetDispatcher#FAILED_TO_ASSUME_ROLE} when EventBridge may not assume the role
+     *         named, {@code AccessDeniedException} when neither allows the delivery
      */
     public void requireRoleOrPolicy(String ruleArn, String ruleAccount, String targetArn, String roleArn,
                                     String action, String operation, JsonNode request, String region) {
@@ -187,7 +189,8 @@ public class EventBridgeTargetAccess {
      * {@code ruleAccount} reaches only as the role in its {@code RoleArn}, unless {@code roleArn} is a role of that
      * account and of the rule's partition, or of {@code region}'s without a rule, that trusts EventBridge for the rule.
      *
-     * @throws AwsException {@code AccessDeniedException} when the target needs a role and has no such one
+     * @throws AwsException {@link TargetDispatcher#FAILED_TO_ASSUME_ROLE} when the target needs a role and has no such
+     *         one
      */
     public void requireRole(String ruleArn, String ruleAccount, String targetArn, String roleArn, String region) {
         String service = AwsArnUtils.isArn(targetArn) ? AwsArnUtils.parse(targetArn).service() : null;
@@ -198,15 +201,16 @@ public class EventBridgeTargetAccess {
 
     private void requireTrusted(String ruleArn, String ruleAccount, String targetArn, String roleArn, String region) {
         if (roleArn == null || roleArn.isBlank()) {
-            refuse(ruleArn, targetArn, "The target " + targetArn + " has no RoleArn for EventBridge to deliver with.");
+            refuseRole(ruleArn, targetArn, "The target " + targetArn
+                    + " has no RoleArn for EventBridge to deliver with.");
         }
         if (ruleAccount == null || ruleAccount.isBlank()) {
-            refuse(ruleArn, targetArn, "No rule account to check the role " + roleArn + " against.");
+            refuseRole(ruleArn, targetArn, "No rule account to check the role " + roleArn + " against.");
         }
         if (!inPartition(roleArn, ruleArn, region)) {
-            refuse(ruleArn, targetArn, "The role " + roleArn + " is not of the rule's partition.");
+            refuseRole(ruleArn, targetArn, "The role " + roleArn + " is not of the rule's partition.");
         }
-        trust.refusal(roleArn, ruleArn, ruleAccount).ifPresent(reason -> refuse(ruleArn, targetArn, reason));
+        trust.refusal(roleArn, ruleArn, ruleAccount).ifPresent(reason -> refuseRole(ruleArn, targetArn, reason));
     }
 
     /**
@@ -214,7 +218,8 @@ public class EventBridgeTargetAccess {
      * the request for {@code operation}, as {@code <namespace>:<Operation>}, whose JSON body is {@code request}, sent in
      * {@code region} for the rule {@code ruleArn} of {@code ruleAccount}.
      *
-     * @throws AwsException {@code AccessDeniedException} when the role is missing, untrusted or not allowed
+     * @throws AwsException {@link TargetDispatcher#FAILED_TO_ASSUME_ROLE} when the role is missing or untrusted,
+     *         {@code AccessDeniedException} when it is not allowed
      */
     public void requireAllowed(String ruleArn, String ruleAccount, String targetArn, String roleArn,
                                String operation, JsonNode request, String region) {
@@ -393,8 +398,18 @@ public class EventBridgeTargetAccess {
         return config.services().iam().enforcementEnabled();
     }
 
+    /** Refuses a delivery whose target has no role EventBridge can assume, an error EventBridge names by itself. */
+    private static void refuseRole(String ruleArn, String targetArn, String reason) {
+        refuse(ruleArn, targetArn, TargetDispatcher.FAILED_TO_ASSUME_ROLE,
+                EVENTS + " could not perform sts:AssumeRole: " + reason);
+    }
+
     private static void refuse(String ruleArn, String targetArn, String reason) {
+        refuse(ruleArn, targetArn, "AccessDeniedException", reason);
+    }
+
+    private static void refuse(String ruleArn, String targetArn, String code, String reason) {
         LOG.infov("EventBridge rule {0} may not deliver to {1}: {2}", ruleArn, targetArn, reason);
-        throw new AwsException("AccessDeniedException", reason, 403);
+        throw new AwsException(code, reason, 403);
     }
 }

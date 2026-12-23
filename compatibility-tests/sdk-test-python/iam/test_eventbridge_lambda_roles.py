@@ -201,7 +201,7 @@ def test_cross_account_role_rechecks_trust_grants_boundary_and_scp(
             cleanup.callback(events.remove_targets, Rule=unique_name, EventBusName=bus, Ids=["handler", "sibling"])
             assert response["FailedEntryCount"] == 0, response
 
-            def publish(phase, allowed=False):
+            def publish(phase, allowed=False, error="NO_PERMISSIONS"):
                 response = events.put_events(Entries=[{
                     "EventBusName": bus, "Source": unique_name, "DetailType": "permission-check",
                     "Detail": json.dumps({"message": phase}),
@@ -214,13 +214,13 @@ def test_cross_account_role_rechecks_trust_grants_boundary_and_scp(
                 else:
                     message = _await_queue(sqs, queues["dead-letter"][0], event_id)
                     attributes = {key: value["StringValue"] for key, value in message["MessageAttributes"].items()}
-                    assert attributes["ERROR_CODE"] == "NO_PERMISSIONS"
+                    assert attributes["ERROR_CODE"] == error
                     assert attributes["RULE_ARN"] == rule
                     assert attributes["TARGET_ARN"] == endpoint
                     assert attributes["RETRY_ATTEMPTS"] == "0"
                     assert "EXHAUSTED_RETRY_CONDITION" not in attributes
 
-            publish("wrong-trust")
+            publish("wrong-trust", error="FAILED_TO_ASSUME_ROLE")
             iam.update_assume_role_policy(RoleName=unique_name, PolicyDocument=json.dumps(trust))
             publish("allowed", allowed=True)
             iam.put_role_policy(

@@ -133,7 +133,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
 
     @Test
     void batchTargetWithoutRole_isRefused() {
-        assertRefused(batchTarget(null), "has no RoleArn");
+        assertNotAssumed(batchTarget(null), "has no RoleArn");
         verifyNoJob();
     }
 
@@ -141,7 +141,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     void batchRoleNotTrustingEventBridge_isRefused() {
         Target target = batchTarget(role(trust("ecs-tasks.amazonaws.com", null), allow("batch:SubmitJob", "*")));
 
-        assertRefused(target, "does not trust events.amazonaws.com");
+        assertNotAssumed(target, "does not trust events.amazonaws.com");
         verifyNoJob();
     }
 
@@ -151,7 +151,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
                 () -> role(events(null), allow("batch:SubmitJob", "*")));
         assertTrue(otherRole.contains(OTHER_ACCOUNT), otherRole);
 
-        assertRefused(batchTarget(otherRole), "belongs to another account");
+        assertNotAssumed(batchTarget(otherRole), "belongs to another account");
         verifyNoJob();
     }
 
@@ -237,7 +237,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         Target target = ecsTarget(resources, role(trust("ecs-tasks.amazonaws.com", null),
                 allow("ecs:RunTask", "*") + "," + allow("iam:PassRole", resources.taskRoleArn())));
 
-        assertRefused(target, "does not trust events.amazonaws.com");
+        assertNotAssumed(target, "does not trust events.amazonaws.com");
         assertEquals(0, startedTasks(resources));
     }
 
@@ -245,7 +245,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     void ecsTargetWithoutRole_isRefused() {
         EcsResources resources = ecsResources();
 
-        assertRefused(ecsTarget(resources, null), "has no RoleArn");
+        assertNotAssumed(ecsTarget(resources, null), "has no RoleArn");
         assertEquals(0, startedTasks(resources));
     }
 
@@ -315,7 +315,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
 
     @Test
     void firehoseTargetWithoutRole_isRefused() {
-        assertRefused(firehoseTarget(ACCOUNT, stream(ACCOUNT), null), "has no RoleArn");
+        assertNotAssumed(firehoseTarget(ACCOUNT, stream(ACCOUNT), null), "has no RoleArn");
         verifyNoRecord();
     }
 
@@ -343,7 +343,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         List<Target> targets = List.of(batchTarget(elsewhere), ecsTarget(resources, elsewhere),
                 firehoseTarget(ACCOUNT, stream(ACCOUNT), elsewhere));
         for (Target target : targets) {
-            assertRefused(target, "is not of the rule's partition");
+            assertNotAssumed(target, "is not of the rule's partition");
         }
         verifyNoJob();
         assertEquals(0, startedTasks(resources));
@@ -368,7 +368,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     }
 
     @Test
-    void refusedDeliveries_goToTheDeadLetterQueueAsNoPermissions() {
+    void deliveriesWithARoleNotAssumed_goToTheDeadLetterQueueAsFailedToAssumeRole() {
         EcsResources resources = ecsResources();
         String untrusted = role(trust("ecs-tasks.amazonaws.com", null), allow("*", "*"));
         List<Target> targets = List.of(batchTarget(untrusted), ecsTarget(resources, untrusted),
@@ -387,7 +387,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
             List<Message> deadLetters = sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION);
             assertEquals(1, deadLetters.size(), target.getArn());
             Message deadLetter = deadLetters.getFirst();
-            assertEquals("NO_PERMISSIONS", attribute(deadLetter, "ERROR_CODE"), target.getArn());
+            assertEquals("FAILED_TO_ASSUME_ROLE", attribute(deadLetter, "ERROR_CODE"), target.getArn());
             assertTrue(attribute(deadLetter, "ERROR_MESSAGE").contains("does not trust events.amazonaws.com"),
                     attribute(deadLetter, "ERROR_MESSAGE"));
             assertEquals(target.getArn(), attribute(deadLetter, "TARGET_ARN"));
@@ -398,9 +398,18 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     }
 
     private String assertRefused(Target target, String expected) {
+        return assertRefused(target, "AccessDeniedException", expected);
+    }
+
+    /** Refused for a role EventBridge cannot assume, which goes by a code of its own. */
+    private void assertNotAssumed(Target target, String expected) {
+        assertRefused(target, "FailedToAssumeRole", expected);
+    }
+
+    private String assertRefused(Target target, String code, String expected) {
         AwsException failure = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target, EVENT, REGION, RULE_ARN));
-        assertEquals("AccessDeniedException", failure.getErrorCode());
+        assertEquals(code, failure.getErrorCode());
         assertEquals(403, failure.getHttpStatus());
         assertTrue(failure.getMessage().contains(expected), failure.getMessage());
         return failure.getMessage();

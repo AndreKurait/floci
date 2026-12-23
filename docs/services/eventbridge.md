@@ -412,8 +412,9 @@ of the target can do what EventBridge does with it:
 The role's identity policies, permissions boundary and the account's service control policies all apply. A
 secret is checked when the Data API reads it as the role, so its tags, its own resource policy and the policy of its
 KMS key apply too.
-A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
-and sends to the dead-letter queue without retrying. A target with no role is refused as well. The role is
+A delivery the role does not allow fails with `AccessDeniedException`, which the dispatcher records as
+`NO_PERMISSIONS`; one whose role is missing or cannot be assumed is recorded as `FAILED_TO_ASSUME_ROLE`.
+Both go to the dead-letter queue without retrying. The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
@@ -440,7 +441,8 @@ EventBridge user guide gives one for that kind of target: Lambda functions, SNS 
 Logs and API Gateway. Every other target (an event bus in the same or another account, a Kinesis stream, a Step
 Functions state machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and so on) is
 delivered to only when its `RoleArn` names a role of the rule's account that trusts `events.amazonaws.com`, with a
-trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. The role's permissions are
+trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. A delivery without such a role
+goes to the dead-letter queue with the `ERROR_CODE` `FAILED_TO_ASSUME_ROLE`. The role's permissions are
 checked too, except for an API destination and an EventBridge V2 bus, where only its existence and trust are. A rule
 an AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source puts on the default bus)
 needs no role for a bus of its own account, since the service, not the account, sets its targets. With enforcement
@@ -452,7 +454,7 @@ the role may make directly: `kinesis:PutRecord` on the stream, `states:StartExec
 `events:PutEvents` on the bus, which the policy of another account's bus has to allow too, as the user guide says
 ("EventBridge now requires all new cross account event bus targets to add IAM roles"). A delivery that is not
 allowed delivers nothing and fails with `AccessDeniedException`, which is not retried and goes to the target's
-dead-letter queue.
+dead-letter queue as `NO_PERMISSIONS`.
 The user guide's targets in other accounts are API Gateway APIs, Kinesis streams, Lambda functions, SNS topics
 and SQS queues, so a state machine of another account is refused. Floci does not read Kinesis stream policies
 yet, so a stream of another account is refused too. A role or a target of another partition than the rule's is
@@ -711,7 +713,7 @@ API Gateway Lambda integration authorization remains separate.
 
 ### Lambda target execution roles
 
-With IAM enforcement enabled, a Lambda target's configured `RoleArn` must name an existing role in the event-bus account that trusts EventBridge. Role trust conditions receive the rule ARN and its owning account. Lambda delivery then evaluates the role's identity policies, permissions boundary, applicable SCP levels and the exact qualified function's resource policy. Cross-account calls require both sides to grant access. Permission denial follows the existing `NO_PERMISSIONS` dead-letter path, and each retry checks current permissions again.
+With IAM enforcement enabled, a Lambda target's configured `RoleArn` must name an existing role in the event-bus account that trusts EventBridge. Role trust conditions receive the rule ARN and its owning account. Lambda delivery then evaluates the role's identity policies, permissions boundary, applicable SCP levels and the exact qualified function's resource policy. Cross-account calls require both sides to grant access. Permission denial follows the existing `NO_PERMISSIONS` dead-letter path, a role that cannot be assumed goes there as `FAILED_TO_ASSUME_ROLE`, and each retry checks current permissions again.
 
 Targets without `RoleArn` retain their service-principal resource-policy path. IAM enforcement off remains permissive. This support covers Lambda targets; configured-role authorization for other target types remains separate. Local tests exercise policy evaluation and SDK management with Lambda execution stubbed, not live AWS or Lambda runtime execution.
 

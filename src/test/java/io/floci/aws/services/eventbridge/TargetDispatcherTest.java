@@ -3,14 +3,24 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.services.redshiftdata.RedshiftTargetAuthorizer;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testutil.LogCapture;
@@ -29,11 +39,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.LogRecord;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
 import static org.junit.jupiter.api.Assertions.*;
@@ -611,6 +623,39 @@ class TargetDispatcherTest {
         assertAttribute(attributes, "RETRY_ATTEMPTS", "0");
         assertCause(records, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",
                 failure, RULE_ARN, target.getId(), DLQ_ARN, failure.getMessage());
+    }
+
+    @Test
+    void aRoleEventBridgeCannotAssumeIsDeadLetteredAsFailedToAssumeRole() {
+        String roleArn = "arn:aws:iam::000000000000:role/delivery";
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn(BASE_URL);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        ServiceRoleAuthorizer serviceRoles = mock(ServiceRoleAuthorizer.class);
+        when(serviceRoles.refusal(roleArn, "000000000000", "events.amazonaws.com", RULE_ARN, List.of()))
+                .thenReturn(Optional.of("The role " + roleArn + " does not trust events.amazonaws.com."));
+        EventBridgeTargetAccess enforced = new EventBridgeTargetAccess(config, serviceRoles,
+                mock(RoleResourceAccessAuthorizer.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(ServiceCallAuthorizer.class), allowQueueKeys(), allowing(SnsKeyAuthorizer.class),
+                allowing(KinesisKeyAuthorizer.class));
+        StepFunctionsService stepFunctions = mock(StepFunctionsService.class);
+        invoker = new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), null, null, null, null, null,
+                null, stepFunctions, mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class),
+                mock(ServiceRegistry.class), mock(RegionResolver.class), JacksonConfig.jsonMapper(), config, null, null,
+                enforced);
+        // The dead-letter queue's own policy is not what this is about.
+        dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
+        Target target = new Target("machine", "arn:aws:states:us-east-1:000000000000:stateMachine:orders", null, null);
+        target.setRoleArn(roleArn);
+        target.setDeadLetterConfig(new Target.DeadLetterConfig(DLQ_ARN));
+
+        dispatcher.dispatch(RULE_ARN, target, EVENT, REGION, () -> List.of(target));
+
+        Map<String, MessageAttributeValue> attributes = deadLetterAttributes();
+        assertAttribute(attributes, "ERROR_CODE", "FAILED_TO_ASSUME_ROLE");
+        assertAttribute(attributes, "ERROR_MESSAGE", "events.amazonaws.com could not perform sts:AssumeRole: The role "
+                + roleArn + " does not trust events.amazonaws.com.");
+        verifyNoInteractions(stepFunctions);
     }
 
     @Test
