@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ssm.SsmChannelAuthentication.Caller;
@@ -31,7 +32,7 @@ import java.util.stream.Collectors;
 
 /** Ephemeral authenticated channels deliver the persisted Run Command invocations and Session Manager sessions. */
 @ApplicationScoped
-public class SsmMessagesService implements Resettable {
+public class SsmMessagesService implements Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SsmMessagesService.class);
     private static final long TOKEN_LIFETIME_SECONDS = 60;
     private static final long REDELIVERY_MILLIS = 5000;
@@ -111,6 +112,15 @@ public class SsmMessagesService implements Resettable {
         tokens.clear();
         List.copyOf(sockets).forEach(channel -> channel.close((short) 1001, "The service is stopping."));
         channels.clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        tokens.values().removeIf(token -> token.owner().account().equals(accountId));
+        List<Channel> closing = sockets.stream()
+                .filter(channel -> channel.owner.account().equals(accountId)).toList();
+        channels.keySet().removeIf(owner -> owner.account().equals(accountId));
+        closing.forEach(channel -> channel.close((short) 1001, "The account was closed."));
     }
 
     static void validateInstanceId(String instanceId) {

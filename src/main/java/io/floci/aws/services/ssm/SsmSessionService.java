@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -64,7 +65,7 @@ import java.util.regex.Pattern;
  * {@code channel_closed} when the session ends.
  */
 @ApplicationScoped
-public class SsmSessionService implements Resettable {
+public class SsmSessionService implements Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SsmSessionService.class);
     static final long TOKEN_LIFETIME_SECONDS = 60;
     static final String SESSION_ALREADY_TERMINATED = "Session is already terminated";
@@ -535,14 +536,29 @@ public class SsmSessionService implements Resettable {
         List<Live> states = List.copyOf(live.values());
         live.clear();
         for (Live state : states) {
-            synchronized (state) {
-                state.ended = true;
-                if (state.agent != null) {
-                    state.agent.close((short) 1001, "The service is stopping.");
-                }
-                if (state.client != null) {
-                    state.client.close((short) 1001, "The service is stopping.");
-                }
+            stop(state, "The service is stopping.");
+        }
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        tokens.values().removeIf(token -> token.liveKey().startsWith(accountId + "::"));
+        notices.values().removeIf(notice -> notice.account().equals(accountId));
+        for (Live state : List.copyOf(live.values())) {
+            if (state.account.equals(accountId) && live.remove(state.key(), state)) {
+                stop(state, "The account was closed.");
+            }
+        }
+    }
+
+    private static void stop(Live state, String reason) {
+        synchronized (state) {
+            state.ended = true;
+            if (state.agent != null) {
+                state.agent.close((short) 1001, reason);
+            }
+            if (state.client != null) {
+                state.client.close((short) 1001, reason);
             }
         }
     }

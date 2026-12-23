@@ -159,15 +159,11 @@ services.ses.SesExportJobService	to do: running export jobs
 services.ses.SesImportJobService	to do: running import jobs
 services.signer.SignerService	storage only
 services.sns.SnsMessageSigner	no account state: the key Floci signs every account's notifications with
-services.ssm.SsmCommandService	to do: messages queued for the SSM agent
 services.ssm.SsmInventoryService	storage only
-services.ssm.SsmMessagesService	to do: open agent channels and their tokens
 services.ssm.SsmPatchBaselineService	storage only
 services.ssm.SsmResourceDataSyncService	storage only
-services.ssm.SsmSessionService	to do: open sessions and their tokens
 services.ssm.SsmStateManagerService	storage only
 services.ssm.session.SsmSessionService	storage only
-services.ssmmessages.SsmMessageGateway	to do: open agent and session channels
 services.ssoadmin.SsoAdminService	to do: the index of who owns an identity store
 services.ssooidc.SsoOidcService	storage only
 services.swf.SwfService	to do: decision and activity task tokens
