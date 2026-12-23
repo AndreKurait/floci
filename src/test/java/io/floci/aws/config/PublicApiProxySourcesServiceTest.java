@@ -5,6 +5,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -53,6 +54,27 @@ class PublicApiProxySourcesServiceTest {
         sources.register(new Object(), PEER, Set.of(CALLER));
         assertThrows(IllegalArgumentException.class, () -> sources.decode(current, PREFACE));
         assertDoesNotThrow(() -> sources.decode(sources.ticket(PEER), PREFACE));
+    }
+
+    /** While the bridge's routes change, a caller that leaves is refused and one that stays is answered. */
+    @Test
+    void retainingCallersWithdrawsTheOthersAlone() {
+        String leaving = "172.18.1.11";
+        sources.register(owner, PEER, Set.of(CALLER, leaving));
+        PublicApiProxySources.Ticket before = sources.ticket(PEER);
+        sources.retain(owner, Map.of("192.0.2.1", Set.of(CALLER, leaving, "172.18.1.12")));
+        sources.retain(new Object(), Map.of());
+        assertEquals(CALLER, sources.decode(before, PREFACE).source().hostAddress());
+
+        sources.retain(owner, Map.of("192.0.2.1", Set.of(CALLER, "172.18.1.12")));
+
+        PublicApiProxySources.Ticket after = sources.ticket(PEER);
+        assertEquals(CALLER, sources.decode(after, PREFACE).source().hostAddress());
+        for (String refused : List.of(leaving, "172.18.1.12")) {
+            assertThrows(IllegalArgumentException.class, () -> sources.decode(after, PREFACE.replace(CALLER, refused)));
+        }
+        sources.retain(owner, Map.of());
+        assertThrows(IllegalArgumentException.class, () -> sources.decode(sources.ticket(PEER), PREFACE));
     }
 
     @Test

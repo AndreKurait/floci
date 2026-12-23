@@ -423,7 +423,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** Installs the namespace's deny-first route policy and finds the device that holds {@code address}. */
     private String guardedDevice(String helper, String address) {
-        String script = VpcRoutingCommands.guardedEndpoint(List.of(), "ip -j -4 address");
+        String script = VpcRoutingCommands.guardedEndpoint("ip -j -4 address");
         return deviceFor(helper, address, new String[]{"sh", "-c", script}, 30);
     }
 
@@ -634,8 +634,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (address != null && address.separateTransport() && exists(endpoint.helper)) {
             run(endpoint.helper, VpcRoutingCommands.endpointGuard());
             endpoint.applied = null;
-            run(endpoint.helper, VpcRoutingCommands.publicInstanceSource(null, null, null));
-            run(endpoint.helper, VpcRoutingCommands.nativePublicApi(null, null, null));
+            run(endpoint.helper, VpcRoutingCommands.nft(VpcRoutingCommands.publicInstanceSource(null, null, null)
+                    + VpcRoutingCommands.nativePublicApi(null, null, null)));
             boolean connected = docker.inspectContainerCmd(endpoint.helper).exec().getNetworkSettings()
                     .getNetworks().values().stream().anyMatch(value -> address.network().equals(value.getNetworkID()));
             if (connected) {
@@ -1257,7 +1257,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 long started = System.nanoTime();
                 unfinished.add(endpoint.helper);
                 try {
-                    run(endpoint.helper, VpcRoutingCommands.guardedEndpoint(endpoint.resolvers, policy.script()), 40);
+                    run(endpoint.helper, policy.script(), 40);
                 } catch (RuntimeException failure) {
                     LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms",
                             endpoint.helper, endpoint.identity.eniId(),
@@ -1363,9 +1363,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
         }
         changed.keySet().forEach(nat -> nat.applied = null);
-        // The guard and the rules go in one exec, with the time the two had.
         PolicyApplyBatch.run(changed.entrySet().stream().<Runnable>map(write -> () ->
-                run(write.getKey().namespace.id(), VpcRoutingCommands.natGuard() + write.getValue(), 40))
+                run(write.getKey().namespace.id(), write.getValue(), 40))
                 .toList(), routeWriteConcurrency());
         changed.forEach((nat, script) -> nat.applied = script);
     }
@@ -1507,25 +1506,30 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         VpcPublicInstanceIngress instanceIngress = nativeAddress == null ? null : new VpcPublicInstanceIngress(
                 nativeAddress.address(), identity.logicalAddress(), publicIngressDevices,
                 VpcFrontendIngress.decisions(vpc, routes, topology.gateways));
+        Map<String, String> translatedRoutes = Map.of();
+        StringBuilder translations = new StringBuilder();
+        if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
+            NativePublicAddress address = endpoint.publicAddress;
+            translations.append(VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
+                    publicIngressDevices, hops.stream().filter(hop -> address.device().equals(hop.device())
+                            || address.apiDevice().equals(hop.device())).toList()));
+        }
+        if (nativeAddress != null) {
+            translations.append(VpcRoutingCommands.nativePublicApi(identity.logicalAddress(), nativeAddress.address(),
+                    directApi));
+        }
+        if (endpoint.gatewayDevice != null) {
+            translatedRoutes = VpcRoutingCommands.gatewayRoutes(identity.logicalAddress(), endpoint.gatewayDevice, gateway);
+            translations.append(VpcRoutingCommands.gatewayApi(identity.logicalAddress(), identity.transportAddress(),
+                    endpoint.gatewayDevice, gateway));
+        }
         String script = VpcRoutingCommands.endpointWithFrontends(identity.logicalAddress(), endpoint.privateDevice,
                 local, hops, denied, endpoint.resolvers, identity.controlConnections(),
                 identity.instanceMetadataAllowed(), own == null ? null : own.device, inbound,
                 identity.controlListeners(), directApi, frontends, instanceIngress,
                 reads.localIpv6Routes(account, region, vpc), attachedInterfaces(endpoint, reads),
-                closedDevices.getOrDefault(endpoint.helper, ClosedDevices.NONE));
-        if (endpoint.publicAddress != null && endpoint.publicAddress.separateTransport()) {
-            NativePublicAddress address = endpoint.publicAddress;
-            script += VpcRoutingCommands.publicInstanceSources(identity.logicalAddress(), address.address(),
-                    publicIngressDevices, hops.stream().filter(hop -> address.device().equals(hop.device())
-                            || address.apiDevice().equals(hop.device())).toList());
-        }
-        if (nativeAddress != null) {
-            script += VpcRoutingCommands.nativePublicApi(identity.logicalAddress(), nativeAddress.address(), directApi);
-        }
-        if (endpoint.gatewayDevice != null) {
-            script += VpcRoutingCommands.gatewayApi(identity.logicalAddress(), identity.transportAddress(),
-                    endpoint.gatewayDevice, gateway);
-        }
+                closedDevices.getOrDefault(endpoint.helper, ClosedDevices.NONE), translatedRoutes,
+                translations.toString());
         return script.equals(endpoint.applied) ? null : new EndpointPolicy(endpoint, script);
     }
 

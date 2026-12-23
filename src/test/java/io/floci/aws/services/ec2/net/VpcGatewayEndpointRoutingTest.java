@@ -145,7 +145,7 @@ class VpcGatewayEndpointRoutingTest {
         register();
 
         String installed = latest();
-        assertTrue(installed.contains("ip -4 route replace 192.0.2.3/32 dev eth0 src " + LOGICAL + " proto 187"));
+        assertTrue(installed.contains("\n192.0.2.3 dev eth0 scope link src " + LOGICAL + "\n"));
         for (int port : List.of(80, 443)) {
             assertTrue(installed.contains("add rule ip floci_gateway_api destination ip daddr 192.0.2.3 tcp dport "
                     + port + " dnat to " + BACKEND + ":4566"));
@@ -331,7 +331,7 @@ class VpcGatewayEndpointRoutingTest {
         register();
 
         String installed = latest();
-        assertTrue(installed.contains("ip -4 route replace 192.0.2.5/32 dev eth0 src " + LOGICAL + " proto 187"));
+        assertTrue(installed.contains("\n192.0.2.5 dev eth0 scope link src " + LOGICAL + "\n"));
         for (int port : List.of(80, 443)) {
             assertTrue(installed.contains("add rule ip floci_gateway_api destination ip daddr 192.0.2.5 tcp dport "
                     + port + " dnat to " + BACKEND + ":4566"));
@@ -420,7 +420,7 @@ class VpcGatewayEndpointRoutingTest {
 
     private void assertInterfaceRevoked(String installed) {
         assertTrue(installed.contains("egress ip daddr 192.0.2.5 counter drop"));
-        assertTrue(installed.contains("ip -4 route del 192.0.2.5/32 proto 187"));
+        assertTrue(installed.contains("\n192.0.2.5 dev eth1 scope link src " + LOGICAL + "\n"));
         assertFalse(installed.contains("dnat to " + BACKEND));
     }
 
@@ -439,10 +439,10 @@ class VpcGatewayEndpointRoutingTest {
 
     private void assertRevoked(String installed) {
         assertTrue(installed.contains("egress ip daddr 192.0.2.3 counter drop"));
-        assertTrue(installed.contains("ip -4 route del 192.0.2.3/32 proto 187"));
+        assertTrue(installed.contains("\n192.0.2.3 dev eth1 scope link src 10.0.2."));
         assertTrue(installed.contains("flush chain ip floci_gateway_api destination"));
         assertFalse(installed.contains("dnat to " + BACKEND));
-        assertFalse(installed.contains("insert rule inet floci_vpc_routes"));
+        assertFalse(installed.contains("insert rule inet floci_vpc_routes egress meta"));
     }
 
     private void register() {

@@ -7,7 +7,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -41,7 +40,7 @@ class VpcRoutingGuardedExecTest {
                 + guardExit + "\n");
         assertTrue(nft.toFile().setExecutable(true));
         ProcessBuilder builder = new ProcessBuilder("sh", "-c",
-                VpcRoutingCommands.guardedEndpoint(List.of("127.0.0.1"), policy));
+                VpcRoutingCommands.guardedEndpoint(policy));
         builder.environment().put("PATH", directory + ":/usr/bin:/bin");
         builder.environment().put("EVENTS", directory.resolve("events").toString());
         builder.redirectErrorStream(true).redirectOutput(directory.resolve("output").toFile());

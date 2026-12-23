@@ -97,30 +97,23 @@ class VpcResolverContinuityTest {
     }
 
     @Test
-    void routeReplacementInstallsOnlyResolverPermitsInOneGuardTransaction() {
+    void aRouteTableChangeTakesNoRuleAwayBesidesReplacingThem() {
         scripts.clear();
         routes.add(0, route("10.0.2.0/24", "blackhole"));
 
         manager.reconcile();
 
-        assertEquals(1, scripts.size(), "The guard and replacement policy must share one exec");
+        assertEquals(1, scripts.size(), "The routes and the rules must share one exec");
         String script = scripts.getFirst();
-        String delimiter = "\nFLOCI_RULES\n";
-        int guardEnd = script.indexOf(delimiter);
-        assertTrue(guardEnd >= 0, "The guard transaction must end before the replacement policy");
-        String guard = script.substring(0, guardEnd + delimiter.length());
-        String replacement = script.substring(guardEnd + delimiter.length());
-        assertTrue(guard.contains("policy drop;"));
-        assertEquals(1, guard.lines().filter(line -> line.startsWith("nft ")).count(),
-                "The guard and resolver permits must be installed in one transaction");
+        int start = script.indexOf("\nrules='");
+        int end = script.indexOf("\n'\n", start);
+        assertFalse((script.substring(0, start) + script.substring(end)).contains("flush chain"), script);
+        String rules = script.substring(start, end);
+        assertTrue(rules.contains("flush chain inet floci_vpc_routes egress"));
         for (String protocol : List.of("udp", "tcp")) {
-            assertTrue(guard.contains("egress ip daddr 172.18.0.1 " + protocol + " dport 53 counter accept"));
-            assertTrue(guard.contains("ingress ip saddr 172.18.0.1 " + protocol
-                    + " sport 53 ct state established ct direction reply counter accept"));
+            assertTrue(rules.contains("egress ip daddr 172.18.0.1 " + protocol + " dport 53 counter accept"));
         }
-        assertEquals(4, guard.lines().filter(line -> line.endsWith("counter accept")).count(),
-                "Peer and unsolicited inbound traffic must remain denied during replacement");
-        assertTrue(replacement.contains("10.0.2.0/24"));
+        assertTrue(rules.contains("egress ip daddr 10.0.2.0/24 counter drop"));
     }
 
     @Test

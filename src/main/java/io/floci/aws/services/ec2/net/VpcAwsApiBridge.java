@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -239,24 +240,34 @@ final class VpcAwsApiBridge {
         configure(callers, List.of());
     }
 
+    private static Set<String> destinations(List<VpcRoutingCommands.Hop> callers) {
+        return callers.stream().map(VpcRoutingCommands.Hop::destination).collect(Collectors.toUnmodifiableSet());
+    }
+
     void configure(List<VpcRoutingCommands.Hop> callers, List<VpcRoutingCommands.Hop> albCallers) {
         String address = EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
         String script = VpcRoutingCommands.publicApi(
                 address, backend, httpBackendPort, httpsBackend, httpsBackendPort, device, callers,
                 albBackend, albCallers);
         if (!script.equals(applied)) {
-            publicSources.revoke(this);
             applied = null;
-            execute("sh", "-c", script);
-            applied = script;
+            Map<String, Set<String>> admitted = Map.of();
             if (config.network().vpcRouting().publicAwsApiNativeHttps()) {
-                publicSources.register(this, sourcePeer, callers.stream().map(VpcRoutingCommands.Hop::destination)
-                        .collect(Collectors.toUnmodifiableSet()));
+                admitted = Map.of(address, destinations(callers));
             } else if (albBackend != null) {
-                publicSources.register(this, sourcePeer, Map.of(
-                        EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS,
-                        albCallers.stream().map(VpcRoutingCommands.Hop::destination)
-                                .collect(Collectors.toUnmodifiableSet())));
+                admitted = Map.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_ALB_HTTPS_ADDRESS, destinations(albCallers));
+            }
+            // Those that leave are refused at once, and those that stay are answered all the time.
+            publicSources.retain(this, admitted);
+            try {
+                execute("sh", "-c", script);
+            } catch (RuntimeException failure) {
+                publicSources.revoke(this);
+                throw failure;
+            }
+            applied = script;
+            if (!admitted.isEmpty()) {
+                publicSources.register(this, sourcePeer, admitted);
             }
         }
         if (!listenersStarted) {
