@@ -33,7 +33,6 @@ import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /**
  * Expands {@code AWS::Serverless-2016-10-31} SAM resource types into standard CloudFormation
@@ -156,24 +155,31 @@ class SamTransformProcessor {
         List<SamFunctionEvent> events = samLogicalIds.stream()
                 .filter(id -> "AWS::Serverless::Function".equals(JsonNodes.asText(resources.path(id).path("Type"))))
                 .flatMap(id -> SamFunctionEvent.of(id, resources.get(id)).stream()).toList();
-        List<ApiRoute> apiRoutes = collectApiRoutes(events, resources);
 
         // Collect HttpApi routes (Function Events of Type HttpApi) before either side is expanded,
         // so expansion order between the Function and the HttpApi resource doesn't matter.
         UnaryOperator<JsonNode> parameters = node -> resolveParameterRefs(node, expanded, parameterValues);
         List<HttpApiRoute> httpApiRoutes = collectHttpApiRoutes(events, resources, parameters);
         SamConditions conditions = new SamConditions(objectMapper, expanded);
-        List<SamRestApiEvents.Route> restApiRoutes = SamRestApiEvents.collect(events, resources, parameters);
+        // Never the ID of a resource of the template, which would be lost.
+        String implicitRestApi = uniqueId(SamImplicitApi.REST, expandedResources);
+        List<SamRestApiEvents.Route> restApiRoutes = SamRestApiEvents.collect(events, resources, implicitRestApi,
+                parameters);
         SamRestApiEvents restApiEvents = new SamRestApiEvents(objectMapper, parameters, conditions);
-        Set<JsonNode> sharingFunctions = httpApiRoutes.stream()
-                .filter(route -> SamImplicitHttpApi.ID.equals(route.apiLogicalId()))
-                .map(route -> resources.get(route.functionLogicalId()))
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        if (!sharingFunctions.isEmpty() && !resources.has(SamImplicitHttpApi.ID)) {
-            expandedResources.set(SamImplicitHttpApi.ID, SamImplicitHttpApi.resource(objectMapper, sharingFunctions,
-                    globals.path("Function"), conditions));
-            samLogicalIds.add(SamImplicitHttpApi.ID);
-        }
+        Map<String, Set<JsonNode>> sharingFunctions = new LinkedHashMap<>();
+        httpApiRoutes.stream().filter(route -> SamImplicitApi.HTTP.equals(route.apiLogicalId()))
+                .forEach(route -> sharingFunctions.computeIfAbsent(SamImplicitApi.HTTP, id -> new LinkedHashSet<>())
+                        .add(resources.get(route.functionLogicalId())));
+        restApiRoutes.stream().filter(route -> implicitRestApi.equals(route.apiId()))
+                .forEach(route -> sharingFunctions.computeIfAbsent(implicitRestApi, id -> new LinkedHashSet<>())
+                        .add(resources.get(route.event().functionId())));
+        sharingFunctions.keySet().removeIf(resources::has);
+        sharingFunctions.forEach((id, functions) -> {
+            expandedResources.set(id, SamImplicitApi.resource(objectMapper,
+                    SamImplicitApi.HTTP.equals(id) ? id : SamImplicitApi.REST, functions, globals.path("Function"),
+                    conditions));
+            samLogicalIds.add(id);
+        });
         Map<String, String> generatedReferences = new LinkedHashMap<>();
         DeployedAliases deployedAliases = new DeployedAliases(deployedAliasIds, new LinkedHashMap<>());
         SamDeploymentPreferences deployments = new SamDeploymentPreferences(objectMapper, expanded);
@@ -211,7 +217,9 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
-                    String stageId = expandServerlessApi(logicalId, resDef, restApiEvents, restApiRoutes,
+                    String stageId = expandServerlessApi(logicalId, resDef,
+                            logicalId + (logicalId.equals(implicitRestApi) ? "ProdStage" : "Stage"),
+                            restApiEvents, restApiRoutes,
                             mergeGlobals(globals, "Api", properties), expandedResources, parameters,
                             apiStageDependencies);
                     generatedReferences.put(logicalId + ".Stage", stageId);
@@ -252,13 +260,6 @@ class SamTransformProcessor {
         }
 
         deployments.finish();
-        // Synthesize the implicit REST API (RestApi + resources + methods + AWS_PROXY integrations +
-        // deployment + stage + lambda permissions) for functions that declare Api events without an
-        // explicit RestApiId — matching SAM's implicit-API behavior so the deployed service is reachable.
-        if (!apiRoutes.isEmpty()) {
-            generateImplicitApi(apiRoutes, globals(template), expandedResources);
-        }
-
         apiStageDependencies.keySet().removeIf(template.path("Resources")::has);
         apiStageDependencies.forEach((samStageId, stageIds) -> {
             if (stageIds.size() == 1) {
@@ -484,31 +485,6 @@ class SamTransformProcessor {
         return result.toString();
     }
 
-    private JsonNode globals(JsonNode template) {
-        return template.path("Globals");
-    }
-
-    private record ApiRoute(String functionLogicalId, String path, String httpMethod, String authorizerName) {}
-
-    private List<ApiRoute> collectApiRoutes(List<SamFunctionEvent> events, JsonNode resources) {
-        List<ApiRoute> routes = new ArrayList<>();
-        for (SamFunctionEvent event : events) {
-            if (!"Api".equals(event.type()) || !SamRestApiEvents.sharesImplicitApi(event, resources)) {
-                continue;
-            }
-            JsonNode p = event.properties();
-            JsonNode pathNode = p.path("Path");
-            if (!pathNode.isString()) {
-                continue; // implicit routing needs a literal path; skip intrinsics (Ref/Fn::Sub)
-            }
-            JsonNode methodNode = p.path("Method");
-            String method = methodNode.isString() ? JsonNodes.asText(methodNode) : "ANY";
-            String authorizerName = JsonNodes.asText(p.path("Auth").path("Authorizer"), null);
-            routes.add(new ApiRoute(event.functionId(), JsonNodes.asText(pathNode), method, authorizerName));
-        }
-        return routes;
-    }
-
     /**
      * @param condition the function's condition, or {@code null}
      * @param path      {@link #DEFAULT_ROUTE} for the route of an event without a path and a method
@@ -557,7 +533,7 @@ class SamTransformProcessor {
     /** The logical ID of the API an event is bound to, or {@code null} when its {@code ApiId} refers to none. */
     private static String httpApiOf(JsonNode apiId, JsonNode resources) {
         boolean shared = apiId.isMissingNode() || apiId.isNull();
-        String id = shared ? SamImplicitHttpApi.ID
+        String id = shared ? SamImplicitApi.HTTP
                 : JsonNodes.asText(apiId.isString() ? apiId : apiId.path("Ref"), null);
         if (id == null || shared && !resources.has(id)) {
             return id;
@@ -949,271 +925,6 @@ class SamTransformProcessor {
         }
     }
 
-    private Map<String, String> expandImplicitRestApiAuthorizers(String apiId, JsonNode auth,
-                                                                   ObjectNode resources) {
-        Map<String, String> logicalIds = new LinkedHashMap<>();
-        JsonNode authorizers = auth.path("Authorizers");
-        if (authorizers.isString()) {
-            if (!"AWS_IAM".equals(JsonNodes.asText(authorizers))) {
-                throw new AwsException("ValidationError",
-                        "SAM Api Auth.Authorizers must be AWS_IAM or an authorizer map.", 400);
-            }
-            return logicalIds;
-        }
-        if (!authorizers.isObject()) {
-            return logicalIds;
-        }
-        Iterator<Map.Entry<String, JsonNode>> it = authorizers.properties().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, JsonNode> entry = it.next();
-            String name = entry.getKey();
-            JsonNode config = entry.getValue();
-            if (config.has("UserPoolArn")
-                    || "COGNITO_USER_POOLS".equals(JsonNodes.asText(config.path("AuthType")))) {
-                throw new AwsException("ValidationError",
-                        "SAM implicit REST API authorizer " + name
-                                + " configures a Cognito user pool authorizer, which Floci does not "
-                                + "support for SAM implicit REST APIs yet.", 400);
-            }
-            String payloadType = JsonNodes.asText(config.path("FunctionPayloadType"), "TOKEN");
-            if (!"REQUEST".equals(payloadType)) {
-                throw new AwsException("ValidationError",
-                        "SAM implicit REST API authorizer " + name + " uses unsupported FunctionPayloadType "
-                                + payloadType + "; Floci currently supports REQUEST authorizers only.", 400);
-            }
-            JsonNode functionArn = config.get("FunctionArn");
-            if (functionArn == null || functionArn.isNull() || functionArn.isMissingNode()) {
-                throw new AwsException("ValidationError",
-                        "SAM REQUEST authorizer " + name + " must define FunctionArn.", 400);
-            }
-            JsonNode identity = config.path("Identity");
-            if (!identity.isObject()) {
-                throw new AwsException("ValidationError",
-                        "SAM REQUEST authorizer " + name + " must define Identity.", 400);
-            }
-            if (config.has("FunctionInvokeRole") && !config.path("FunctionInvokeRole").isNull()) {
-                throw new AwsException("ValidationError",
-                        "SAM REQUEST authorizer " + name + " uses FunctionInvokeRole, which Floci does not "
-                                + "model yet; refusing to drop authorizer credentials silently.", 400);
-            }
-
-            String logicalId = uniqueId(apiId + sanitize(name) + "Authorizer", resources);
-            ObjectNode def = objectMapper.createObjectNode();
-            def.put("Type", "AWS::ApiGateway::Authorizer");
-            ObjectNode props = objectMapper.createObjectNode();
-            props.set("RestApiId", ref(apiId));
-            props.put("Name", name);
-            props.put("Type", "REQUEST");
-            props.set("AuthorizerUri", authorizerInvokeUri(functionArn));
-
-            String identitySource = requestAuthorizerIdentitySource(identity);
-            if (identitySource != null) {
-                props.put("IdentitySource", identitySource);
-            }
-            JsonNode reauthorizeEvery = identity.path("ReauthorizeEvery");
-            if (!reauthorizeEvery.isMissingNode() && !reauthorizeEvery.isNull()) {
-                if (!reauthorizeEvery.isIntegralNumber()
-                        || JsonNodes.asInt(reauthorizeEvery, 0) < 0 || JsonNodes.asInt(reauthorizeEvery, 0) > 3600) {
-                    throw new AwsException("ValidationError",
-                            "SAM REQUEST authorizer " + name
-                                    + " Identity.ReauthorizeEvery must be an integer from 0 to 3600.", 400);
-                }
-                props.set("AuthorizerResultTtlInSeconds", reauthorizeEvery.deepCopy());
-            }
-            def.set("Properties", props);
-            resources.set(logicalId, def);
-            logicalIds.put(name, logicalId);
-
-            if (!JsonNodes.asBoolean(config.path("DisableFunctionDefaultPermissions"), false)) {
-                ObjectNode permission = objectMapper.createObjectNode();
-                permission.put("Type", "AWS::Lambda::Permission");
-                ObjectNode permissionProps = objectMapper.createObjectNode();
-                permissionProps.set("FunctionName", functionArn.deepCopy());
-                permissionProps.put("Action", "lambda:InvokeFunction");
-                permissionProps.put("Principal", ServicePrincipals.of("apigateway"));
-                permission.set("Properties", permissionProps);
-                resources.set(uniqueId(logicalId + "Permission", resources), permission);
-            }
-        }
-        return logicalIds;
-    }
-
-    private String requestAuthorizerIdentitySource(JsonNode identity) {
-        if (!identity.isObject()) {
-            return null;
-        }
-        List<String> sources = new ArrayList<>();
-        appendIdentitySources(identity.path("Headers"), "method.request.header.", sources);
-        appendIdentitySources(identity.path("QueryStrings"), "method.request.querystring.", sources);
-        appendIdentitySources(identity.path("StageVariables"), "stageVariables.", sources);
-        appendIdentitySources(identity.path("Context"), "context.", sources);
-        return sources.isEmpty() ? null : String.join(",", sources);
-    }
-
-    private void appendIdentitySources(JsonNode values, String prefix, List<String> target) {
-        if (!values.isArray()) {
-            return;
-        }
-        for (JsonNode value : values) {
-            if (value.isString() && !JsonNodes.asText(value).isBlank()) {
-                target.add(prefix + JsonNodes.asText(value));
-            }
-        }
-    }
-
-    private ObjectNode authorizerInvokeUri(JsonNode functionArn) {
-        return lambdaInvokeUri(objectMapper, "AuthorizerArn", functionArn.deepCopy());
-    }
-
-    private void applyImplicitRestApiAuthorization(ObjectNode methodProperties, String requestedAuthorizer,
-                                                   String defaultAuthorizer,
-                                                   Map<String, String> authorizerLogicalIds) {
-        String effective = requestedAuthorizer != null ? requestedAuthorizer : defaultAuthorizer;
-        if (effective == null || "NONE".equals(effective)) {
-            methodProperties.put("AuthorizationType", "NONE");
-            return;
-        }
-        if ("AWS_IAM".equals(effective)) {
-            methodProperties.put("AuthorizationType", "AWS_IAM");
-            return;
-        }
-        String logicalId = authorizerLogicalIds.get(effective);
-        if (logicalId == null) {
-            throw new AwsException("ValidationError",
-                    "SAM Api authorizer '" + effective + "' is not defined in Auth.Authorizers.", 400);
-        }
-        methodProperties.put("AuthorizationType", "CUSTOM");
-        methodProperties.set("AuthorizerId", ref(logicalId));
-    }
-
-    private void generateImplicitApi(List<ApiRoute> routes, JsonNode globals, ObjectNode resources) {
-        // Collision-safe: reuse "ServerlessRestApi" when free, otherwise a suffixed id, so an existing
-        // resource with that logical id is never silently overwritten.
-        final String apiId = uniqueId(SamRestApiEvents.IMPLICIT_API, resources);
-
-        ObjectNode api = objectMapper.createObjectNode();
-        api.put("Type", "AWS::ApiGateway::RestApi");
-        ObjectNode apiProps = objectMapper.createObjectNode();
-        JsonNode globalName = globals.path("Api").path("Name");
-        if (globalName.isMissingNode() || globalName.isNull()) {
-            apiProps.put("Name", apiId);
-        } else {
-            apiProps.set("Name", globalName.deepCopy());
-        }
-        api.set("Properties", apiProps);
-        resources.set(apiId, api);
-
-        JsonNode auth = globals.path("Api").path("Auth");
-        Map<String, String> authorizerLogicalIds = expandImplicitRestApiAuthorizers(apiId, auth, resources);
-        String defaultAuthorizer = JsonNodes.asText(auth.path("DefaultAuthorizer"), null);
-        if (defaultAuthorizer == null && auth.path("Authorizers").isString()
-                && "AWS_IAM".equals(JsonNodes.asText(auth.path("Authorizers")))) {
-            defaultAuthorizer = "AWS_IAM";
-        }
-        if (defaultAuthorizer != null && !"AWS_IAM".equals(defaultAuthorizer)
-                && !"NONE".equals(defaultAuthorizer)
-                && !authorizerLogicalIds.containsKey(defaultAuthorizer)) {
-            throw new AwsException("ValidationError",
-                    "SAM Api authorizer '" + defaultAuthorizer + "' is not defined in Auth.Authorizers.", 400);
-        }
-
-        Map<String, String> pathToResource = new LinkedHashMap<>();
-        List<String> methodIds = new ArrayList<>();
-        Set<String> permissionFns = new LinkedHashSet<>();
-        Set<String> seenRoutes = new LinkedHashSet<>();
-
-        for (ApiRoute r : routes) {
-            String method = r.httpMethod().toUpperCase();
-            if (!seenRoutes.add(r.path() + " " + method)) {
-                continue; // API Gateway allows one method per verb per resource — skip duplicate (path, method)
-            }
-            String resourceId = ensureResourcePath(apiId, r.path(), pathToResource, resources);
-
-            String methodLogicalId = uniqueId(
-                    apiId + "Method" + sanitize(r.path()) + capitalize(method.toLowerCase()), resources);
-            ObjectNode m = objectMapper.createObjectNode();
-            m.put("Type", "AWS::ApiGateway::Method");
-            ObjectNode mp = objectMapper.createObjectNode();
-            mp.set("RestApiId", ref(apiId));
-            mp.set("ResourceId", resourceId == null ? getAtt(apiId, "RootResourceId") : ref(resourceId));
-            mp.put("HttpMethod", method);
-            applyImplicitRestApiAuthorization(mp, r.authorizerName(), defaultAuthorizer, authorizerLogicalIds);
-            ObjectNode integ = objectMapper.createObjectNode();
-            integ.put("Type", "AWS_PROXY");
-            integ.put("IntegrationHttpMethod", "POST");
-            integ.set("Uri", lambdaInvokeUri(r.functionLogicalId()));
-            mp.set("Integration", integ);
-            m.set("Properties", mp);
-            resources.set(methodLogicalId, m);
-            methodIds.add(methodLogicalId);
-            permissionFns.add(r.functionLogicalId());
-        }
-
-        for (String fn : permissionFns) {
-            ObjectNode perm = objectMapper.createObjectNode();
-            perm.put("Type", "AWS::Lambda::Permission");
-            ObjectNode pp = objectMapper.createObjectNode();
-            pp.set("FunctionName", ref(fn));
-            pp.put("Action", "lambda:InvokeFunction");
-            pp.put("Principal", ServicePrincipals.of("apigateway"));
-            perm.set("Properties", pp);
-            resources.set(uniqueId(fn + "ApiPermission", resources), perm);
-        }
-
-        String deploymentId = uniqueId(apiId + "Deployment", resources);
-        ObjectNode dep = objectMapper.createObjectNode();
-        dep.put("Type", "AWS::ApiGateway::Deployment");
-        ObjectNode dp = objectMapper.createObjectNode();
-        dp.set("RestApiId", ref(apiId));
-        dep.set("Properties", dp);
-        ArrayNode dependsOn = objectMapper.createArrayNode();
-        methodIds.forEach(dependsOn::add);
-        dep.set("DependsOn", dependsOn);
-        resources.set(deploymentId, dep);
-
-        ObjectNode stage = objectMapper.createObjectNode();
-        stage.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
-        ObjectNode sp = objectMapper.createObjectNode();
-        sp.set("RestApiId", ref(apiId));
-        sp.set("DeploymentId", ref(deploymentId));
-        sp.put("StageName", "Prod");
-        stage.set("Properties", sp);
-        resources.set(uniqueId(apiId + "ProdStage", resources), stage);
-    }
-
-    /** Builds the API Gateway resource chain for a path; returns the leaf resource logical id (null = root). */
-    private String ensureResourcePath(String apiId, String path, Map<String, String> pathToResource, ObjectNode resources) {
-        String trimmed = path.startsWith("/") ? path.substring(1) : path;
-        if (trimmed.isEmpty()) {
-            return null;
-        }
-        String cumulative = "";
-        String parentResourceId = null;
-        String leaf = null;
-        for (String segment : trimmed.split("/")) {
-            if (segment.isEmpty()) {
-                continue;
-            }
-            cumulative = cumulative + "/" + segment;
-            String resId = pathToResource.get(cumulative);
-            if (resId == null) {
-                resId = uniqueId(apiId + "Resource" + sanitize(cumulative), resources);
-                ObjectNode res = objectMapper.createObjectNode();
-                res.put("Type", "AWS::ApiGateway::Resource");
-                ObjectNode rp = objectMapper.createObjectNode();
-                rp.set("RestApiId", ref(apiId));
-                rp.set("ParentId", parentResourceId == null ? getAtt(apiId, "RootResourceId") : ref(parentResourceId));
-                rp.put("PathPart", segment);
-                res.set("Properties", rp);
-                resources.set(resId, res);
-                pathToResource.put(cumulative, resId);
-            }
-            parentResourceId = resId;
-            leaf = resId;
-        }
-        return leaf;
-    }
-
     private ObjectNode ref(String logicalId) {
         ObjectNode n = objectMapper.createObjectNode();
         n.put("Ref", logicalId);
@@ -1263,10 +974,6 @@ class SamTransformProcessor {
             }
         }
         return b.length() == 0 ? "Root" : b.toString();
-    }
-
-    private String capitalize(String s) {
-        return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
     static String uniqueId(String base, ObjectNode resources) {
@@ -2415,8 +2122,9 @@ class SamTransformProcessor {
         resources.set(logicalId, tableDef);
     }
 
-    private String expandServerlessApi(String logicalId, JsonNode source, SamRestApiEvents events,
-                                       List<SamRestApiEvents.Route> routes, JsonNode properties, ObjectNode resources,
+    private String expandServerlessApi(String logicalId, JsonNode source, String stageLogicalId,
+                                       SamRestApiEvents events, List<SamRestApiEvents.Route> routes,
+                                       JsonNode properties, ObjectNode resources,
                                        UnaryOperator<JsonNode> parameters,
                                        Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
@@ -2469,7 +2177,6 @@ class SamTransformProcessor {
         passThrough(source, deployDef);
         resources.set(deploymentLogicalId, deployDef);
 
-        String stageLogicalId = logicalId + "Stage";
         ObjectNode stageDef = objectMapper.createObjectNode();
         stageDef.put("Type", ApiGatewayRestApiCfnProvisioner.STAGE);
         ObjectNode stageProps = objectMapper.createObjectNode();

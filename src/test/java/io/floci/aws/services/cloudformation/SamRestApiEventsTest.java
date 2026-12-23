@@ -173,11 +173,48 @@ class SamRestApiEventsTest {
     }
 
     @Test
-    void theIdOfTheImplicitApiMeansTheSharedApi() throws Exception {
+    void eventsWithoutAnApiShareOneThatFollowsTheGlobals() throws Exception {
+        String shared = event("/b", "get", ",\"Auth\":{\"ApiKeyRequired\":true,\"ResourcePolicy\":"
+                + "{\"AwsAccountBlacklist\":[\"111122223333\"]}}").replace("\"Api\"}", "\"ServerlessRestApi\"}");
+        JsonNode resources = expandImplicit("""
+                "DisableExecuteApiEndpoint":true,"StageName":"other","Auth":{"DefaultAuthorizer":"AWS_IAM",
+                "InvokeRole":"NONE"}""", "\"A\":" + event("/a", "get", "").replace("\"RestApiId\":{\"Ref\":\"Api\"},", "")
+                + ",\"B\":" + shared);
+
+        JsonNode api = resources.at("/ServerlessRestApi/Properties");
+        assertTrue(api.path("DisableExecuteApiEndpoint").asBoolean());
+        JsonNode paths = api.at("/Body/paths");
+        assertEquals("[{\"AWS_IAM\":[]}]", paths.at("/~1a/get/security").toString());
+        assertFalse(paths.at("/~1a/get").path(INTEGRATION).has("credentials"));
+        assertEquals("[{\"api_key\":[]},{\"AWS_IAM\":[]}]", paths.at("/~1b/get/security").toString());
+        assertEquals("Deny", api.at("/Body/x-amazon-apigateway-policy/Statement/Effect").asString());
+        assertEquals("Prod", resources.at("/ServerlessRestApiProdStage/Properties/StageName").asString());
+        assertTrue(resources.at("/FnApiPermissionServerlessRestApi/Properties/SourceArn/Fn::Sub/0").asString()
+                .endsWith("/*/GET/a"));
+    }
+
+    @Test
+    void theSharedApiHasTheConditionAndTagsOfItsFunctions() throws Exception {
         JsonNode resources = expandAll("""
-                "Fn":{"Type":"AWS::Serverless::Function","Properties":{"Events":{"A":%s}}}"""
+                "Fn":{"Type":"AWS::Serverless::Function","Condition":"On","DeletionPolicy":"Retain","Properties":{
+                  "Tags":{"team":"a"},"PropagateTags":true,"Events":{"A":%s}}}"""
                 .formatted(event("/a", "get", "").replace("\"Api\"}", "\"ServerlessRestApi\"}")));
-        assertEquals("GET", resources.at("/ServerlessRestApiMethodAGet/Properties/HttpMethod").asString());
+        for (String id : new String[] {"ServerlessRestApi", "ServerlessRestApiProdStage"}) {
+            assertEquals("On", resources.path(id).path("Condition").asString(), id);
+            assertEquals("Retain", resources.path(id).path("DeletionPolicy").asString(), id);
+            assertEquals("[{\"Key\":\"team\",\"Value\":\"a\"}]",
+                    resources.path(id).at("/Properties/Tags").toString(), id);
+        }
+    }
+
+    @Test
+    void anotherResourceWithTheIdOfTheSharedApiIsKept() throws Exception {
+        JsonNode resources = expandAll("""
+                "ServerlessRestApi":{"Type":"AWS::SNS::Topic"},
+                "Fn":{"Type":"AWS::Serverless::Function","Properties":{"Events":{"A":%s}}}"""
+                .formatted(event("/a", "get", "").replace("\"RestApiId\":{\"Ref\":\"Api\"},", "")));
+        assertEquals("AWS::SNS::Topic", resources.at("/ServerlessRestApi/Type").asString());
+        assertTrue(resources.at("/ServerlessRestApi2/Properties/Body/paths/~1a").has("get"));
     }
 
     @ParameterizedTest
@@ -225,6 +262,13 @@ class SamRestApiEventsTest {
         return expandAll("""
                 "Api":{"Type":"AWS::Serverless::Api","Properties":{%s}},
                 "Fn":{"Type":"AWS::Serverless::Function","Properties":{"Events":{%s}}}""".formatted(api, events));
+    }
+
+    private JsonNode expandImplicit(String globals, String events) throws Exception {
+        return processor.expandSamTemplate(mapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Globals":{"Api":{%s}},"Resources":{
+                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{"Events":{%s}}}}}
+                """.formatted(globals, events))).path("Resources");
     }
 
     private JsonNode expandAll(String resources) throws Exception {

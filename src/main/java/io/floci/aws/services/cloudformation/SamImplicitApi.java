@@ -11,37 +11,43 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * The {@code AWS::Serverless::HttpApi} that SAM adds for {@code HttpApi} events without an {@code ApiId}. The rules are
- * those of {@code implicit_api_plugin.py} in
+ * The API that SAM adds for {@code Api} events without a {@code RestApiId}, and the one for {@code HttpApi} events
+ * without an {@code ApiId}. The rules are those of {@code implicit_api_plugin.py} in
  * <a href="https://github.com/aws/serverless-application-model/tree/develop/samtranslator">AWS SAM</a>.
  */
-final class SamImplicitHttpApi {
+final class SamImplicitApi {
 
-    static final String ID = "ServerlessHttpApi";
+    static final String REST = "ServerlessRestApi";
+    static final String HTTP = "ServerlessHttpApi";
 
-    private SamImplicitHttpApi() {
+    private SamImplicitApi() {
     }
 
     /**
+     * @param id        {@link #REST} or {@link #HTTP}
      * @param functions the functions with such events
      * @param globals   what the template's {@code Globals} say about every function
      */
-    static ObjectNode resource(ObjectMapper mapper, Collection<JsonNode> functions, JsonNode globals,
+    static ObjectNode resource(ObjectMapper mapper, String id, Collection<JsonNode> functions, JsonNode globals,
                                SamConditions conditions) {
         ObjectNode api = mapper.createObjectNode();
-        api.put("Type", "AWS::Serverless::HttpApi");
+        api.put("Type", HTTP.equals(id) ? "AWS::Serverless::HttpApi" : "AWS::Serverless::Api");
         ObjectNode properties = api.putObject("Properties");
+        if (REST.equals(id)) {
+            properties.put("StageName", "Prod");
+        }
         for (JsonNode function : functions) {
             JsonNode tags = setting(function, globals, "Tags");
             if (tags.isObject() && SamTransformProcessor.isTruthy(setting(function, globals, "PropagateTags"))) {
                 ObjectNode all = properties.path("Tags") instanceof ObjectNode existing
                         ? existing : properties.putObject("Tags");
                 tags.properties().forEach(tag -> all.set(tag.getKey(), tag.getValue().deepCopy()));
+                properties.put("PropagateTags", true);
             }
         }
         List<String> functionConditions = functions.stream().map(SamConditions::of).toList();
         if (functionConditions.stream().allMatch(Objects::nonNull)) {
-            api.put("Condition", conditions.any(ID + "Condition",
+            api.put("Condition", conditions.any(id + "Condition",
                     functionConditions.stream().distinct().sorted().toList()));
         }
         policy(functions, "DeletionPolicy", List.of("Retain", "Delete"))

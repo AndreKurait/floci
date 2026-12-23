@@ -196,6 +196,71 @@ class SamRestApiIntegrationTest {
                 """.formatted(defaultAuthorizer, ttl);
     }
 
+    @Test
+    void theSharedApiIsAsClosedAsItsTemplateSays() {
+        deploy("CreateStack", sharedApiTemplate("/keyed", "{ApiKeyRequired: true}", false), "CREATE_COMPLETE");
+        String apiId = physicalId("ServerlessRestApi");
+        assertMethod(apiId, "/keyed", "NONE", true);
+        given().get("/execute-api/" + apiId + "/Prod/keyed").then().statusCode(403);
+        assertFalse(get("/restapis/" + apiId).getBoolean("disableExecuteApiEndpoint"));
+
+        deploy("UpdateStack", sharedApiTemplate("/signed", "{Authorizer: AWS_IAM}", true), "UPDATE_COMPLETE");
+        assertEquals(apiId, physicalId("ServerlessRestApi"));
+        assertMethod(apiId, "/signed", "AWS_IAM", false);
+        assertNull(resourceId(apiId, "/keyed"));
+        assertTrue(get("/restapis/" + apiId).getBoolean("disableExecuteApiEndpoint"));
+    }
+
+    /** A stack deployed when each path and operation of the shared API was a resource of its own. */
+    @Test
+    void aStackWithAResourcePerPathKeepsItsApiAndStageOnUpdate() {
+        deploy("CreateStack", """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Resources:
+                  ServerlessRestApi: {Type: AWS::ApiGateway::RestApi, Properties: {Name: shared}}
+                  ServerlessRestApiResourceKeyed:
+                    Type: AWS::ApiGateway::Resource
+                    Properties: {RestApiId: !Ref ServerlessRestApi, PathPart: keyed,
+                      ParentId: !GetAtt ServerlessRestApi.RootResourceId}
+                  ServerlessRestApiMethodKeyedGet:
+                    Type: AWS::ApiGateway::Method
+                    Properties: {RestApiId: !Ref ServerlessRestApi, ResourceId: !Ref ServerlessRestApiResourceKeyed,
+                      HttpMethod: GET, AuthorizationType: NONE, Integration: {Type: MOCK}}
+                  ServerlessRestApiDeployment:
+                    Type: AWS::ApiGateway::Deployment
+                    DependsOn: [ServerlessRestApiMethodKeyedGet]
+                    Properties: {RestApiId: !Ref ServerlessRestApi}
+                  ServerlessRestApiProdStage:
+                    Type: AWS::ApiGateway::Stage
+                    Properties: {RestApiId: !Ref ServerlessRestApi, StageName: Prod,
+                      DeploymentId: !Ref ServerlessRestApiDeployment}
+                """, "CREATE_COMPLETE");
+        String apiId = physicalId("ServerlessRestApi");
+
+        deploy("UpdateStack", sharedApiTemplate("/keyed", "{ApiKeyRequired: true}", false), "UPDATE_COMPLETE");
+        assertEquals(apiId, physicalId("ServerlessRestApi"));
+        assertMethod(apiId, "/keyed", "NONE", true);
+        assertEquals("Prod", get("/restapis/" + apiId + "/stages/Prod").getString("stageName"));
+        given().get("/execute-api/" + apiId + "/Prod/keyed").then().statusCode(403);
+    }
+
+    private static String sharedApiTemplate(String path, String auth, boolean disabled) {
+        return """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Globals: {Api: {Name: shared, DisableExecuteApiEndpoint: %s}}
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e, c): return {}'
+                      Events:
+                        Get: {Type: Api, Properties: {Path: %s, Method: GET, Auth: %s}}
+                """.formatted(disabled, path, auth);
+    }
+
     private static void assertMethod(String apiId, String path, String authorizationType, boolean apiKeyRequired) {
         JsonPath method = method(apiId, path);
         assertEquals(authorizationType, method.getString("authorizationType"));

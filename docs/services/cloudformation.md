@@ -2138,6 +2138,10 @@ that names the API in `RestApiId` gives API Gateway the permission to call the f
 operation comes from the events for an API without a definition. With `MergeDefinitions: true` the events are merged
 into the `DefinitionBody`, and take precedence over it. Any other definition has to contain the operation itself.
 
+`Api` events without a `RestApiId` share the API `ServerlessRestApi`, which has the stage `Prod` and the settings in
+`Globals.Api`. It has a condition when all of its functions have one, and the tags of functions with
+`PropagateTags: true`. Two events for one operation fail the template, as in SAM.
+
 - `RequestParameters`, `ResponseTransferMode` and `TimeoutInMillis` of the event apply to its operation.
 - The event's [`Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-apifunctionauth.html)
   takes the `Authorizer` `AWS_IAM`, one of the API's `Authorizers`, or `NONE` to leave the default of the API out,

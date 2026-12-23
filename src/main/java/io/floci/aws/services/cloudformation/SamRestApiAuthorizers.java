@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 /**
  * The {@code Auth.Authorizers} of one {@code AWS::Serverless::Api}, as security schemes of its definition. The rules
@@ -24,10 +25,13 @@ import java.util.function.UnaryOperator;
 final class SamRestApiAuthorizers {
 
     private static final Set<String> RESERVED = Set.of("AWS_IAM", "NONE", "api_key", "api_key_false");
-    private static final Set<String> COGNITO_PROPERTIES = Set.of("AuthorizationScopes", "Identity", "UserPoolArn");
-    private static final Set<String> LAMBDA_PROPERTIES = Set.of("AuthorizationScopes",
+    /** {@code AuthType} says again what the other properties say, and is not read. */
+    private static final Set<String> COGNITO_PROPERTIES = Set.of("AuthType", "AuthorizationScopes", "Identity",
+            "UserPoolArn");
+    private static final Set<String> LAMBDA_PROPERTIES = Set.of("AuthType", "AuthorizationScopes",
             "DisableFunctionDefaultPermissions", "FunctionArn", "FunctionInvokeRole", "FunctionPayloadType",
             "Identity");
+    private static final Pattern TTL = Pattern.compile("[0-9]{1,3}|[1-2][0-9]{3}|3[0-5][0-9]{2}|3600");
     private static final Set<String> HEADER_IDENTITY = Set.of("Header", "ReauthorizeEvery", "ValidationExpression");
     private static final Set<String> REQUEST_IDENTITY = Set.of("Context", "Headers", "QueryStrings",
             "ReauthorizeEvery", "StageVariables");
@@ -145,6 +149,10 @@ final class SamRestApiAuthorizers {
         JsonNode ttl = parameters.apply(identity.path("ReauthorizeEvery"));
         boolean ttlSet = !ttl.isMissingNode() && !ttl.isNull() && !SamTransformProcessor.isNoValue(ttl);
         if (ttlSet) {
+            if (ttl.isValueNode() && !TTL.matcher(JsonNodes.asText(ttl, "")).matches()) {
+                throw invalid("Auth.Authorizers." + name + ".Identity.ReauthorizeEvery must be an integer from 0 to "
+                        + "3600.");
+            }
             definition.set("authorizerResultTtlInSeconds", ttl.deepCopy());
         }
         if (request) {
