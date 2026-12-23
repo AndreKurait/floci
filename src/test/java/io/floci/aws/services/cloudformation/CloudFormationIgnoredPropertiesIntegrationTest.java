@@ -33,10 +33,10 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
         createStack(stack, template(stack, """
                 "LoggingConfiguration": {"LogFilePrefix": "logs/"},
                 "MetricsConfigurations": [{"Id": "counts"}],
-                "WebsiteConfiguration": {"Fn::If": ["Never", {"IndexDocument": "index.html"}, {"Ref": "AWS::NoValue"}]}
+                "AccessControl": {"Fn::If": ["Never", "Private", {"Ref": "AWS::NoValue"}]}
                 """));
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
-        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, "
+        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AbacStatus, "
                 + "MetricsConfigurations. They were accepted and have no effect.", reason(stack, "CREATE_COMPLETE"));
         try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
                 "000000000000", Region.US_EAST_1)) {
@@ -45,11 +45,11 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
         }
 
         cfn("UpdateStack", stack).formParam("TemplateBody", template(stack, """
-                "WebsiteConfiguration": {"IndexDocument": "index.html"}
+                "AnalyticsConfigurations": [{"Id": "classes", "StorageClassAnalysis": {}}]
                 """)).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", CFN_AUTH);
-        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, "
-                + "WebsiteConfiguration. They were accepted and have no effect.", reason(stack, "UPDATE_COMPLETE"));
+        assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AbacStatus, "
+                + "AnalyticsConfigurations. They were accepted and have no effect.", reason(stack, "UPDATE_COMPLETE"));
         try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true),
                 "000000000000", Region.US_EAST_1)) {
             assertNull(s3.getBucketLogging(request -> request.bucket(stack)).loggingEnabled());
@@ -68,7 +68,7 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
                       "Type": "AWS::S3::Bucket",
                       "Properties": {
                         "BucketName": "%s",
-                        "AccelerateConfiguration": {"AccelerationStatus": "Enabled"},
+                        "AbacStatus": "Enabled",
                         %s
                       }
                     }

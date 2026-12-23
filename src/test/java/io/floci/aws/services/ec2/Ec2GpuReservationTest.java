@@ -442,6 +442,8 @@ class Ec2GpuReservationTest {
             EmulatorConfig config = Ec2LifecycleFixtures.config(dir, false, true);
             EmulatorConfig.GpuConfig gpu = GpuFixtures.gpu(GpuRequestMode.CDI, devices);
             when(config.services().ec2().gpu()).thenReturn(gpu);
+            // Stubbed before launches run side by side: a deep stub's first call is not safe among threads.
+            when(config.services().iam().enforcementEnabled()).thenReturn(false);
 
             when(manager.isDockerAvailable()).thenReturn(true);
             Ec2GpuFixtures.terminateFreesGpuDevices(manager);
