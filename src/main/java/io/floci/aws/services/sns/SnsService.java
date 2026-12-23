@@ -4,6 +4,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -338,6 +339,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.smsStore = new InMemoryStorage<>();
         this.smsAttributesStore = new InMemoryStorage<>();
         this.smsSandboxStore = new InMemoryStorage<>();
+        registerLegacyOwners(topicStore, subscriptionStore, platformAppStore, platformEndpointStore);
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
@@ -450,6 +452,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.smsStore = smsStore;
         this.smsAttributesStore = smsAttributesStore;
         this.smsSandboxStore = smsSandboxStore;
+        registerLegacyOwners(topicStore, subscriptionStore, platformAppStore, platformEndpointStore);
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
@@ -461,6 +464,40 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.httpClient = deliveryClient(sslContext);
         this.messageSigner = messageSigner;
         this.retryScheduler = retryScheduler;
+    }
+
+    /**
+     * Tells each store whose entries carry an ARN which account owns an entry saved before accounts. The SMS
+     * stores hold no ARN, so every entry of theirs is the default account's.
+     */
+    private static void registerLegacyOwners(StorageBackend<String, Topic> topicStore,
+                                             StorageBackend<String, Subscription> subscriptionStore,
+                                             StorageBackend<String, PlatformApplication> platformAppStore,
+                                             StorageBackend<String, PlatformEndpoint> platformEndpointStore) {
+        AccountAwareStorageBackend.registerLegacyOwner(topicStore, topic -> accountOfArn(topic.getTopicArn()));
+        AccountAwareStorageBackend.registerLegacyOwner(subscriptionStore, SnsService::subscriptionHolder);
+        AccountAwareStorageBackend.registerLegacyOwner(platformAppStore, app -> accountOfArn(app.getArn()));
+        AccountAwareStorageBackend.registerLegacyOwner(platformEndpointStore,
+                endpoint -> accountOfArn(endpoint.getArn()));
+    }
+
+    /** The account an ARN names, or null for a value that is no ARN: the default account's, for a legacy entry. */
+    private static String accountOfArn(String arn) {
+        return arn != null && AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).accountId() : null;
+    }
+
+    /**
+     * The account that subscribed, which is the account whose store holds the subscription: the subscription's ARN
+     * names the account of the topic, which another account may have subscribed to.
+     */
+    private static String subscriptionHolder(Subscription subscription) {
+        if (AccountResolver.isAccountId(subscription.getOwner())) {
+            return subscription.getOwner();
+        }
+        if (AccountResolver.isAccountId(subscription.getAccountId())) {
+            return subscription.getAccountId();
+        }
+        return accountOfArn(subscription.getSubscriptionArn());
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default

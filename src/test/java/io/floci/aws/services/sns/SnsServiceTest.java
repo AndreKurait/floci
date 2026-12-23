@@ -1528,11 +1528,13 @@ class SnsServiceTest {
         String key = "topic::" + REGION + "::" + arn;
         Topic otherTopic = new Topic("legacy-topic", "arn:aws:sns:us-east-1:000000000003:legacy-topic");
         InMemoryStorage<String, Topic> raw = new InMemoryStorage<>();
-        raw.put(key, otherTopic);
         AccountAwareStorageBackend<Topic> store = new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
         SnsService service = new SnsService(store, new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT), null, null,
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
+        // A start moves a topic under a bare key to the account its own ARN names, so it is stored after the start:
+        // the lookup is what must not claim it.
+        raw.put(key, otherTopic);
 
         assertFalse(service.topicExists(arn, REGION));
         assertEquals(otherTopic, raw.get(key).orElseThrow());
