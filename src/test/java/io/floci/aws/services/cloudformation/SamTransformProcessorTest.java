@@ -445,6 +445,47 @@ class SamTransformProcessorTest {
     }
 
     @Test
+    void expandSamTemplate_namesOfGeneratedResourcesWorkInEveryReference() throws Exception {
+        JsonNode expanded = processor.expandSamTemplate(objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Fn": {"Type": "AWS::Serverless::Function", "Properties": {"Handler": "index.handler",
+                  "Runtime": "nodejs22.x", "AutoPublishAlias": "live", "InlineCode": "exports.handler = 1"}},
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "live"}}
+              },
+              "Outputs": {
+                "Version": {"Value": {"Ref": "Fn.Version"}},
+                "Split": {"Value": {"Fn::GetAtt": ["Fn", "Version.Version"]}},
+                "Joined": {"Value": {"Fn::GetAtt": ["Fn.Version", "Version"]}},
+                "Text": {"Value": {"Fn::GetAtt": "Fn.Version.Version"}},
+                "Chosen": {"Value": {"Fn::GetAtt": ["Fn.Version", {"Ref": "Attribute"}]}},
+                "Sub": {"Value": {"Fn::Sub": "${Api}/${Api.Stage}/${Fn.Arn}/${!Api.Stage}"}},
+                "Variables": {"Value": {"Fn::Sub": ["${Api.Stage}/${Own}", {"Own": {"Ref": "Api.Stage"}}]}},
+                "Own": {"Value": {"Fn::Sub": ["${Api.Stage}", {"Api.Stage": "mine"}]}},
+                "Plain": {"Value": {"Fn::GetAtt": ["Fn", "Arn"]}},
+                "NoAttribute": {"Value": {"Fn::GetAtt": ["Api", "Stage"]}}
+              }
+            }
+            """));
+
+        JsonNode outputs = expanded.path("Outputs");
+        String version = outputs.at("/Version/Value/Ref").asString();
+        assertEquals("AWS::Lambda::Version", expanded.path("Resources").path(version).path("Type").asString());
+        String attribute = "{\"Fn::GetAtt\":[\"" + version + "\",\"Version\"]}";
+        assertEquals(attribute, outputs.at("/Split/Value").toString());
+        assertEquals(attribute, outputs.at("/Joined/Value").toString());
+        assertEquals(version + ".Version", outputs.at("/Text/Value/Fn::GetAtt").asString());
+        assertEquals(version, outputs.at("/Chosen/Value/Fn::GetAtt/0").asString());
+        assertEquals("${Api}/${ApiStage}/${Fn.Arn}/${!Api.Stage}", outputs.at("/Sub/Value/Fn::Sub").asString());
+        assertEquals("[\"${ApiStage}/${Own}\",{\"Own\":{\"Ref\":\"ApiStage\"}}]",
+                outputs.at("/Variables/Value/Fn::Sub").toString());
+        assertEquals("[\"${Api.Stage}\",{\"Api.Stage\":\"mine\"}]", outputs.at("/Own/Value/Fn::Sub").toString());
+        assertEquals("[\"Fn\",\"Arn\"]", outputs.at("/Plain/Value/Fn::GetAtt").toString());
+        assertEquals("[\"Api\",\"Stage\"]", outputs.at("/NoAttribute/Value/Fn::GetAtt").toString());
+    }
+
+    @Test
     void expandSamTemplate_autoPublishAliasReferenceUsesGeneratedIdAfterCollision() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
