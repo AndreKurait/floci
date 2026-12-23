@@ -243,7 +243,6 @@ AWS::ECS::Service	Monitoring	accepted and ignored
 AWS::ECS::Service	PlacementConstraints	accepted and ignored
 AWS::ECS::Service	PlacementStrategies	accepted and ignored
 AWS::ECS::Service	Role	accepted and ignored
-AWS::ECS::Service	SchedulingStrategy	accepted and ignored
 AWS::ECS::Service	ServiceConnectConfiguration	accepted and ignored
 AWS::ECS::Service	Tags	accepted and ignored
 AWS::ECS::Service	VolumeConfigurations	accepted and ignored

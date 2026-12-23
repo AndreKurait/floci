@@ -8,6 +8,7 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.GetAuthorizerResponse;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.autoscaling.model.AutoScalingGroup;
+import software.amazon.awssdk.services.autoscaling.model.TagDescription;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.SecurityGroup;
@@ -112,9 +113,11 @@ class CloudFormationInPlaceUpdateIntegrationTest {
         AutoScalingGroup updated = groups.describeAutoScalingGroups(request -> request.autoScalingGroupNames(group))
                 .autoScalingGroups().getFirst();
         assertEquals(List.of(id("Two")), updated.targetGroupARNs());
-        assertEquals(Map.of("kept", "1", "changed", "new", "added", "y", "outside", "o"), updated.tags().stream()
+        // Beside the tags CloudFormation gives the group itself.
+        List<TagDescription> own = updated.tags().stream().filter(tag -> !tag.key().startsWith("aws:")).toList();
+        assertEquals(Map.of("kept", "1", "changed", "new", "added", "y", "outside", "o"), own.stream()
                 .collect(Collectors.toMap(tag -> tag.key(), tag -> tag.value())));
-        assertTrue(updated.tags().stream().noneMatch(tag -> tag.propagateAtLaunch()), updated.tags().toString());
+        assertTrue(own.stream().noneMatch(tag -> tag.propagateAtLaunch()), own.toString());
     }
 
     @Test

@@ -779,8 +779,11 @@ Known differences from AWS:
   `availabilityZoneRebalancing`; AWS defaults `ECS` / `REPLICA` / `ENABLED` on create) but
   still synthesises the `deployments` list regardless of the controller type.
 - `DAEMON` scheduling runs exactly one task per `ACTIVE` container instance and derives
-  `desiredCount` from that count; it is rejected for the Fargate launch type and for the
-  `CODE_DEPLOY` / `EXTERNAL` controllers, as on AWS. Placement constraints are not evaluated.
+  `desiredCount` from that count, so a `desiredCount` in the request has no effect; it is rejected
+  for the Fargate launch type and for the `CODE_DEPLOY` / `EXTERNAL` controllers, as on AWS.
+  Placement constraints are not evaluated. In a stack, `SchedulingStrategy` of
+  `AWS::ECS::Service` selects it, and changing it replaces the service: one with a `ServiceName`
+  needs a new name in the same update.
 - `pendingCount` is always `0`, matching the top-level service field.
 - `forceNewDeployment` (with an unchanged task definition) mints a new deployment `id`
   and rolls the running tasks: a replacement on the new deployment normally starts first, then
@@ -867,12 +870,19 @@ As on AWS, nothing is published while the service has no `RUNNING` task, so an a
 `RunningTaskCount` sees missing data rather than a zero: set `TreatMissingData` to `breaching`
 to alarm on a stopped service.
 
+A cluster that `CreateCluster` or CloudFormation creates without the setting takes the account's
+default, which `PutAccountSettingDefault` sets.
+
+The cluster's log group `/aws/ecs/containerinsights/<cluster>/performance` exists as soon as the
+setting is on, with a retention of one day, so a stack can make metric filters and subscriptions
+for it. It stays empty, and it stays when the setting is turned off or the cluster is deleted.
+
 Known differences from AWS:
 
 - Only these three service task counts are published. CPU, memory, network and storage metrics,
   the cluster and task dimension sets, and the performance log events are not.
-- The account default set with `PutAccountSettingDefault` does not turn metrics on for a cluster;
-  only the cluster's own setting does.
+- A new cluster takes the account's default, but not a value that `PutAccountSetting` set for one
+  user or role. The `default` cluster takes it only when `CreateCluster` creates it.
 - A stack update that removes `ClusterSettings` leaves the cluster's settings in place: declare
   `containerInsights` as `disabled` to stop the metrics.
 
@@ -1363,7 +1373,9 @@ definition sets a resolvable `taskRoleArn` gets credentials for that role the wa
 them: Floci
 writes `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` into every container in the task, pointing at one
 `/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change. A
-`taskRoleArn` in RunTask's `overrides` takes the place of the definition's.
+`taskRoleArn` in RunTask's `overrides` takes the place of the definition's. The definition can give
+a role by its name, as a template does with `Ref`; it is then kept as the ARN of that role in the
+account.
 
 With IAM enforcement on, a task gets AWS credentials from Floci only this way, or from the instance
 profile of the EC2 container instance it runs on: a task without a task role and without such a
