@@ -137,6 +137,88 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
     }
 
+    /**
+     * Catches: a VPC deleted, and its addresses given out again, while an endpoint's PrivateLink frontends and packet
+     * routes in it are still being removed.
+     */
+    @Test
+    void aVpcWithAnEndpointBeingDeletedCannotBeDeletedUntilTheNetworkIsDone() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.193.0.0/16", false).getVpcId();
+        String id = service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".s3", "Gateway", List.of(),
+                List.of(), List.of(), null, null, List.of()).getVpcEndpointId();
+        HeldRoutes held = new HeldRoutes(routing);
+        try {
+            service.startVpcEndpointDeletion(REGION, List.of(id));
+            held.awaitPass();
+
+            assertEquals("DependencyViolation",
+                    assertThrows(AwsException.class, () -> service.deleteVpc(REGION, vpc)).getErrorCode());
+        } finally {
+            held.release();
+        }
+        await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
+        service.deleteVpc(REGION, vpc);
+    }
+
+    @Test
+    void aSubnetWithAnEndpointBeingDeletedCannotBeDeletedUntilTheNetworkIsDone() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.192.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(REGION, vpc, "10.192.1.0/24", REGION + "a").getSubnetId();
+        String id = interfaceEndpoint(service, vpc, subnet);
+        HeldRoutes held = new HeldRoutes(routing);
+        try {
+            service.startVpcEndpointDeletion(REGION, List.of(id));
+            held.awaitPass();
+
+            assertEquals("DependencyViolation",
+                    assertThrows(AwsException.class, () -> service.deleteSubnet(REGION, subnet)).getErrorCode());
+        } finally {
+            held.release();
+        }
+        await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
+        service.deleteSubnet(REGION, subnet);
+    }
+
+    @Test
+    void anEndpointBeingDeletedKeepsTheAddressesOfItsInterfaces() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.191.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(REGION, vpc, "10.191.1.0/24", REGION + "a").getSubnetId();
+        String id = interfaceEndpoint(service, vpc, subnet);
+        String address = service.endpointNetworkInterfaces(REGION).getFirst().getPrivateIpAddress();
+        int available = availableAddresses(service, subnet);
+        HeldRoutes held = new HeldRoutes(routing);
+        try {
+            service.startVpcEndpointDeletion(REGION, List.of(id));
+            held.awaitPass();
+
+            assertEquals(available, availableAddresses(service, subnet), "its interfaces are still there");
+            assertEquals("InvalidIPAddress.InUse", assertThrows(AwsException.class, () -> service
+                    .createNetworkInterface(REGION, subnet, null, address, List.of(), List.of(), List.of()))
+                    .getErrorCode());
+        } finally {
+            held.release();
+        }
+        await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
+        assertEquals(available + 1, availableAddresses(service, subnet));
+        assertEquals(address, service.createNetworkInterface(REGION, subnet, null, address, List.of(), List.of(),
+                List.of()).getPrivateIpAddress());
+    }
+
+    private static String interfaceEndpoint(Ec2Service service, String vpc, String subnet) {
+        return service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".inspector-scan", "Interface",
+                List.of(), List.of(subnet), List.of(), true, null, List.of()).getVpcEndpointId();
+    }
+
+    private static int availableAddresses(Ec2Service service, String subnet) {
+        return service.describeSubnets(REGION, List.of(subnet), Map.of()).getFirst().getAvailableIpAddressCount();
+    }
+
     private static String taggedEndpoint(Ec2Service service) {
         String vpc = service.createVpc(REGION, "10.195.0.0/16", false).getVpcId();
         return service.createVpcEndpoint(REGION, vpc, "com.amazonaws." + REGION + ".s3", "Gateway", List.of(),
@@ -302,6 +384,28 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         field.setAccessible(true);
         field.set(service, managers);
         return service;
+    }
+
+    /** Makes a pass over the packet routes wait: it has started once {@link #awaitPass} returns, and ends at release. */
+    private static final class HeldRoutes {
+        private final CountDownLatch passing = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        HeldRoutes(VpcRoutingManager routing) {
+            doAnswer(invocation -> {
+                passing.countDown();
+                assertTrue(released.await(10, TimeUnit.SECONDS));
+                return null;
+            }).when(routing).reconcile();
+        }
+
+        void awaitPass() throws InterruptedException {
+            assertTrue(passing.await(5, TimeUnit.SECONDS));
+        }
+
+        void release() {
+            released.countDown();
+        }
     }
 
     private static final class UnreadableNatGateways extends InMemoryStorage<String, NatGateway> {

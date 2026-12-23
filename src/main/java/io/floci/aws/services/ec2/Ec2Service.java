@@ -434,10 +434,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The endpoints that DeleteVpcEndpoints has answered for while their packet routes and PrivateLink frontends are
      * still being removed, under their account and the key they had in {@link #vpcEndpoints}. DescribeVpcEndpoints
-     * reports them as {@code deleting}, a repeated deletion succeeds and a policy still reads their tags. For
-     * everything else they are gone.
+     * reports them as {@code deleting}, a repeated deletion succeeds and a policy still reads their tags. Their
+     * subnets, VPC and addresses stay taken (see {@link #endpointsOnTheNetwork}). For everything else they are gone.
+     * An endpoint moves between this map and the store, in a deletion and back when the network can't be cleaned,
+     * under this map's monitor, so that a reader holding it sees the endpoint in one of them.
      */
     private final Map<String, VpcEndpoint> deletingVpcEndpoints = new ConcurrentHashMap<>();
+    /**
+     * The same for the endpoints a caller deletes and waits for: only their subnets, VPC and addresses stay taken
+     * while the network is removed, not their state, tags or a repeated deletion. Moves under the same monitor.
+     */
+    private final Map<String, VpcEndpoint> removingVpcEndpoints = new ConcurrentHashMap<>();
     private final StorageBackend<String, NatGateway> natGateways;
     private final StorageBackend<String, InstanceConnectEndpoint> instanceConnectEndpoints;
     private final StorageBackend<String, SpotInstanceRequest> spotInstanceRequests;
@@ -3092,6 +3099,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         seededAccountRegions.clear();
         purgedAccounts.clear();
         deletingVpcEndpoints.clear();
+        removingVpcEndpoints.clear();
         gpuDeviceHolds.forgetAll();
         if (instanceRoutes != null) {
             instanceRoutes.clear();
@@ -12440,7 +12448,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 || egressOnlyInternetGateways.scan(k -> k.startsWith(region + "::")).stream()
                         .anyMatch(eigw -> eigw.getAttachments().stream()
                                 .anyMatch(attachment -> vpcId.equals(attachment.getVpcId())))
-                || vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream()
+                || endpointsOnTheNetwork(region).stream()
                         .anyMatch(endpoint -> vpcId.equals(endpoint.getVpcId()));
         if (hasDependents) {
             throw new AwsException("DependencyViolation", message, 400);
@@ -12472,7 +12480,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 && !"failed".equals(natGateway.getState()))
                 || networkInterfaces.scan(k -> k.startsWith(regionPrefix)).stream()
                         .anyMatch(ni -> subnetIds.contains(ni.getSubnetId()))
-                || vpcEndpoints.scan(k -> k.startsWith(regionPrefix)).stream()
+                || endpointsOnTheNetwork(region).stream()
                         .anyMatch(endpoint -> !"deleted".equals(endpoint.getState())
                                 && nullToEmpty(endpoint.getSubnetIds()).stream().anyMatch(subnetIds::contains))
                 || instanceConnectEndpoints.scan(k -> k.startsWith(regionPrefix)).stream()
@@ -13583,7 +13591,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Takes each endpoint named that exists out of the stores and reports the rest; {@link #removeFromNetwork} does what
-     * is left. With {@code seen}, an endpoint can still be seen as {@code deleting} until then.
+     * is left. Until then the endpoint holds its subnets, VPC and addresses; with {@code seen}, it can also be seen as
+     * {@code deleting}.
      */
     private VpcEndpointDeletion takeVpcEndpoints(String region, List<String> endpointIds, boolean seen) {
         List<VpcEndpoint> taken = new ArrayList<>();
@@ -13592,24 +13601,47 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String endpointId : new LinkedHashSet<>(endpointIds)) {
             synchronized (attachmentTopologyLock(region)) {
                 synchronized (lockFor(key(region, endpointId))) {
-                    VpcEndpoint endpoint = vpcEndpoints.get(key(region, endpointId)).orElse(null);
-                    if (endpoint == null) {
-                        if (!deletingVpcEndpoints.containsKey(containerKey(region, endpointId))) {
-                            notFound.add(endpointId);
+                    VpcEndpoint endpoint;
+                    synchronized (deletingVpcEndpoints) {
+                        endpoint = vpcEndpoints.get(key(region, endpointId)).orElse(null);
+                        if (endpoint == null) {
+                            if (!deletingVpcEndpoints.containsKey(containerKey(region, endpointId))) {
+                                notFound.add(endpointId);
+                            }
+                            continue;
                         }
-                        continue;
+                        endpoint.setState("deleting");
+                        (seen ? deletingVpcEndpoints : removingVpcEndpoints)
+                                .put(containerKey(region, endpointId), endpoint);
+                        vpcEndpoints.delete(key(region, endpointId));
                     }
-                    endpoint.setState("deleting");
-                    if (seen) {
-                        deletingVpcEndpoints.put(containerKey(region, endpointId), endpoint);
-                    }
-                    vpcEndpoints.delete(key(region, endpointId));
                     removeTags(region, endpointId);
                     taken.add(endpoint);
                 }
             }
         }
         return new VpcEndpointDeletion(taken, notFound);
+    }
+
+    /**
+     * The endpoints of the caller's account in {@code region} that hold their subnets, VPC and addresses: the stored
+     * ones, and those whose network is still being removed. Read under the monitor an endpoint moves between the store
+     * and those maps under, so none is missed or taken twice while it moves. It takes no other lock, which keeps it
+     * callable under the topology and address locks.
+     */
+    private List<VpcEndpoint> endpointsOnTheNetwork(String region) {
+        synchronized (deletingVpcEndpoints) {
+            List<VpcEndpoint> endpoints = new ArrayList<>(vpcEndpoints.scan(k -> k.startsWith(region + "::")));
+            String prefix = containerKey(region, "");
+            for (Map<String, VpcEndpoint> removing : List.of(deletingVpcEndpoints, removingVpcEndpoints)) {
+                removing.forEach((key, endpoint) -> {
+                    if (key.startsWith(prefix) && !"deleted".equals(endpoint.getState())) {
+                        endpoints.add(endpoint);
+                    }
+                });
+            }
+            return endpoints;
+        }
     }
 
     /**
@@ -13635,12 +13667,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (!endpoint.getTags().isEmpty()) {
                     putTags(region, endpoint.getVpcEndpointId(), new ArrayList<>(endpoint.getTags()));
                 }
-                vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
+                synchronized (deletingVpcEndpoints) {
+                    vpcEndpoints.put(key(region, endpoint.getVpcEndpointId()), endpoint);
+                    deletingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId()));
+                    removingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId()));
+                }
             }
             throw failure;
         } finally {
-            endpoints.forEach(endpoint ->
-                    deletingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId())));
+            synchronized (deletingVpcEndpoints) {
+                endpoints.forEach(endpoint -> {
+                    deletingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId()));
+                    removingVpcEndpoints.remove(containerKey(region, endpoint.getVpcEndpointId()));
+                });
+            }
         }
     }
 
@@ -14061,7 +14101,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Set<String> addresses = new HashSet<>();
         Map<String, Set<Long>> occupiedBySubnet = new HashMap<>();
         occupiedBySubnet.put(subnetId, addressValues(persistedInUse));
-        for (VpcEndpoint endpoint : vpcEndpoints.scan(k -> true)) {
+        for (VpcEndpoint endpoint : endpointsOnTheNetwork(region)) {
             if (!region.equals(endpoint.getRegion())
                     || !"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())
                     || !endpoint.getSubnetIds().contains(subnetId)) {
@@ -14379,7 +14419,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         inUse.forEach((id, addresses) -> occupiedBySubnet.put(id, addressValues(addresses)));
         // Seed empty subnets too, so endpoint derivation never needs another resource-store scan.
         result.forEach(subnet -> occupiedBySubnet.putIfAbsent(subnet.getSubnetId(), Set.of()));
-        for (VpcEndpoint endpoint : vpcEndpoints.scan(k -> true)) {
+        for (VpcEndpoint endpoint : endpointsOnTheNetwork(region)) {
             if (!region.equals(endpoint.getRegion()) || !"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
                 continue;
             }
