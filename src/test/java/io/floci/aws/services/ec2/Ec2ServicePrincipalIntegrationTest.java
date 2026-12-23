@@ -32,6 +32,7 @@ import software.amazon.awssdk.services.ec2.model.HttpTokensState;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.StsException;
 
@@ -44,6 +45,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -265,6 +267,40 @@ class Ec2ServicePrincipalIntegrationTest {
             } else {
                 assertEquals(403, assertThrows(StsException.class, () -> caller.assumeRole(request ->
                         request.roleArn(target.arn()).roleSessionName("other-region"))).statusCode());
+            }
+        }
+    }
+
+    /** Both roles trust the service; the membership of the caller's account is for the first one alone. */
+    @ParameterizedTest
+    @ValueSource(strings = {"service-roles-a-", "service-roles-b-"})
+    void aServiceAccountAssumesOnlyTheRolesItsMembershipIsFor(String prefix) {
+        String name = prefix + UUID.randomUUID().toString().substring(0, 8);
+        String account = "246813579014";
+        StaticCredentialsProvider administrator = bootstrapAdministrator(name, account);
+        try (IamClient customer = IamClient.builder().endpointOverride(endpoint).region(REGION)
+                    .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                    .build();
+             IamClient member = IamClient.builder().endpointOverride(endpoint).region(REGION)
+                     .credentialsProvider(administrator).build();
+             StsClient caller = StsClient.builder().endpointOverride(endpoint).region(REGION)
+                     .credentialsProvider(administrator).build()) {
+            Role target = customer.createRole(request -> request.roleName(name).assumeRolePolicyDocument("""
+                    {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":["sts:AssumeRole","sts:TagSession"],
+                    "Principal":{"Service":"hosts.example.com"}}}
+                    """)).role();
+            cleanup.register(() -> iamService.deleteRole(name));
+            member.putUserPolicy(request -> request.userName(name).policyName("assume").policyDocument("""
+                    {"Statement":{"Effect":"Allow","Action":["sts:AssumeRole","sts:TagSession"],"Resource":"%s"}}
+                    """.formatted(target.arn())));
+            cleanup.register(() -> RequestScopes.runAs(account, REGION.id(),
+                    () -> iamService.deleteUserPolicy(name, "assume")));
+            Consumer<AssumeRoleRequest.Builder> tagged = request -> request.roleArn(target.arn()).roleSessionName("host")
+                    .tags(tag -> tag.key("team").value("hosts"));
+            if (prefix.equals("service-roles-a-")) {
+                assertNotNull(caller.assumeRole(tagged).credentials().accessKeyId());
+            } else {
+                assertEquals(403, assertThrows(StsException.class, () -> caller.assumeRole(tagged)).statusCode());
             }
         }
     }

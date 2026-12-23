@@ -5,6 +5,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -96,6 +97,20 @@ class ServicePrincipalMembershipsTest {
             "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\"}]}",
             "{\"arn:aws:iam::246813579012:root\":[{\"context\":{\"a.example:key\":[\"v\"]}}]}",
             "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"callers\":[]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"callers\":[\"*\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"callers\":[\"arn:aws:iam::246813579014:root\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"callers\":[\"arn:aws:s3::246813579012:x\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"callers\":[\"arn:aws:iam::246813579012:root\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":\"arn:aws:iam::246813579012:role/r\"}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[1]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[\"*\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[\"arn:aws:iam::*:role/r\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[\"arn:aws:iam::246813579012:user/u\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[\"arn:other:iam::246813579012:role/r\"]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[\"arn:aws:iam::246813579012:role/r\"],\"context\":{}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"roles\":[\"arn:aws:iam::246813579012:role/r\"],\"x\":1}]}",
             "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":[]}]}",
             "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"a.example:key\":[\"v\"]},\"x\":1}]}",
             "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"aws:SourceArn\":[\"v\"]}}]}",
@@ -176,11 +191,11 @@ class ServicePrincipalMembershipsTest {
         ServicePrincipalMemberships memberships = load(KEYED_FIXTURE);
         assertTrue(memberships.contains(SESSION, KEYED));
         assertEquals(Map.of(KEYED + ":region", List.of("eu-west-1"), KEYED + ":hostclass", List.of("FLEET-A", "FLEET-B")),
-                memberships.conditionKeys(SESSION, KEYED));
-        assertEquals(Map.of(), memberships.conditionKeys(SESSION, SERVICE));
-        assertEquals(Map.of(), memberships.conditionKeys(SESSION, null));
-        assertEquals(Map.of(), memberships.conditionKeys("arn:aws:iam::246813579014:role/worker", KEYED));
-        assertEquals(Map.of(), memberships.conditionKeys("arn:aws:iam::135792468013:role/worker", KEYED));
+                memberships.conditionKeys(SESSION, KEYED, null));
+        assertEquals(Map.of(), memberships.conditionKeys(SESSION, SERVICE, null));
+        assertEquals(Map.of(), memberships.conditionKeys(SESSION, null, null));
+        assertEquals(Map.of(), memberships.conditionKeys("arn:aws:iam::246813579014:role/worker", KEYED, null));
+        assertEquals(Map.of(), memberships.conditionKeys("arn:aws:iam::135792468013:role/worker", KEYED, null));
     }
 
     /**
@@ -225,6 +240,89 @@ class ServicePrincipalMembershipsTest {
                 {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
                 "Principal":{"AWS":"%s","Service":"credentials.example.com"}}}
                 """.formatted(ROLE), caller, ACCOUNT, Map.of()));
+    }
+
+    /**
+     * A membership for named roles counts in the trust of those alone: for no other role, for no other resource, and not
+     * where the policy's role is not known. Read as a trust and as a resource policy, which enforcement does with it.
+     */
+    @Test
+    void aMembershipForNamedRolesCountsInTheirTrustAlone() throws Exception {
+        String named = "arn:aws:iam::135792468013:role/service/hosts/InstanceRole-ABC";
+        ServicePrincipalMemberships memberships = load("""
+                {"arn:aws:iam::246813579012:root":[{"name":"example.aws.internal","roles":[
+                  "arn:aws:iam::135792468013:role/service/hosts/InstanceRole-*","arn:aws:iam::135792468013:role/exact"]},
+                  {"name":"credentials.example.com","context":{"credentials.example.com:region":["eu-west-1"]},
+                   "roles":["arn:aws:iam::135792468013:role/exact"]}]}
+                """);
+        for (String role : List.of(named, "arn:aws:iam::135792468013:role/exact")) {
+            assertTrue(memberships.contains(SESSION, SERVICE, role), role);
+        }
+        for (String other : List.of("arn:aws:iam::135792468013:role/service/hosts/Admin", "arn:aws:iam::135792468013:role/exactly",
+                "arn:aws:iam::135792468014:role/exact", "arn:aws:iam::135792468013:role/EXACT", "arn:aws:s3:::bucket", "*")) {
+            assertFalse(memberships.contains(SESSION, SERVICE, other), other);
+        }
+        assertFalse(memberships.contains(SESSION, SERVICE));
+        assertFalse(memberships.contains("arn:aws:iam::246813579014:role/worker", SERVICE, named));
+        assertEquals(List.of("eu-west-1"), memberships.conditionKeys(SESSION, KEYED, "arn:aws:iam::135792468013:role/exact")
+                .get(KEYED + ":region"));
+        assertEquals(Map.of(), memberships.conditionKeys(SESSION, KEYED, named));
+
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        IamPolicyEvaluator policies = new IamPolicyEvaluator(mapper, memberships);
+        AssumeRolePolicyEvaluator trusts = new AssumeRolePolicyEvaluator(mapper, policies);
+        IamService.CallerArns caller = new IamService.CallerArns(SESSION, ROLE);
+        String trust = """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
+                "Principal":{"Service":"example.aws.internal"}}}
+                """;
+        IamRole member = role(named, trust);
+        IamRole stranger = role("arn:aws:iam::135792468013:role/service/hosts/Admin", trust);
+        assertTrue(trusts.allows(member, caller, ACCOUNT, Map.of()));
+        assertFalse(trusts.allows(stranger, caller, ACCOUNT, Map.of()));
+        assertFalse(trusts.allows(trust, caller, ACCOUNT, Map.of()), "the role is not known");
+        String deny = trust.replace("\"Allow\"", "\"Deny\"");
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                trusts.decide(role(named, deny), caller, ACCOUNT, Map.of(), "sts:AssumeRole"));
+        assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT, trustDecisionOn(policies, trust, member.getArn()));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, trustDecisionOn(policies, trust, stranger.getArn()));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, trustDecisionOn(policies, deny, member.getArn()));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecisionOn(policies, """
+                {"Statement":{"Effect":"Allow","Principal":{"Service":"example.aws.internal"},"Action":"execute-api:Invoke",
+                "Resource":"*"}}
+                """));
+    }
+
+    /** A membership for named callers: the account's own key alone, or the sessions of one of its roles alone. */
+    @Test
+    void aMembershipForNamedCallersCountsForThemAlone() throws Exception {
+        String root = "arn:aws:iam::246813579012:root";
+        String role = "arn:aws:iam::135792468013:role/exact";
+        ServicePrincipalMemberships memberships = load("""
+                {"arn:aws:iam::246813579012:root":[
+                  {"name":"example.aws.internal","callers":["arn:aws:iam::246813579012:root"]},
+                  {"name":"example.amazonaws.com","callers":["arn:aws:sts::246813579012:assumed-role/worker/*"],
+                   "roles":["arn:aws:iam::135792468013:role/exact"]}]}
+                """);
+        assertTrue(memberships.contains(root, SERVICE));
+        assertTrue(memberships.contains(root, SERVICE, role));
+        assertFalse(memberships.contains(SESSION, SERVICE));
+        assertFalse(memberships.contains(ROLE, SERVICE, role));
+        assertTrue(memberships.contains(SESSION, "example.amazonaws.com", role));
+        assertFalse(memberships.contains(SESSION, "example.amazonaws.com"), "for that role's trust alone");
+        assertFalse(memberships.contains(SESSION.replace("/worker/", "/other/"), "example.amazonaws.com", role));
+        assertFalse(memberships.contains(root, "example.amazonaws.com", role));
+    }
+
+    private static IamRole role(String arn, String trust) {
+        return new IamRole("AROAEXAMPLEEXAMPLE123", arn.substring(arn.lastIndexOf('/') + 1), "/", arn, trust);
+    }
+
+    /** The trust as enforcement reads it, with its role as the resource ({@link RoleTrustPolicyProvider}). */
+    private static ResourcePolicyDecision trustDecisionOn(IamPolicyEvaluator evaluator, String trust, String role) {
+        String onRole = trust.replace("\"Action\"", "\"Resource\":\"" + role + "\",\"Action\"");
+        return evaluator.evaluateResourcePolicyFor(List.of(onRole), RequestPrincipal.roleSession(SESSION, ROLE),
+                "sts:AssumeRole", role, Map.of());
     }
 
     /** The same for a resource policy, as which IAM enforcement also reads the trust of a role that is assumed. */

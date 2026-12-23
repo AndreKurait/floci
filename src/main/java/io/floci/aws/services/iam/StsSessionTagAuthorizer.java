@@ -51,8 +51,7 @@ public class StsSessionTagAuthorizer {
                                      boolean requireIdentityPermission) {
         Map<String, List<String>> context = new HashMap<>(requestContext);
         principal.putPrincipalKeys(context);
-        TrustDecision trustDecision = trust.decide(role.getAssumeRolePolicyDocument(), principal,
-                callerAccount, context, action);
+        TrustDecision trustDecision = trust.decide(role, principal, callerAccount, context, action);
         ResourcePolicyDecision grant = switch (trustDecision) {
             case ALLOW -> ResourcePolicyDecision.ALLOW;
             case ALLOW_ACCOUNT -> ResourcePolicyDecision.ALLOW_ACCOUNT;

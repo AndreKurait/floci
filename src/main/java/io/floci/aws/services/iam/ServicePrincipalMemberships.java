@@ -23,12 +23,16 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Operator-supplied local service-account memberships, independent of IAM account aliases.
  * Membership names an account in a policy; it neither authenticates requests nor grants actions. One may bring condition
- * keys of the service's own, which the service would send with its requests.
+ * keys of the service's own, which the service would send with its requests, and one may be for named callers of the
+ * account or for the trust of named roles only.
  */
 @Startup
 @ApplicationScoped
@@ -41,9 +45,34 @@ public class ServicePrincipalMemberships {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
-    /** By account root, its service principals with the condition keys each brings, none for most. */
-    private final Map<String, Map<String, Map<String, List<String>>>> memberships;
+    /** A pattern for the ARN of a role, in one partition and account. */
+    private static final Pattern ROLE = Pattern.compile("arn:([a-z-]+):iam::\\d{12}:" + IamResourceType.ROLE.prefix()
+            + "[A-Za-z0-9_+=,.@/*?-]{1,512}");
+
+    /** What an object holds for a membership beside a plain name. */
+    private static final Set<String> MEMBER_FIELDS = Set.of("name", "context", "callers", "roles");
+
+    /** By account root, its memberships by the name of the service principal. */
+    private final Map<String, Map<String, Member>> memberships;
     private final boolean bringKeys;
+
+    /**
+     * One membership.
+     *
+     * @param conditionKeys the condition keys it brings, none for most
+     * @param callers       patterns for the callers it is for; none where it is for every caller of the account
+     * @param roles         patterns for the roles whose trust it is for; none where it is for every policy
+     */
+    private record Member(Map<String, List<String>> conditionKeys, List<String> callers, List<String> roles) {
+        private boolean isFor(String callerArn, String resource) {
+            return allows(callers, callerArn) && allows(roles, resource);
+        }
+
+        private static boolean allows(List<String> patterns, String arn) {
+            return patterns.isEmpty()
+                    || patterns.stream().anyMatch(pattern -> IamPolicyEvaluator.caseSensitiveGlobMatches(pattern, arn));
+        }
+    }
 
     @Inject
     public ServicePrincipalMemberships(EmulatorConfig config) {
@@ -56,19 +85,35 @@ public class ServicePrincipalMemberships {
 
     public ServicePrincipalMemberships(Path path) {
         memberships = path == null ? Map.of() : load(path);
-        bringKeys = memberships.values().stream().flatMap(names -> names.values().stream()).anyMatch(keys -> !keys.isEmpty());
+        bringKeys = memberships.values().stream().flatMap(names -> names.values().stream())
+                .anyMatch(member -> !member.conditionKeys().isEmpty());
     }
 
+    /** As {@link #contains(String, String, String)}, in a policy that is no role's trust. */
     public boolean contains(String callerArn, String servicePrincipal) {
-        return servicePrincipal != null && of(callerArn).containsKey(servicePrincipal);
+        return contains(callerArn, servicePrincipal, null);
+    }
+
+    /**
+     * Whether the caller's account is a member of {@code servicePrincipal} in a policy on {@code resource}: the ARN of
+     * the role for a role's trust, null where it is not known.
+     */
+    boolean contains(String callerArn, String servicePrincipal, String resource) {
+        return member(callerArn, servicePrincipal, resource) != null;
     }
 
     /**
      * The condition keys a request of this caller carries as {@code servicePrincipal}, each named after it
      * ({@code <service principal>:<key>}); empty for a membership without any and for no membership.
      */
-    Map<String, List<String>> conditionKeys(String callerArn, String servicePrincipal) {
-        return servicePrincipal == null ? Map.of() : of(callerArn).getOrDefault(servicePrincipal, Map.of());
+    Map<String, List<String>> conditionKeys(String callerArn, String servicePrincipal, String resource) {
+        Member member = member(callerArn, servicePrincipal, resource);
+        return member == null ? Map.of() : member.conditionKeys();
+    }
+
+    private Member member(String callerArn, String servicePrincipal, String resource) {
+        Member member = servicePrincipal == null ? null : of(callerArn).get(servicePrincipal);
+        return member == null || !member.isFor(callerArn, resource) ? null : member;
     }
 
     /** Whether any membership brings condition keys. */
@@ -77,7 +122,7 @@ public class ServicePrincipalMemberships {
     }
 
     /** Uses the current authenticated principal's account, never the account of its previous caller. */
-    private Map<String, Map<String, List<String>>> of(String callerArn) {
+    private Map<String, Member> of(String callerArn) {
         if (!AwsArnUtils.isArn(callerArn)) {
             return Map.of();
         }
@@ -89,7 +134,7 @@ public class ServicePrincipalMemberships {
         return memberships.getOrDefault(account, Map.of());
     }
 
-    private static Map<String, Map<String, Map<String, List<String>>>> load(Path path) {
+    private static Map<String, Map<String, Member>> load(Path path) {
         try (InputStream input = Files.newInputStream(path)) {
             byte[] bytes = input.readNBytes(MAX_FILE_BYTES + 1);
             if (bytes.length > MAX_FILE_BYTES) {
@@ -99,17 +144,17 @@ public class ServicePrincipalMemberships {
             if (root == null || !root.isObject()) {
                 throw new IllegalArgumentException("Service-principal memberships must be an account-root object");
             }
-            Map<String, Map<String, Map<String, List<String>>>> result = new HashMap<>();
+            Map<String, Map<String, Member>> result = new HashMap<>();
             for (Map.Entry<String, JsonNode> entry : root.properties()) {
                 validateAccount(entry.getKey());
                 if (!entry.getValue().isArray()) {
                     throw new IllegalArgumentException("Service-principal memberships must be arrays of names");
                 }
-                Map<String, Map<String, List<String>>> names = new HashMap<>();
+                Map<String, Member> names = new HashMap<>();
                 for (JsonNode member : entry.getValue()) {
                     JsonNode name = member.isObject() ? member.path("name") : member;
-                    if (!name.isString() || !NAME.matcher(name.asString()).matches() || names.putIfAbsent(name.asString(),
-                            member.isObject() ? conditionKeys(name.asString(), member) : Map.of()) != null) {
+                    if (!name.isString() || !NAME.matcher(name.asString()).matches() || names.putIfAbsent(
+                            name.asString(), member(entry.getKey(), name.asString(), member)) != null) {
                         throw new IllegalArgumentException("Service-principal names must be distinct exact identifiers");
                     }
                 }
@@ -121,15 +166,51 @@ public class ServicePrincipalMemberships {
         }
     }
 
+    /** A member written as its name, or as an object that narrows it or brings condition keys. */
+    private static Member member(String account, String servicePrincipal, JsonNode member) {
+        if (!member.isObject()) {
+            return new Member(Map.of(), List.of(), List.of());
+        }
+        if (member.size() < 2 || !member.propertyNames().stream().allMatch(MEMBER_FIELDS::contains)) {
+            throw new IllegalArgumentException("A service principal's object holds its name with " + MEMBER_FIELDS);
+        }
+        AwsArnUtils.Arn root = AwsArnUtils.parse(account);
+        String own = "arn:" + root.partition() + ":(iam|sts)::" + root.accountId() + ":[^:]{1,1600}";
+        return new Member(
+                member.has("context") ? conditionKeys(servicePrincipal, member.get("context")) : Map.of(),
+                member.has("callers") ? patterns(member.get("callers"), caller -> caller.matches(own)) : List.of(),
+                member.has("roles") ? patterns(member.get("roles"), ServicePrincipalMemberships::isRole) : List.of());
+    }
+
+    /** ARNs as policies write them: {@code *} and {@code ?} may stand in their last part, not in the account. */
+    private static List<String> patterns(JsonNode values, Predicate<String> valid) {
+        List<String> patterns = new ArrayList<>();
+        for (JsonNode value : values) {
+            if (!value.isString() || !valid.test(value.asString())) {
+                throw new IllegalArgumentException(
+                        "Callers of a service principal must be ARNs of its account, and roles be role ARNs");
+            }
+            patterns.add(value.asString());
+        }
+        if (!values.isArray() || patterns.isEmpty()) {
+            throw new IllegalArgumentException("Callers and roles of a service principal must be arrays with at least one");
+        }
+        return List.copyOf(patterns);
+    }
+
+    private static boolean isRole(String pattern) {
+        Matcher role = ROLE.matcher(pattern);
+        return role.matches() && AwsPartitions.ids().contains(role.group(1));
+    }
+
     /**
-     * The condition keys of a member written as an object. Each begins with the service principal's own name, which has
-     * a dot, so that no file can set a key of AWS's own such as {@code aws:SourceArn}.
+     * The condition keys that a member brings. Each begins with the service principal's own name, which has a dot, so
+     * that no file can set a key of AWS's own such as {@code aws:SourceArn}.
      */
-    private static Map<String, List<String>> conditionKeys(String servicePrincipal, JsonNode member) {
-        JsonNode context = member.path("context");
-        if (member.size() != 2 || !context.isObject() || context.isEmpty() || servicePrincipal.indexOf('.') < 0) {
+    private static Map<String, List<String>> conditionKeys(String servicePrincipal, JsonNode context) {
+        if (!context.isObject() || context.isEmpty() || servicePrincipal.indexOf('.') < 0) {
             throw new IllegalArgumentException(
-                    "A service principal with condition keys must have a name with a dot and a context, and nothing else");
+                    "A service principal with condition keys must have a name with a dot and at least one key");
         }
         String prefix = servicePrincipal + ":";
         Map<String, List<String>> keys = new HashMap<>();

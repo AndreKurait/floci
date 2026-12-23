@@ -679,7 +679,7 @@ class AssumeRolePolicyEvaluatorTest {
 
     @Test
     void deniesBlankOrMalformedDocument() {
-        assertFalse(evaluator.allows(null, CALLER, CALLER_ACCOUNT, Map.of()));
+        assertFalse(evaluator.allows((String) null, CALLER, CALLER_ACCOUNT, Map.of()));
         assertFalse(evaluator.allows("", CALLER, CALLER_ACCOUNT, Map.of()));
         assertFalse(evaluator.allows("{}", CALLER, CALLER_ACCOUNT, Map.of()));
         assertFalse(evaluator.allows("not json", CALLER, CALLER_ACCOUNT, Map.of()));

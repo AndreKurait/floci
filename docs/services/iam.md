@@ -974,6 +974,29 @@ key such as `aws:SourceArn`. The keys count for the statements that name this se
 nowhere else: a statement that names the account or the caller does not see them, nor does an
 identity policy.
 
+A plain membership lets every caller of the account assume every role that trusts the service. To
+narrow it, name who is the member and the roles it is for:
+
+```json
+{
+  "arn:aws:iam::111122223333:root": [
+    {
+      "name": "ec2.amazonaws.com",
+      "callers": ["arn:aws:iam::111122223333:root"],
+      "roles": ["arn:aws:iam::444455556666:role/hosts/InstanceRole-*"]
+    }
+  ]
+}
+```
+
+- `callers` are ARNs of the account as `GetCallerIdentity` returns them. The example is for the
+  account's own key; `arn:aws:sts::111122223333:assumed-role/worker/*` is for the sessions of one role.
+- With `roles`, the membership counts in the trust policies of those roles, when the member calls
+  `AssumeRole`, and in no other policy. Each entry is a role's ARN with its partition and account.
+
+`*` and `?` may stand in the last part of both. `callers`, `roles` and `context` can stand beside
+each other.
+
 A matching `Principal.Service` delegates to the authenticated caller's account in resource
 and role-trust policies. It does not issue credentials or grant an action by itself:
 identity permissions, session policies, boundaries, SCPs and explicit denies still apply.
