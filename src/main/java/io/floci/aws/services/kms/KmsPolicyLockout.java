@@ -1,6 +1,8 @@
 package io.floci.aws.services.kms;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PolicyDocument;
@@ -102,7 +104,8 @@ final class KmsPolicyLockout {
      */
     private static boolean namesCaller(JsonNode statement, KmsService.GrantCaller caller) {
         if (statement.hasNonNull("Principal")) {
-            return names(awsPrincipals(statement.path("Principal")), caller);
+            List<String> principals = awsPrincipals(statement.path("Principal"));
+            return names(principals, caller) || couldNameCaller(principals, caller);
         }
         return statement.hasNonNull("NotPrincipal") && !names(awsPrincipals(statement.path("NotPrincipal")), caller);
     }
@@ -122,6 +125,19 @@ final class KmsPolicyLockout {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether any of the principals is a user or role of a caller known by its account alone. Floci's default
+     * credentials, and an account ID as the access key, are the account's root to it, whoever uses them. On AWS the
+     * request comes from the user or role that the policy leaves able to change it, or KMS refuses it there. An ARN
+     * with a wildcard names no one, as in {@link #names}.
+     */
+    private static boolean couldNameCaller(List<String> principals, KmsService.GrantCaller caller) {
+        return IamResourceType.ROOT.prefix().equals(AwsArnUtils.parse(caller.arn()).resource())
+                && principals.stream().anyMatch(principal -> AwsArnUtils.isArn(principal)
+                        && principal.indexOf('*') < 0 && principal.indexOf('?') < 0
+                        && caller.accountId().equals(AwsArnUtils.parse(principal).accountId()));
     }
 
     private static boolean matchesAny(List<String> patterns, String action) {
