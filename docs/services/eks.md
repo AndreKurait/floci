@@ -893,7 +893,7 @@ ALB is made and its address written, but its listener serves no traffic until th
 
 ### CloudFormation nodegroups
 
-`AWS::EKS::Nodegroup` creates its nodegroup with every setting above that its template declares. An update makes the changes of `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `NodeRepairConfig` and `WarmPoolConfig` as an `UpdateNodegroupConfig` does, and those of `Version`, `ReleaseVersion` and `LaunchTemplate` as an `UpdateNodegroupVersion` does, with the same rules and the same updates in `ListUpdates`. A stack rollback puts the settings back and records no update.
+`AWS::EKS::Nodegroup` creates its nodegroup with every setting above that its template declares, and is complete once the nodegroup is `ACTIVE`; one that ends `CREATE_FAILED`, as when its launch template's user data fails, fails the resource with its `health.issues` and is deleted. An update makes the changes of `ScalingConfig`, `Labels`, `Taints`, `UpdateConfig`, `NodeRepairConfig` and `WarmPoolConfig` as an `UpdateNodegroupConfig` does, and those of `Version`, `ReleaseVersion` and `LaunchTemplate` as an `UpdateNodegroupVersion` does, with the same rules and the same updates in `ListUpdates`. A stack rollback puts the settings back and records no update.
 
 - A property the template drops stays as it is. A label or taint that `Labels` or `Taints` no longer lists is removed.
 - A version read from the template, as `Fn::GetAtt` `LatestVersionNumber`, is followed when only the launch template changes.
@@ -1014,7 +1014,7 @@ Cluster metadata is stored in-process. No Docker containers are started. The clu
 
 ### Real mode (`mock: false`, default)
 
-Floci starts a **k3s** (`rancher/k3s`) container for each cluster. The k3s API server is exposed on a host port from the configured range (`6500-6599`). Once `/readyz` responds, the cluster transitions to `ACTIVE` and the CA certificate is extracted from the kubeconfig.
+Floci starts a **k3s** (`rancher/k3s`) container for each cluster. The k3s API server is exposed on a host port from the configured range (`6500-6599`). Once `/readyz` responds, the cluster transitions to `ACTIVE` and the CA certificate is extracted from the kubeconfig. An `AWS::EKS::Cluster` in a CloudFormation stack is complete at that point, so its `Endpoint` and `CertificateAuthorityData` are set; a cluster that ends `FAILED` fails the resource with its `health.issues` and is deleted, and one that is still `CREATING` after 15 minutes fails it too. In mock mode, and where Floci has no Docker daemon, a cluster is `ACTIVE` as soon as it is created and the stack does not wait.
 
 By default `describe-cluster` returns a **host-reachable** endpoint (`https://localhost:<hostPort>`); the k3s server certificate includes a `localhost` SAN, so it verifies against the CA in `cluster.certificateAuthority.data`. Set `endpoint-mode: network` to return the container DNS name (`https://floci-aws-eks-<name>:6443`) instead: reachable from other containers on the Docker network (the pre-#1118 behaviour). Set `endpoint-host` to advertise a hostname other than `localhost` in `host` mode, for example when `kubectl` runs on another machine; Floci adds it to the k3s certificate too. It takes a DNS name (letters, digits, hyphens and dots), a dotted IPv4 address, or an IPv6 address with or without brackets, without scheme, port or path; anything else stops Floci at startup with an error naming the setting, whenever EKS runs real clusters (even in `network` mode). The certificate is fixed when the k3s container is created, so when `endpoint-host` changes, Floci recreates a surviving container on its next restart (keeping its data volume and port). If that replacement fails, the old container is kept and keeps advertising the host its certificate carries. `network` mode ignores it when Floci runs in a container, and metadata-only clusters (mock mode, or no Docker daemon) do not use it. When network mode applies, the API server exposes container port 6443 without publishing a Docker host port. In `network` mode the endpoint falls back to the host-reachable form when Floci runs natively, since there is no container DNS name a host client could use.
 
@@ -1233,7 +1233,7 @@ With a [storage mode](../configuration/storage.md) other than the default `memor
   `io.floci.service=eks` label, no other deployment's `io.floci.owner`, and this resource namespace
   when `floci.docker.resource-namespace` is set. Any other container under the cluster's name, such
   as a user's, is never adopted, started, replaced or removed: it is kept, and the cluster is
-  marked `FAILED` with the reason in Floci's log.
+  marked `FAILED` with the reason in Floci's log and in its `health.issues`.
 - A missing container, or a survivor that cannot be adopted, is recreated on the API server port
   the cluster's endpoint names, so existing kubeconfigs stay valid. Only when that port is in use
   (by another process, another container or another cluster), or it is outside the configured
@@ -1260,7 +1260,8 @@ With a [storage mode](../configuration/storage.md) other than the default `memor
 A restored cluster reports `CREATING` until its API server answers again, then returns to
 `ACTIVE` with a freshly extracted certificate authority. If the container cannot be brought
 back (for example Docker is unavailable), the cluster is marked `FAILED` instead of appearing
-`ACTIVE` while unreachable.
+`ACTIVE` while unreachable. `DescribeCluster` gives the reason a cluster failed in `health.issues`, with the code
+`InternalFailure`; the list is empty for any other cluster.
 
 #### Names held by containers Floci did not create
 

@@ -93,8 +93,8 @@ public class EksAddonCfnProvisioner extends EksMemberProvisioner {
             create(r, ctx, start, () -> {
                 installer.create(cluster, request);
                 return id;
-            }, () -> settled("add-on " + id, () -> installer.describe(cluster, addonName),
-                    addon -> "CREATING".equals(addon.status())));
+            }, () -> active(TYPE, id, installer.describe(cluster, addonName),
+                    () -> installer.describe(cluster, addonName), Addon::status, Addon::health));
         }
         r.getAttributes().put("Arn", addons.describe(cluster, addonName).addonArn());
         recordPreserved(r, JsonNodes.asBoolean(properties.path("PreserveOnDelete"), false));

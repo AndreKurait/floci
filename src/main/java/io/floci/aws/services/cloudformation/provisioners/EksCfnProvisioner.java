@@ -178,6 +178,11 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         CLUSTER_ATTRIBUTES.forEach(r.getAttributes()::remove);
         publish(r, created);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, templateTags);
+        // Its endpoint and certificate authority are there once its control plane answers.
+        CfnRollback.guarded(r, ctx, true, () -> delete(CLUSTER, created.getName(), ctx.region()),
+                EksMemberProvisioner.NOTHING, () -> publish(r, EksMemberProvisioner.active(CLUSTER, created.getName(),
+                        created, () -> eksService.describeCluster(created.getName()), Cluster::getStatus,
+                        Cluster::getHealth)));
         if (updates && !replaces) {
             // The cluster the update started from is gone, so this one is the update's to undo.
             CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
@@ -897,6 +902,11 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         NODEGROUP_ATTRIBUTES.forEach(r.getAttributes()::remove);
         publishNodegroup(r, nodegroup);
         Ec2Tags.recordKeys(r, NODEGROUP_TAG_KEYS_ATTR, templateTags);
+        String made = nodegroup.getNodegroupName();
+        CfnRollback.guarded(r, ctx, true, () -> deleteNodegroup(r.getPhysicalId(), r.getAttributes()),
+                EksMemberProvisioner.NOTHING, () -> EksMemberProvisioner.active(NODEGROUP, r.getPhysicalId(), nodegroup,
+                        () -> eksService.describeNodeGroup(clusterName, made), Nodegroup::getStatus,
+                        Nodegroup::getHealth));
         if (updates && !replaces) {
             // The nodegroup the update started from is gone, so this one is the update's to undo.
             CfnRollback.recordCreatedByUpdate(r, ctx, NODEGROUP_SNAPSHOT_ATTR);

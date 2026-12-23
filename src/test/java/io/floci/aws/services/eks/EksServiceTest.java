@@ -40,6 +40,7 @@ import io.floci.aws.services.eks.model.BlockStorage;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
+import io.floci.aws.services.eks.model.ClusterIssue;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
@@ -3137,6 +3138,8 @@ class EksServiceTest {
         service.onNodeExit(exit);
 
         assertEquals(ClusterStatus.FAILED, service.describeCluster("never-ready").getStatus());
+        assertEquals("The control plane never became ready: its node exited with code 1",
+                service.describeCluster("never-ready").getHealth().issues().getFirst().message());
         assertEquals(NodegroupStatus.CREATE_FAILED, service.describeNodeGroup("never-ready", "first").getStatus());
 
         Cluster active = activeClusterWithRunningNode(service, "was-ready");
@@ -4100,7 +4103,11 @@ class EksServiceTest {
         request.setName("broken-eks");
         request.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
 
-        assertEquals(ClusterStatus.FAILED, service.createCluster(request).getStatus());
+        Cluster failed = service.createCluster(request);
+        assertEquals(ClusterStatus.FAILED, failed.getStatus());
+        assertEquals(List.of(new ClusterIssue("InternalFailure",
+                "The control plane could not start: no such image: rancher/k3s", List.of("broken-eks"))),
+                failed.getHealth().issues());
     }
 
     @Test

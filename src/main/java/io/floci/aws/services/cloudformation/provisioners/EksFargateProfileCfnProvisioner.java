@@ -68,7 +68,9 @@ public class EksFargateProfileCfnProvisioner extends EksMemberProvisioner {
             create(r, ctx, start, () -> {
                 eks.createFargateProfile(clusterName, request);
                 return id;
-            }, NOTHING);
+            }, () -> active(TYPE, id, eks.describeFargateProfile(clusterName, name),
+                    () -> eks.describeFargateProfile(clusterName, name), FargateProfile::getStatus,
+                    FargateProfile::getHealth));
         }
         r.getAttributes().put("Arn", eks.describeFargateProfile(clusterName, name).getFargateProfileArn());
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
