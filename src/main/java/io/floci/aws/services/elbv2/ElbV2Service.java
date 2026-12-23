@@ -88,6 +88,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public static final int CERTIFICATES_PER_LOAD_BALANCER = 25;
     /** {@code LoadBalancerTypeEnum}, in the model's order. */
     private static final List<String> LOAD_BALANCER_TYPES = List.of("application", "network", "gateway");
+    private static final List<String> PREFIX_FOR_IPV6_SOURCE_NAT_VALUES = List.of("on", "off");
     private static final String NETWORK = "network";
 
     private final ElbV2VpcNetworkManager vpcNetworks;
@@ -569,21 +570,45 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                                   String type, String ipAddressType,
                                                   List<String> subnets, List<String> securityGroups,
                                                   Map<String, String> initialTags) {
+        return createLoadBalancerRequest(region, name, scheme, type, ipAddressType, subnets, securityGroups,
+                initialTags, null);
+    }
+
+    /**
+     * The same request with its {@code EnablePrefixForIpv6SourceNat} setting, which is on or off, and
+     * on only for a load balancer whose IP address type is dualstack. A retry that names an existing
+     * load balancer counts the setting among the settings that must match, an omitted one as off.
+     */
+    public LoadBalancer createLoadBalancerRequest(String region, String name, String scheme,
+                                                  String type, String ipAddressType,
+                                                  List<String> subnets, List<String> securityGroups,
+                                                  Map<String, String> initialTags,
+                                                  String enablePrefixForIpv6SourceNat) {
         return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
-                initialTags, true);
+                initialTags, true, enablePrefixForIpv6SourceNat);
     }
 
     private LoadBalancer createLoadBalancer(String region, String name, String scheme,
                                             String type, String ipAddressType,
                                             List<String> subnets, List<String> securityGroups,
                                             Map<String, String> initialTags, boolean returnMatching) {
+        return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
+                initialTags, returnMatching, null);
+    }
+
+    private LoadBalancer createLoadBalancer(String region, String name, String scheme,
+                                            String type, String ipAddressType,
+                                            List<String> subnets, List<String> securityGroups,
+                                            Map<String, String> initialTags, boolean returnMatching,
+                                            String enablePrefixForIpv6SourceNat) {
         if (type != null && !LOAD_BALANCER_TYPES.contains(type)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(type, "type", LOAD_BALANCER_TYPES));
         }
+        requirePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat, ipAddressType != null ? ipAddressType : "ipv4");
         AtomicBoolean existed = new AtomicBoolean();
         LoadBalancer balancer = ec2Service.supplyWithSubnetReferencesHeld(region, () -> createLoadBalancerWithSubnetsHeld(
                 region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags,
-                returnMatching, existed));
+                returnMatching, existed, enablePrefixForIpv6SourceNat));
         if (vpcNetworks != null) {
             synchronized (balancer) {
                 if (loadBalancers.getOrDefault(region, Map.of()).get(balancer.getLoadBalancerArn()) != balancer) {
@@ -617,7 +642,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                                            String type, String ipAddressType,
                                                            List<String> subnets, List<String> securityGroups,
                                                            Map<String, String> initialTags,
-                                                           boolean returnMatching, AtomicBoolean existed) {
+                                                           boolean returnMatching, AtomicBoolean existed,
+                                                           String enablePrefixForIpv6SourceNat) {
         validateName(name, "load balancer");
         String lbType = type != null ? type : "application";
         String lbScheme = scheme != null ? scheme : "internet-facing";
@@ -629,7 +655,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 .orElse(null);
         if (existing != null) {
             if (returnMatching) {
-                if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)) {
+                if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)
+                        && Objects.equals(prefixForIpv6SourceNat(existing), enablePrefixForIpv6SourceNat == null
+                                ? "off" : enablePrefixForIpv6SourceNat)) {
                     existed.set(true);
                     return existing;
                 }
@@ -660,6 +688,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 ? "provisioning" : "active");
         lb.setType(lbType);
         lb.setIpAddressType(ipType);
+        lb.setEnablePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat);
         lb.setRegion(region);
         lb.setAvailabilityZones(resolveAvailabilityZones(region, subnets));
         if (securityGroups != null) lb.setSecurityGroups(new ArrayList<>(securityGroups));
@@ -1225,10 +1254,76 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     }
 
     public void setIpAddressType(String region, String arn, String ipAddressType) {
+        setIpAddressType(region, arn, ipAddressType, null);
+    }
+
+    /**
+     * SetIpAddressType with the {@code EnablePrefixForIpv6SourceNat} setting it can carry; null leaves
+     * the setting as it is. Both are checked together before either changes, so a request that names
+     * on for a type other than dualstack changes nothing.
+     */
+    public void setIpAddressType(String region, String arn, String ipAddressType,
+                                 String enablePrefixForIpv6SourceNat) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         synchronized (lb) {
+            requirePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat, ipAddressType);
             String previous = lb.getIpAddressType();
-            updateBackendNetwork(region, lb, () -> lb.setIpAddressType(ipAddressType), () -> lb.setIpAddressType(previous));
+            String previousPrefix = lb.getEnablePrefixForIpv6SourceNat();
+            updateBackendNetwork(region, lb, () -> {
+                lb.setIpAddressType(ipAddressType);
+                if (enablePrefixForIpv6SourceNat != null) {
+                    lb.setEnablePrefixForIpv6SourceNat(enablePrefixForIpv6SourceNat);
+                }
+            }, () -> {
+                lb.setIpAddressType(previous);
+                lb.setEnablePrefixForIpv6SourceNat(previousPrefix);
+            });
+        }
+    }
+
+    /** The setting a request stored, or null while none did. */
+    public String enablePrefixForIpv6SourceNat(String region, String arn) {
+        return requireLoadBalancer(region, arn).getEnablePrefixForIpv6SourceNat();
+    }
+
+    /**
+     * Sets whether an IPv6 prefix from each subnet is used for source NAT. On is refused unless the load
+     * balancer's IP address type is dualstack, and a value other than on or off is refused as a
+     * validation error; the setting stays as it was in both cases.
+     */
+    public void setEnablePrefixForIpv6SourceNat(String region, String arn, String value) {
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            requirePrefixForIpv6SourceNat(value, lb.getIpAddressType());
+            lb.setEnablePrefixForIpv6SourceNat(value);
+            persistRegion(loadBalancers, region);
+        }
+    }
+
+    /** Restores the setting a failed CloudFormation update changed; null means no request had set it. */
+    public void restoreEnablePrefixForIpv6SourceNat(String region, String arn, String previous) {
+        LoadBalancer lb = requireLoadBalancer(region, arn);
+        synchronized (lb) {
+            lb.setEnablePrefixForIpv6SourceNat(previous);
+            persistRegion(loadBalancers, region);
+        }
+    }
+
+    private static String prefixForIpv6SourceNat(LoadBalancer lb) {
+        return lb.getEnablePrefixForIpv6SourceNat() == null ? "off" : lb.getEnablePrefixForIpv6SourceNat();
+    }
+
+    private static void requirePrefixForIpv6SourceNat(String value, String ipAddressType) {
+        if (value == null) {
+            return;
+        }
+        if (!PREFIX_FOR_IPV6_SOURCE_NAT_VALUES.contains(value)) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(
+                    value, "enablePrefixForIpv6SourceNat", PREFIX_FOR_IPV6_SOURCE_NAT_VALUES));
+        }
+        if ("on".equals(value) && !"dualstack".equals(ipAddressType)) {
+            throw new AwsException("InvalidConfigurationRequest",
+                    "The IP address type must be dualstack to use an IPv6 prefix for source NAT.", 400);
         }
     }
 

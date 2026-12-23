@@ -694,6 +694,80 @@ class ElbV2ServiceTest {
         assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
     }
 
+    @Test
+    void theIpv6PrefixSettingIsStoredOnCreateForADualstackLoadBalancerOnly() {
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "prefixed", null, "network", "ipv4", ALB_SUBNETS, List.of(), Map.of(), "on"));
+        assertEquals("InvalidConfigurationRequest", refusal.getErrorCode());
+        assertEquals(400, refusal.getHttpStatus());
+        LoadBalancer created = service.createLoadBalancerRequest(REGION, "prefixed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of(), "on");
+        assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
+        assertEquals("on", service.enablePrefixForIpv6SourceNat(REGION, created.getLoadBalancerArn()));
+        LoadBalancer unset = service.createLoadBalancerRequest(REGION, "unset", null, "network", null,
+                ALB_SUBNETS, List.of(), Map.of());
+        assertNull(unset.getEnablePrefixForIpv6SourceNat());
+    }
+
+    @Test
+    void aValueOutsideOnAndOffIsAValidationError() {
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "prefixed", null, "network", "dualstack", ALB_SUBNETS, List.of(), Map.of(), "maybe"));
+        assertEquals("ValidationError", refusal.getErrorCode());
+        LoadBalancer created = service.createLoadBalancerRequest(REGION, "prefixed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of());
+        assertThrows(AwsException.class, () -> service.setEnablePrefixForIpv6SourceNat(REGION,
+                created.getLoadBalancerArn(), "maybe"));
+        assertNull(created.getEnablePrefixForIpv6SourceNat());
+    }
+
+    @Test
+    void theIpv6PrefixSettingCanBeSetAndRestoredAndOnNeedsDualstack() {
+        LoadBalancer plain = service.createLoadBalancerRequest(REGION, "plain", null, "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.setEnablePrefixForIpv6SourceNat(REGION,
+                plain.getLoadBalancerArn(), "on"));
+        assertEquals("InvalidConfigurationRequest", refusal.getErrorCode());
+        assertNull(plain.getEnablePrefixForIpv6SourceNat());
+        service.setEnablePrefixForIpv6SourceNat(REGION, plain.getLoadBalancerArn(), "off");
+        assertEquals("off", plain.getEnablePrefixForIpv6SourceNat());
+
+        LoadBalancer dual = service.createLoadBalancerRequest(REGION, "dual", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of());
+        service.setEnablePrefixForIpv6SourceNat(REGION, dual.getLoadBalancerArn(), "on");
+        assertEquals("on", dual.getEnablePrefixForIpv6SourceNat());
+        service.restoreEnablePrefixForIpv6SourceNat(REGION, dual.getLoadBalancerArn(), null);
+        assertNull(dual.getEnablePrefixForIpv6SourceNat());
+    }
+
+    @Test
+    void setIpAddressTypeChecksTheIpv6PrefixSettingBeforeChangingEither() {
+        LoadBalancer created = service.createLoadBalancerRequest(REGION, "typed", null, "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.setIpAddressType(REGION,
+                created.getLoadBalancerArn(), "ipv4", "on"));
+        assertEquals("InvalidConfigurationRequest", refusal.getErrorCode());
+        assertEquals("ipv4", created.getIpAddressType());
+        assertNull(created.getEnablePrefixForIpv6SourceNat());
+        service.setIpAddressType(REGION, created.getLoadBalancerArn(), "dualstack", "on");
+        assertEquals("dualstack", created.getIpAddressType());
+        assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
+        service.setIpAddressType(REGION, created.getLoadBalancerArn(), "dualstack");
+        assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
+    }
+
+    @Test
+    void aRetryMustRepeatTheIpv6PrefixSettingToGetTheExistingLoadBalancer() {
+        LoadBalancer first = service.createLoadBalancerRequest(REGION, "replayed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of(), "on");
+        LoadBalancer again = service.createLoadBalancerRequest(REGION, "replayed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of(), "on");
+        assertEquals(first.getLoadBalancerArn(), again.getLoadBalancerArn());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "replayed", null, "network", "dualstack", ALB_SUBNETS, List.of(), Map.of()));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"HTTP", "HTTPS", "TCP"})
     void createTargetGroupRejectsMissingPortBeforePublishing(String protocol) {

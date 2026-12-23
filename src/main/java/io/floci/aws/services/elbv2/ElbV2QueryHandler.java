@@ -144,9 +144,13 @@ public class ElbV2QueryHandler {
         List<String> subnets = ElbV2Service.requestedSubnets(memberList(p, "Subnets"), subnetMappingSubnetIds(p));
         List<String> securityGroups = memberList(p, "SecurityGroups");
         Map<String, String> tags = parseTags(p);
+        String enablePrefix = p.getFirst("EnablePrefixForIpv6SourceNat");
 
-        LoadBalancer lb = service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
-                subnets, securityGroups, tags);
+        LoadBalancer lb = enablePrefix == null
+                ? service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
+                        subnets, securityGroups, tags)
+                : service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
+                        subnets, securityGroups, tags, enablePrefix);
 
         // return provisioning state in create response only
         LoadBalancer provisioning = shallowCopy(lb);
@@ -309,12 +313,18 @@ public class ElbV2QueryHandler {
     private Response handleSetIpAddressType(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
         String ipAddressType = p.getFirst("IpAddressType");
-        service.setIpAddressType(region, arn, ipAddressType);
+        String enablePrefix = p.getFirst("EnablePrefixForIpv6SourceNat");
+        service.setIpAddressType(region, arn, ipAddressType, enablePrefix);
+        XmlBuilder result = new XmlBuilder().elem("IpAddressType", ipAddressType);
+        String storedPrefix = service.enablePrefixForIpv6SourceNat(region, arn);
+        if (storedPrefix != null) {
+            result.elem("EnablePrefixForIpv6SourceNat", storedPrefix);
+        }
 
         String xml = new XmlBuilder()
                 .start("SetIpAddressTypeResponse", AwsNamespaces.ELB_V2)
                 .start("SetIpAddressTypeResult")
-                  .elem("IpAddressType", ipAddressType)
+                  .raw(result.build())
                 .end("SetIpAddressTypeResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("SetIpAddressTypeResponse")
@@ -905,6 +915,9 @@ public class ElbV2QueryHandler {
         }
         xml.end("SecurityGroups");
         xml.elem("IpAddressType", safe(lb.getIpAddressType()));
+        if (lb.getEnablePrefixForIpv6SourceNat() != null) {
+            xml.elem("EnablePrefixForIpv6SourceNat", lb.getEnablePrefixForIpv6SourceNat());
+        }
         return xml.build();
     }
 
@@ -1634,6 +1647,7 @@ public class ElbV2QueryHandler {
         copy.setAvailabilityZones(new ArrayList<>(lb.getAvailabilityZones()));
         copy.setSecurityGroups(new ArrayList<>(lb.getSecurityGroups()));
         copy.setIpAddressType(lb.getIpAddressType());
+        copy.setEnablePrefixForIpv6SourceNat(lb.getEnablePrefixForIpv6SourceNat());
         copy.setRegion(lb.getRegion());
         return copy;
     }

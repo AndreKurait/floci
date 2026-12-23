@@ -26,6 +26,8 @@ public class LoadBalancer {
     private List<AvailabilityZone> availabilityZones = new ArrayList<>();
     private List<String> securityGroups = new ArrayList<>();
     private String ipAddressType;
+    /** "on" or "off" once a request set it, null while none did. */
+    private String enablePrefixForIpv6SourceNat;
     private String region;
     private Map<String, String> attributes = new LinkedHashMap<>();
     /** Changes while another load balancer of the region is saved, which saves this one too. */
@@ -68,6 +70,11 @@ public class LoadBalancer {
 
     public String getIpAddressType() { return ipAddressType; }
     public void setIpAddressType(String ipAddressType) { this.ipAddressType = ipAddressType; }
+
+    public String getEnablePrefixForIpv6SourceNat() { return enablePrefixForIpv6SourceNat; }
+    public void setEnablePrefixForIpv6SourceNat(String enablePrefixForIpv6SourceNat) {
+        this.enablePrefixForIpv6SourceNat = enablePrefixForIpv6SourceNat;
+    }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }

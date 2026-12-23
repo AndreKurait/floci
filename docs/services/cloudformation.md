@@ -101,6 +101,10 @@ the load balancer's health checks still determine whether it can serve traffic.
 creation and update. Attributes omitted by an update retain their current values.
 A failed stack update restores only the attributes changed by that update,
 preserving changes to other attributes.
+`EnablePrefixForIpv6SourceNat` is stored with the load balancer and returned by `DescribeLoadBalancers`, and
+`on` is refused unless the load balancer's IP address type is `dualstack`. Floci does not use the prefix for
+source NAT. An update that drops the property puts a load balancer that has it on back to `off`, the default, and a
+failed update restores the value the load balancer had.
 
 `AWS::ElasticLoadBalancingV2::TargetGroup` applies `TargetGroupAttributes` the same
 way: on creation and update, attributes omitted by an update retain their current

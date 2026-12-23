@@ -87,6 +87,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR,
@@ -94,6 +95,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     private final ElbV2Service elbV2Service;
     private final ElbV2CfnLoadBalancerAttributes loadBalancerAttributes;
+    private final ElbV2CfnLoadBalancerSourceNat loadBalancerSourceNat;
     private final ElbV2CfnTargetGroupAttributes targetGroupAttributes;
     private final ElbV2CfnListenerAttributes listenerAttributes;
 
@@ -101,6 +103,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     public ElbV2CfnProvisioner(ElbV2Service elbV2Service) {
         this.elbV2Service = elbV2Service;
         this.loadBalancerAttributes = new ElbV2CfnLoadBalancerAttributes(elbV2Service);
+        this.loadBalancerSourceNat = new ElbV2CfnLoadBalancerSourceNat(elbV2Service);
         this.targetGroupAttributes = new ElbV2CfnTargetGroupAttributes(elbV2Service);
         this.listenerAttributes = new ElbV2CfnListenerAttributes(elbV2Service);
     }
@@ -224,6 +227,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         for (String attribute : List.of(CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR)) {
             String snapshot = attempted.getAttributes().get(attribute);
@@ -289,6 +293,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         RuntimeException failure = null;
         try {
             restorePriorTags(resource);
+            loadBalancerSourceNat.restore(resource);
             loadBalancerAttributes.restore(resource);
             restorePriorAttributes(resource);
         } catch (RuntimeException e) {
@@ -399,6 +404,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      */
     private void provisionLoadBalancer(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> declaredAttributes = ElbV2CfnLoadBalancerAttributes.declared(props, ctx);
+        String declaredSourceNat = ctx.resolveOptional(props, "EnablePrefixForIpv6SourceNat");
         String name = nameOrPrior(ctx.resolveOptional(props, "Name"), r.getAttributes().get("LoadBalancerName"),
                 ctx, r.getLogicalId());
         String scheme = ctx.resolveOptional(props, "Scheme");
@@ -435,6 +441,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("LoadBalancerFullName", loadBalancerFullName(lb.getLoadBalancerArn()));
         recordUsedSubnets(r, onSubnets);
         loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> restorePriorSubnets(r));
+        loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> {
+            loadBalancerAttributes.restore(r);
+            restorePriorSubnets(r);
+        });
         reconcileTags(r, tags, ctx);
     }
 
