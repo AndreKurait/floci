@@ -1311,8 +1311,9 @@ execution role. It is not full CloudFormation service-role IAM enforcement.
 The reads a template names and [managed passwords](#managed-passwords-under-iam-enforcement) are the exceptions. With IAM enforcement enabled, a dynamic reference
 (`{{resolve:secretsmanager:...}}`, `{{resolve:ssm:...}}` or `{{resolve:ssm-secure:...}}`) and the value
 of a parameter of an SSM type (`AWS::SSM::Parameter::Value<...>`) are read as the stack's execution role,
-or as the identity of the operation's caller when the stack has none, and a refusal fails the operation
-as `AccessDeniedException`. The read needs:
+or as the identity of the operation's caller when the stack has none, and a refusal fails the operation:
+as `AccessDeniedException` for a dynamic reference, and as the `ValidationError` "Unable to fetch parameters"
+for a parameter of an SSM type, as for any parameter the read cannot fetch. The read needs:
 
 - `ssm:GetParameters` on the parameter, and `kms:Decrypt` on the key of a `SecureString` that is read
   decrypted (a `{{resolve:ssm:...}}` or `{{resolve:ssm-secure:...}}` reference, but not a parameter of an
@@ -1330,10 +1331,11 @@ checked and the read is made as before.
 A stack set instance reads in its target account, as that account's `AWSCloudFormationStackSetExecutionRole`
 and not as the administrator who asked for the deployment. The role must exist in the target account and
 trust the administrator account, and needs the grants above on the target account's resources. A deployment
-into an account without that role, or whose role does not trust the administrator, fails the instance with
-`AccessDeniedException` where it reads. The role name is not configurable: an `ExecutionRoleName` is accepted
-and not applied, and the default name is used for both permission models. An operation started with no
-access key, such as the automatic deployment of a service-managed stack set, reads as no one and is refused.
+into an account without that role, or whose role does not trust the administrator, fails the instance where it
+reads, with `AccessDeniedException` (a parameter of an SSM type: the `ValidationError` above). The role name
+is not configurable: an `ExecutionRoleName` is accepted and not applied, and the default name is used for
+both permission models. An operation started with no access key, such as the automatic deployment of a
+service-managed stack set, reads as no one and is refused.
 
 Two reads are decided by the caller where AWS decides them by the execution role. A parameter read, or a
 change set previewed, while the request is served is decided as the request's caller even when the stack has
