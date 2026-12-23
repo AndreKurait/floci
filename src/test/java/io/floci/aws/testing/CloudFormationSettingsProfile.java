@@ -18,6 +18,8 @@ import java.util.Map;
  *   {@code CloudFormationUnsupportedResourceTypeStrictIntegrationTest} relies on it.
  *   {@code ApiGatewayV2DomainCfnIntegrationTest} runs under it too, so that a type nothing
  *   provisions would fail its stacks instead of passing as a stub; it passes without it.</li>
+ *   <li>{@code floci.services.cloudformation.stubbed-resource-types} names two types that are stubbed
+ *   all the same. {@code CloudFormationUnsupportedResourceTypeStrictIntegrationTest} relies on it.</li>
  *   <li>{@code floci.services.cloudformation.allow-stub-lambda-code=true} gives a Lambda function
  *   whose code in S3 cannot be read the built-in stub handler instead of failing it.
  *   {@code CloudFormationLambdaStubCodeAllowedIntegrationTest} relies on it.</li>
@@ -93,6 +95,8 @@ public class CloudFormationSettingsProfile implements QuarkusTestProfile {
     public Map<String, String> getConfigOverrides() {
         Map<String, String> overrides = new HashMap<>(Map.ofEntries(
                 Map.entry("floci.services.cloudformation.allow-stub-unsupported-resource-types", "false"),
+                Map.entry("floci.services.cloudformation.stubbed-resource-types",
+                        "AWS::Fake::OtherThing,AWS::Fake::StubbedThing"),
                 Map.entry("floci.services.cloudformation.allow-stub-lambda-code", "true"),
                 Map.entry("floci.services.cloudformation.deleted-stack-retention-seconds", "86400"),
                 Map.entry("floci.services.cloudformation.max-concurrent-resources", "32"),

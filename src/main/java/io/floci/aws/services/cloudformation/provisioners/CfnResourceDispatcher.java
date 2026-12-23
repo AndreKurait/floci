@@ -325,7 +325,7 @@ public class CfnResourceDispatcher {
                 throw new AwsException("ValidationError", "The service for " + resourceType
                         + " is disabled, so the existing resource " + existingPhysicalId
                         + " cannot be updated.", 400);
-            } else if (!stubUnsupportedResourceTypesAllowed()) {
+            } else if (!mayStub(resourceType)) {
                 // Before the physical id below is assigned, so the Cloud Control path sees a
                 // resource with none and reports this message rather than a success. On the stack
                 // path the catch below turns it into CREATE_FAILED with the same sentence, which
@@ -341,6 +341,11 @@ public class CfnResourceDispatcher {
                     LOG.warnv("Stubbing resource type {0} ({1}): its service is disabled, so nothing "
                                     + "is created for it. {2}",
                             resourceType, logicalId, enableServiceHint(resourceType));
+                } else if (!stubUnsupportedResourceTypesAllowed()) {
+                    LOG.infov("Stubbing unsupported resource type {0} ({1}): nothing is created "
+                                    + "for it, and floci.services.cloudformation."
+                                    + "stubbed-resource-types names it.",
+                            resourceType, logicalId);
                 } else {
                     LOG.warnv("Stubbing unsupported resource type {0} ({1}): nothing is created "
                                     + "for it. Set floci.services.cloudformation."
@@ -410,7 +415,16 @@ public class CfnResourceDispatcher {
     }
 
     /**
-     * Whether a resource type with no provisioner may be stubbed. The dispatchers hand-built in
+     * Whether a resource of {@code resourceType}, which nothing serves, may be stubbed: any type may by default, and
+     * only the ones {@code floci.services.cloudformation.stubbed-resource-types} names once that is turned off.
+     */
+    private boolean mayStub(String resourceType) {
+        return stubUnsupportedResourceTypesAllowed() || config.services().cloudformation().stubbedResourceTypes()
+                .orElse(List.of()).contains(resourceType);
+    }
+
+    /**
+     * Whether every resource type with no provisioner may be stubbed. The dispatchers hand-built in
      * unit tests carry no config; absent configuration means the documented default, which here is
      * the lenient behaviour, so the test reads {@code config == null ||}.
      */
