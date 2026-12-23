@@ -79,6 +79,7 @@ public class CloudWatchLogsExportService implements Resettable, AccountPurgeable
         this.regions = regions;
         this.clock = clock;
         this.executor = executor;
+        tasks.registerLegacyOwner(LogExportTask::accountId);
     }
 
     private static ExecutorService newExecutor() {

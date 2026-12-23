@@ -110,9 +110,26 @@ class CloudWatchLogsDestinationStorageTest {
         LogDestination foreign = new LogDestination();
         foreign.setDestinationName("existing");
         foreign.setArn(destination.getArn().replace(ACCOUNT, "333333333333"));
+        CloudWatchLogsCrossAccountService service = accountService(raw);
+        raw.put(key, foreign);
+        service.deleteDestination("existing", REGION);
+        assertEquals(foreign.getArn(), raw.get(key).orElseThrow().getArn());
+        assertTrue(raw.get(ACCOUNT + "/" + key).isEmpty());
+    }
+
+    @Test
+    void deletingScopedDestinationKeepsForeignLegacyValueUnderItsOwnersKeyWhenFoundAtStart(@TempDir Path directory) {
+        PersistentStorage<String, LogDestination> raw = new PersistentStorage<>(directory.resolve("moved.json"), TYPE);
+        String key = REGION + "::existing";
+        LogDestination destination = put(service(raw, mock(CloudWatchLogsDestinationTargetService.class)), "existing");
+        raw.put(ACCOUNT + "/" + key, destination);
+        LogDestination foreign = new LogDestination();
+        foreign.setDestinationName("existing");
+        foreign.setArn(destination.getArn().replace(ACCOUNT, "333333333333"));
         raw.put(key, foreign);
         accountService(raw).deleteDestination("existing", REGION);
-        assertEquals(foreign.getArn(), raw.get(key).orElseThrow().getArn());
+        assertTrue(raw.get(key).isEmpty());
+        assertEquals(foreign.getArn(), raw.get("333333333333/" + key).orElseThrow().getArn());
         assertTrue(raw.get(ACCOUNT + "/" + key).isEmpty());
     }
 
@@ -121,9 +138,24 @@ class CloudWatchLogsDestinationStorageTest {
         PersistentStorage<String, LogDestination> raw = new PersistentStorage<>(directory.resolve("denied.json"), TYPE);
         LogDestination destination = put(service(raw, mock(CloudWatchLogsDestinationTargetService.class)), "existing");
         destination.setArn(destination.getArn().replace(ACCOUNT, "333333333333"));
+        raw.delete(REGION + "::existing");
+        CloudWatchLogsCrossAccountService service = accountService(raw);
         raw.put(REGION + "::existing", destination);
-        assertThrows(AwsException.class, () -> accountService(raw).deleteDestination("existing", REGION));
+        assertThrows(AwsException.class, () -> service.deleteDestination("existing", REGION));
         assertEquals(destination.getArn(), raw.get(REGION + "::existing").orElseThrow().getArn());
+    }
+
+    @Test
+    void foreignLegacyDestinationFoundAtStartIsKeptForItsOwnerAndCannotBeDeletedByDefaultAccount(
+            @TempDir Path directory) {
+        PersistentStorage<String, LogDestination> raw = new PersistentStorage<>(directory.resolve("kept.json"), TYPE);
+        LogDestination destination = put(service(raw, mock(CloudWatchLogsDestinationTargetService.class)), "existing");
+        destination.setArn(destination.getArn().replace(ACCOUNT, "333333333333"));
+        raw.put(REGION + "::existing", destination);
+        CloudWatchLogsCrossAccountService service = accountService(raw);
+        assertThrows(AwsException.class, () -> service.deleteDestination("existing", REGION));
+        assertTrue(raw.get(REGION + "::existing").isEmpty());
+        assertEquals(destination.getArn(), raw.get("333333333333/" + REGION + "::existing").orElseThrow().getArn());
     }
 
     private static CloudWatchLogsCrossAccountService accountService(PersistentStorage<String, LogDestination> raw) {
