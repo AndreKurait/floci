@@ -5,6 +5,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Change;
+import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
+import software.amazon.awssdk.services.cloudformation.model.ResourceChangeDetail;
+import software.amazon.awssdk.services.cloudformation.model.ResourceTargetDefinition;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
@@ -15,6 +19,8 @@ import software.amazon.awssdk.services.dynamodb.model.SSEStatus;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -91,6 +97,23 @@ class CloudFormationDynamoDbTableShapeIntegrationTest {
         assertTrue(!stack.client(DynamoDbClient.builder()).listTables().tableNames().contains(name), name);
     }
 
+    /** A deployment that must keep its data reads the change set first, and what else reads the table is in it too. */
+    @Test
+    void aChangeSetSaysWhetherTheTableIsMadeAnew() {
+        String reader = ",'Reader':{'Type':'AWS::SSM::Parameter','Properties':{'Type':'String','Value':{'Ref':'Table'}}}";
+        stack.create(template(ON_DEMAND, "pk", List.of(), reader));
+
+        List<ResourceChange> index = preview(template(ON_DEMAND, "pk", List.of("other"), reader));
+        assertEquals(Map.of("Table", "False"), replacements(index));
+
+        List<ResourceChange> keys = preview(template(ON_DEMAND, "key", List.of(), reader));
+        assertEquals(Map.of("Table", "True", "Reader", "False"), replacements(keys));
+        assertEquals(Map.of("AttributeDefinitions", "Never", "KeySchema", "Always"),
+                keys.stream().filter(change -> "Table".equals(change.logicalResourceId())).findFirst().orElseThrow()
+                        .details().stream().map(ResourceChangeDetail::target).collect(Collectors.toMap(
+                                ResourceTargetDefinition::name, ResourceTargetDefinition::requiresRecreationAsString)));
+    }
+
     @Test
     void aLocalIndexKeepsTheAttributesItsProjectionIncludes() {
         stack.create("""
@@ -123,6 +146,19 @@ class CloudFormationDynamoDbTableShapeIntegrationTest {
 
     private void update(String template, String status) {
         stack.update(template, status);
+    }
+
+    private List<ResourceChange> preview(String template) {
+        CloudFormationClient client = stack.client(CloudFormationClient.builder());
+        String id = client.createChangeSet(request -> request.stackName(stack.name())
+                .changeSetName("preview-" + UUID.randomUUID()).templateBody(template)).id();
+        client.waiter().waitUntilChangeSetCreateComplete(request -> request.changeSetName(id));
+        return client.describeChangeSet(request -> request.changeSetName(id)).changes().stream()
+                .map(Change::resourceChange).toList();
+    }
+
+    private static Map<String, String> replacements(List<ResourceChange> changes) {
+        return changes.stream().collect(Collectors.toMap(ResourceChange::logicalResourceId, ResourceChange::replacementAsString));
     }
 
     private TableDescription table() {

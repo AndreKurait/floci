@@ -43,10 +43,12 @@ public interface CfnResourceProvisioner {
     }
 
     /**
-     * Replacement rules that depend on the desired properties, which may still contain unresolved
-     * expressions. This read-only preview cannot override unconditional create-only schema properties.
+     * Replacement rules that the registry schema does not have, because they depend on the deployed and the desired
+     * properties, which may still contain unresolved expressions. This read-only preview cannot override unconditional
+     * create-only schema properties.
      */
-    default Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode properties) {
+    default Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                                JsonNode properties) {
         return Map.of();
     }
 

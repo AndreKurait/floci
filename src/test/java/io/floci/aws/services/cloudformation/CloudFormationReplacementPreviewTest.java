@@ -130,8 +130,9 @@ class CloudFormationReplacementPreviewTest {
     @CsvSource({"Replace,True", "NewVersion,False"})
     void providerUpdateMethodDeterminesDocumentReplacement(String method, String expected) throws Exception {
         SsmDocumentCfnProvisioner owner = new SsmDocumentCfnProvisioner(mock(SsmService.class));
-        when(dispatcher.conditionalReplacements(eq("AWS::SSM::Document"), any()))
-                .thenAnswer(invocation -> owner.conditionalReplacements(invocation.getArgument(0), invocation.getArgument(1)));
+        when(dispatcher.conditionalReplacements(eq("AWS::SSM::Document"), any(), any()))
+                .thenAnswer(invocation -> owner.conditionalReplacements(invocation.getArgument(0),
+                        invocation.getArgument(1), invocation.getArgument(2)));
         String original = """
                 {"Resources":{"Document":{"Type":"AWS::SSM::Document","Properties":{
                   "Name":"document","DocumentType":"Command","UpdateMethod":"%s",

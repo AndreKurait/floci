@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Provisions {@code AWS::DynamoDB::Table}, {@code AWS::DynamoDB::GlobalTable} and the CDK legacy
@@ -619,33 +620,60 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static Set<String> previousIndexes(ProvisionContext ctx) {
         Set<String> names = new HashSet<>();
         for (String indexes : List.of("GlobalSecondaryIndexes", "VectorIndexes")) {
-            names.addAll(members(ctx.priorProperties(), indexes, "IndexName", ctx.priorEngine()).keySet());
+            members(ctx.priorProperties(), indexes, "IndexName", ctx.priorEngine()::resolveNode).keySet()
+                    .forEach(name -> names.add(JsonNodes.asText(name)));
         }
         return names;
     }
 
-    private static boolean changesKeys(JsonNode props, ProvisionContext ctx) {
-        JsonNode prior = ctx.priorProperties();
-        if (prior == null) {
-            return false;
+    /** So a change set says {@code Replacement: True} for a table that {@link #provisionTable} makes anew. */
+    @Override
+    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                               JsonNode properties) {
+        Map<String, CfnReplacement> replacements = new HashMap<>();
+        if (TABLE.equals(resourceType)) {
+            changedKeys(priorProperties, UnaryOperator.identity(), properties, UnaryOperator.identity())
+                    .forEach(property -> replacements.put(property, CfnReplacement.ALWAYS));
         }
-        Map<String, JsonNode> typesBefore = members(prior, "AttributeDefinitions", "AttributeName", ctx.priorEngine());
-        Map<String, JsonNode> types = members(props, "AttributeDefinitions", "AttributeName", ctx.engine());
-        return !members(prior, "KeySchema", "AttributeName", ctx.priorEngine())
-                        .equals(members(props, "KeySchema", "AttributeName", ctx.engine()))
-                || !members(prior, "LocalSecondaryIndexes", "IndexName", ctx.priorEngine())
-                        .equals(members(props, "LocalSecondaryIndexes", "IndexName", ctx.engine()))
-                || types.entrySet().stream().anyMatch(type -> typesBefore.containsKey(type.getKey())
-                        && !typesBefore.get(type.getKey()).equals(type.getValue()));
+        return replacements;
     }
 
-    /** The resolved members of a list property by their name. */
-    private static Map<String, JsonNode> members(JsonNode props, String property, String name,
-                                                 CloudFormationTemplateEngine engine) {
-        Map<String, JsonNode> members = new LinkedHashMap<>();
-        JsonNode list = props == null ? null : engine.resolveNode(props.get(property));
+    private static boolean changesKeys(JsonNode props, ProvisionContext ctx) {
+        return ctx.priorProperties() != null && !changedKeys(ctx.priorProperties(), ctx.priorEngine()::resolveNode,
+                props, ctx.engine()::resolveNode).isEmpty();
+    }
+
+    /**
+     * The properties with a change that DynamoDB cannot make to a table: of the keys, the local secondary indexes or an
+     * attribute's type. An attribute that is added or removed belongs to a global secondary index.
+     */
+    private static Set<String> changedKeys(JsonNode prior, UnaryOperator<JsonNode> resolvePrior, JsonNode props,
+                                           UnaryOperator<JsonNode> resolve) {
+        Set<String> changed = new HashSet<>();
+        if (!members(prior, "KeySchema", "AttributeName", resolvePrior)
+                .equals(members(props, "KeySchema", "AttributeName", resolve))) {
+            changed.add("KeySchema");
+        }
+        if (!members(prior, "LocalSecondaryIndexes", "IndexName", resolvePrior)
+                .equals(members(props, "LocalSecondaryIndexes", "IndexName", resolve))) {
+            changed.add("LocalSecondaryIndexes");
+        }
+        Map<JsonNode, JsonNode> types = members(props, "AttributeDefinitions", "AttributeName", resolve);
+        members(prior, "AttributeDefinitions", "AttributeName", resolvePrior).forEach((name, type) -> {
+            if (!type.equals(types.getOrDefault(name, type))) {
+                changed.add("AttributeDefinitions");
+            }
+        });
+        return changed;
+    }
+
+    /** The members of a list property by their name, resolved as far as {@code resolve} does. */
+    private static Map<JsonNode, JsonNode> members(JsonNode props, String property, String name,
+                                                   UnaryOperator<JsonNode> resolve) {
+        Map<JsonNode, JsonNode> members = new HashMap<>();
+        JsonNode list = props == null ? null : resolve.apply(props.get(property));
         if (list != null && list.isArray()) {
-            list.forEach(member -> members.put(engine.resolve(member.get(name)), member));
+            list.forEach(member -> members.put(member.path(name), member));
         }
         return members;
     }

@@ -1311,6 +1311,10 @@ an update that needs no replacement reports `False`. The preview uses the same p
 and condition comparison as other updates, and carries replacement certainty through dependent
 resources. A definite replacement takes precedence over a conditional one.
 
+The schema of `AWS::DynamoDB::Table` has only `TableName` and `ImportSourceSpecification` as create-only
+properties, but DynamoDB cannot change a table's keys, local secondary indexes or an attribute's type. An
+update that does makes the table anew, so its change reports `Replacement: True` too.
+
 An updated resource can re-read `Fn::GetStackOutput` even when the expression is unchanged, so its
 create-only input remains conditional until execution. Previewing does not resolve those external
 outputs or mutate resources. Execution decides whether the resolved properties require replacement.

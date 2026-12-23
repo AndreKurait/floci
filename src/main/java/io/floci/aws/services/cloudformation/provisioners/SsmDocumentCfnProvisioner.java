@@ -44,7 +44,8 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode properties) {
+    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                               JsonNode properties) {
         CfnReplacement replacement = switch (JsonNodes.asText(properties.path("UpdateMethod"), "Replace")) {
             case "Replace" -> CfnReplacement.ALWAYS;
             case "NewVersion" -> CfnReplacement.NEVER;

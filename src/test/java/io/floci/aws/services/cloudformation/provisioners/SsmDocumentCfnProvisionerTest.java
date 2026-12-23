@@ -53,7 +53,7 @@ class SsmDocumentCfnProvisionerTest {
             """)
     void updateMethodPreservesDefaultsLiteralsAndUnresolvedSelectors(String source, CfnReplacement expected) {
         assertEquals(expected, provisioner.conditionalReplacements(
-                "AWS::SSM::Document", MAPPER.readTree(source)).get("Content"));
+                "AWS::SSM::Document", MAPPER.createObjectNode(), MAPPER.readTree(source)).get("Content"));
     }
 
     @ParameterizedTest

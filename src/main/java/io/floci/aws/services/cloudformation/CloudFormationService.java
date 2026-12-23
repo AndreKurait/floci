@@ -1958,10 +1958,12 @@ public class CloudFormationService implements ResourceProvider {
                             boolean typeChanged = oldDef != null && !JsonNodes.asText(oldDef.path("Type")).equals(resourceType);
 
                             JsonNode props = newDef.path("Properties");
-                            JsonNode previewProps = compared[0] != null
-                                    ? compared[1].path(logicalId).path("Properties") : props;
-                            Map<String, CfnReplacement> conditional = dispatcher
-                                    .conditionalReplacements(resourceType, previewProps);
+                            Map<String, CfnReplacement> conditional = compared[0] != null
+                                    ? dispatcher.conditionalReplacements(resourceType,
+                                            compared[0].path(logicalId).path("Properties"),
+                                            compared[1].path(logicalId).path("Properties"))
+                                    : dispatcher.conditionalReplacements(resourceType,
+                                            oldDef == null ? props : oldDef.path("Properties"), props);
                             CfnReplacement referenceReplacement = CfnReplacement.NEVER;
                             for (Map.Entry<String, CfnReplacement> pointer : replacementRequirements(resourceType,
                                     props, props, conditional).entrySet()) {
@@ -2194,7 +2196,8 @@ public class CloudFormationService implements ResourceProvider {
                     ? compared[0].path(logicalId).path("Properties") : written[0];
             JsonNode newPreview = comparedAvailable
                     ? compared[1].path(logicalId).path("Properties") : written[1];
-            Map<String, CfnReplacement> conditional = dispatcher.conditionalReplacements(resourceType, newPreview);
+            Map<String, CfnReplacement> conditional = dispatcher.conditionalReplacements(resourceType, oldPreview,
+                    newPreview);
             CfnReplacement result = CfnReplacement.NEVER;
             JsonNode[] resolved = null;
             boolean resolvedAttempted = false;
