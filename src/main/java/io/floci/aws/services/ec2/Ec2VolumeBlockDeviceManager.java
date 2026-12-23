@@ -7,6 +7,7 @@ import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -1409,6 +1410,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
      * points at the same loop device, would then reach nothing. The restart finds it bound and reuses it. A container
      * whose state Docker could not tell counts as running, and a shutdown EC2 sent no list of attachments for keeps
      * every loop device: one left bound is reused, one released while in use is lost.
+     *
+     * <p>When EC2 keeps its records in memory, no later process can find a volume again. The shutdown then takes the
+     * storage of every volume that no running instance holds: the Docker volume of an image-owned mount, which keeps
+     * its loop device otherwise, the loop devices and the backing files.
      */
     @Override
     public synchronized void stopManagedContainers() {
@@ -1430,11 +1435,17 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         if (inventoryUnknown) {
             LOG.warn("EC2 reported no attached volumes for the shutdown, so every loop device is kept");
         }
+        boolean lastUse = shuttingDown.get() && "memory".equals(
+                config.storage().services().ec2().mode().orElse(config.storage().mode()));
         if (!inventoryUnknown && Boolean.TRUE.equals(helper.getState().getRunning())) {
             // One pass per file: a loop device something still holds open is only marked to be
             // released on its last close and stays listed, so retrying it until it disappears would
             // spin. Every loop is tried, and one that would not detach fails the script so it is
             // reported. The backing files of the volumes kept in use come as arguments and are skipped.
+            List<String> inUse = volumesInUseAtShutdown();
+            if (lastUse) {
+                removeManagedVolumes(inUse);
+            }
             String script = SHELL_LOOP_FINDER
                     + "retained=\"$1\"\n"
                     + "shift\n"
@@ -1446,10 +1457,13 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     + "  for loop in $(find_loops \"$f\"); do\n"
                     + "    losetup -d \"$loop\" 2>/dev/null || { echo \"could not detach $loop from $f\"; failed=1; }\n"
                     + "  done\n"
+                    // A loop device still in use, a node's that EKS is about to remove, keeps the data until it goes.
+                    + (lastUse ? "  rm -f \"$f\"\n" : "")
                     + "done\n"
+                    + (lastUse ? "rm -f /volumes/*.raw.part /volumes/*.raw.src\nrm -rf " + SNAPSHOT_DIRECTORY + "\n" : "")
                     + "exit $failed";
             List<String> command = new ArrayList<>(List.of("sh", "-c", script, "release", retainedManagedFiles()));
-            for (String volumeId : volumesInUseAtShutdown()) {
+            for (String volumeId : inUse) {
                 LOG.infov("EC2 volume {0} keeps its loop device: its instance is running, or Docker could not tell",
                         volumeId);
                 command.add("/volumes/" + volumeId + ".raw");
@@ -1465,7 +1479,27 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         lifecycleManager.stopAndRemove(helper.getId(), null, 0);
     }
 
+    /** Removes the Docker volumes of image-owned mounts but for {@code inUse}; one Docker refuses keeps its storage. */
+    private void removeManagedVolumes(List<String> inUse) {
+        List<String> unused = managedVolumeIds().stream().filter(volumeId -> !inUse.contains(volumeId)).toList();
+        ContainerTeardowns.stopEach(unused, volumeId -> {
+            try {
+                dockerClient.removeVolumeCmd(managedVolumeName(volumeId)).exec();
+            } catch (RuntimeException failure) {
+                LOG.warnv("EC2 volume {0} keeps its storage, as its Docker volume could not be removed: {1}", volumeId,
+                        failure.getMessage());
+            }
+        }, "Could not remove every EC2 volume");
+    }
+
     private String retainedManagedFiles() {
+        StringBuilder retained = new StringBuilder(" ");
+        managedVolumeIds().forEach(id -> retained.append(id).append(".raw "));
+        return retained.toString();
+    }
+
+    /** The volumes that are Docker volumes of this Floci too, for the mounts of the images that own them. */
+    private List<String> managedVolumeIds() {
         Map<String, String> owner = ContainerStorageHelper.defaultLabels(config);
         // Only this Floci's EC2 volumes are asked for: the list of every volume on the daemon would carry other
         // tenants' volumes too. Docker matches every label filter; each volume is still checked below.
@@ -1476,7 +1510,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         if (inventory == null || inventory.getVolumes() == null) {
             throw new IllegalStateException("Docker volume inventory is unavailable; retaining loop bindings");
         }
-        StringBuilder retained = new StringBuilder(" ");
+        List<String> ids = new ArrayList<>();
         for (InspectVolumeResponse volume : inventory.getVolumes()) {
             Map<String, String> labels = volume.getLabels();
             if (labels != null && labels.entrySet().containsAll(owner.entrySet())
@@ -1484,13 +1518,12 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 String id = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
                 if (id != null && id.matches("vol-[a-zA-Z0-9]+")
                         && managedVolumeName(id).equals(volume.getName())) {
-                    retained.append(id).append(".raw ");
+                    ids.add(id);
                 }
             }
         }
-        return retained.toString();
+        return ids;
     }
-
 
     /**
      * On the process shutdown, the volumes attached to an instance whose container Docker does not report stopped or
