@@ -26,6 +26,7 @@ class SecurityGroupFirewallInspectionBatchTest extends SecurityGroupFirewallPeer
 
     @Test
     void helperReadsOverlapAndUnrelatedRefreshStillRetiresStoppedPeers() {
+        policyWriteConcurrency = 4;
         SecurityGroupFirewallManager manager = readyPeers(6);
         CountDownLatch overlapping = new CountDownLatch(2);
         AtomicInteger active = new AtomicInteger();
