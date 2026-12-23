@@ -181,7 +181,8 @@ public class WebSocketAuthorizerService {
                 Decision decision;
                 if (credentials == null || credentials.isBlank()
                         || callerPassthroughWithoutIdentity(credentials)) {
-                    String sourceArn = AwsArnUtils.Arn.of("execute-api", region, accountId,
+                    String sourceArn = AwsArnUtils.Arn.of("execute-api",
+                            LambdaArnUtils.invokeRegion(functionName, region), accountId,
                             apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
                     decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                             sourceArn, accountId);
@@ -295,15 +296,14 @@ public class WebSocketAuthorizerService {
      * The source is the authorizer's own ARN
      * ({@code arn:aws:execute-api:<region>:<account>:<api-id>/authorizers/<id>}), which is what the API Gateway
      * guide has callers grant a Lambda authorizer, not the {@code $connect} route ARN the event reports as its
-     * {@code methodArn}. The injected service keeps this source in the API's Region, while the function target
-     * retains its own Region.
+     * {@code methodArn}. Its Region is the function's, which the Lambda guide has a cross-Region grant name.
      * A refusal fails the authorizer and prevents the function invocation and upgrade.
      */
     private boolean mayInvokeAuthorizer(String functionName, String apiRegion, String apiId, String authorizerId,
                                         String methodArn, String credentialsArn) {
         AwsArnUtils.Arn route = AwsArnUtils.parse(methodArn);
         String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
-        String sourceArn = AwsArnUtils.Arn.of("execute-api", regionResolver == null ? region : apiRegion, route.accountId(),
+        String sourceArn = AwsArnUtils.Arn.of("execute-api", region, route.accountId(),
                 apiId + ExecuteApiResourceType.AUTHORIZER.resource(authorizerId)).toString();
         String functionArn = LambdaArnUtils.functionArn(functionName, route.partition(), region, route.accountId());
         return integrationAuthorizer.mayCallWithoutCallerIdentity(credentialsArn, "lambda:InvokeFunction", functionArn,

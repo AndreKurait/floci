@@ -78,7 +78,7 @@ class RestAuthorizerPermissionIntegrationTest {
                                                            String targetRegion) throws Exception {
         Fixture fixture = fixture(type, targetOwner, targetRegion, null);
         invoke(fixture, 500);
-        String source = sourceArn(fixture, REGION);
+        String source = sourceArn(fixture, targetRegion);
         List<Grant> mismatches = List.of(
                 new Grant(null, "apigateway.amazonaws.com", source, OWNER),
                 new Grant("live", "events.amazonaws.com", source, OWNER),
@@ -92,7 +92,7 @@ class RestAuthorizerPermissionIntegrationTest {
             remove(fixture, grant.qualifier());
         }
         if (!REGION.equals(targetRegion)) {
-            add(fixture, new Grant("live", "apigateway.amazonaws.com", sourceArn(fixture, targetRegion), OWNER));
+            add(fixture, new Grant("live", "apigateway.amazonaws.com", sourceArn(fixture, REGION), OWNER));
             invoke(fixture, 500);
             remove(fixture, "live");
         }

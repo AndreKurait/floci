@@ -1598,7 +1598,9 @@ public class ApiGatewayExecuteController {
                 String credentials = auth.getAuthorizerCredentials();
                 Decision decision;
                 if (credentials == null || credentials.isBlank()) {
-                    String sourceArn = AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
+                    // The source ARN names the function's Region, as an integration's does.
+                    String sourceArn = AwsArnUtils.Arn.of("execute-api", LambdaArnUtils.invokeRegion(function, region),
+                            regionResolver.getAccountId(),
                             apiId + ExecuteApiResourceType.AUTHORIZER.resource(auth.getId())).toString();
                     decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                             sourceArn, regionResolver.getAccountId());
@@ -4281,8 +4283,10 @@ public class ApiGatewayExecuteController {
             String credentials = authorizer.getAuthorizerCredentialsArn();
             Decision decision;
             if (credentials == null || credentials.isBlank()) {
-                String sourceArn = AwsArnUtils.Arn.of("execute-api", region, accountId,
-                        apiId + ExecuteApiResourceType.AUTHORIZER.resource(route.getAuthorizerId())).toString();
+                // The source ARN names the function's Region, as an integration's does.
+                String sourceArn = AwsArnUtils.Arn.of("execute-api", LambdaArnUtils.invokeRegion(functionName, region),
+                        accountId, apiId + ExecuteApiResourceType.AUTHORIZER.resource(route.getAuthorizerId()))
+                        .toString();
                 decision = serviceCallAuthorizer.authorize("apigateway", "lambda:InvokeFunction", functionArn,
                         sourceArn, accountId);
             } else {

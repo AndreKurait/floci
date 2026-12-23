@@ -1831,8 +1831,8 @@ does not add OpenAPI reference resolution or AWS-variable substitution beyond th
 
 REST Lambda authorizers without `authorizerCredentials` check the Lambda resource
 policy when IAM enforcement is enabled. TOKEN and REQUEST authorizers use the API
-owner, the `execute-api` ARN `<api-id>/authorizers/<authorizer-id>`, and the exact
-qualified Lambda target. Missing permission returns an authorizer configuration
+owner, the `execute-api` ARN `<api-id>/authorizers/<authorizer-id>` in the function's
+Region, and the exact qualified Lambda target. Missing permission returns an authorizer configuration
 error before invoking Lambda. Cached authorizer results do not invoke Lambda; a
 cache miss or stage cache flush makes the next invocation check permission again.
 Configured REST Lambda authorizer roles are checked when IAM enforcement is enabled.
@@ -1849,15 +1849,15 @@ outside this support.
 
 WebSocket REQUEST authorizers without `authorizerCredentialsArn` check the Lambda
 resource policy when IAM enforcement is enabled. The check uses the API account,
-the `execute-api` ARN `<api-id>/authorizers/<authorizer-id>`, and the exact
-qualified Lambda target. Missing permission returns the existing authorizer
+the `execute-api` ARN `<api-id>/authorizers/<authorizer-id>` in the function's Region,
+and the exact qualified Lambda target. Missing permission returns the existing authorizer
 configuration error before invocation. Configured authorizer roles retain their
 separate execution path; this check does not implement role assumption.
 
 HTTP API Lambda REQUEST authorizers without `authorizerCredentialsArn` check the
 Lambda resource policy when IAM enforcement is enabled. The permission uses the API
-owner and region, the source ARN `<api-id>/authorizers/<authorizer-id>`, and the exact
-qualified Lambda target. Missing permission returns HTTP 500 before invocation;
+owner, the source ARN `<api-id>/authorizers/<authorizer-id>` in the function's Region,
+and the exact qualified Lambda target. Missing permission returns HTTP 500 before invocation;
 missing identity still returns HTTP 401 first. Configured authorizer roles retain
 their separate execution path. This check does not implement role assumption.
 

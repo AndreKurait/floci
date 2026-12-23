@@ -36,7 +36,7 @@ import static org.mockito.Mockito.*;
 class WebSocketAuthorizerPermissionTest {
     private static final String OWNER = "111122223333";
     private static final String REGION = "us-east-1";
-    private static final String SOURCE = "arn:aws:execute-api:us-east-1:" + OWNER + ":api/authorizers/auth";
+    private static final String SOURCE = "arn:aws:execute-api:us-west-2:" + OWNER + ":api/authorizers/auth";
     private static final String TARGET = "arn:aws:lambda:us-west-2:444455556666:function:auth:live";
     private static final String ROLE = "arn:aws:iam::" + OWNER + ":role/authorizer";
     private final ObjectMapper mapper = spy(JacksonConfig.jsonMapper());
@@ -95,7 +95,7 @@ class WebSocketAuthorizerPermissionTest {
     }
 
     @Test
-    void grantAndRevocationUseForeignQualifiedTargetAndApiRegionSource() {
+    void grantAndRevocationUseForeignQualifiedTargetAndItsRegionInTheSource() {
         policy = grant();
         assertEquals(200, invoke());
         policy = null;
@@ -113,7 +113,7 @@ class WebSocketAuthorizerPermissionTest {
                     "AWS:SourceAccount\":\"999900001111");
             case "api" -> grant().replace("api/authorizers", "other/authorizers");
             case "authorizer" -> grant().replace("authorizers/auth", "authorizers/other");
-            case "region" -> grant().replace("execute-api:us-east-1", "execute-api:us-west-2");
+            case "region" -> grant().replace("execute-api:us-west-2", "execute-api:us-east-1");
             case "qualifier" -> grant().replace("function:auth:live", "function:auth:other");
             default -> throw new AssertionError(mismatch);
         };

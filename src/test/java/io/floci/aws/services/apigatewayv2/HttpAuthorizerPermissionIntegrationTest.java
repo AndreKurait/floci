@@ -77,13 +77,18 @@ class HttpAuthorizerPermissionIntegrationTest {
             throws Exception {
         Fixture fixture = fixture(targetOwner, targetRegion, null, "2.0");
         invoke(fixture, 500);
-        String source = sourceArn(fixture, REGION);
+        String source = sourceArn(fixture, targetRegion);
         add(fixture, new Grant(null, "apigateway.amazonaws.com", source, OWNER));
         invoke(fixture, 500);
         remove(fixture, null);
         add(fixture, new Grant("live", "apigateway.amazonaws.com", source, FOREIGN));
         invoke(fixture, 500);
         remove(fixture, "live");
+        if (!REGION.equals(targetRegion)) {
+            add(fixture, new Grant("live", "apigateway.amazonaws.com", sourceArn(fixture, REGION), OWNER));
+            invoke(fixture, 500);
+            remove(fixture, "live");
+        }
         verifyInvocations(fixture, 0);
         add(fixture, new Grant("live", "apigateway.amazonaws.com", source, OWNER));
         invoke(fixture, 200);

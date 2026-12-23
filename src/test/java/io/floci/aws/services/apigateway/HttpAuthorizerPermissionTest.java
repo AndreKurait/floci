@@ -139,7 +139,7 @@ class HttpAuthorizerPermissionTest {
             case "account" -> grant().replace("AWS:SourceAccount\":\"000000000000", "AWS:SourceAccount\":\"999900001111");
             case "api" -> grant().replace("api/authorizers", "other/authorizers");
             case "authorizer" -> grant().replace("authorizers/auth", "authorizers/other");
-            case "region" -> grant().replace("execute-api:us-east-1", "execute-api:us-west-2");
+            case "region" -> grant().replace("execute-api:us-west-2", "execute-api:us-east-1");
             case "qualifier" -> grant().replace("authorizer:live", "authorizer:other");
             case "deny" -> grant().replace("\"Effect\":\"Allow\"", "\"Effect\":\"Deny\"");
             default -> throw new AssertionError(mismatch);
@@ -269,7 +269,8 @@ class HttpAuthorizerPermissionTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                 "Principal":{"Service":"apigateway.amazonaws.com"},"Action":"lambda:InvokeFunction",
                 "Resource":"arn:aws:lambda:us-west-2:444455556666:function:authorizer:live",
-                "Condition":{"StringEquals":{"AWS:SourceArn":"arn:aws:execute-api:us-east-1:000000000000:api/authorizers/auth",
+                "Condition":{"StringEquals":{
+                "AWS:SourceArn":"arn:aws:execute-api:us-west-2:000000000000:api/authorizers/auth",
                 "AWS:SourceAccount":"000000000000"}}}]}
                 """;
     }
