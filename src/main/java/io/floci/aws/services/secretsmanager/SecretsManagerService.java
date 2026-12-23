@@ -204,6 +204,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                           List<ManagedSecretRotator> managedSecretRotators, Clock clock) {
         this.clock = clock;
         this.store = store;
+        AccountAwareStorageBackend.registerLegacyOwner(store,
+                secret -> AwsArnUtils.accountOrDefault(secret.getArn(), null));
         this.defaultRecoveryWindowDays = defaultRecoveryWindowDays;
         this.regionResolver = regionResolver;
         this.lambdaService = lambdaService;
