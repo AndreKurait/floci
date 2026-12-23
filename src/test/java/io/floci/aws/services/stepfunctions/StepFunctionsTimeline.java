@@ -1,6 +1,8 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.lambda.LambdaExecutorService;
+import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.TestTime;
@@ -59,13 +61,30 @@ final class StepFunctionsTimeline implements AutoCloseable {
         this(new StepFunctionsExecutionActivity());
     }
 
+
     /** A timeline whose service reports its executions to {@code activity}, which the test then reads. */
-    @SuppressWarnings("unchecked")
     StepFunctionsTimeline(StepFunctionsExecutionActivity activity) {
+        this(activity, new StepFunctionsTraces(), null, null);
+    }
+
+    /** A timeline whose service records the X-Ray traces of its executions with {@code traces}. */
+    StepFunctionsTimeline(StepFunctionsTraces traces) {
+        this(new StepFunctionsExecutionActivity(), traces, null, null);
+    }
+
+    /** As above, whose Lambda tasks invoke the functions {@code functionStore} holds through {@code lambdaExecutor}. */
+    StepFunctionsTimeline(StepFunctionsTraces traces, LambdaExecutorService lambdaExecutor,
+                          LambdaFunctionStore functionStore) {
+        this(new StepFunctionsExecutionActivity(), traces, lambdaExecutor, functionStore);
+    }
+
+    @SuppressWarnings("unchecked")
+    private StepFunctionsTimeline(StepFunctionsExecutionActivity activity, StepFunctionsTraces traces,
+                                  LambdaExecutorService lambdaExecutor, LambdaFunctionStore functionStore) {
         AtomicReference<StepFunctionsService> serviceReference = new AtomicReference<>();
         Instance<StepFunctionsService> serviceInstance = mock(Instance.class);
         when(serviceInstance.get()).thenAnswer(invocation -> serviceReference.get());
-        executor = AslExecutorFixture.builder()
+        AslExecutorFixture.Builder fixture = AslExecutorFixture.builder()
                 .objectMapper(mapper)
                 .sfnService(serviceInstance)
                 .clock(time.clock())
@@ -73,8 +92,11 @@ final class StepFunctionsTimeline implements AutoCloseable {
                 .nanoTime(time::nanoTime)
                 .waits(waits)
                 .nestedWaiter(waits)
-                .maxWaitSeconds(CONFIGURED_MAX_WAIT_SECONDS)
-                .build();
+                .maxWaitSeconds(CONFIGURED_MAX_WAIT_SECONDS);
+        if (lambdaExecutor != null) {
+            fixture.lambdaExecutor(lambdaExecutor).functionStore(functionStore);
+        }
+        executor = fixture.build();
         // The last thing a worker does with its execution is hand it back to be stored, whatever
         // ended it, so that write is where the execution is known to have no worker left. A worker
         // also stores the nested executions it starts (still RUNNING) and stops, which is why
@@ -93,7 +115,7 @@ final class StepFunctionsTimeline implements AutoCloseable {
                 new InMemoryStorageFactory(ACCOUNT).withStore("sfn-executions.json", executions),
                 new RegionResolver(REGION, ACCOUNT), executor, mapper, mock(SfnMockLoader.class),
                 mock(StepFunctionsEventPublisher.class), null, null, time.clock(), time::nanoTime, waits, null, null,
-                activity);
+                activity, traces);
         serviceReference.set(service);
         handler = new StepFunctionsJsonHandler(service, mapper, time.clock());
     }
@@ -131,6 +153,32 @@ final class StepFunctionsTimeline implements AutoCloseable {
     String createExpressStateMachine(String name, String definition) {
         return call("CreateStateMachine", request().put("name", name).put("definition", definition)
                 .put("roleArn", ROLE_ARN).put("type", "EXPRESS")).path("stateMachineArn").asText();
+    }
+
+    /** A state machine whose {@code tracingConfiguration.enabled} is {@code tracing}; EXPRESS when {@code express}. */
+    String createStateMachine(String name, String definition, boolean express, boolean tracing) {
+        ObjectNode request = request().put("name", name).put("definition", definition).put("roleArn", ROLE_ARN)
+                .put("type", express ? "EXPRESS" : "STANDARD");
+        request.putObject("tracingConfiguration").put("enabled", tracing);
+        return call("CreateStateMachine", request).path("stateMachineArn").asText();
+    }
+
+    /** StartExecution carrying {@code traceHeader} in its request. */
+    String startExecution(String stateMachineArn, String input, String traceHeader) {
+        ObjectNode request = request().put("stateMachineArn", stateMachineArn).put("input", input);
+        if (traceHeader != null) {
+            request.put("traceHeader", traceHeader);
+        }
+        return call("StartExecution", request).path("executionArn").asText();
+    }
+
+    /** StartSyncExecution of an EXPRESS state machine, answered with the execution. */
+    JsonNode startSyncExecution(String stateMachineArn, String input, String traceHeader) {
+        ObjectNode request = request().put("stateMachineArn", stateMachineArn).put("input", input);
+        if (traceHeader != null) {
+            request.put("traceHeader", traceHeader);
+        }
+        return call("StartSyncExecution", request);
     }
 
     String createActivity(String name) {

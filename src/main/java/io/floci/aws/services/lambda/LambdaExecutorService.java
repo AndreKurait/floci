@@ -288,6 +288,16 @@ public class LambdaExecutorService implements Resettable {
     }
 
     /**
+     * A synchronous invocation made on behalf of a traced caller that is not on this thread: it continues the trace
+     * {@code traceId} names, as the invocation of the function version or alias {@code invokedQualifier} (null for
+     * the latest).
+     */
+    public InvokeResult invokeInTrace(LambdaFunction fn, byte[] payload, String invokedQualifier, String traceId) {
+        return invoke(fn, payload, InvocationType.RequestResponse, 0, invokedQualifier, null,
+                UUID.randomUUID().toString(), null, traceId);
+    }
+
+    /**
      * Invokes {@code fn}, carrying the number of invocations that the same originating event has
      * already caused. A direct invoke starts at zero; each destination delivery adds one, whether
      * it names the next function outright or reaches it back through SNS or EventBridge.

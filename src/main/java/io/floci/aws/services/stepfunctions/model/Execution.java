@@ -28,6 +28,7 @@ public class Execution {
     private Double stopDate;
     private String error;
     private String cause;
+    private String traceHeader;
     private List<HistoryEvent> history = new ArrayList<>();
     @JsonIgnore
     private transient Set<ExecutionStatusSubscription> statusSubscriptions;
@@ -120,6 +121,10 @@ public class Execution {
 
     public String getCause() { return cause; }
     public void setCause(String cause) { this.cause = cause; }
+
+    /** The X-Ray trace header the execution runs under: the one it was started with, else the trace it began. */
+    public String getTraceHeader() { return traceHeader; }
+    public void setTraceHeader(String traceHeader) { this.traceHeader = traceHeader; }
 
     public List<HistoryEvent> getHistory() { return history; }
     public void setHistory(List<HistoryEvent> history) {

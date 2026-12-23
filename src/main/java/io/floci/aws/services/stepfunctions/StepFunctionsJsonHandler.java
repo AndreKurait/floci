@@ -468,7 +468,8 @@ public class StepFunctionsJsonHandler {
                 JsonNodes.asText(request.path("stateMachineArn"), null),
                 JsonNodes.asText(request.path("name"), null),
                 JsonNodes.asText(request.path("input"), null),
-                region
+                region,
+                JsonNodes.asText(request.path("traceHeader"), null)
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.put("executionArn", exec.getExecutionArn());
@@ -483,7 +484,8 @@ public class StepFunctionsJsonHandler {
                 JsonNodes.asText(request.path("name"), null),
                 JsonNodes.asText(request.path("input"), null),
                 region,
-                keyCheck
+                keyCheck,
+                JsonNodes.asText(request.path("traceHeader"), null)
         );
         return Response.ok(executionResponse(exec, metadataOnly)).build();
     }
@@ -515,6 +517,9 @@ public class StepFunctionsJsonHandler {
         response.put("startDate", exec.getStartDate());
         if (exec.getStopDate() != null) {
             response.put("stopDate", exec.getStopDate());
+        }
+        if (exec.getTraceHeader() != null) {
+            response.put("traceHeader", exec.getTraceHeader());
         }
         if (metadataOnly) {
             return response;

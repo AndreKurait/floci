@@ -1672,6 +1672,15 @@ public class AslExecutor {
         return colon >= 0 ? fn.substring(colon + 1) : null;
     }
 
+    /** The X-Ray trace header a function this execution invokes continues, or null when the execution is untraced. */
+    private String traceHeader(String executionArn) {
+        if (executionArn == null || sfnService == null) {
+            return null;
+        }
+        StepFunctionsService service = sfnService.get();
+        return service != null ? service.traceHeader(executionArn) : null;
+    }
+
     /** Integrations {@link TaskPermissions} does not map stay unchecked, Lambda and API Gateway check their own. */
     private void authorizeTask(StatesIntegration integration, JsonNode input, StateMachine sm, JsonNode credentials,
                                String taskToken, String taskAccount) {
@@ -1947,10 +1956,15 @@ public class AslExecutor {
             byte[] payloadBytes = objectMapper.writeValueAsString(lambdaPayload).getBytes();
             reportCustomResourceLiveness(payloadBytes);
             InvokeResult result;
+            String traceHeader = traceHeader(executionArn);
             try {
-                result = invokedQualifier == null
-                        ? lambdaExecutor.invoke(fn, payloadBytes, InvocationType.RequestResponse)
-                        : lambdaExecutor.invoke(fn, payloadBytes, InvocationType.RequestResponse, 0, invokedQualifier);
+                if (traceHeader != null) {
+                    result = lambdaExecutor.invokeInTrace(fn, payloadBytes, invokedQualifier, traceHeader);
+                } else {
+                    result = invokedQualifier == null
+                            ? lambdaExecutor.invoke(fn, payloadBytes, InvocationType.RequestResponse)
+                            : lambdaExecutor.invoke(fn, payloadBytes, InvocationType.RequestResponse, 0, invokedQualifier);
+                }
             } catch (AwsException e) {
                 throw new FailStateException("Lambda." + e.getErrorCode(), e.getMessage());
             }

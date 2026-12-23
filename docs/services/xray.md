@@ -89,14 +89,16 @@ refused, as is a 51st tag. `ListTagsForResource` answers every tag in one page a
 
 ## Segments Floci records
 
-A REST API stage with `tracingEnabled` and a Lambda function whose tracing mode is `Active` record
-segments in the same store `PutTraceSegments` fills, in the account and Region of the traced resource.
+A REST API stage with `tracingEnabled`, a Lambda function whose tracing mode is `Active` and a state machine
+whose `tracingConfiguration.enabled` is true record segments in the same store `PutTraceSegments` fills, in the
+account and Region of the traced resource.
 
 | Source | Segment | Origin |
 |--------|---------|--------|
 | REST stage with tracing on | `{apiName}/{stageName}`: API id, stage, request id, method, URL, status | `AWS::ApiGateway::Stage` |
 | `Active` Lambda function, service side | function name, `resource_arn`, account | `AWS::Lambda` |
 | `Active` Lambda function, function side | function name, `resource_arn`, request id | `AWS::Lambda::Function` |
+| State machine with tracing on, one per execution | state machine name, `resource_arn`, account | `AWS::StepFunctions::StateMachine` |
 
 The trace is the one the incoming `X-Amzn-Trace-Id` header names (the `Invoke` header for Lambda, the
 request header for a stage), and the caller's `Parent` becomes the service segment's parent. Without a
@@ -104,6 +106,10 @@ header a new trace starts. A request that says `Sampled=0` is not recorded. A fu
 traced stage serves a request on the same thread joins the stage's trace, and the runtime sees an
 `_X_AMZN_TRACE_ID` whose `Parent` is the function segment. A 5xx stage response, or a function error,
 sets `fault`; a 4xx stage response sets `error`, and 429 also `throttle`.
+
+A state machine takes the trace from the `traceHeader` of `StartExecution` or `StartSyncExecution` (the HTTP header
+is not read) and writes its segment when the execution closes: `fault` for `FAILED` and `TIMED_OUT`, `error` for
+`ABORTED`. The Lambda tasks of the execution continue its trace. See [Step Functions](step-functions.md#x-ray-tracing).
 
 Not recorded: subsegments (`Initialization`, `Invocation`, `Overhead`, integration, authorizer and SDK
 calls made by the function), HTTP and WebSocket APIs, and asynchronous `Event` invocations. Setting
@@ -116,7 +122,7 @@ jobs, indexing rules and groups are not served: their paths are not claimed by t
 a call to them reaches whatever else claims the path (S3's `/{bucket}` routes) rather than answering
 an AWS-shaped error.
 
-Two services write segments of their own, described under [Segments Floci records](#segments-floci-records).
+Three services write segments of their own, described under [Segments Floci records](#segments-floci-records).
 The rest of Floci is not instrumented: every other segment is one a client, an SDK or the daemon sends,
 so a trace that crosses any other service shows only what the caller recorded.
 

@@ -165,6 +165,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // null in unit tests whose executions log nothing
     private final ExecutionLogs executionLogs;
     private final StepFunctionsExecutionActivity executionActivity;
+    private final StepFunctionsTraces traces;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
     private final SignedMarkers listVersionTokens = new SignedMarkers();
 
@@ -261,10 +262,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
                                 KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                                 Clock clock, EmulatorConfig config, ExecutionLogs executionLogs,
-                                StepFunctionsExecutionActivity executionActivity) {
+                                StepFunctionsExecutionActivity executionActivity, StepFunctionsTraces traces) {
         this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
                 kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config, executionLogs,
-                executionActivity);
+                executionActivity, traces);
     }
 
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -315,9 +316,22 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                          KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
                          Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
                          ExecutionLogs executionLogs, StepFunctionsExecutionActivity executionActivity) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, nanoTime, waits, config, executionLogs, executionActivity,
+                new StepFunctionsTraces());
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
+                         ExecutionLogs executionLogs, StepFunctionsExecutionActivity executionActivity,
+                         StepFunctionsTraces traces) {
         this.config = config;
         this.executionLogs = executionLogs;
         this.executionActivity = executionActivity;
+        this.traces = traces;
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -353,6 +367,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         historyCache.clear();
         executionActivity.reset();
+        traces.reset();
         Map<String, PendingTask> pending;
         synchronized (this) {
             tokenResetsInProgress++;
@@ -1086,6 +1101,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Executions ────────────────────────────
 
     public Execution startExecution(String stateMachineArn, String name, String input, String region) {
+        return startExecution(stateMachineArn, name, input, region, null);
+    }
+
+    /**
+     * Starts an execution. {@code traceHeader}, an X-Ray trace header the request carried, is the trace a traced
+     * state machine's execution continues; null when the request carried none.
+     */
+    public Execution startExecution(String stateMachineArn, String name, String input, String region,
+                                    String traceHeader) {
         checkStartRequest("StartExecution", stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         boolean invalidName = hasInvalidExecutionNameCharacter(name) || hasNonXmlCharacter(name);
@@ -1142,6 +1166,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             exec.setName(execName);
             exec.setInput(executionInput);
             exec.setStatus("RUNNING");
+            traces.begin(exec, sm, traceHeader);
             history = new ExecutionHistory(eventCount -> {
                 if (eventCount % HISTORY_PERSIST_CHECKPOINT == 0) {
                     executionStore.put(arn, exec);
@@ -1163,7 +1188,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // finished history by the time this runs. The worker also lands here after StopExecution
         // aborted it; that ABORTED event is StopExecution's to emit, so it is not emitted twice.
         aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, (updatedExec, updatedHistory) -> {
-            executionActivity.closed(updatedExec);
+            executionClosed(updatedExec);
             executionStore.put(updatedExec.getExecutionArn(), updatedExec);
             LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
@@ -1206,17 +1231,29 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 key -> keyAuthorizer.authorizeCallingRole("StartSyncExecution", request, roleArn, key));
     }
 
+    public Execution startSyncExecution(String stateMachineArn, String name, String input, String region) {
+        return startSyncExecution(stateMachineArn, name, input, region, (String) null);
+    }
+
+    /** As above, continuing the X-Ray trace {@code traceHeader} names when the state machine is traced. */
+    public Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
+                                        String traceHeader) {
+        return startSyncExecution(stateMachineArn, name, input, region, keyUsable("StartSyncExecution"),
+                traceHeader);
+    }
+
     /**
      * Runs an express state machine for a request, whose caller {@code keyCheck} checks on the customer managed key
      * of the state machine or version it runs, an alias's being the one this call is routed to, before it runs, and
      * then its execution role.
      */
-    public Execution startSyncExecution(String stateMachineArn, String name, String input, String region) {
-        return startSyncExecution(stateMachineArn, name, input, region, keyUsable("StartSyncExecution"));
+    Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
+                                 Consumer<EncryptionKey> keyCheck) {
+        return startSyncExecution(stateMachineArn, name, input, region, keyCheck, null);
     }
 
     Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
-                                 Consumer<EncryptionKey> keyCheck) {
+                                 Consumer<EncryptionKey> keyCheck, String traceHeader) {
         checkStartRequest("StartSyncExecution", stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (selection.testCaseName() != null) {
@@ -1280,13 +1317,14 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             activeSyncExecutions.computeIfAbsent(key,
                     ignored -> Collections.newSetFromMap(new IdentityHashMap<>())).add(exec);
         }
+        traces.begin(exec, sm, traceHeader);
         executionActivity.started(exec, sm);
         try {
             aslExecutor.executeSync(sm, exec, history, null, dataKey, (updatedExec, updatedHistory) -> {
                 LOG.infov("Sync execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             });
         } finally {
-            executionActivity.closed(exec);
+            executionClosed(exec);
             synchronized (this) {
                 Set<Execution> executions = activeSyncExecutions.get(key);
                 if (executions != null) {
@@ -1817,8 +1855,18 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 key -> new ExecutionHistory(exec.getHistory(), logged(exec), false));
         exec.setHistory(history);
         history.sealWith("ExecutionAborted", details, stoppedAt);
-        executionActivity.closed(exec);
+        executionClosed(exec);
         return true;
+    }
+
+    private void executionClosed(Execution exec) {
+        executionActivity.closed(exec);
+        traces.end(exec);
+    }
+
+    /** The X-Ray trace header the functions the execution invokes continue, or null when it is not traced. */
+    String traceHeader(String executionArn) {
+        return traces.header(executionArn);
     }
 
     public List<HistoryEvent> getExecutionHistory(String arn) {

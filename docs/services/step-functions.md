@@ -1767,6 +1767,33 @@ Known differences from AWS:
 - `ExecutionThrottled`, `ExecutionsRedriven`, the service integration metrics, the activity metrics and the Express
   billing metrics are not published.
 
+## X-Ray tracing
+
+An execution of a state machine whose `tracingConfiguration.enabled` is `true` writes one segment into the X-Ray
+service's store (see [X-Ray](xray.md#segments-floci-records)). The segment is named after the state machine, has the
+origin `AWS::StepFunctions::StateMachine`, carries the state machine's `resource_arn` and the account, and is written
+when the execution closes, whichever way it closes. `FAILED` and `TIMED_OUT` set `fault` and `ABORTED` sets `error`.
+Standard and Express executions, `StartExecution` and `StartSyncExecution`, are traced alike.
+
+The trace is the one the request's `traceHeader` names. Its `Parent` becomes the segment's parent. Without a header
+the execution joins the trace of the thread that started it, if there is one, and otherwise begins a new trace. A
+header that says `Sampled=0`, or `floci.services.xray.enabled=false`, records nothing; the execution then keeps the
+header it received. `DescribeExecution` and `StartSyncExecution` answer with the execution's `traceHeader`, whose
+`Parent` is the state machine's segment, including with `includedData` set to `METADATA_ONLY`. `StartExecution` answers
+with `executionArn` and `startDate` only, as before.
+
+The Lambda tasks of a traced execution, a function ARN as the `Resource` and the optimized `lambda:invoke`, invoke the
+function in the execution's trace, so an `Active` function's segments are children of the state machine's segment,
+from whichever thread the state runs on.
+
+Known differences from AWS:
+
+- Only the `traceHeader` field of the request is read. The `X-Amzn-Trace-Id` HTTP header of a `StartExecution` call is
+  not.
+- The segment has no subsegments for the states or for the integrations they call.
+- Tasks other than the two Lambda tasks above, including `aws-sdk:lambda:invoke`, do not pass the trace on.
+- An execution a restart left running is aborted by the startup sweep and writes no segment.
+
 ## Partitions
 
 Service integration resources carry the partition of the state machine's region

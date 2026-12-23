@@ -18,19 +18,22 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Records the segments a traced service writes to X-Ray: a REST API stage with tracing on, and a Lambda
- * function whose tracing mode is {@code Active}. They go into the same store {@code PutTraceSegments}
- * fills, so {@code BatchGetTraces}, {@code GetTraceSummaries} and the service graph return them.
+ * Records the segments a traced service writes to X-Ray: a REST API stage with tracing on, a state machine
+ * with tracing on, and a Lambda function whose tracing mode is {@code Active}. They go into the same store
+ * {@code PutTraceSegments} fills, so {@code BatchGetTraces}, {@code GetTraceSummaries} and the service graph
+ * return them.
  *
  * <p>A traced stage names itself the current trace of its thread while it runs, so a Lambda function it
  * invokes on that thread continues the trace instead of starting one: the function's segments take the
  * stage's segment as their parent, and the trace header the runtime sees carries the same {@code Root}.
+ * A traced execution does the same from any thread by handing the header to the functions its tasks invoke.
  * A request whose {@code X-Amzn-Trace-Id} says {@code Sampled=0} is not recorded, as in AWS.
  */
 @ApplicationScoped
 public class XraySegmentRecorder {
 
     public static final String API_GATEWAY_ORIGIN = "AWS::ApiGateway::Stage";
+    public static final String STATE_MACHINE_ORIGIN = "AWS::StepFunctions::StateMachine";
     public static final String LAMBDA_ORIGIN = "AWS::Lambda";
     public static final String LAMBDA_FUNCTION_ORIGIN = "AWS::Lambda::Function";
 
@@ -140,6 +143,31 @@ public class XraySegmentRecorder {
     }
 
     /**
+     * Records the segment of a traced execution of a state machine once it has ended. {@code failed} marks an
+     * execution that ended FAILED or TIMED_OUT as a fault and {@code stopped} one that was stopped as an error,
+     * the way a stage marks a 5xx and a 4xx.
+     */
+    public void recordStateMachine(Trace trace, String stateMachineName, String stateMachineArn, boolean failed,
+                                   boolean stopped) {
+        Map<String, Object> segment = segment(trace, trace.segmentId(), trace.upstreamParentId(), stateMachineName,
+                STATE_MACHINE_ORIGIN, epochSeconds(Instant.now()));
+        segment.put("resource_arn", stateMachineArn);
+        segment.put("aws", Map.of("account_id", trace.accountId()));
+        if (failed) {
+            segment.put("fault", true);
+        } else if (stopped) {
+            segment.put("error", true);
+        }
+        put(trace, List.of(segment));
+    }
+
+    /** The header of the trace this thread is in, or null when it is in none. */
+    public String currentHeader() {
+        Trace trace = current.get();
+        return trace != null ? trace.header() : null;
+    }
+
+    /**
      * Starts the segments of an invocation of an {@code Active} function. The trace it continues is the one
      * {@code receivedHeader} names, else the one the calling thread is in, else a new one.
      */
@@ -170,11 +198,6 @@ public class XraySegmentRecorder {
             function.put("fault", true);
         }
         put(trace, List.of(service, function));
-    }
-
-    private String currentHeader() {
-        Trace trace = current.get();
-        return trace != null ? trace.header() : null;
     }
 
     private static Map<String, Object> segment(Trace trace, String id, String parentId, String name, String origin,
