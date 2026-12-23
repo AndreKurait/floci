@@ -6956,8 +6956,8 @@ class Ec2ContainerManagerTest {
 
         harness.manager().terminate(instance);
 
-        awaitUntil(() -> instance.getGpuDevices() == null, Duration.ofSeconds(2));
-        assertEquals("terminated", instance.getState().getName());
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        assertNull(instance.getGpuDevices());
     }
 
     /**
