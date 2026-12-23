@@ -10,9 +10,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -28,7 +30,8 @@ class ResourceCreationTest {
     private final AtomicInteger failures = new AtomicInteger();
 
     private ResourceCreation<String> creation(List<String> order, Map<String, Set<String>> dependencies, int limit) {
-        return new ResourceCreation<>(order, dependencies, limit, () -> false, failures::incrementAndGet, WORKERS);
+        return new ResourceCreation<>(order, dependencies, limit, () -> false, failures::incrementAndGet, WORKERS,
+                Supplier::get);
     }
 
     @Test
@@ -91,7 +94,7 @@ class ResourceCreationTest {
                 Map.of("afterSlow", Set.of("slow"), "afterBad", Set.of("bad")), 8, () -> false, () -> {
                     failures.incrementAndGet();
                     cancelled.countDown();
-                }, WORKERS);
+                }, WORKERS, Supplier::get);
 
         List<String> failed = creation.run(id -> {
             if (id.equals("bad")) {
@@ -151,10 +154,62 @@ class ResourceCreationTest {
     }
 
     @Test
+    void aScopeThatCannotBeOpenedEndsTheRun() {
+        AtomicInteger opened = new AtomicInteger();
+        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b", "c"), Map.of("c", Set.of("a", "b")), 8,
+                () -> false, failures::incrementAndGet, WORKERS, work -> {
+                    if (opened.incrementAndGet() == 2) {
+                        throw new IllegalStateException("no scope");
+                    }
+                    return work.get();
+                });
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> creation.run(id -> {
+            events.add(id);
+            return null;
+        }));
+
+        assertEquals("no scope", thrown.getMessage());
+        assertEquals(1, events.size(), "neither the resource without a scope nor the one that needs it: " + events);
+    }
+
+    @Test
+    void aWorkerThatCannotStartEndsTheRunOnceTheOthersHaveEnded() {
+        AtomicInteger workers = new AtomicInteger();
+        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b"), Map.of(), 8, () -> false,
+                failures::incrementAndGet, worker -> {
+                    if (workers.incrementAndGet() == 2) {
+                        throw new RejectedExecutionException("no thread");
+                    }
+                    WORKERS.execute(worker);
+                }, Supplier::get);
+
+        RejectedExecutionException thrown = assertThrows(RejectedExecutionException.class, () -> creation.run(id -> {
+            sleep();
+            events.add(id);
+            return null;
+        }));
+
+        assertEquals("no thread", thrown.getMessage());
+        assertEquals(List.of("a"), events);
+    }
+
+    @Test
+    void aFailureThatCannotBeToldEndsTheRunToo() {
+        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a"), Map.of(), 8, () -> false, () -> {
+            throw new IllegalStateException("no listener");
+        }, WORKERS, Supplier::get);
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> creation.run(id -> id + " failed"));
+
+        assertEquals("no listener", thrown.getMessage());
+    }
+
+    @Test
     void aStoppedRunStartsNothingElse() {
         AtomicBoolean stop = new AtomicBoolean();
         ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b"), Map.of("b", Set.of("a")), 8,
-                stop::get, failures::incrementAndGet, WORKERS);
+                stop::get, failures::incrementAndGet, WORKERS, Supplier::get);
 
         assertEquals(List.of(), creation.run(id -> {
             events.add(id);
