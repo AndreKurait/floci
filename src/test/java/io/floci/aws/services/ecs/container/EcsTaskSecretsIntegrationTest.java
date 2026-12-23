@@ -87,6 +87,9 @@ class EcsTaskSecretsIntegrationTest {
     @Inject
     EcsTaskSecrets taskSecrets;
 
+    @Inject
+    EcsRoleTrust roleTrust;
+
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -118,6 +121,8 @@ class EcsTaskSecretsIntegrationTest {
                 mock(ContainerDetector.class), config, mock(RegionResolver.class), awsEnv, ssm, secretsManager,
                 mock(S3Service.class), registry, mock(HostVolumePolicy.class), null, null, null, null, null, null,
                 null, null, null, taskSecrets);
+        // Whether a role is trusted at all is asked in its own tests, so that the others stay about the reads.
+        manager.useRoleTrust(mock(EcsRoleTrust.class));
     }
 
     @Test
@@ -301,6 +306,29 @@ class EcsTaskSecretsIntegrationTest {
         task.setTaskArn(foreignTask);
         assertThrows(AwsException.class, () -> manager.startTask(task, definition(role, secret), List.of(), REGION));
         verifyNothingStarted();
+    }
+
+    @Test
+    void anExecutionRoleThatDoesNotTrustEcsTasksStopsATaskThatReadsNoSecrets() {
+        manager.useRoleTrust(roleTrust);
+        String untrusting = fixture.role("lambda.amazonaws.com");
+        TaskDefinition plain = new TaskDefinition();
+        plain.setFamily("family");
+        plain.setExecutionRoleArn(untrusting);
+        plain.setContainerDefinitions(List.of(container("app")));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> manager.startTask(task(), plain, List.of(), REGION));
+
+        assertEquals("ResourceInitializationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("task execution role cannot be assumed"), error.getMessage());
+        assertTrue(error.getMessage().contains("IAM trust relationship has been misconfigured or changed"),
+                error.getMessage());
+        verifyNothingStarted();
+
+        plain.setExecutionRoleArn(fixture.role(ECS_TASKS));
+        manager.startTask(task(), plain, List.of(), REGION);
+        verify(lifecycleManager).createAndStartEphemeral(any(), any());
     }
 
     @Test

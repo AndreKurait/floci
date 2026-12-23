@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs.container;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -15,6 +16,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskOverride;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
@@ -34,6 +36,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -47,6 +50,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -61,6 +65,8 @@ class EcsContainerManagerTaskRoleCredentialsTest {
     private static final String TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/ecsTaskRole";
     private static final String OVERRIDE_ROLE_ARN = "arn:aws:iam::000000000000:role/scheduledTaskRole";
+    private static final String EXECUTION_ROLE_ARN = "arn:aws:iam::000000000000:role/ecsTaskExecutionRole";
+    private static final String ECS_TASKS = "ecs-tasks.amazonaws.com";
     private static final String NETWORK = "floci-ecs-net";
     private static final String RELATIVE_URI = "/v2/credentials/0b5f1a6e-8c21-4c2e-9a4c-2f0d2b6c7a10";
 
@@ -479,6 +485,120 @@ class EcsContainerManagerTaskRoleCredentialsTest {
 
         verify(taskRoleCredentials).revoke(TASK_ARN);
         assertEquals("169.254.170.1", linkLocalAddresses.allocate("arn:aws:ecs:us-east-1:000000000000:task/c/next"));
+    }
+
+    @Test
+    void stopsALaunchWhoseTaskRoleCannotBeAssumed() {
+        ServiceRoleAuthorizer roles = enforcingRoles();
+        when(roles.refusal(eq(ROLE_ARN), any(), any(), any(), any()))
+                .thenReturn(Optional.of("The role " + ROLE_ARN + " does not trust " + ECS_TASKS + "."));
+
+        AwsException stopped = assertThrows(AwsException.class,
+                () -> manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1"));
+
+        // The launch's failure answers this as the task's stopped reason.
+        assertEquals("ResourceInitializationError", stopped.getErrorCode());
+        assertTrue(stopped.getMessage().contains("IAM trust relationship has been misconfigured or changed"),
+                stopped.getMessage());
+        assertTrue(stopped.getMessage().contains("does not trust " + ECS_TASKS), stopped.getMessage());
+        // No session of that role exists to leak: nothing is issued, served or started.
+        verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
+        verify(credentialsProxy, never()).ensureProxyOn(any());
+        verify(builder, never()).withEnv(any());
+    }
+
+    @Test
+    void asksWhetherTheRoleTrustsEcsTasksForTheTask() {
+        ServiceRoleAuthorizer roles = enforcingRoles();
+
+        manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1");
+
+        verify(roles).refusal(ROLE_ARN, "000000000000", ECS_TASKS, TASK_ARN, List.of());
+        verify(taskRoleCredentials).issue(eq(TASK_ARN), eq(ROLE_ARN), any(), any());
+    }
+
+    @Test
+    void asksTheRoleAnOverrideNamesAndNotTheOneItReplaces() {
+        ServiceRoleAuthorizer roles = enforcingRoles();
+        when(roles.refusal(eq(OVERRIDE_ROLE_ARN), any(), any(), any(), any()))
+                .thenReturn(Optional.of("The role " + OVERRIDE_ROLE_ARN + " does not trust " + ECS_TASKS + "."));
+
+        assertThrows(AwsException.class, () -> manager.startTask(
+                taskOverridingRole(OVERRIDE_ROLE_ARN), taskDef(ROLE_ARN, "app"), null, "us-east-1"));
+
+        verify(roles).refusal(eq(OVERRIDE_ROLE_ARN), any(), any(), any(), any());
+        verify(roles, never()).refusal(eq(ROLE_ARN), any(), any(), any(), any());
+        verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
+    }
+
+    @Test
+    void stopsALaunchWhoseExecutionRoleCannotBeAssumedBeforeIssuingTheTaskRole() {
+        ServiceRoleAuthorizer roles = enforcingRoles();
+        when(roles.refusal(eq(EXECUTION_ROLE_ARN), any(), any(), any(), any()))
+                .thenReturn(Optional.of("The role " + EXECUTION_ROLE_ARN + " does not trust " + ECS_TASKS + "."));
+        TaskDefinition taskDef = taskDef(ROLE_ARN, "app");
+        taskDef.setExecutionRoleArn(EXECUTION_ROLE_ARN);
+
+        AwsException stopped = assertThrows(AwsException.class,
+                () -> manager.startTask(task(), taskDef, null, "us-east-1"));
+
+        assertEquals("ResourceInitializationError", stopped.getErrorCode());
+        assertTrue(stopped.getMessage().contains("task execution role"), stopped.getMessage());
+        verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
+        verify(builder, never()).withEnv(any());
+    }
+
+    @Test
+    void launchesATaskWhoseExecutionRoleTrustsEcsTasks() {
+        ServiceRoleAuthorizer roles = enforcingRoles();
+        TaskDefinition taskDef = taskDef(ROLE_ARN, "app");
+        taskDef.setExecutionRoleArn(EXECUTION_ROLE_ARN);
+
+        manager.startTask(task(), taskDef, null, "us-east-1");
+
+        verify(roles).refusal(EXECUTION_ROLE_ARN, "000000000000", ECS_TASKS, TASK_ARN, List.of());
+        verify(taskRoleCredentials).issue(eq(TASK_ARN), eq(ROLE_ARN), any(), any());
+    }
+
+    @Test
+    void asksNothingAboutARoleWhenEnforcementIsOff() {
+        ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
+        manager.useRoleTrust(new EcsRoleTrust(roles));
+        TaskDefinition taskDef = taskDef(ROLE_ARN, "app");
+        taskDef.setExecutionRoleArn(EXECUTION_ROLE_ARN);
+
+        manager.startTask(task(), taskDef, null, "us-east-1");
+
+        verifyNoInteractions(roles);
+        verify(taskRoleCredentials).issue(eq(TASK_ARN), eq(ROLE_ARN), any(), any());
+    }
+
+    @Test
+    void asksNothingForATaskWithNoRoleWhenEnforcementIsOn() {
+        ServiceRoleAuthorizer roles = enforcingRoles();
+
+        manager.startTask(task(), taskDef(null, "app"), null, "us-east-1");
+
+        verifyNoInteractions(roles);
+    }
+
+    @Test
+    void refusesALaunchWhenNothingCanDecideTheRoleUnderEnforcement() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        manager.useRoleTrust(null);
+
+        AwsException stopped = assertThrows(AwsException.class,
+                () -> manager.startTask(task(), taskDef(ROLE_ARN, "app"), null, "us-east-1"));
+
+        assertEquals("ResourceInitializationError", stopped.getErrorCode());
+        verify(taskRoleCredentials, never()).issue(any(), any(), any(), any());
+    }
+
+    private ServiceRoleAuthorizer enforcingRoles() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
+        manager.useRoleTrust(new EcsRoleTrust(roles));
+        return roles;
     }
 
     private LaunchedContainerAwsEnv baselineAwsEnv() {

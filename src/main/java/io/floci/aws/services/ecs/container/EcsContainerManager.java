@@ -189,6 +189,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private final EcsImagePullService imagePulls;
     private final EcsServiceConnectProxy serviceConnectProxy;
     private final EcsTaskSecrets taskSecrets;
+    private EcsRoleTrust roleTrust;
     // Stamped as RUN_LABEL on every container this process creates, so a sweep can tell its own apart.
     private final String runId = UUID.randomUUID().toString();
     private final ContainerReconciler containerReconciler;
@@ -221,7 +222,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                VpcNetworkManager vpcNetworks,
                                EcsImagePullService imagePulls,
                                EcsServiceConnectProxy serviceConnectProxy,
-                               EcsTaskSecrets taskSecrets) {
+                               EcsTaskSecrets taskSecrets,
+                               EcsRoleTrust roleTrust) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -243,9 +245,38 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this.efsService = efsService;
         this.serviceConnectProxy = serviceConnectProxy;
         this.taskSecrets = taskSecrets;
+        this.roleTrust = roleTrust;
         this.containerReconciler = new ContainerReconciler(lifecycleManager, LOG);
         this.imagePulls = imagePulls;
         this.hostAlias = new EcsHostAlias(lifecycleManager::getDockerClient, EcsContainerManager::linuxJvm);
+    }
+
+    public EcsContainerManager(ContainerBuilder containerBuilder,
+                               ContainerLifecycleManager lifecycleManager,
+                               ContainerLogStreamer logStreamer,
+                               ContainerDetector containerDetector,
+                               EmulatorConfig config,
+                               RegionResolver regionResolver,
+                               LaunchedContainerAwsEnv awsEnv,
+                               SsmService ssmService,
+                               SecretsManagerService secretsManagerService,
+                               S3Service s3Service,
+                               EcrRegistryManager ecrRegistryManager,
+                               HostVolumePolicy hostVolumePolicy,
+                               Ec2Service ec2Service,
+                               SecurityGroupFirewallManager firewallManager,
+                               EcsTaskRoleCredentials taskRoleCredentials,
+                               EcsCredentialsProxy credentialsProxy,
+                               EcsTaskLinkLocalAddresses linkLocalAddresses,
+                               EfsService efsService,
+                               VpcNetworkManager vpcNetworks,
+                               EcsImagePullService imagePulls,
+                               EcsServiceConnectProxy serviceConnectProxy,
+                               EcsTaskSecrets taskSecrets) {
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
+                awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
+                vpcNetworks, imagePulls, serviceConnectProxy, taskSecrets, null);
     }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -351,6 +382,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** Replaces how a task's containers reach a Floci URL naming host.docker.internal. */
     void useHostAlias(EcsHostAlias hostAlias) {
         this.hostAlias = hostAlias;
+    }
+
+    /** Replaces what decides whether a role a task names can be assumed for it. */
+    void useRoleTrust(EcsRoleTrust roleTrust) {
+        this.roleTrust = roleTrust;
     }
 
     /** The same test as {@code DockerHostResolver.isLinuxHost()}: the Floci JVM runs on Linux. */
@@ -561,6 +597,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (behindInstanceGroups) {
             refusePrivilegedBehindSecurityGroups(taskDef, "a host task on an EC2 instance");
         }
+        // The execution role pulls the image, writes the logs and reads the secrets, so a task whose execution
+        // role cannot be assumed is stopped before anything of it is issued.
+        requireRoleAssumable(task, EcsImagePullService.executionRoleArn(task, taskDef), "task execution role");
         // Resolved before any environment is built: whether the task gets role credentials decides
         // whether its containers may also carry Floci's baseline static credentials, which would
         // otherwise win over the role in the SDK credential chain.
@@ -2933,6 +2972,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     + "the credential endpoint has nowhere to listen", task.getTaskArn(), taskRoleArn);
             return TaskRoleCredentialEndpoint.none();
         }
+        requireRoleAssumable(task, taskRoleArn, "task role");
         Optional<String> relativeUri = taskRoleCredentials.issue(
                 task.getTaskArn(), taskRoleArn, regionResolver.getAccountId(), Instant.now());
         if (relativeUri.isEmpty()) {
@@ -2963,6 +3003,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return overrides.getTaskRoleArn();
         }
         return taskDef.getTaskRoleArn();
+    }
+
+    /**
+     * Stops the launch of a task whose {@code roleArn} Amazon ECS could not assume for it: with IAM enforcement on, the
+     * role has to be in the task's account and trust {@code ecs-tasks.amazonaws.com}. Nothing is refused for a task
+     * with no role, or with enforcement off. Called before anything of the task is issued or started.
+     */
+    private void requireRoleAssumable(EcsTask task, String roleArn, String kind) {
+        if (roleArn == null || roleArn.isBlank() || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        if (roleTrust == null) {
+            throw new AwsException("ResourceInitializationError", "The role-trust authorizer is unavailable.", 400);
+        }
+        roleTrust.requireAssumable(task, roleArn,
+                AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()), kind);
     }
 
     /**
