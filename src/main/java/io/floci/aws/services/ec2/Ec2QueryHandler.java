@@ -3343,10 +3343,11 @@ public class Ec2QueryHandler {
                 parseTagsForResource(p, Ec2ResourceType.VPC_ENDPOINT.typeName()),
                 parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p),
                 new VpcEndpointExtras(p.getFirst("ServiceRegion"), p.getFirst("ResourceConfigurationArn"),
-                        p.getFirst("ServiceNetworkArn"), parseVpcEndpointDnsOptions(p)));
+                        p.getFirst("ServiceNetworkArn"), parseVpcEndpointDnsOptions(p), p.getFirst("ClientToken")));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcEndpointResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .start("vpcEndpoint").raw(vpcEndpointXml(endpoint)).end("vpcEndpoint")
                 .end("CreateVpcEndpointResponse");
         return xmlResponse(xml.build());

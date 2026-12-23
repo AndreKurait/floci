@@ -599,6 +599,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup;
     /** Closed accounts that launch nothing more, while a service such as Auto Scaling still reads their records. */
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+    /** Held while an endpoint is stored for a client token, before any other lock. */
+    private final Object vpcEndpointTokenLock = new Object();
     /** How long the purge of an account waits for the removal of its routers. */
     private static final int ROUTER_REMOVAL_WAIT_SECONDS = 120;
 
@@ -13093,6 +13095,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * While many containers start, that takes longer than a client waits for its answer. The client then repeats the
      * call and has a second endpoint. The endpoint is {@code pending}, as AWS answers, until its PrivateLink frontends
      * and packet routes are there.
+     *
+     * <p>A request that repeats the {@code ClientToken} of an earlier one returns the endpoint that one made, in the
+     * state it is in now.
      */
     VpcEndpoint startVpcEndpointCreation(String region, String vpcId, String serviceName, String endpointType,
                                          List<String> routeTableIds, List<String> subnetIds,
@@ -13100,9 +13105,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          String policyDocument, List<Tag> endpointTags,
                                          List<VpcEndpointSubnetConfiguration> subnetConfigurations,
                                          String ipAddressType, boolean dryRun, VpcEndpointExtras extras) {
-        VpcEndpoint endpoint = storeVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
-                securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations, ipAddressType,
-                dryRun, extras, true);
+        VpcEndpoint endpoint;
+        String token = extras.clientToken();
+        // Two requests with one token at once: the second one waits here and finds the endpoint of the first.
+        synchronized (token == null || token.isBlank() ? new Object() : vpcEndpointTokenLock) {
+            Optional<VpcEndpoint> first = dryRun ? Optional.empty() : Ec2ClientTokens.replay(token,
+                    () -> vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream(), VpcEndpoint::getClientToken,
+                    creationParameters(vpcId, serviceName, endpointType, routeTableIds, subnetIds, securityGroupIds,
+                            privateDnsEnabled, policyDocument, subnetConfigurations, ipAddressType, extras),
+                    tagMap(endpointTags), VpcEndpoint::getCreationParameters, VpcEndpoint::getCreationTags);
+            if (first.isPresent()) {
+                return first.get();
+            }
+            endpoint = storeVpcEndpoint(region, vpcId, serviceName, endpointType, routeTableIds, subnetIds,
+                    securityGroupIds, privateDnsEnabled, policyDocument, endpointTags, subnetConfigurations,
+                    ipAddressType, dryRun, extras, true);
+        }
         if (!"pending".equals(endpoint.getState())) {
             return putOnNetwork(region, endpoint);
         }
@@ -13110,6 +13128,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Thread.ofVirtual().name("vpc-endpoint-creation-" + endpoint.getVpcEndpointId()).start(() ->
                 RequestScopes.runAs(account, region, () -> finishVpcEndpointCreation(account, region, endpoint)));
         return endpoint;
+    }
+
+    /** What a request that repeats a client token has to say again, in a fixed order. IDs may come in another one. */
+    private static List<String> creationParameters(String vpcId, String serviceName, String endpointType,
+                                                   List<String> routeTableIds, List<String> subnetIds,
+                                                   List<String> securityGroupIds, Boolean privateDnsEnabled,
+                                                   String policyDocument,
+                                                   List<VpcEndpointSubnetConfiguration> subnetConfigurations,
+                                                   String ipAddressType, VpcEndpointExtras extras) {
+        VpcEndpointDnsOptions dns = extras.dnsOptions() != null ? extras.dnsOptions() : new VpcEndpointDnsOptions();
+        return Stream.of(vpcId, serviceName, endpointType, new TreeSet<>(routeTableIds), new TreeSet<>(subnetIds),
+                new TreeSet<>(securityGroupIds), privateDnsEnabled, policyDocument,
+                subnetConfigurations.stream().map(subnet -> subnet.getSubnetId() + "/" + subnet.getIpv4() + "/"
+                        + subnet.getIpv6()).sorted().toList(), ipAddressType, extras.serviceRegion(),
+                extras.resourceConfigurationArn(), extras.serviceNetworkArn(), dns.getDnsRecordIpType(),
+                dns.getPrivateDnsOnlyForInboundResolverEndpoint(), dns.getPrivateDnsPreference(),
+                dns.getPrivateDnsSpecifiedDomains()).map(String::valueOf).toList();
     }
 
     private VpcEndpoint putOnNetwork(String region, VpcEndpoint endpoint) {
@@ -13218,6 +13253,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (endpointTags != null && !endpointTags.isEmpty()) {
             endpoint.setTags(new ArrayList<>(endpointTags));
+        }
+        if (extras.clientToken() != null && !extras.clientToken().isBlank()) {
+            endpoint.setClientToken(extras.clientToken());
+            endpoint.setCreationParameters(creationParameters(vpcId, serviceName, endpointType, routeTableIds,
+                    subnetIds, securityGroupIds, privateDnsEnabled, policyDocument, subnetConfigurations,
+                    ipAddressType, extras));
+            endpoint.setCreationTags(tagMap(endpointTags));
         }
         if (pending && "available".equals(endpoint.getState()) && "Interface".equalsIgnoreCase(effectiveType)
                 && (privateLinkNetworks(endpoint).isPresent() || packetRouting() != null && routesPackets(endpoint))) {

@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.InOrder;
 
 import java.lang.reflect.Field;
@@ -20,7 +21,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -138,6 +143,61 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         await().until(() -> "failed".equals(stateOf(service, id)));
         service.startVpcEndpointDeletion(REGION, List.of(id));
         await().until(() -> service.describeVpcEndpoints(REGION, List.of(), List.of()).isEmpty());
+    }
+
+    /** A client that repeats a step with its token finds the endpoint of the first call, whatever state it is in. */
+    @Test
+    void aRequestWithTheClientTokenOfAnEarlierOneReturnsThatOnesEndpoint() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.188.0.0/16", false).getVpcId();
+        HeldRoutes held = new HeldRoutes(routing);
+        VpcEndpoint first;
+        try {
+            first = withToken(service, vpc, "once", "inspector-scan", "customer");
+            held.awaitPass();
+            assertEquals(first, withToken(service, vpc, "once", "inspector-scan", "customer"));
+            assertEquals("pending", first.getState());
+        } finally {
+            held.release();
+        }
+        await().until(() -> "available".equals(stateOf(service, first.getVpcEndpointId())));
+        assertEquals(first, withToken(service, vpc, "once", "inspector-scan", "customer"));
+        verify(routing, times(1)).reconcile();
+
+        for (Executable other : List.<Executable>of(() -> withToken(service, vpc, "once", "logs", "customer"),
+                () -> withToken(service, vpc, "once", "inspector-scan", "another customer"))) {
+            assertEquals("IdempotentParameterMismatch", assertThrows(AwsException.class, other).getErrorCode());
+        }
+        assertEquals(1, service.describeVpcEndpoints(REGION, List.of(), List.of()).size());
+        withToken(service, vpc, "twice", "inspector-scan", "customer");
+        withToken(service, vpc, null, "inspector-scan", "customer");
+        withToken(service, vpc, null, "inspector-scan", "customer");
+        assertEquals(4, service.describeVpcEndpoints(REGION, List.of(), List.of()).size());
+    }
+
+    @Test
+    void ofTwoRequestsWithOneClientTokenAtOnceOneMakesTheEndpoint() throws Exception {
+        Ec2Service service = service(mock(VpcRoutingManager.class));
+        String vpc = service.createVpc(REGION, "10.187.0.0/16", false).getVpcId();
+        CyclicBarrier together = new CyclicBarrier(8);
+        Set<String> made = ConcurrentHashMap.newKeySet();
+        try (ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int caller = 0; caller < 8; caller++) {
+                callers.submit(() -> {
+                    together.await(5, TimeUnit.SECONDS);
+                    return made.add(withToken(service, vpc, "once", "inspector-scan", "customer").getVpcEndpointId());
+                });
+            }
+        }
+        assertEquals(1, made.size());
+        assertEquals(1, service.describeVpcEndpoints(REGION, List.of(), List.of()).size());
+    }
+
+    private static VpcEndpoint withToken(Ec2Service service, String vpc, String token, String name, String team) {
+        return service.startVpcEndpointCreation(REGION, vpc, "com.amazonaws." + REGION + "." + name, "Interface",
+                List.of(), List.of(), List.of(), true, null, List.of(new Tag("Team", team)), List.of(), null, false,
+                new VpcEndpointExtras(null, null, null, null, token));
     }
 
     /** Catches: an endpoint deleted while its network is made that is stored again, as available, once it is there. */
