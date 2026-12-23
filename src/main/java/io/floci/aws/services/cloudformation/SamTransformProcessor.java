@@ -239,39 +239,9 @@ class SamTransformProcessor {
             }
             JsonNode properties = source.path("Properties");
             JsonNode resolvedProperties = resolveParameterRefs(properties, template, parameterValues);
-            // Deploy with the original ContentUri expressions so CloudFormation resolves parameters
-            // once, at deploy: a resolved value that itself holds a ${...} would resolve twice. The
-            // resolved copy is what SAM hashes, so a versioned package still changes the logical id.
-            JsonNode uri = properties.path("ContentUri");
-            ObjectNode content = objectMapper.createObjectNode();
-            if (uri.isObject() && uri.hasNonNull("Bucket") && uri.hasNonNull("Key")) {
-                copyRenamed(uri, "Bucket", content, "S3Bucket");
-                copyRenamed(uri, "Key", content, "S3Key");
-                copyRenamed(uri, "Version", content, "S3ObjectVersion");
-            } else {
-                // A plain location is split as written, and a whole ContentUri reference resolves to
-                // the location itself, so the resolved value is what gets split. The object form
-                // above keeps its expressions for the template engine to resolve at deploy.
-                JsonNode resolvedUri = resolvedProperties.path("ContentUri");
-                String location = null;
-                if (uri.isString()) {
-                    location = JsonNodes.asText(uri);
-                } else if (resolvedUri.isString()) {
-                    location = JsonNodes.asText(resolvedUri);
-                }
-                if (location == null) {
-                    throw invalidResource(id, "'ContentUri' requires Bucket and Key properties to be specified.");
-                }
-                Matcher match = S3_DEFINITION_URI.matcher(location);
-                if (!match.matches()) {
-                    throw invalidResource(id, "'ContentUri' must specify a packaged S3 location.");
-                }
-                content.put("S3Bucket", match.group("bucket"));
-                content.put("S3Key", match.group("key"));
-                if (match.group("version") != null) {
-                    content.put("S3ObjectVersion", match.group("version"));
-                }
-            }
+            // The resolved copy is what SAM hashes, so a versioned package still changes the logical id.
+            ObjectNode content = s3Location(id, "ContentUri", properties.path("ContentUri"),
+                    resolvedProperties.path("ContentUri"));
             String retention = JsonNodes.asText(resolvedProperties.path("RetentionPolicy"), null);
             if (retention != null && !List.of("Retain", "Delete").contains(retention)) {
                 throw invalidResource(id, "'RetentionPolicy' must be 'Retain' or 'Delete'.");
@@ -307,6 +277,39 @@ class SamTransformProcessor {
             rewriteLayerReferences(globals, layerIds);
             rewriteResourceDependencies(resources, layerIds::get);
         }
+    }
+
+    /**
+     * The S3 members of a {@code Code} or {@code Content} for the location that {@code property} of resource {@code id}
+     * gives: an S3 URI, which may end in {@code ?versionId=<id>}, or {@code Bucket}, {@code Key} and an optional
+     * {@code Version}. {@code resolvedUri} is {@code uri} with its parameter references resolved.
+     */
+    private ObjectNode s3Location(String id, String property, JsonNode uri, JsonNode resolvedUri) {
+        ObjectNode location = objectMapper.createObjectNode();
+        // Deploy with the original expressions so CloudFormation resolves parameters once, at deploy: a
+        // resolved value that itself holds a ${...} would resolve twice.
+        if (uri.isObject() && uri.hasNonNull("Bucket") && uri.hasNonNull("Key")) {
+            copyRenamed(uri, "Bucket", location, "S3Bucket");
+            copyRenamed(uri, "Key", location, "S3Key");
+            copyRenamed(uri, "Version", location, "S3ObjectVersion");
+            return location;
+        }
+        // A plain location is split as written, and a reference to a parameter that holds the whole
+        // location as its value.
+        JsonNode plain = uri.isString() ? uri : resolvedUri;
+        if (!plain.isString()) {
+            throw invalidResource(id, "'" + property + "' requires Bucket and Key properties to be specified.");
+        }
+        Matcher match = S3_DEFINITION_URI.matcher(JsonNodes.asText(plain));
+        if (!match.matches()) {
+            throw invalidResource(id, "'" + property + "' must specify a packaged S3 location.");
+        }
+        location.put("S3Bucket", match.group("bucket"));
+        location.put("S3Key", match.group("key"));
+        if (match.group("version") != null) {
+            location.put("S3ObjectVersion", match.group("version"));
+        }
+        return location;
     }
 
     private void rewriteLayerReferences(JsonNode node, Map<String, String> ids) {
@@ -1197,7 +1200,8 @@ class SamTransformProcessor {
                 && !properties.path("Role").isNull();
         String roleLogicalId = logicalId + "Role";
 
-        ObjectNode lambdaResource = createLambdaFunction(logicalId, roleLogicalId, properties, hasExplicitRole);
+        ObjectNode lambdaResource = createLambdaFunction(logicalId, roleLogicalId, properties, hasExplicitRole,
+                template, parameterValues);
         resources.set(logicalId, lambdaResource);
 
         String aliasLogicalId = expandAutoPublishAlias(logicalId, properties,
@@ -1921,7 +1925,8 @@ class SamTransformProcessor {
     }
 
     private ObjectNode createLambdaFunction(String logicalId, String roleLogicalId,
-                                            JsonNode properties, boolean hasExplicitRole) {
+                                            JsonNode properties, boolean hasExplicitRole, JsonNode template,
+                                            Map<String, String> parameterValues) {
         ObjectNode lambdaDef = objectMapper.createObjectNode();
         lambdaDef.put("Type", "AWS::Lambda::Function");
 
@@ -1934,7 +1939,7 @@ class SamTransformProcessor {
         copyIfPresent(properties, "Description", lambdaProps);
         copyIfPresent(properties, "ImageConfig", lambdaProps);
 
-        lambdaProps.set("Code", buildLambdaCode(properties));
+        lambdaProps.set("Code", buildLambdaCode(logicalId, properties, template, parameterValues));
 
         if (hasExplicitRole) {
             lambdaProps.set("Role", properties.get("Role").deepCopy());
@@ -1971,7 +1976,8 @@ class SamTransformProcessor {
         return lambdaDef;
     }
 
-    private ObjectNode buildLambdaCode(JsonNode properties) {
+    private ObjectNode buildLambdaCode(String logicalId, JsonNode properties, JsonNode template,
+                                       Map<String, String> parameterValues) {
         ObjectNode code = objectMapper.createObjectNode();
 
         JsonNode inlineCode = properties.path("InlineCode");
@@ -1981,29 +1987,13 @@ class SamTransformProcessor {
         }
 
         JsonNode codeUri = properties.path("CodeUri");
-        if (codeUri.isString()) {
-            String uri = JsonNodes.asText(codeUri);
-            if (uri.startsWith("s3://")) {
-                String withoutScheme = uri.substring(5);
-                int slash = withoutScheme.indexOf('/');
-                if (slash > 0) {
-                    code.put("S3Bucket", withoutScheme.substring(0, slash));
-                    code.put("S3Key", withoutScheme.substring(slash + 1));
-                }
-            } else {
-                code.put("ZipFile", "// SAM local code: " + uri);
-            }
+        JsonNode resolvedUri = resolveParameterRefs(codeUri, template, parameterValues);
+        if (resolvedUri.isString() && !JsonNodes.asText(resolvedUri).startsWith("s3://")) {
+            code.put("ZipFile", "// SAM local code: " + JsonNodes.asText(resolvedUri));
             return code;
         }
-
-        if (codeUri.isObject()) {
-            JsonNode bucket = codeUri.path("Bucket");
-            if (!bucket.isMissingNode()) code.set("S3Bucket", bucket.deepCopy());
-            JsonNode key = codeUri.path("Key");
-            if (!key.isMissingNode()) code.set("S3Key", key.deepCopy());
-            JsonNode version = codeUri.path("Version");
-            if (!version.isMissingNode()) code.set("S3ObjectVersion", version.deepCopy());
-            return code;
+        if (codeUri.isString() || codeUri.isObject()) {
+            return s3Location(logicalId, "CodeUri", codeUri, resolvedUri);
         }
 
         JsonNode imageUri = properties.path("ImageUri");

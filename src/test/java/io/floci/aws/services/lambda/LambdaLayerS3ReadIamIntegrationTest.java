@@ -147,6 +147,19 @@ class LambdaLayerS3ReadIamIntegrationTest extends LambdaS3ReadIamTestSupport {
                 "CREATE_COMPLETE");
     }
 
+    @Test
+    void aSamLayersContentUriNeedsWhatItsLocationDoes() {
+        String bucket = bucketWithPackage(ACCOUNT);
+        String template = """
+                {"Transform": "AWS::Serverless-2016-10-31",
+                 "Resources": {"Layer": {"Type": "AWS::Serverless::LayerVersion", "Properties": {
+                   "LayerName": "%s", "RetentionPolicy": "Delete", "ContentUri": "s3://%s/%s"}}}}
+                """.formatted("s3-layer-" + suffix(), bucket, KEY);
+
+        assertStackRefused(user(policy(ALLOW_PUBLISH)), null, template, "s3:GetObject");
+        assertStack(user(policy(ALLOW_PUBLISH, ALLOW_READ)), null, template, "CREATE_COMPLETE");
+    }
+
     private void assertRefused(AwsCredentials caller, String bucket, String version, String message) {
         String name = "s3-layer-" + suffix();
         try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), caller, REGION, endpoint)) {

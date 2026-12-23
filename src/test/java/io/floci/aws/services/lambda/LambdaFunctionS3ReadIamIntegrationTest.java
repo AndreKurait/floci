@@ -29,6 +29,7 @@ import java.net.http.HttpResponse;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
+import java.util.List;
 
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -76,13 +77,7 @@ class LambdaFunctionS3ReadIamIntegrationTest extends LambdaS3ReadIamTestSupport 
     @Test
     void theVersionARequestNamesIsReadAndNeedsBothActions() {
         String bucket = bucketWithPackage(ACCOUNT);
-        String version = s3(ACCOUNT, s3 -> {
-            s3.putBucketVersioning(r -> r.bucket(bucket).versioningConfiguration(
-                    v -> v.status(BucketVersioningStatus.ENABLED)));
-            String first = s3.putObject(r -> r.bucket(bucket).key(KEY), body()).versionId();
-            s3.putObject(r -> r.bucket(bucket).key(KEY), RequestBody.fromBytes(NEWER));
-            return first;
-        });
+        String version = versionBeforeNewer(bucket);
         AwsCredentials reader = user(policy(ALLOW_PUBLISH, ALLOW_READ));
 
         assertCreateRefused(reader, bucket, version, "s3:GetObjectVersion on resource");
@@ -189,6 +184,46 @@ class LambdaFunctionS3ReadIamIntegrationTest extends LambdaS3ReadIamTestSupport 
 
         updateStack(reader, stack, newer, "UPDATE_COMPLETE");
         assertCode(ACCOUNT, function, NEWER);
+    }
+
+    /** Whichever way a SAM template gives the location, it is the function's S3 code. */
+    @Test
+    void aSamFunctionsCodeUriNeedsWhatItsLocationDoes() {
+        String bucket = bucketWithPackage(ACCOUNT);
+        String version = versionBeforeNewer(bucket);
+        String uri = "s3://" + bucket + "/" + KEY + "?versionId=" + version;
+        AwsCredentials publisher = user(policy(ALLOW_PUBLISH));
+        AwsCredentials reader = user(policy(ALLOW_PUBLISH, ALLOW_READ));
+        AwsCredentials versionReader = user(policy(ALLOW_PUBLISH, ALLOW_READ, ALLOW_READ_VERSION));
+
+        for (String codeUri : List.of("\"" + uri + "\"", "{\"Ref\": \"Package\"}",
+                "{\"Bucket\": \"%s\", \"Key\": \"%s\", \"Version\": \"%s\"}".formatted(bucket, KEY, version))) {
+            String function = "s3-sam-" + suffix();
+            String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
+            String template = """
+                    {"Transform": "AWS::Serverless-2016-10-31",
+                     "Parameters": {"Package": {"Type": "String", "Default": "%s"}},
+                     "Resources": {"Function": {"Type": "AWS::Serverless::Function", "Properties": {
+                       "FunctionName": "%s", "Runtime": "nodejs22.x", "Handler": "index.handler", "Role": "%s",
+                       "CodeUri": %s}}}}
+                    """.formatted(uri, function, role, codeUri);
+
+            assertStackRefused(publisher, null, template, "s3:GetObject");
+            assertStackRefused(reader, null, template, "s3:GetObjectVersion");
+            assertStack(versionReader, null, template, "CREATE_COMPLETE");
+            assertCode(ACCOUNT, function, PACKAGE);
+        }
+    }
+
+    /** Has {@link #NEWER} follow {@link #PACKAGE} in the bucket, and returns the version of the latter. */
+    private String versionBeforeNewer(String bucket) {
+        return s3(ACCOUNT, s3 -> {
+            s3.putBucketVersioning(r -> r.bucket(bucket).versioningConfiguration(
+                    v -> v.status(BucketVersioningStatus.ENABLED)));
+            String first = s3.putObject(r -> r.bucket(bucket).key(KEY), body()).versionId();
+            s3.putObject(r -> r.bucket(bucket).key(KEY), RequestBody.fromBytes(NEWER));
+            return first;
+        });
     }
 
     private void updateStack(AwsCredentials caller, String stack, String template, String status) {

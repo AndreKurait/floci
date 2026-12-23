@@ -899,9 +899,17 @@ Creating a function under a name that already exists fails the resource. Rollbac
 - A changed `DurableConfig` updates the function in place. A `RetentionPeriodInDays` the template leaves out goes back to 14, and a `KMSKeyArn` it leaves out is cleared. Adding or removing `DurableConfig` replaces the function, since Lambda cannot do either in place. A durable function created without `Timeout` gets `min(ExecutionTimeout, 900)`, while an update without it sets 3, as on AWS.
 - `LoggingConfig` reaches the function on create and on update, in place. Removing it from the template puts the function back on its defaults: `Text` (`JSON` for a durable function) and `/aws/lambda/<name>`.
 - S3-backed code stays linked through `S3Bucket` / `S3Key`, so Lambda's reactive S3 sync continues to work for functions created by CloudFormation or CDK.
-- `S3ObjectVersion` is the version of the object that is deployed, and a template that changes it updates the code.
+- `S3ObjectVersion` is the version of the object that is deployed. Later uploads leave it alone, and a template that changes it updates the code.
 - Hot-reload code (`S3Bucket: hot-reload`) is compared by host path: the same path is a no-op, a different path updates the bind mount in place.
 - `Tags` are applied when the function is created, including a replacement function. On `UpdateStack` the template's tags are applied and only the keys the previous template set and the new one drops are removed, so a tag added outside the template is kept, as in AWS.
+
+## SAM function code
+
+`CodeUri` of an `AWS::Serverless::Function` accepts what a layer's `ContentUri` does: an S3 URI
+(including `?versionId=`), a `Bucket`/`Key`/optional `Version` object, or a reference to a parameter
+that holds the URI. It becomes the function's `Code`, so the stack needs the same permissions on the
+object ([Lambda](lambda.md)). A location without a bucket and key fails the template. A local path, which
+SAM CLI has not packaged, deploys a placeholder.
 
 ## SAM layers
 
