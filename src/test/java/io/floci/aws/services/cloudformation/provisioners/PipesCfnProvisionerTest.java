@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.pipes.PipeSettings;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -54,6 +55,9 @@ class PipesCfnProvisionerTest {
     private static final String TARGET_QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:example-target-queue";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/example-pipe-role";
     private static final String NEW_TARGET_QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:new-target-queue";
+    private static final String KEY_ARN =
+            "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String LOG_GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:/pipes/orders";
     private static final String ENRICHMENT_ARN =
             "arn:aws:lambda:us-east-1:000000000000:function:example-enrichment";
 
@@ -78,7 +82,7 @@ class PipesCfnProvisionerTest {
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
 
         when(pipes.createPipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString())).thenAnswer(i -> {
+                any(), any(), any(), anyString())).thenAnswer(i -> {
             String name = i.getArgument(0);
             if (pipesOnFile.containsKey(name)) {
                 throw new AwsException("ConflictException", "Pipe " + name + " already exists.", 409);
@@ -97,6 +101,7 @@ class PipesCfnProvisionerTest {
             pipe.setEnrichmentParameters(i.getArgument(9));
             Map<String, String> tags = i.getArgument(10);
             pipe.setTags(tags != null ? new HashMap<>(tags) : new HashMap<>());
+            writeSettings(pipe, i.getArgument(11), true);
             // The creation time is how a rollback tells the pipe this run created from one that
             // already stood under the same name, so the stub stamps it as the service does.
             pipe.setCreationTime(Instant.now());
@@ -123,7 +128,7 @@ class PipesCfnProvisionerTest {
             return pipe;
         });
         when(pipes.updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
-                anyString())).thenAnswer(i -> {
+                any(), anyString())).thenAnswer(i -> {
             String name = i.getArgument(0);
             Pipe pipe = pipesOnFile.get(name);
             if (pipe == null) {
@@ -137,12 +142,13 @@ class PipesCfnProvisionerTest {
             applyIfPresent(i.getArgument(6), pipe::setSourceParameters);
             applyIfPresent(i.getArgument(7), pipe::setTargetParameters);
             applyIfPresent(i.getArgument(8), pipe::setEnrichmentParameters);
+            writeSettings(pipe, i.getArgument(9), false);
             return pipe;
         });
         // restorePipe writes every property as given, clearing the ones passed as null; only the
         // desired state is left alone when unset, since currentState is read off it.
         when(pipes.restorePipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
-                anyString())).thenAnswer(i -> {
+                any(), anyString())).thenAnswer(i -> {
             String name = i.getArgument(0);
             Pipe pipe = pipesOnFile.get(name);
             if (pipe == null) {
@@ -156,6 +162,7 @@ class PipesCfnProvisionerTest {
             pipe.setSourceParameters(i.getArgument(6));
             pipe.setTargetParameters(i.getArgument(7));
             pipe.setEnrichmentParameters(i.getArgument(8));
+            writeSettings(pipe, i.getArgument(9), true);
             return pipe;
         });
         doAnswer(i -> {
@@ -165,6 +172,20 @@ class PipesCfnProvisionerTest {
             }
             return null;
         }).when(pipes).deletePipe(anyString(), anyString());
+    }
+
+    /**
+     * What the service does with the two settings: an empty key identifier is the AWS owned key, so it is
+     * stored as none, and a setting not given is cleared when {@code clearUnset} and left alone otherwise.
+     */
+    private static void writeSettings(Pipe pipe, PipeSettings settings, boolean clearUnset) {
+        if (settings.kmsKeyIdentifier() != null || clearUnset) {
+            String key = settings.kmsKeyIdentifier();
+            pipe.setKmsKeyIdentifier(key == null || key.isEmpty() ? null : key);
+        }
+        if (settings.logConfiguration() != null || clearUnset) {
+            pipe.setLogConfiguration(settings.logConfiguration());
+        }
     }
 
     /** UpdatePipe reads an absent value as "leave this one alone", which the stub mirrors. */
@@ -240,7 +261,7 @@ class PipesCfnProvisionerTest {
         StackResource r = provision(pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN), null);
 
         verify(pipes).createPipe(eq("MyPipe"), eq(SOURCE_QUEUE_ARN), eq(TARGET_QUEUE_ARN), eq(ROLE_ARN),
-                any(), eq(DesiredState.RUNNING), any(), any(), any(), any(), any(), eq(REGION));
+                any(), eq(DesiredState.RUNNING), any(), any(), any(), any(), any(), any(), eq(REGION));
         assertEquals("MyPipe", r.getPhysicalId());
         assertEquals("arn:aws:pipes:us-east-1:000000000000:pipe/MyPipe", r.getAttributes().get("Arn"));
     }
@@ -251,13 +272,13 @@ class PipesCfnProvisionerTest {
                 {"Name": "MyPipe", "DesiredState": "STOPPED"}
                 """, null);
         verify(pipes).createPipe(any(), any(), any(), any(), any(), eq(DesiredState.STOPPED),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
 
         provision("""
                 {"Name": "OtherPipe", "DesiredState": "SOMETHING_ELSE"}
                 """, null);
         verify(pipes).createPipe(eq("OtherPipe"), any(), any(), any(), any(), eq(DesiredState.RUNNING),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -282,7 +303,7 @@ class PipesCfnProvisionerTest {
 
         verify(pipes).updatePipe(eq("MyPipe"),
                 eq("arn:aws:sqs:us-east-1:000000000000:new-target-queue"), eq(ROLE_ARN), any(),
-                eq(DesiredState.RUNNING), any(), any(), any(), any(), eq(REGION));
+                eq(DesiredState.RUNNING), any(), any(), any(), any(), any(), eq(REGION));
         verify(pipes, never()).deletePipe(anyString(), anyString());
         assertEquals("MyPipe", updated.getPhysicalId(), "Ref is unchanged by the update");
         assertEquals("arn:aws:pipes:us-east-1:000000000000:pipe/MyPipe",
@@ -304,7 +325,7 @@ class PipesCfnProvisionerTest {
                 refusal.getMessage());
         assertEquals(400, refusal.getHttpStatus());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
     }
 
     /**
@@ -323,7 +344,7 @@ class PipesCfnProvisionerTest {
         assertEquals("Source is required", failure.getMessage());
         assertEquals(400, failure.getHttpStatus());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
     }
 
     /** A Source that resolves blank is the same missing required property, not a changed Source. */
@@ -394,7 +415,7 @@ class PipesCfnProvisionerTest {
                 pipeTemplate("MyRenamedPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN), "MyPipe");
 
         verify(pipes).createPipe(eq("MyRenamedPipe"), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any());
         verify(pipes, never()).deletePipe(anyString(), anyString());
         assertTrue(pipesOnFile.containsKey("MyPipe"), "the prior pipe outlives provision");
         assertEquals("MyRenamedPipe", renamed.getPhysicalId());
@@ -408,7 +429,7 @@ class PipesCfnProvisionerTest {
 
         InOrder order = inOrder(pipes);
         order.verify(pipes).createPipe(eq("MyRenamedPipe"), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any());
         order.verify(pipes).deletePipe("MyPipe", REGION);
         assertEquals(new UpdateCleanupResult(true, true, "MyPipe", 0, null), cleanup);
         assertFalse(pipesOnFile.containsKey("MyPipe"), "the prior pipe is gone once cleanup runs");
@@ -548,7 +569,7 @@ class PipesCfnProvisionerTest {
 
         assertEquals(created.getPhysicalId(), updated.getPhysicalId());
         verify(pipes).updatePipe(eq(created.getPhysicalId()), any(), any(), any(), any(), any(), any(),
-                any(), any(), eq(REGION));
+                any(), any(), any(), eq(REGION));
         assertEquals(1, pipesOnFile.size(), "no second pipe was created under a fresh name");
     }
 
@@ -558,9 +579,9 @@ class PipesCfnProvisionerTest {
         StackResource r = provision(pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN), "MyPipe");
 
         verify(pipes).createPipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), eq(REGION));
+                any(), any(), any(), eq(REGION));
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
         assertEquals("MyPipe", r.getPhysicalId());
         assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
     }
@@ -593,7 +614,7 @@ class PipesCfnProvisionerTest {
 
         verify(pipes).restorePipe("MyPipe", TARGET_QUEUE_ARN, ROLE_ARN, "the first target",
                 DesiredState.STOPPED, ENRICHMENT_ARN, null, targetParametersFor("the first target"),
-                null, REGION);
+                null, PipeSettings.NONE, REGION);
         Pipe restored = pipesOnFile.get("MyPipe");
         assertEquals(TARGET_QUEUE_ARN, restored.getTarget());
         assertEquals("the first target", restored.getDescription());
@@ -621,7 +642,7 @@ class PipesCfnProvisionerTest {
                 .when(pipes).tagResource(anyString(), anyString(), eq(Map.of("Env", "prod")));
         doThrow(new AwsException("InternalFailure", "the pipe cannot be written", 500))
                 .when(pipes).restorePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                        any(), any(), anyString());
+                        any(), any(), any(), anyString());
 
         StackResource r = stackResource("MyPipe");
         JsonNode template = props(pipeTemplateWithEveryUpdatableProperty(
@@ -653,7 +674,7 @@ class PipesCfnProvisionerTest {
                 .when(pipes).tagResource(anyString(), anyString(), eq(Map.of("Env", "prod")));
         doThrow(new IllegalStateException())
                 .when(pipes).restorePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                        any(), any(), anyString());
+                        any(), any(), any(), anyString());
 
         StackResource r = stackResource("MyPipe");
         JsonNode template = props(pipeTemplateWithEveryUpdatableProperty(
@@ -677,7 +698,7 @@ class PipesCfnProvisionerTest {
         assertFalse(provisioner.rollbackUpdate(created));
 
         verify(pipes, never()).restorePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString());
+                any(), any(), any(), anyString());
     }
 
     /**
@@ -725,9 +746,9 @@ class PipesCfnProvisionerTest {
         assertEquals(TARGET_QUEUE_ARN, pipesOnFile.get("MyPipe").getTarget(),
                 "the prior pipe was only displaced, so it is put back untouched");
         verify(pipes, never()).restorePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString());
+                any(), any(), any(), anyString());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString());
+                any(), any(), any(), anyString());
         assertFalse(provisioner.hasReplacementUpdate(renamed),
                 "the rename cleanup does not fire after a rollback");
         assertEquals(new UpdateCleanupResult(false, true, null, 0, null),
@@ -765,5 +786,125 @@ class PipesCfnProvisionerTest {
                 "the resource names the prior pipe the refusal keeps");
         assertFalse(provisioner.hasReplacementUpdate(renamed),
                 "the rename cleanup is spent, so no later update deletes the prior pipe");
+    }
+
+    private static String pipeTemplateWith(String properties) {
+        return """
+                {"Name": "MyPipe", "Source": "%s", "Target": "%s", "RoleArn": "%s", %s}
+                """.formatted(SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN, ROLE_ARN, properties);
+    }
+
+    private static String logConfiguration(String level) {
+        return """
+                {"Level": "%s", "IncludeExecutionData": ["ALL"],
+                 "CloudwatchLogsLogDestination": {"LogGroupArn": "%s"}}
+                """.formatted(level, LOG_GROUP_ARN);
+    }
+
+    /** An update that, unlike {@link #provision}, knows the properties the previous template declared. */
+    private StackResource provisionUpdate(String json, String previousJson) {
+        StackResource r = stackResource("MyPipe");
+        provisioner.provision(r, props(json), new ProvisionContext(engine, REGION, ACCOUNT_ID, "TestStack",
+                "MyPipe", event -> { }, props(previousJson)));
+        return r;
+    }
+
+    @Test
+    void theKeyAndLogConfigurationReachTheNewPipe() {
+        provision(pipeTemplateWith("\"KmsKeyIdentifier\": \"" + KEY_ARN + "\", \"LogConfiguration\": "
+                + logConfiguration("INFO")), null);
+
+        verify(pipes).createPipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), eq(new PipeSettings(KEY_ARN, props(logConfiguration("INFO")))), eq(REGION));
+        Pipe stored = pipesOnFile.get("MyPipe");
+        assertEquals(KEY_ARN, stored.getKmsKeyIdentifier());
+        assertEquals(props(logConfiguration("INFO")), stored.getLogConfiguration());
+    }
+
+    @Test
+    void aChangedKeyAndLogConfigurationReachTheExistingPipe() {
+        provision(pipeTemplateWith("\"KmsKeyIdentifier\": \"" + KEY_ARN + "\", \"LogConfiguration\": "
+                + logConfiguration("INFO")), null);
+
+        provision(pipeTemplateWith("\"KmsKeyIdentifier\": \"alias/pipes\", \"LogConfiguration\": "
+                + logConfiguration("ERROR")), "MyPipe");
+
+        verify(pipes).updatePipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(new PipeSettings("alias/pipes", props(logConfiguration("ERROR")))), eq(REGION));
+        Pipe stored = pipesOnFile.get("MyPipe");
+        assertEquals("alias/pipes", stored.getKmsKeyIdentifier());
+        assertEquals(props(logConfiguration("ERROR")), stored.getLogConfiguration());
+    }
+
+    @Test
+    void aKeyTheTemplateDroppedPutsThePipeBackOnTheAwsOwnedKey() {
+        String withKey = pipeTemplateWith("\"KmsKeyIdentifier\": \"" + KEY_ARN + "\"");
+        provision(withKey, null);
+
+        provisionUpdate(pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN), withKey);
+
+        verify(pipes).updatePipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(new PipeSettings("", null)), eq(REGION));
+        assertNull(pipesOnFile.get("MyPipe").getKmsKeyIdentifier());
+    }
+
+    @Test
+    void aLogConfigurationTheTemplateDroppedIsLeftAsThePipeHoldsIt() {
+        String withLogs = pipeTemplateWith("\"LogConfiguration\": " + logConfiguration("INFO"));
+        provision(withLogs, null);
+
+        provisionUpdate(pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN), withLogs);
+
+        verify(pipes).updatePipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(PipeSettings.NONE), eq(REGION));
+        assertEquals(props(logConfiguration("INFO")), pipesOnFile.get("MyPipe").getLogConfiguration());
+    }
+
+    @Test
+    void anUpdateThatNeverDeclaredAKeySendsNone() {
+        String plain = pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN);
+        provision(plain, null);
+
+        provisionUpdate(plain, plain);
+
+        verify(pipes).updatePipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(PipeSettings.NONE), eq(REGION));
+    }
+
+    @Test
+    void aFailedUpdatePutsTheKeyAndLogConfigurationBack() {
+        provision(pipeTemplateWith("\"KmsKeyIdentifier\": \"" + KEY_ARN + "\", \"LogConfiguration\": "
+                + logConfiguration("INFO") + ", \"Tags\": [{\"Key\": \"Env\", \"Value\": \"dev\"}]"), null);
+        doThrow(new AwsException("InternalFailure", "tagging is unavailable", 500))
+                .when(pipes).tagResource(anyString(), anyString(), eq(Map.of("Env", "prod")));
+
+        assertThrows(AwsException.class, () -> provision(
+                pipeTemplateWith("\"KmsKeyIdentifier\": \"alias/pipes\", \"LogConfiguration\": "
+                        + logConfiguration("ERROR") + ", \"Tags\": [{\"Key\": \"Env\", \"Value\": \"prod\"}]"),
+                "MyPipe"));
+
+        verify(pipes).restorePipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(new PipeSettings(KEY_ARN, props(logConfiguration("INFO")))), eq(REGION));
+        Pipe restored = pipesOnFile.get("MyPipe");
+        assertEquals(KEY_ARN, restored.getKmsKeyIdentifier());
+        assertEquals(props(logConfiguration("INFO")), restored.getLogConfiguration());
+    }
+
+    @Test
+    void aFailedUpdateRemovesTheKeyAndLogConfigurationItAdded() {
+        provision(pipeTemplateWith("\"Tags\": [{\"Key\": \"Env\", \"Value\": \"dev\"}]"), null);
+        doThrow(new AwsException("InternalFailure", "tagging is unavailable", 500))
+                .when(pipes).tagResource(anyString(), anyString(), eq(Map.of("Env", "prod")));
+
+        assertThrows(AwsException.class, () -> provision(
+                pipeTemplateWith("\"KmsKeyIdentifier\": \"" + KEY_ARN + "\", \"LogConfiguration\": "
+                        + logConfiguration("INFO") + ", \"Tags\": [{\"Key\": \"Env\", \"Value\": \"prod\"}]"),
+                "MyPipe"));
+
+        verify(pipes).restorePipe(eq("MyPipe"), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(PipeSettings.NONE), eq(REGION));
+        Pipe restored = pipesOnFile.get("MyPipe");
+        assertNull(restored.getKmsKeyIdentifier());
+        assertNull(restored.getLogConfiguration());
     }
 }

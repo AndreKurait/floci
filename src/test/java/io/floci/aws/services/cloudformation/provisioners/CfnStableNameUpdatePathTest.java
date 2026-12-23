@@ -131,8 +131,9 @@ class CfnStableNameUpdatePathTest {
         Pipe updatedPipe = new Pipe();
         updatedPipe.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/existing");
         when(pipes.createPipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString())).thenReturn(createdPipe);
+                any(), any(), any(), anyString())).thenReturn(createdPipe);
         when(pipes.updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(),
                 anyString())).thenReturn(updatedPipe);
         PipesCfnProvisioner provisioner = new PipesCfnProvisioner(pipes, mapper);
 
@@ -159,7 +160,7 @@ class CfnStableNameUpdatePathTest {
         assertEquals("arn:aws:pipes:us-east-1:000000000000:pipe/existing",
                 updated.getAttributes().get("Arn"), "Arn must come from the existing pipe");
         verify(pipes).updatePipe(eq(generatedName), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
         // UpdatePipe carries no Tags: the dropped key is untagged and the changed one re-tagged
         // by ARN.
         verify(pipes).untagResource("us-east-1",
@@ -169,7 +170,7 @@ class CfnStableNameUpdatePathTest {
         // The regression: exactly one create, from the first pass. A second one with the
         // now-stable name is what raises ConflictException.
         verify(pipes, times(1)).createPipe(eq(generatedName), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), anyString());
+                any(), any(), any(), any(), any(), any(), anyString());
     }
 
     @Test
@@ -180,6 +181,7 @@ class CfnStableNameUpdatePathTest {
         existing.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/existing");
         when(pipes.describePipe("my-stack-Pipe-0123456789ab", "us-east-1")).thenReturn(existing);
         when(pipes.updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(),
                 anyString())).thenReturn(existing);
         PipesCfnProvisioner provisioner = new PipesCfnProvisioner(pipes, mapper);
 
@@ -196,9 +198,9 @@ class CfnStableNameUpdatePathTest {
 
         assertEquals("ValidationError", failure.getErrorCode());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString());
+                any(), any(), any(), anyString());
         verify(pipes, never()).createPipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyString());
+                any(), any(), any(), any(), any(), anyString());
     }
 
     @Test
@@ -453,7 +455,7 @@ class CfnStableNameUpdatePathTest {
         Pipe pipe = new Pipe();
         pipe.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/new");
         when(pipes.createPipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString())).thenReturn(pipe);
+                any(), any(), any(), anyString())).thenReturn(pipe);
         PipesCfnProvisioner provisioner = new PipesCfnProvisioner(pipes, mapper);
 
         // The template now names the pipe, so this update derives a different name from the prior
@@ -471,8 +473,8 @@ class CfnStableNameUpdatePathTest {
 
         assertEquals("explicitly-named", r.getPhysicalId());
         verify(pipes).createPipe(eq("explicitly-named"), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyString());
+                any(), any(), any(), any(), any(), anyString());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString());
+                any(), any(), any(), anyString());
     }
 }

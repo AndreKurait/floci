@@ -50,6 +50,11 @@ class PipesServiceTest {
     private static final String FIFO_TARGET = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
     private static final String KINESIS_TARGET = "arn:aws:kinesis:us-east-1:000000000000:stream/target-stream";
     private static final String PIPE_ROLE = "arn:aws:iam::000000000000:role/role";
+    private static final String KEY_ARN =
+            "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String LOG_GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:/pipes/orders";
+    private static final String DELIVERY_STREAM_ARN =
+            "arn:aws:firehose:us-east-1:000000000000:deliverystream/pipe-logs";
     // AWS's answer for a token reused with other filters, from the AWS emulator evaluation suite's
     // check_list_pipes_next_token_with_changed_arguments_rejected.
     private static final String INVALID_TOKEN = "Parameter NextToken is not valid. Reason: Token invalid.";
@@ -86,7 +91,7 @@ class PipesServiceTest {
 
     private Pipe createSqsPipe(String target, JsonNode targetParameters) {
         return pipesService.createPipe("sqs-pipe", SQS_SOURCE, target, PIPE_ROLE,
-                null, null, null, null, targetParameters, null, null, "us-east-1");
+                null, null, null, null, targetParameters, null, null, PipeSettings.NONE, "us-east-1");
     }
 
     @SuppressWarnings("unchecked")
@@ -180,7 +185,7 @@ class PipesServiceTest {
         createSqsPipe(FIFO_TARGET, sqsParameters("g", null));
 
         AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("sqs-pipe", null, null,
-                null, null, null, null, sqsParameters(null, null), null, "us-east-1"));
+                null, null, null, null, sqsParameters(null, null), null, PipeSettings.NONE, "us-east-1"));
         assertFields(ex, "MessageGroupId", "MessageGroupId is required for FIFO (first-in-first-out) queues.");
     }
 
@@ -189,7 +194,7 @@ class PipesServiceTest {
         createSqsPipe(STANDARD_TARGET, null);
 
         AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("sqs-pipe", FIFO_TARGET,
-                null, null, null, null, null, null, null, "us-east-1"));
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
         assertFields(ex, "TargetParameters.SqsQueueParameters", "Missing required target parameter.");
     }
 
@@ -201,7 +206,7 @@ class PipesServiceTest {
 
     private Pipe createKinesisPipe(JsonNode targetParameters) {
         return pipesService.createPipe("kinesis-pipe", SQS_SOURCE, KINESIS_TARGET, PIPE_ROLE,
-                null, null, null, null, targetParameters, null, null, "us-east-1");
+                null, null, null, null, targetParameters, null, null, PipeSettings.NONE, "us-east-1");
     }
 
     private static final String MISSING_BLOCK = "Missing required target parameter.";
@@ -223,7 +228,7 @@ class PipesServiceTest {
 
     private AwsException createKinesisPipeTo(String target, JsonNode targetParameters) {
         return assertThrows(AwsException.class, () -> pipesService.createPipe("kinesis-pipe", SQS_SOURCE, target,
-                PIPE_ROLE, null, null, null, null, targetParameters, null, null, "us-east-1"));
+                PIPE_ROLE, null, null, null, null, targetParameters, null, null, PipeSettings.NONE, "us-east-1"));
     }
 
     @Test
@@ -324,12 +329,12 @@ class PipesServiceTest {
 
         AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe", null, null,
                 null, null, null, null, MAPPER.createObjectNode().set("KinesisStreamParameters",
-                        MAPPER.createObjectNode()), null, "us-east-1"));
+                        MAPPER.createObjectNode()), null, PipeSettings.NONE, "us-east-1"));
         assertEquals("[object has missing required properties ([\"PartitionKey\"])]", ex.getMessage());
 
         AwsException crossAccount = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe",
                 "arn:aws:kinesis:us-east-1:111111111111:stream/s", null, null, null, null, null,
-                kinesisParameters("k"), null, "us-east-1"));
+                kinesisParameters("k"), null, PipeSettings.NONE, "us-east-1"));
         assertTrue(crossAccount.getMessage().contains(CROSS_ACCOUNT), crossAccount.getMessage());
     }
 
@@ -352,11 +357,12 @@ class PipesServiceTest {
         createKinesisPipe(kinesisParameters("k"));
 
         AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe", null, null,
-                null, null, null, null, kinesisParameters("$.a["), null, "us-east-1"));
+                null, null, null, null, kinesisParameters("$.a["), null, PipeSettings.NONE, "us-east-1"));
         assertFields(ex, "PartitionKey", "Invalid JSON path $.a[ provided in the service target parameters.");
 
         AwsException missing = assertThrows(AwsException.class, () -> pipesService.updatePipe("kinesis-pipe", null,
                 null, null, null, null, null, MAPPER.createObjectNode().put("InputTemplate", "x"), null,
+                PipeSettings.NONE,
                 "us-east-1"));
         assertFields(missing, "TargetParameters.KinesisStreamParameters", "Missing required target parameter.");
     }
@@ -368,7 +374,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:target-queue",
                 "arn:aws:iam::000000000000:role/pipe-role",
                 "A test pipe", DesiredState.RUNNING, null,
-                null, null, null, Map.of("env", "test"), "us-east-1");
+                null, null, null, Map.of("env", "test"), PipeSettings.NONE, "us-east-1");
 
         assertNotNull(pipe);
         assertEquals("test-pipe", pipe.getName());
@@ -387,7 +393,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         assertEquals(DesiredState.RUNNING, pipe.getDesiredState());
         assertEquals(PipeState.RUNNING, pipe.getCurrentState());
@@ -399,14 +405,14 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe("dup-pipe",
                         "arn:aws:sqs:us-east-1:000000000000:source",
                         "arn:aws:sqs:us-east-1:000000000000:target",
                         "arn:aws:iam::000000000000:role/role",
-                        null, null, null, null, null, null, null, "us-east-1"));
+                        null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
         assertEquals("ConflictException", ex.getErrorCode());
         assertEquals(409, ex.getHttpStatus());
     }
@@ -415,22 +421,22 @@ class PipesServiceTest {
     void createPipeMissingRequiredFieldsThrowsValidation() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe(null, "source", "target", "role",
-                        null, null, null, null, null, null, null, "us-east-1"));
+                        null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
 
         ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe("name", null, "target", "role",
-                        null, null, null, null, null, null, null, "us-east-1"));
+                        null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
 
         ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe("name", "source", null, "role",
-                        null, null, null, null, null, null, null, "us-east-1"));
+                        null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
 
         ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe("name", "source", "target", null,
-                        null, null, null, null, null, null, null, "us-east-1"));
+                        null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
     }
 
@@ -441,7 +447,7 @@ class PipesServiceTest {
                         "arn:aws:kafka:us-east-1:000000000000:cluster/test/uuid",
                         "arn:aws:sqs:us-east-1:000000000000:target",
                         "arn:aws:iam::000000000000:role/role",
-                        null, null, null, null, null, null, null, "us-east-1"));
+                        null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
     }
@@ -456,7 +462,7 @@ class PipesServiceTest {
                         "arn:aws:iam::000000000000:role/role",
                         null, null, null,
                         mapper.readTree("{\"SelfManagedKafkaParameters\":{}}"),
-                        null, null, null, "us-east-1"));
+                        null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
     }
@@ -497,11 +503,12 @@ class PipesServiceTest {
     private Pipe createSelfManagedPipe(JsonNode sourceParameters) {
         return pipesService.createPipe("smk-pipe", "smk://localhost:9092", "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role", null, DesiredState.STOPPED, null, sourceParameters, null, null,
-                null, "us-east-1");
+                null, PipeSettings.NONE, "us-east-1");
     }
 
     private Pipe updateSelfManagedPipe(String description, JsonNode sourceParameters) {
         return pipesService.updatePipe("smk-pipe", null, null, description, null, null, sourceParameters, null, null,
+                PipeSettings.NONE,
                 "us-east-1");
     }
 
@@ -518,7 +525,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         Pipe pipe = pipesService.describePipe("my-pipe", "us-east-1");
         assertEquals("my-pipe", pipe.getName());
@@ -538,11 +545,11 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                "original", DesiredState.RUNNING, null, null, null, null, null, "us-east-1");
+                "original", DesiredState.RUNNING, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         Pipe updated = pipesService.updatePipe("update-pipe",
                 "arn:aws:sqs:us-east-1:000000000000:new-target",
-                null, "updated desc", DesiredState.STOPPED, null, null, null, null, "us-east-1");
+                null, "updated desc", DesiredState.STOPPED, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         assertEquals("arn:aws:sqs:us-east-1:000000000000:new-target", updated.getTarget());
         assertEquals("updated desc", updated.getDescription());
@@ -563,11 +570,11 @@ class PipesServiceTest {
                 "arn:aws:iam::000000000000:role/original-role",
                 "the original description", DesiredState.RUNNING,
                 "arn:aws:lambda:us-east-1:000000000000:function:original-enrichment",
-                null, null, null, null, "us-east-1");
+                null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         Pipe updated = pipesService.updatePipe("partial-update-pipe",
                 "arn:aws:sqs:us-east-1:000000000000:new-target",
-                null, null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         assertEquals("arn:aws:sqs:us-east-1:000000000000:new-target", updated.getTarget());
         assertEquals("arn:aws:iam::000000000000:role/original-role", updated.getRoleArn());
@@ -591,12 +598,12 @@ class PipesServiceTest {
                 "arn:aws:iam::000000000000:role/original-role",
                 "the original description", DesiredState.STOPPED,
                 "arn:aws:lambda:us-east-1:000000000000:function:original-enrichment",
-                null, null, null, null, "us-east-1");
+                null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         Pipe restored = pipesService.restorePipe("restore-pipe",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/original-role",
-                null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         assertNull(restored.getDescription());
         assertNull(restored.getEnrichment());
@@ -631,7 +638,7 @@ class PipesServiceTest {
         Pipe restored = pipesService.restorePipe("legacy-pipe",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, legacyParameters, null, null, "us-east-1");
+                null, null, null, legacyParameters, null, null, PipeSettings.NONE, "us-east-1");
 
         assertEquals(legacyParameters, restored.getSourceParameters());
         assertEquals(legacyParameters,
@@ -643,6 +650,7 @@ class PipesServiceTest {
     private Pipe createRedshiftPipe(String name, JsonNode targetParameters) {
         return pipesService.createPipe(name, "arn:aws:sqs:us-east-1:000000000000:source", REDSHIFT_CLUSTER,
                 "arn:aws:iam::000000000000:role/role", null, null, null, null, targetParameters, null, null,
+                PipeSettings.NONE,
                 "us-east-1");
     }
 
@@ -707,11 +715,12 @@ class PipesServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> pipesService.updatePipe("update-redshift-pipe",
                 null, null, null, null, null, null,
                 sourceParameters("{\"RedshiftDataParameters\":{\"Database\":\"dev\",\"Sqls\":[]}}"),
-                null, "us-east-1"));
+                null, PipeSettings.NONE, "us-east-1"));
         assertEquals("ValidationException", error.getErrorCode());
 
         // Leaving the target parameters out keeps the valid ones.
         pipesService.updatePipe("update-redshift-pipe", null, null, "now described", null, null, null, null, null,
+                PipeSettings.NONE,
                 "us-east-1");
         assertEquals("now described", pipesService.describePipe("update-redshift-pipe", "us-east-1").getDescription());
     }
@@ -722,7 +731,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         pipesService.deletePipe("del-pipe", "us-east-1");
 
@@ -744,12 +753,12 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source-a",
                 "arn:aws:sqs:us-east-1:000000000000:target-a",
                 "arn:aws:iam::000000000000:role/role",
-                null, DesiredState.RUNNING, null, null, null, null, null, "us-east-1");
+                null, DesiredState.RUNNING, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
         pipesService.createPipe("pipe-b",
                 "arn:aws:sqs:us-east-1:000000000000:source-b",
                 "arn:aws:sqs:us-east-1:000000000000:target-b",
                 "arn:aws:iam::000000000000:role/role",
-                null, DesiredState.STOPPED, null, null, null, null, null, "us-east-1");
+                null, DesiredState.STOPPED, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         List<Pipe> all = pipesService.listPipes(null, null, null, null, null, "us-east-1");
         assertEquals(2, all.size());
@@ -765,12 +774,12 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, DesiredState.RUNNING, null, null, null, null, null, "us-east-1");
+                null, DesiredState.RUNNING, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
         pipesService.createPipe("stopped-pipe",
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, DesiredState.STOPPED, null, null, null, null, null, "us-east-1");
+                null, DesiredState.STOPPED, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         List<Pipe> running = pipesService.listPipes(null, null, null, DesiredState.RUNNING, null, "us-east-1");
         assertEquals(1, running.size());
@@ -779,7 +788,7 @@ class PipesServiceTest {
 
     private void createStoppedPipe(String name, String source) {
         pipesService.createPipe(name, source, STANDARD_TARGET, PIPE_ROLE,
-                null, DesiredState.STOPPED, null, null, null, null, null, "us-east-1");
+                null, DesiredState.STOPPED, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
     }
 
     private List<String> names(PaginatedResult<Pipe> page) {
@@ -945,7 +954,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, DesiredState.STOPPED, null, null, null, null, null, "us-east-1");
+                null, DesiredState.STOPPED, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         Pipe pipe = pipesService.startPipe("start-pipe", "us-east-1");
         assertEquals(DesiredState.RUNNING, pipe.getDesiredState());
@@ -958,7 +967,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, DesiredState.RUNNING, null, null, null, null, null, "us-east-1");
+                null, DesiredState.RUNNING, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         Pipe pipe = pipesService.stopPipe("stop-pipe", "us-east-1");
         assertEquals(DesiredState.STOPPED, pipe.getDesiredState());
@@ -971,7 +980,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         pipesService.tagResource("us-east-1", pipe.getArn(), Map.of("team", "platform"));
         Map<String, String> tags = pipesService.listTags("us-east-1", pipe.getArn());
@@ -984,7 +993,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, null, null, null, Map.of("a", "1", "b", "2"), "us-east-1");
+                null, null, null, null, null, null, Map.of("a", "1", "b", "2"), PipeSettings.NONE, "us-east-1");
 
         pipesService.untagResource("us-east-1", pipe.getArn(), List.of("a"));
         Map<String, String> tags = pipesService.listTags("us-east-1", pipe.getArn());
@@ -998,7 +1007,7 @@ class PipesServiceTest {
                 "arn:aws:sqs:us-east-1:000000000000:source",
                 "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role",
-                null, null, null, null, null, null, null, "us-east-1");
+                null, null, null, null, null, null, null, PipeSettings.NONE, "us-east-1");
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.describePipe("region-pipe", "eu-west-1"));
@@ -1014,7 +1023,7 @@ class PipesServiceTest {
                 null, null, null,
                 sourceParameters("""
                         {"KinesisStreamParameters":{"StartingPosition":"TRIM_HORIZON","ParallelizationFactor":4}}"""),
-                null, null, null, "us-east-1");
+                null, null, null, PipeSettings.NONE, "us-east-1");
 
         assertEquals(4, pipe.getSourceParameters()
                 .path("KinesisStreamParameters").path("ParallelizationFactor").asInt());
@@ -1029,7 +1038,7 @@ class PipesServiceTest {
                 null, null, null,
                 sourceParameters("""
                         {"DynamoDBStreamParameters":{"StartingPosition":"LATEST","ParallelizationFactor":10}}"""),
-                null, null, null, "us-east-1");
+                null, null, null, PipeSettings.NONE, "us-east-1");
 
         assertEquals(10, pipe.getSourceParameters()
                 .path("DynamoDBStreamParameters").path("ParallelizationFactor").asInt());
@@ -1068,12 +1077,13 @@ class PipesServiceTest {
             String policy = policies.get(i);
             pipesService.createPipe("ddb-retry-bounds-" + i, source, "arn:aws:sqs:us-east-1:000000000000:target",
                     "arn:aws:iam::000000000000:role/role", null, null, null,
-                    sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null, "us-east-1");
+                    sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null,
+                    PipeSettings.NONE, "us-east-1");
         }
 
         AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("ddb-retry-bounds-0", null, null,
                 null, null, null, sourceParameters("{\"DynamoDBStreamParameters\":{\"MaximumRecordAgeInSeconds\":30}}"),
-                null, null, "us-east-1"));
+                null, null, PipeSettings.NONE, "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("MaximumRecordAgeInSeconds must be either -1 (forever) or between 60"),
                 ex.getMessage());
@@ -1085,7 +1095,7 @@ class PipesServiceTest {
                 "arn:aws:kinesis:us-east-1:000000000000:stream/events", "arn:aws:sqs:us-east-1:000000000000:target",
                 "arn:aws:iam::000000000000:role/role", null, null, null,
                 sourceParameters("{\"KinesisStreamParameters\":{\"StartingPosition\":\"TRIM_HORIZON\","
-                        + "\"MaximumRetryAttempts\":10001}}"), null, null, null, "us-east-1"));
+                        + "\"MaximumRetryAttempts\":10001}}"), null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("[numeric instance is greater than the required maximum (maximum: 10000, found: 10001)]",
                 ex.getMessage());
@@ -1095,7 +1105,8 @@ class PipesServiceTest {
         AwsException ex = assertThrows(AwsException.class, () -> pipesService.createPipe("ddb-retry-refused",
                 "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000",
                 "arn:aws:sqs:us-east-1:000000000000:target", "arn:aws:iam::000000000000:role/role", null, null, null,
-                sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null, "us-east-1"));
+                sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null,
+                PipeSettings.NONE, "us-east-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         return ex;
     }
@@ -1110,7 +1121,7 @@ class PipesServiceTest {
                         null, null, null,
                         sourceParameters("""
                                 {"KinesisStreamParameters":{"ParallelizationFactor":11}}"""),
-                        null, null, null, "us-east-1"));
+                        null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("must be between 1 and 10"), ex.getMessage());
@@ -1126,7 +1137,7 @@ class PipesServiceTest {
                         null, null, null,
                         sourceParameters("""
                                 {"KinesisStreamParameters":{"ParallelizationFactor":0}}"""),
-                        null, null, null, "us-east-1"));
+                        null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("must be between 1 and 10"), ex.getMessage());
@@ -1142,7 +1153,7 @@ class PipesServiceTest {
                         null, null, null,
                         sourceParameters("""
                                 {"KinesisStreamParameters":{"ParallelizationFactor":2.5}}"""),
-                        null, null, null, "us-east-1"));
+                        null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("must be an integer"), ex.getMessage());
@@ -1158,7 +1169,7 @@ class PipesServiceTest {
                         null, null, null,
                         sourceParameters("""
                                 {"KinesisStreamParameters":{"ParallelizationFactor":18446744073709551621}}"""),
-                        null, null, null, "us-east-1"));
+                        null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("18446744073709551621"), ex.getMessage());
@@ -1174,7 +1185,7 @@ class PipesServiceTest {
                         null, null, null,
                         sourceParameters("""
                                 {"KinesisStreamParameters":{"ParallelizationFactor":"4"}}"""),
-                        null, null, null, "us-east-1"));
+                        null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("must be a numeric value"), ex.getMessage());
@@ -1190,7 +1201,7 @@ class PipesServiceTest {
                         null, null, null,
                         sourceParameters("""
                                 {"KinesisStreamParameters":{"ParallelizationFactor":4}}"""),
-                        null, null, null, "us-east-1"));
+                        null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("only supported for Kinesis stream sources"), ex.getMessage());
@@ -1205,13 +1216,13 @@ class PipesServiceTest {
                 null, null, null,
                 sourceParameters("""
                         {"KinesisStreamParameters":{"ParallelizationFactor":2}}"""),
-                null, null, null, "us-east-1");
+                null, null, null, PipeSettings.NONE, "us-east-1");
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.updatePipe("pf-update-pipe", null, null, null, null, null,
                         sourceParameters("""
                                 {"KinesisStreamParameters":{"ParallelizationFactor":99}}"""),
-                        null, null, "us-east-1"));
+                        null, null, PipeSettings.NONE, "us-east-1"));
 
         assertEquals("ValidationException", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("must be between 1 and 10"), ex.getMessage());
@@ -1230,12 +1241,13 @@ class PipesServiceTest {
                 "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000",
                 "arn:aws:sqs:us-east-1:000000000000:target", "arn:aws:iam::000000000000:role/role",
                 null, null, null, sourceParameters("{\"DynamoDBStreamParameters\":" + created + "}"),
-                null, null, null, "us-east-1");
+                null, null, null, PipeSettings.NONE, "us-east-1");
         assertEquals(sourceParameters(created), pipesService.describePipe("ddb-retry-pipe", "us-east-1")
                 .getSourceParameters().path("DynamoDBStreamParameters"));
 
         pipesService.updatePipe("ddb-retry-pipe", null, null, null, null, null,
-                sourceParameters("{\"DynamoDBStreamParameters\":" + updated + "}"), null, null, "us-east-1");
+                sourceParameters("{\"DynamoDBStreamParameters\":" + updated + "}"), null, null,
+                PipeSettings.NONE, "us-east-1");
         JsonNode stored = pipesService.describePipe("ddb-retry-pipe", "us-east-1")
                 .getSourceParameters().path("DynamoDBStreamParameters");
         assertEquals(10000, stored.path("MaximumRetryAttempts").asInt());
@@ -1245,7 +1257,7 @@ class PipesServiceTest {
 
     private Pipe createPipeWithTag(DesiredState desiredState) {
         Pipe pipe = pipesService.createPipe("sqs-pipe", SQS_SOURCE, STANDARD_TARGET, PIPE_ROLE,
-                "original", desiredState, null, null, null, null, Map.of("env", "dev"), "us-east-1");
+                "original", desiredState, null, null, null, null, Map.of("env", "dev"), PipeSettings.NONE, "us-east-1");
         Mockito.clearInvocations(poller);
         lastModifiedBefore = pipe.getLastModifiedTime();
         return pipe;
@@ -1272,7 +1284,7 @@ class PipesServiceTest {
         failNextWrite();
 
         assertThrows(IllegalStateException.class, () -> pipesService.updatePipe("sqs-pipe", null, null,
-                "changed", DesiredState.STOPPED, null, null, null, null, "us-east-1"));
+                "changed", DesiredState.STOPPED, null, null, null, null, PipeSettings.NONE, "us-east-1"));
 
         assertPipeUnchanged(before, DesiredState.RUNNING, PipeState.RUNNING);
     }
@@ -1323,7 +1335,7 @@ class PipesServiceTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<?> update = executor.submit(() -> pipesService.updatePipe("sqs-pipe", null, null,
-                    "changed", null, null, null, null, null, "us-east-1"));
+                    "changed", null, null, null, null, null, PipeSettings.NONE, "us-east-1"));
             assertTrue(writing.await(10, TimeUnit.SECONDS));
             Future<?> tag = executor.submit(
                     () -> pipesService.tagResource("us-east-1", pipe.getArn(), Map.of("team", "a")));
@@ -1346,8 +1358,10 @@ class PipesServiceTest {
     void updatePipeThatLeavesThePipeRunningDoesNotStopItsPolling() {
         Pipe pipe = createPipeWithTag(DesiredState.RUNNING);
 
-        pipesService.updatePipe("sqs-pipe", null, null, "new description", null, null, null, null, null, "us-east-1");
-        pipesService.updatePipe("sqs-pipe", null, null, null, DesiredState.RUNNING, null, null, null, null, "us-east-1");
+        pipesService.updatePipe("sqs-pipe", null, null, "new description", null, null, null, null, null,
+                PipeSettings.NONE, "us-east-1");
+        pipesService.updatePipe("sqs-pipe", null, null, null, DesiredState.RUNNING, null, null, null, null,
+                PipeSettings.NONE, "us-east-1");
 
         Mockito.verify(poller, Mockito.never()).stopPolling(Mockito.any());
         assertEquals(PipeState.RUNNING, pipesService.describePipe("sqs-pipe", "us-east-1").getCurrentState());
@@ -1362,6 +1376,223 @@ class PipesServiceTest {
 
         assertEquals(PipeState.STOPPED, pipesService.describePipe("sqs-pipe", "us-east-1").getCurrentState());
         Mockito.verify(poller).stopPolling(pipe);
+    }
+
+    @Test
+    void createPipeStoresTheKeyAndLogConfigurationThatDescribePipeReturns() {
+        JsonNode logConfiguration = sourceParameters("{\"Level\":\"INFO\",\"IncludeExecutionData\":[\"ALL\"],"
+                + "\"CloudwatchLogsLogDestination\":{\"LogGroupArn\":\"" + LOG_GROUP_ARN + "\"}}");
+
+        createPipeWith(new PipeSettings(KEY_ARN, logConfiguration));
+
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertEquals(KEY_ARN, stored.getKmsKeyIdentifier());
+        assertEquals(logConfiguration, stored.getLogConfiguration());
+    }
+
+    @Test
+    void createPipeStoresNeitherSettingWhenNoneIsGivenAndTreatsAnEmptyKeyAsNone() {
+        createPipeWith(PipeSettings.NONE);
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertNull(stored.getKmsKeyIdentifier());
+        assertNull(stored.getLogConfiguration());
+
+        pipesService.deletePipe("sqs-pipe", "us-east-1");
+        createPipeWith(new PipeSettings("", null));
+        assertNull(pipesService.describePipe("sqs-pipe", "us-east-1").getKmsKeyIdentifier());
+    }
+
+    @Test
+    void createPipeAcceptsAKeyAtTheModeledLimitAndAnS3LogDestination() {
+        JsonNode logConfiguration = sourceParameters("{\"Level\":\"TRACE\",\"S3LogDestination\":{"
+                + "\"BucketName\":\"pipe-logs\",\"BucketOwner\":\"000000000000\",\"OutputFormat\":\"w3c\","
+                + "\"Prefix\":\"orders/\"}}");
+
+        createPipeWith(new PipeSettings("k".repeat(2048), logConfiguration));
+
+        assertEquals(logConfiguration, pipesService.describePipe("sqs-pipe", "us-east-1").getLogConfiguration());
+    }
+
+    @Test
+    void updatePipeChangesTheKeyAndLeavesItWhenNoneIsGiven() {
+        createPipeWith(new PipeSettings(KEY_ARN, null));
+
+        updatePipeWith("changed", PipeSettings.NONE);
+        assertEquals(KEY_ARN, pipesService.describePipe("sqs-pipe", "us-east-1").getKmsKeyIdentifier());
+
+        updatePipeWith("changed", new PipeSettings("alias/pipes", null));
+        assertEquals("alias/pipes", pipesService.describePipe("sqs-pipe", "us-east-1").getKmsKeyIdentifier());
+    }
+
+    @Test
+    void updatePipeWithAnEmptyKeyPutsThePipeBackOnTheAwsOwnedKey() {
+        createPipeWith(new PipeSettings(KEY_ARN, null));
+
+        updatePipeWith(null, new PipeSettings("", null));
+
+        assertNull(pipesService.describePipe("sqs-pipe", "us-east-1").getKmsKeyIdentifier());
+    }
+
+    @Test
+    void updatePipeReplacesTheWholeLogConfigurationAndLeavesItWhenNoneIsGiven() {
+        JsonNode original = sourceParameters("{\"Level\":\"INFO\",\"IncludeExecutionData\":[\"ALL\"],"
+                + "\"CloudwatchLogsLogDestination\":{\"LogGroupArn\":\"" + LOG_GROUP_ARN + "\"}}");
+        JsonNode replacement = sourceParameters("{\"Level\":\"ERROR\",\"FirehoseLogDestination\":"
+                + "{\"DeliveryStreamArn\":\"" + DELIVERY_STREAM_ARN + "\"}}");
+        createPipeWith(new PipeSettings(null, original));
+
+        updatePipeWith("changed", PipeSettings.NONE);
+        assertEquals(original, pipesService.describePipe("sqs-pipe", "us-east-1").getLogConfiguration());
+
+        updatePipeWith(null, new PipeSettings(null, replacement));
+        assertEquals(replacement, pipesService.describePipe("sqs-pipe", "us-east-1").getLogConfiguration());
+    }
+
+    @Test
+    void restorePipeClearsTheKeyAndLogConfigurationTheRestoredConfigurationLacks() {
+        createPipeWith(new PipeSettings(KEY_ARN, sourceParameters("{\"Level\":\"OFF\"}")));
+
+        pipesService.restorePipe("sqs-pipe", STANDARD_TARGET, PIPE_ROLE, "original", DesiredState.RUNNING,
+                null, null, null, null, PipeSettings.NONE, "us-east-1");
+
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertNull(stored.getKmsKeyIdentifier());
+        assertNull(stored.getLogConfiguration());
+    }
+
+    @Test
+    void failedWriteLeavesTheKeyAndLogConfigurationOfUpdatePipeUnapplied() {
+        JsonNode original = sourceParameters("{\"Level\":\"INFO\"}");
+        createPipeWith(new PipeSettings(KEY_ARN, original));
+        failNextWrite();
+
+        assertThrows(IllegalStateException.class, () -> updatePipeWith(null,
+                new PipeSettings("alias/pipes", sourceParameters("{\"Level\":\"ERROR\"}"))));
+
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertEquals(KEY_ARN, stored.getKmsKeyIdentifier());
+        assertEquals(original, stored.getLogConfiguration());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"key id", "key.id", "key*", "key,id"})
+    void createPipeRefusesAKeyIdentifierOutsideTheModeledCharacters(String keyIdentifier) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> createPipeWith(new PipeSettings(keyIdentifier, null)));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        assertTrue(ex.getMessage().startsWith("KmsKeyIdentifier must be at most 2048 characters"), ex.getMessage());
+    }
+
+    @Test
+    void createPipeRefusesAKeyIdentifierPastTheModeledLength() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> createPipeWith(new PipeSettings("k".repeat(2049), null)));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertTrue(ex.getMessage().startsWith("KmsKeyIdentifier must be at most 2048 characters"), ex.getMessage());
+    }
+
+    @Test
+    void updatePipeRefusesAnInvalidSettingAndChangesNothing() {
+        JsonNode original = sourceParameters("{\"Level\":\"INFO\"}");
+        createPipeWith(new PipeSettings(KEY_ARN, original));
+
+        assertThrows(AwsException.class, () -> updatePipeWith("changed",
+                new PipeSettings("alias/pipes", sourceParameters("{\"Level\":\"DEBUG\"}"))));
+
+        Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
+        assertEquals("original", stored.getDescription());
+        assertEquals(KEY_ARN, stored.getKmsKeyIdentifier());
+        assertEquals(original, stored.getLogConfiguration());
+    }
+
+    @Test
+    void createPipeRefusesALogConfigurationThatIsNotAnObject() {
+        assertEquals("LogConfiguration must be an object.", logConfigurationRefused("\"INFO\"").getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"Level\":\"DEBUG\"}", "{\"Level\":3}", "{\"Level\":null}"})
+    void createPipeRefusesALogConfigurationWithoutAModeledLevel(String logConfiguration) {
+        assertEquals("LogConfiguration.Level is required and must be one of OFF, ERROR, INFO, TRACE.",
+                logConfigurationRefused(logConfiguration).getMessage());
+    }
+
+    @Test
+    void createPipeRefusesExecutionDataOtherThanAllInAList() {
+        assertEquals("LogConfiguration.IncludeExecutionData must be a list.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"IncludeExecutionData\":\"ALL\"}").getMessage());
+        assertEquals("LogConfiguration.IncludeExecutionData may only hold ALL.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"IncludeExecutionData\":[\"NONE\"]}").getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"LogGroupArn\":\"not-an-arn\"}",
+            "{\"LogGroupArn\":\"arn:aws:firehose:us-east-1:000000000000:deliverystream/pipe-logs\"}"})
+    void createPipeRefusesACloudwatchLogsDestinationWithoutALogGroupArn(String destination) {
+        assertEquals("LogConfiguration.CloudwatchLogsLogDestination.LogGroupArn is required and must be the ARN"
+                        + " of a logs log-group.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"CloudwatchLogsLogDestination\":" + destination + "}")
+                        .getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"DeliveryStreamArn\":\"not-an-arn\"}",
+            "{\"DeliveryStreamArn\":\"arn:aws:logs:us-east-1:000000000000:log-group:/pipes/orders\"}"})
+    void createPipeRefusesAFirehoseDestinationWithoutADeliveryStreamArn(String destination) {
+        assertEquals("LogConfiguration.FirehoseLogDestination.DeliveryStreamArn is required and must be the ARN"
+                        + " of a firehose deliverystream.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"FirehoseLogDestination\":" + destination + "}")
+                        .getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"BucketOwner\":\"000000000000\"}",
+            "{\"BucketName\":\"ab\",\"BucketOwner\":\"000000000000\"}"})
+    void createPipeRefusesAnS3DestinationWithoutAModeledBucketName(String destination) {
+        assertEquals("LogConfiguration.S3LogDestination.BucketName is required and must be 3 to 63 characters.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"S3LogDestination\":" + destination + "}").getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"BucketName\":\"pipe-logs\"}",
+            "{\"BucketName\":\"pipe-logs\",\"BucketOwner\":\"12345\"}"})
+    void createPipeRefusesAnS3DestinationWithoutATwelveDigitBucketOwner(String destination) {
+        assertEquals("LogConfiguration.S3LogDestination.BucketOwner is required and must be a 12 digit account id.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"S3LogDestination\":" + destination + "}").getMessage());
+    }
+
+    @Test
+    void createPipeRefusesAnS3DestinationWithAnUnmodeledFormatOrALongPrefix() {
+        String base = "{\"BucketName\":\"pipe-logs\",\"BucketOwner\":\"000000000000\",";
+        assertEquals("LogConfiguration.S3LogDestination.OutputFormat must be one of json, plain, w3c.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"S3LogDestination\":" + base
+                        + "\"OutputFormat\":\"xml\"}}").getMessage());
+        assertEquals("LogConfiguration.S3LogDestination.Prefix must be at most 256 characters.",
+                logConfigurationRefused("{\"Level\":\"INFO\",\"S3LogDestination\":" + base
+                        + "\"Prefix\":\"" + "p".repeat(257) + "\"}}").getMessage());
+    }
+
+    private Pipe createPipeWith(PipeSettings settings) {
+        Pipe pipe = pipesService.createPipe("sqs-pipe", SQS_SOURCE, STANDARD_TARGET, PIPE_ROLE,
+                "original", null, null, null, null, null, Map.of("env", "dev"), settings, "us-east-1");
+        Mockito.clearInvocations(poller);
+        return pipe;
+    }
+
+    private Pipe updatePipeWith(String description, PipeSettings settings) {
+        return pipesService.updatePipe("sqs-pipe", null, null, description, null, null, null, null, null,
+                settings, "us-east-1");
+    }
+
+    private AwsException logConfigurationRefused(String logConfiguration) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> createPipeWith(new PipeSettings(null, sourceParameters(logConfiguration))));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        return ex;
     }
 
     private static JsonNode sourceParameters(String json) {

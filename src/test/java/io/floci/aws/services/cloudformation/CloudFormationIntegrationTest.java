@@ -4766,6 +4766,108 @@ class CloudFormationIntegrationTest {
             """.formatted(targetLogicalId);
     }
 
+    @Test
+    void updateStack_appliesThePipeKeyAndLogConfiguration() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-pipe-settings-stack-" + suffix;
+        String pipeName = "cfn-pipe-settings-pipe-" + suffix;
+        String keyProperty = "\"KmsKeyIdentifier\": {\"Fn::GetAtt\": [\"PipeKey\", \"Arn\"]},";
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", pipeSettingsTemplate(pipeName, suffix, keyProperty, "INFO"))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        given()
+            .contentType("application/json")
+        .when()
+            .get("/v1/pipes/" + pipeName)
+        .then()
+            .statusCode(200)
+            .body("KmsKeyIdentifier", containsString(":key/"))
+            .body("LogConfiguration.Level", equalTo("INFO"))
+            .body("LogConfiguration.IncludeExecutionData", hasItem("ALL"))
+            .body("LogConfiguration.CloudwatchLogsLogDestination.LogGroupArn", containsString(":log-group:"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "UpdateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", pipeSettingsTemplate(pipeName, suffix, "", "ERROR"))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        // The dropped key puts the pipe back on the AWS owned key; the new log configuration replaces the old.
+        given()
+            .contentType("application/json")
+        .when()
+            .get("/v1/pipes/" + pipeName)
+        .then()
+            .statusCode(200)
+            .body("KmsKeyIdentifier", nullValue())
+            .body("LogConfiguration.Level", equalTo("ERROR"));
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DeleteStack")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        awaitStackDeleted(stackName);
+    }
+
+    private static String pipeSettingsTemplate(String pipeName, String suffix, String keyProperty, String level) {
+        return """
+            {
+              "Resources": {
+                "PipeKey": {
+                  "Type": "AWS::KMS::Key",
+                  "Properties": {"Description": "pipe settings key"}
+                },
+                "PipeLogs": {
+                  "Type": "AWS::Logs::LogGroup",
+                  "Properties": {"LogGroupName": "/cfn-pipe-settings/%2$s"}
+                },
+                "SourceQueue": {
+                  "Type": "AWS::SQS::Queue",
+                  "Properties": {"QueueName": "cfn-pipe-settings-source-%2$s"}
+                },
+                "TargetQueue": {
+                  "Type": "AWS::SQS::Queue",
+                  "Properties": {"QueueName": "cfn-pipe-settings-target-%2$s"}
+                },
+                "MyPipe": {
+                  "Type": "AWS::Pipes::Pipe",
+                  "Properties": {
+                    "Name": "%1$s",
+                    "Source": {"Fn::GetAtt": ["SourceQueue", "Arn"]},
+                    "Target": {"Fn::GetAtt": ["TargetQueue", "Arn"]},
+                    "RoleArn": "arn:aws:iam::000000000000:role/pipe-role",
+                    "DesiredState": "STOPPED",
+                    %3$s
+                    "LogConfiguration": {
+                      "Level": "%4$s",
+                      "IncludeExecutionData": ["ALL"],
+                      "CloudwatchLogsLogDestination": {"LogGroupArn": {"Fn::GetAtt": ["PipeLogs", "Arn"]}}
+                    }
+                  }
+                }
+              }
+            }
+            """.formatted(pipeName, suffix, keyProperty, level);
+    }
+
     /**
      * CloudFormation rolls back every resource an update touched, not only the one that failed. A
      * pipe reconciled in place before a later resource fails goes back to the target it carried,

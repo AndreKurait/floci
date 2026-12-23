@@ -625,7 +625,7 @@
     "type": "AWS::Pipes::Pipe",
     "fixed": {"Source": "@{QueueAArn}", "DesiredState": "STOPPED"},
     "a": {"RoleArn": "@{RoleAArn}", "Target": "@{QueueBArn}"},
-    "b": {"RoleArn": "@{RoleBArn}", "Target": "@{FunctionAArn}", "Description": "changed", "Tags": {"added": "y"}, "TargetParameters": {"InputTemplate": "changed"}, "SourceParameters": {"SqsQueueParameters": {"BatchSize": 2}}, "LogConfiguration": {"Level": "INFO", "CloudwatchLogsLogDestination": {"LogGroupArn": "@{LogAArn}"}}}
+    "b": {"RoleArn": "@{RoleBArn}", "Target": "@{FunctionAArn}", "Description": "changed", "Tags": {"added": "y"}, "TargetParameters": {"InputTemplate": "changed"}, "SourceParameters": {"SqsQueueParameters": {"BatchSize": 2}}, "KmsKeyIdentifier": "@{KeyAArn}", "LogConfiguration": {"Level": "INFO", "CloudwatchLogsLogDestination": {"LogGroupArn": "@{LogAArn}"}}}
   },
   "Secret": {
     "type": "AWS::SecretsManager::Secret",

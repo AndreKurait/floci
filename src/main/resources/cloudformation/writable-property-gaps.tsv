@@ -249,8 +249,6 @@ AWS::Logs::SubscriptionFilter	EmitSystemFields	explicitly rejected; native subsc
 AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	RoleArn	explicitly rejected; native subscription filters do not support this property
 AWS::Organizations::Account	RoleName	accepted and ignored
-AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored
-AWS::Pipes::Pipe	LogConfiguration	accepted and ignored
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::RDS::DBCluster	DeleteAutomatedBackups	accepted and ignored
 AWS::RDS::DBCluster	Domain	accepted and ignored

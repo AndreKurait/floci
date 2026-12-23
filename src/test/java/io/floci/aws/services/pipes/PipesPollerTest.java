@@ -1819,7 +1819,7 @@ class PipesPollerTest {
                 "arn:aws:lambda:us-east-1:000000000000:function:orders-target",
                 "arn:aws:iam::000000000000:role/pipe-role", null, null, null,
                 MAPPER.readTree("{\"DynamoDBStreamParameters\":{\"StartingPosition\":\"TRIM_HORIZON\"}}"),
-                null, null, null, "us-east-1");
+                null, null, null, PipeSettings.NONE, "us-east-1");
     }
 
     private Pipe enrichedDynamoDbPipe(String target) throws Exception {

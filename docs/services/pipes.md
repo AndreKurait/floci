@@ -325,3 +325,21 @@ target input.
   own text with no quotes added, so a serialized object reaches an event bus as that object. A
   placeholder inside a larger template renders a string with quotes where the template gives none:
   `{"id": <$.messageId>}` renders as `{"id": "m1"}`.
+
+## Encryption and Logging Settings
+
+`CreatePipe` and `UpdatePipe` take `KmsKeyIdentifier` and `LogConfiguration`. Floci validates and stores them and
+`DescribePipe` returns them. It neither encrypts a pipe's data nor writes the logs the configuration describes.
+
+- `KmsKeyIdentifier` is at most 2,048 characters of letters, digits, `_`, `-`, `/` and `:`. Floci does not look the
+  key up or check the caller's permissions on it. `UpdatePipe` with an empty `KmsKeyIdentifier` puts a pipe back on
+  the AWS owned key, so `DescribePipe` then omits it. One that is not given leaves the key as it was.
+- `LogConfiguration` needs a `Level` of `OFF`, `ERROR`, `INFO` or `TRACE`. `IncludeExecutionData` holds `ALL` only.
+  `CloudwatchLogsLogDestination` needs a `LogGroupArn` that is a log group ARN, `FirehoseLogDestination` a
+  `DeliveryStreamArn` that is a delivery stream ARN, and `S3LogDestination` a `BucketName` of 3 to 63 characters and a
+  12 digit `BucketOwner`, with an optional `OutputFormat` of `json`, `plain` or `w3c` and a `Prefix` of at most 256
+  characters. Anything else is a `ValidationException`. An `UpdatePipe` that gives a `LogConfiguration` replaces the
+  pipe's whole one, as on AWS; one that does not give it leaves it as it was.
+- An `AWS::Pipes::Pipe` that drops `KmsKeyIdentifier` from its template on a stack update sends the empty value that
+  returns the pipe to the AWS owned key. One that drops `LogConfiguration` leaves the pipe's as it is, since no AWS
+  page says how to remove it.

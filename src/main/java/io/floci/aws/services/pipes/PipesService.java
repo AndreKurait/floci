@@ -34,6 +34,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,6 +56,17 @@ public class PipesService implements TagHandler, ResourceProvider {
     private static final int MIN_REDSHIFT_SQLS = 1;
     private static final int MAX_REDSHIFT_SQLS = 40;
     private static final int MAX_REDSHIFT_SQL_LENGTH = 100_000;
+    private static final int MAX_KMS_KEY_IDENTIFIER_LENGTH = 2048;
+    private static final Pattern KMS_KEY_IDENTIFIER = Pattern.compile("[a-zA-Z0-9_\\-/:]*");
+    // PipeLogConfigurationParameters: the log levels, the one execution data option and the S3 destination's limits.
+    private static final Set<String> LOG_LEVELS = new LinkedHashSet<>(List.of("OFF", "ERROR", "INFO", "TRACE"));
+    private static final String INCLUDE_EXECUTION_DATA = "ALL";
+    private static final int MAX_LOG_DESTINATION_ARN_LENGTH = 1600;
+    private static final int MIN_BUCKET_NAME_LENGTH = 3;
+    private static final int MAX_BUCKET_NAME_LENGTH = 63;
+    private static final int MAX_LOG_PREFIX_LENGTH = 256;
+    private static final Pattern BUCKET_OWNER = Pattern.compile("\\d{12}");
+    private static final Set<String> S3_OUTPUT_FORMATS = new LinkedHashSet<>(List.of("json", "plain", "w3c"));
     // How AWS reaches and signs in to a self-managed Kafka source's brokers, which the Kafka REST bridge cannot.
     private static final List<String> UNAPPLIED_KAFKA_ACCESS = List.of("Credentials", "ServerRootCaCertificate", "Vpc");
     // ListPipes models Limit as 1-100 and NextToken as 1-2048 characters.
@@ -100,7 +112,7 @@ public class PipesService implements TagHandler, ResourceProvider {
                            String description, DesiredState desiredState, String enrichment,
                            JsonNode sourceParameters, JsonNode targetParameters,
                            JsonNode enrichmentParameters, Map<String, String> tags,
-                           String region) {
+                           PipeSettings settings, String region) {
         if (name == null || name.isBlank()) {
             throw new AwsException("ValidationException", "Name is required", 400);
         }
@@ -117,6 +129,7 @@ public class PipesService implements TagHandler, ResourceProvider {
         validateSourceConfiguration(source, sourceParameters);
         refuseUnappliedKafkaAccess(source, sourceParameters);
         validateTargetConfiguration(target, targetParameters);
+        validateSettings(settings);
 
         String key = region + "::" + name;
         if (storage.get(key).isPresent()) {
@@ -141,6 +154,8 @@ public class PipesService implements TagHandler, ResourceProvider {
         pipe.setSourceParameters(sourceParameters);
         pipe.setTargetParameters(targetParameters);
         pipe.setEnrichmentParameters(enrichmentParameters);
+        pipe.setKmsKeyIdentifier(emptyToNull(settings.kmsKeyIdentifier()));
+        pipe.setLogConfiguration(settings.logConfiguration());
         pipe.setTags(tags != null ? new HashMap<>(tags) : new HashMap<>());
         pipe.setCreationTime(now);
         pipe.setLastModifiedTime(now);
@@ -163,14 +178,16 @@ public class PipesService implements TagHandler, ResourceProvider {
     }
 
     /**
-     * The UpdatePipe API: a property given as null is left as the pipe holds it.
+     * The UpdatePipe API: a property given as null is left as the pipe holds it. The one exception
+     * UpdatePipe names is an empty KmsKeyIdentifier, which puts a pipe on a customer managed key back on
+     * the AWS owned key. A LogConfiguration replaces the pipe's whole one.
      */
     public Pipe updatePipe(String name, String target, String roleArn, String description,
                            DesiredState desiredState, String enrichment,
                            JsonNode sourceParameters, JsonNode targetParameters,
-                           JsonNode enrichmentParameters, String region) {
+                           JsonNode enrichmentParameters, PipeSettings settings, String region) {
         return writePipeConfiguration(name, target, roleArn, description, desiredState, enrichment,
-                sourceParameters, targetParameters, enrichmentParameters, region, false);
+                sourceParameters, targetParameters, enrichmentParameters, settings, region, false);
     }
 
     /**
@@ -184,9 +201,9 @@ public class PipesService implements TagHandler, ResourceProvider {
     public Pipe restorePipe(String name, String target, String roleArn, String description,
                             DesiredState desiredState, String enrichment,
                             JsonNode sourceParameters, JsonNode targetParameters,
-                            JsonNode enrichmentParameters, String region) {
+                            JsonNode enrichmentParameters, PipeSettings settings, String region) {
         return writePipeConfiguration(name, target, roleArn, description, desiredState, enrichment,
-                sourceParameters, targetParameters, enrichmentParameters, region, true);
+                sourceParameters, targetParameters, enrichmentParameters, settings, region, true);
     }
 
     /**
@@ -203,8 +220,8 @@ public class PipesService implements TagHandler, ResourceProvider {
     private synchronized Pipe writePipeConfiguration(String name, String target, String roleArn, String description,
                                         DesiredState desiredState, String enrichment,
                                         JsonNode sourceParameters, JsonNode targetParameters,
-                                        JsonNode enrichmentParameters, String region,
-                                        boolean clearUnsetProperties) {
+                                        JsonNode enrichmentParameters, PipeSettings settings,
+                                        String region, boolean clearUnsetProperties) {
         String key = region + "::" + name;
         Pipe pipe = storage.get(key)
                 .orElseThrow(() -> new AwsException("NotFoundException",
@@ -217,6 +234,7 @@ public class PipesService implements TagHandler, ResourceProvider {
             refuseUnappliedKafkaAccess(pipe.getSource(), sourceParameters);
             validateTargetConfiguration(target != null ? target : pipe.getTarget(),
                     targetParameters != null ? targetParameters : pipe.getTargetParameters());
+            validateSettings(settings);
         }
 
         writeChange(key, pipe, () -> {
@@ -227,6 +245,9 @@ public class PipesService implements TagHandler, ResourceProvider {
             writeProperty(sourceParameters, clearUnsetProperties, pipe::setSourceParameters);
             writeProperty(targetParameters, clearUnsetProperties, pipe::setTargetParameters);
             writeProperty(enrichmentParameters, clearUnsetProperties, pipe::setEnrichmentParameters);
+            writeProperty(settings.kmsKeyIdentifier(), clearUnsetProperties,
+                    value -> pipe.setKmsKeyIdentifier(emptyToNull(value)));
+            writeProperty(settings.logConfiguration(), clearUnsetProperties, pipe::setLogConfiguration);
             // A pipe always has a desired state: createPipe defaults it to RUNNING and currentState is
             // read off it. A null therefore leaves both alone on either path, rather than clearing a
             // state the poller and currentState would then contradict.
@@ -269,6 +290,8 @@ public class PipesService implements TagHandler, ResourceProvider {
             pipe.setSourceParameters(before.getSourceParameters());
             pipe.setTargetParameters(before.getTargetParameters());
             pipe.setEnrichmentParameters(before.getEnrichmentParameters());
+            pipe.setKmsKeyIdentifier(before.getKmsKeyIdentifier());
+            pipe.setLogConfiguration(before.getLogConfiguration());
             pipe.setDesiredState(before.getDesiredState());
             pipe.setCurrentState(before.getCurrentState());
             pipe.setTags(before.getTags());
@@ -434,6 +457,111 @@ public class PipesService implements TagHandler, ResourceProvider {
                 .findFirst()
                 .orElseThrow(() -> new AwsException("NotFoundException",
                         "Resource " + arn + " does not exist.", 404));
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.isEmpty() ? null : value;
+    }
+
+    /**
+     * CreatePipe and UpdatePipe model KmsKeyIdentifier as up to 2,048 characters of {@code [a-zA-Z0-9_\-/:]}
+     * and LogConfiguration as PipeLogConfigurationParameters.
+     */
+    private void validateSettings(PipeSettings settings) {
+        String keyIdentifier = settings.kmsKeyIdentifier();
+        if (keyIdentifier != null && (keyIdentifier.length() > MAX_KMS_KEY_IDENTIFIER_LENGTH
+                || !KMS_KEY_IDENTIFIER.matcher(keyIdentifier).matches())) {
+            throw new AwsException("ValidationException", "KmsKeyIdentifier must be at most "
+                    + MAX_KMS_KEY_IDENTIFIER_LENGTH + " characters of letters, digits, _, -, / and :.", 400);
+        }
+        JsonNode logConfiguration = settings.logConfiguration();
+        if (logConfiguration != null) {
+            validateLogConfiguration(logConfiguration);
+        }
+    }
+
+    /**
+     * PipeLogConfigurationParameters requires a Level of OFF, ERROR, INFO or TRACE, takes ALL as the one value of
+     * IncludeExecutionData, and names each destination by the members its own parameters shape requires.
+     */
+    private void validateLogConfiguration(JsonNode logConfiguration) {
+        if (!logConfiguration.isObject()) {
+            throw logConfigurationRefused("LogConfiguration must be an object.");
+        }
+        JsonNode level = logConfiguration.path("Level");
+        if (!level.isString() || !LOG_LEVELS.contains(JsonNodes.asText(level))) {
+            throw logConfigurationRefused("LogConfiguration.Level is required and must be one of "
+                    + String.join(", ", LOG_LEVELS) + ".");
+        }
+        JsonNode executionData = logConfiguration.path("IncludeExecutionData");
+        if (!executionData.isMissingNode() && !executionData.isNull()) {
+            if (!executionData.isArray()) {
+                throw logConfigurationRefused("LogConfiguration.IncludeExecutionData must be a list.");
+            }
+            for (JsonNode option : executionData) {
+                if (!option.isString() || !INCLUDE_EXECUTION_DATA.equals(JsonNodes.asText(option))) {
+                    throw logConfigurationRefused("LogConfiguration.IncludeExecutionData may only hold "
+                            + INCLUDE_EXECUTION_DATA + ".");
+                }
+            }
+        }
+        validateLogArn(logConfiguration.path("CloudwatchLogsLogDestination"), "CloudwatchLogsLogDestination",
+                "LogGroupArn", "logs", "log-group");
+        validateLogArn(logConfiguration.path("FirehoseLogDestination"), "FirehoseLogDestination",
+                "DeliveryStreamArn", "firehose", "deliverystream");
+        validateS3LogDestination(logConfiguration.path("S3LogDestination"));
+    }
+
+    private void validateLogArn(JsonNode destination, String destinationName, String member, String service,
+                                String resourceType) {
+        if (destination.isMissingNode() || destination.isNull()) {
+            return;
+        }
+        String arn = destination.isObject() && destination.path(member).isString()
+                ? JsonNodes.asText(destination.path(member)) : null;
+        if (arn == null || arn.length() > MAX_LOG_DESTINATION_ARN_LENGTH
+                || !AwsArnUtils.isArnFor(arn, service, resourceType)) {
+            throw logConfigurationRefused("LogConfiguration." + destinationName + "." + member
+                    + " is required and must be the ARN of a " + service + " " + resourceType + ".");
+        }
+    }
+
+    private void validateS3LogDestination(JsonNode destination) {
+        if (destination.isMissingNode() || destination.isNull()) {
+            return;
+        }
+        String bucketName = textMember(destination, "BucketName");
+        if (bucketName == null || bucketName.length() < MIN_BUCKET_NAME_LENGTH
+                || bucketName.length() > MAX_BUCKET_NAME_LENGTH) {
+            throw logConfigurationRefused("LogConfiguration.S3LogDestination.BucketName is required and must be "
+                    + MIN_BUCKET_NAME_LENGTH + " to " + MAX_BUCKET_NAME_LENGTH + " characters.");
+        }
+        String bucketOwner = textMember(destination, "BucketOwner");
+        if (bucketOwner == null || !BUCKET_OWNER.matcher(bucketOwner).matches()) {
+            throw logConfigurationRefused(
+                    "LogConfiguration.S3LogDestination.BucketOwner is required and must be a 12 digit account id.");
+        }
+        JsonNode format = destination.path("OutputFormat");
+        if (!format.isMissingNode() && !format.isNull()
+                && (!format.isString() || !S3_OUTPUT_FORMATS.contains(JsonNodes.asText(format)))) {
+            throw logConfigurationRefused("LogConfiguration.S3LogDestination.OutputFormat must be one of "
+                    + String.join(", ", S3_OUTPUT_FORMATS) + ".");
+        }
+        JsonNode prefix = destination.path("Prefix");
+        if (!prefix.isMissingNode() && !prefix.isNull()
+                && (!prefix.isString() || JsonNodes.asText(prefix).length() > MAX_LOG_PREFIX_LENGTH)) {
+            throw logConfigurationRefused("LogConfiguration.S3LogDestination.Prefix must be at most "
+                    + MAX_LOG_PREFIX_LENGTH + " characters.");
+        }
+    }
+
+    private static String textMember(JsonNode node, String member) {
+        JsonNode value = node.path(member);
+        return value.isString() ? JsonNodes.asText(value) : null;
+    }
+
+    private static AwsException logConfigurationRefused(String message) {
+        return new AwsException("ValidationException", message, 400);
     }
 
     private void validateTargetConfiguration(String target, JsonNode targetParameters) {

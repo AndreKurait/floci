@@ -78,7 +78,7 @@ public class PipesController {
 
             Pipe pipe = pipesService.createPipe(name, source, target, roleArn, description,
                     desiredState, enrichment, sourceParameters, targetParameters,
-                    enrichmentParameters, tags, region);
+                    enrichmentParameters, tags, parseSettings(request), region);
 
             return Response.ok(buildPipeResponse(pipe)).build();
         } catch (AwsException e) {
@@ -125,7 +125,7 @@ public class PipesController {
 
             Pipe pipe = pipesService.updatePipe(name, target, roleArn, description,
                     desiredState, enrichment, sourceParameters, targetParameters,
-                    enrichmentParameters, region);
+                    enrichmentParameters, parseSettings(request), region);
 
             return Response.ok(buildPipeResponse(pipe)).build();
         } catch (AwsException e) {
@@ -265,6 +265,12 @@ public class PipesController {
         JsonNode value = node.get(field);
         if (value == null || value.isNull() || value.isMissingNode()) return null;
         return JsonNodes.asText(value);
+    }
+
+    private PipeSettings parseSettings(JsonNode request) {
+        JsonNode logConfiguration = request.path("LogConfiguration");
+        return new PipeSettings(textOrNull(request, "KmsKeyIdentifier"),
+                logConfiguration.isMissingNode() || logConfiguration.isNull() ? null : logConfiguration);
     }
 
     private DesiredState parseDesiredState(String state) {

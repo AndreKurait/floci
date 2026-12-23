@@ -52,6 +52,12 @@ public class Pipe {
     @JsonProperty("EnrichmentParameters")
     private JsonNode enrichmentParameters;
 
+    @JsonProperty("KmsKeyIdentifier")
+    private String kmsKeyIdentifier;
+
+    @JsonProperty("LogConfiguration")
+    private JsonNode logConfiguration;
+
     @JsonProperty("Tags")
     private volatile Map<String, String> tags;
 
@@ -106,6 +112,12 @@ public class Pipe {
 
     public JsonNode getEnrichmentParameters() { return enrichmentParameters; }
     public void setEnrichmentParameters(JsonNode enrichmentParameters) { this.enrichmentParameters = enrichmentParameters; }
+
+    public String getKmsKeyIdentifier() { return kmsKeyIdentifier; }
+    public void setKmsKeyIdentifier(String kmsKeyIdentifier) { this.kmsKeyIdentifier = kmsKeyIdentifier; }
+
+    public JsonNode getLogConfiguration() { return logConfiguration; }
+    public void setLogConfiguration(JsonNode logConfiguration) { this.logConfiguration = logConfiguration; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
