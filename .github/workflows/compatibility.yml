@@ -28,7 +28,9 @@ permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # dev-next moves faster than this suite runs, so a run that each push cancels never reports. Its run finishes, and
+  # GitHub keeps only the newest push waiting behind it.
+  cancel-in-progress: ${{ github.head_ref != 'dev-next' }}
 jobs:
   docker-runner-regression:
     name: compat / Docker runner failure aggregation
