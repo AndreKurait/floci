@@ -127,6 +127,44 @@ source: the failed records, except on a DynamoDB stream source (see
 - Step Functions state machines
 - Amazon Redshift clusters and Redshift Serverless workgroups, through the Data API (see below)
 
+## Execution Role
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` a pipe does only what its role allows, as AWS
+[uses the role](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html) for the source, the
+enrichment and the target. The role must be in the pipe's account, trust `pipes.amazonaws.com` (an `aws:SourceArn`
+condition naming the pipe is honored) and allow these actions on the resource:
+
+| Resource | Actions |
+|---|---|
+| SQS queue source | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` |
+| Kinesis stream source | `kinesis:DescribeStream`, `kinesis:DescribeStreamSummary`, `kinesis:GetRecords`, `kinesis:GetShardIterator`, `kinesis:ListShards`; for the ARN of a consumer also `kinesis:SubscribeToShard` on the consumer |
+| DynamoDB stream source | `dynamodb:DescribeStream`, `dynamodb:GetRecords`, `dynamodb:GetShardIterator` |
+| MSK cluster source | `kafka:DescribeClusterV2` |
+| Self-managed Kafka source | None: the role only has to trust Pipes |
+| Lambda enrichment or target | `lambda:InvokeFunction` |
+| SQS queue target or dead-letter queue | `sqs:SendMessage` |
+| SNS topic target or dead-letter queue | `sns:Publish` |
+| Kinesis stream target | `kinesis:PutRecords` |
+| Event bus target | `events:PutEvents` |
+| Step Functions target | `states:StartSyncExecution`, or `states:StartExecution` with the `InvocationType` `FIRE_AND_FORGET` |
+| Redshift target | See [Redshift Target](#redshift-target) |
+
+- A source the role may not read is left alone: its messages and records stay where they are, and the log says why once.
+- An enrichment or target the role may not call is a failed delivery, which is retried or sent to the dead-letter queue
+  like any other. A dead-letter queue the role may not send to gets nothing, and the log says so.
+- The role is checked on the resource the ARN names, and that is the one the pipe uses: a queue, topic or stream in the
+  Region of its ARN, and a Kinesis stream in the account of its ARN. A stream of another account needs a resource policy
+  that allows the role, too.
+- An ARN that names no Region or no account, or one of another partition than the pipe's, is refused, and so is a
+  dead-letter ARN that is neither an SQS queue nor an SNS topic.
+- `CreatePipe`, `UpdatePipe` and `StartPipe` do not check these permissions, so a pipe whose role lacks them is
+  `RUNNING` all the same.
+- AWS lists more for a source than Floci checks: the actions that apply to no resource (`kinesis:ListStreams`,
+  `dynamodb:ListStreams`, `kafka:GetBootstrapBrokers`) and, for MSK, those for network interfaces and logs.
+- [`REQUEST_RESPONSE`](https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/API_PipeTargetStateMachineParameters.html),
+  the default `InvocationType`, is not supported for a `STANDARD` state machine on AWS. Floci starts one all the same,
+  and then the role needs `states:StartExecution`.
+
 ## Redshift Target
 
 A pipe whose target is a Redshift cluster (`arn:aws:redshift:...:cluster:<id>`) or a Redshift Serverless

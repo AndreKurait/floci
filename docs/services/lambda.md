@@ -336,8 +336,10 @@ part in authorizing calls to the function:
   invokes the function as that role, which must exist in the API's account, trust
   `apigateway.amazonaws.com` and be allowed to invoke the function by its own policies together with
   the function policy; this was not measured on AWS.
-  Other services that invoke a function, such as EventBridge rules and Scheduler, event source
-  mappings and Pipes, are not checked against the function policy.
+  A pipe invokes a function as its own role, which is decided by its policies together with the
+  function policy; see [Pipes](pipes.md#execution-role). Other services that invoke a function, such
+  as EventBridge rules and Scheduler and event source mappings, are not checked against the function
+  policy.
 - `aws:PrincipalOrgID` is in the request context for a caller whose account is in an organization,
   so a grant added with `PrincipalOrgID` admits the callers of that organization and no others. A
   caller in no organization carries no value for the key, and such a grant then admits none.
