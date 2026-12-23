@@ -77,6 +77,10 @@ public class CloudWatchLogsQueryDefinitionService implements Resettable {
         return id;
     }
 
+    public QueryDefinition getQueryDefinition(String id, String region) {
+        return definitions.get(key(region, id)).orElseThrow(CloudWatchLogsQueryDefinitionService::notFound);
+    }
+
     public PaginatedResult<QueryDefinition> describeQueryDefinitions(String namePrefix, String queryLanguage,
                                                                      Integer maxResults, String nextToken,
                                                                      String region) {

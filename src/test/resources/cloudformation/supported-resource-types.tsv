@@ -171,6 +171,7 @@ AWS::EMR::StudioSessionMapping	EmrStudioCfnProvisioner
 AWS::EMRContainers::VirtualCluster	EmrContainersCfnProvisioner
 AWS::EMRServerless::Application	EmrServerlessCfnProvisioner
 AWS::ElastiCache::CacheCluster	ElastiCacheCfnProvisioner
+AWS::ElastiCache::ParameterGroup	ElastiCacheParameterGroupCfnProvisioner
 AWS::ElastiCache::ReplicationGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::ServerlessCache	ElastiCacheServerlessCfnProvisioner
 AWS::ElastiCache::SubnetGroup	ElastiCacheCfnProvisioner
@@ -237,6 +238,7 @@ AWS::Lambda::WebFunctionRevision	LambdaWebCfnProvisioner
 AWS::Logs::LogGroup	LogsCfnProvisioner
 AWS::Logs::LogStream	LogsLogStreamCfnProvisioner
 AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner
+AWS::Logs::QueryDefinition	LogsQueryDefinitionCfnProvisioner
 AWS::Logs::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Logs::SubscriptionFilter	LogsSubscriptionFilterCfnProvisioner
 AWS::MWAA::Environment	MwaaCfnProvisioner
@@ -281,6 +283,8 @@ AWS::SES::ConfigurationSet	SesCfnProvisioner
 AWS::SES::ConfigurationSetEventDestination	SesEventDestinationCfnProvisioner
 AWS::SES::EmailIdentity	SesCfnProvisioner
 AWS::SES::ReceiptRule	SesReceiptRuleCfnProvisioner
+AWS::SES::ReceiptRuleSet	SesReceiptRuleSetCfnProvisioner
+AWS::SES::Template	SesTemplateCfnProvisioner
 AWS::SNS::Subscription	SnsCfnProvisioner
 AWS::SNS::Topic	SnsCfnProvisioner
 AWS::SNS::TopicInlinePolicy	ResourcePolicyCfnProvisioner

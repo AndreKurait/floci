@@ -171,6 +171,7 @@ AWS::EMR::StudioSessionMapping	own
 AWS::EMRContainers::VirtualCluster	own
 AWS::EMRServerless::Application	own
 AWS::ElastiCache::CacheCluster	none:an update changes nothing
+AWS::ElastiCache::ParameterGroup	own
 AWS::ElastiCache::ReplicationGroup	own
 AWS::ElastiCache::ServerlessCache	own
 AWS::ElastiCache::SubnetGroup	own
@@ -237,6 +238,7 @@ AWS::Lambda::WebFunctionRevision	none:no property is updated in place
 AWS::Logs::LogGroup	own
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
+AWS::Logs::QueryDefinition	own
 AWS::Logs::ResourcePolicy	own
 AWS::Logs::SubscriptionFilter	own
 AWS::MWAA::Environment	own
@@ -281,6 +283,8 @@ AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
 AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
+AWS::SES::ReceiptRuleSet	none:no property is updated in place
+AWS::SES::Template	own
 AWS::SNS::Subscription	unchecked:replaying the previous properties is not checked yet
 AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
 AWS::SNS::TopicInlinePolicy	own

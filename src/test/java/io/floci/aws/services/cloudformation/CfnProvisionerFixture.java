@@ -108,6 +108,7 @@ import io.floci.aws.services.cloudformation.provisioners.EksFargateProfileCfnPro
 import io.floci.aws.services.cloudformation.provisioners.EksIdentityProviderConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EksPodIdentityAssociationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ElastiCacheParameterGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheServerlessCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbClassicCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
@@ -154,6 +155,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
@@ -183,6 +185,8 @@ import io.floci.aws.services.cloudformation.provisioners.SecretsManagerCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.SesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesEventDestinationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SesReceiptRuleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SesReceiptRuleSetCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SesTemplateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SignerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SignerProfilePermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SnsCfnProvisioner;
@@ -212,6 +216,7 @@ import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionAdmissionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
@@ -297,6 +302,7 @@ import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
 import io.floci.aws.services.ses.SesService;
+import io.floci.aws.services.ses.SesTemplateService;
 import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
@@ -552,12 +558,14 @@ final class CfnProvisionerFixture {
             }
             if (sesService != null && sesIdentityService != null && sesConfigurationSetService != null) {
                 discovered.add(new SesCfnProvisioner(sesService, sesIdentityService, sesConfigurationSetService));
+                discovered.add(new SesTemplateCfnProvisioner(mock(SesTemplateService.class), sesService));
             }
             if (sesConfigurationSetService != null) {
                 discovered.add(new SesEventDestinationCfnProvisioner(sesConfigurationSetService));
             }
             if (sesReceiptRuleService != null && sesIdentityService != null) {
                 discovered.add(new SesReceiptRuleCfnProvisioner(sesReceiptRuleService, sesIdentityService));
+                discovered.add(new SesReceiptRuleSetCfnProvisioner(sesReceiptRuleService));
             }
             if (dynamoDbService != null) {
                 NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDbService, null, null, objectMapper);
@@ -616,6 +624,8 @@ final class CfnProvisionerFixture {
             if (logsService != null) {
                 discovered.add(new LogsCfnProvisioner(logsService, mock(LogGroupKeyAuthorizer.class)));
                 discovered.add(new LogsLogStreamCfnProvisioner(logsService));
+                discovered.add(new LogsQueryDefinitionCfnProvisioner(
+                        mock(CloudWatchLogsQueryDefinitionService.class)));
                 discovered.add(new LogsSubscriptionFilterCfnProvisioner(
                         new CloudWatchLogsSubscriptionFilterService(logsService,
                                 mock(CloudWatchLogsSubscriptionAdmissionService.class))));
@@ -876,6 +886,7 @@ final class CfnProvisionerFixture {
             }
             if (elastiCacheService != null && elastiCacheMemcachedService != null) {
                 discovered.add(new ElastiCacheCfnProvisioner(elastiCacheService, elastiCacheMemcachedService));
+                discovered.add(new ElastiCacheParameterGroupCfnProvisioner(elastiCacheService));
             }
             if (elastiCacheServerlessService != null) {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));

@@ -4827,6 +4827,15 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
      * missing from a partial catalogue would refuse configurations AWS accepts.
      */
     public void modifyCacheParameterGroup(String name, Map<String, String> parameters) {
+        updateCacheParameterGroup(name, null, parameters, Set.of());
+    }
+
+    /**
+     * As above, in one step with what a stack's update changes besides: the parameters in {@code reset} go back to the
+     * family's default, and {@code description}, unless it is null, becomes the group's.
+     */
+    public void updateCacheParameterGroup(String name, String description, Map<String, String> parameters,
+                                          Set<String> reset) {
         synchronized (parameterGroupLock(name)) {
             // Read inside the lock: a record resolved before it could have been deleted since, and
             // writing it back would restore the group the delete removed.
@@ -4842,8 +4851,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                         "CacheParameterGroup not found: " + name, 404);
             }
             Map<String, String> updated = new LinkedHashMap<>(group.getParameters());
+            updated.keySet().removeAll(reset);
             updated.putAll(parameters);
             group.setParameters(updated);
+            if (description != null) {
+                group.setDescription(description);
+            }
             parameterGroups.put(parameterGroupKey(name), group);
         }
         LOG.debugv("Modified {0} parameter(s) on cache parameter group {1}", parameters.size(), name);

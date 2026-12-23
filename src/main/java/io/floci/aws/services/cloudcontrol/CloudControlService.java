@@ -635,6 +635,9 @@ public class CloudControlService {
             case "AWS::EC2::Volume" -> "VolumeId";
             case "AWS::EC2::NetworkInterfaceAttachment" -> "AttachmentId";
             case "AWS::IAM::ServiceLinkedRole" -> "RoleName";
+            case "AWS::ElastiCache::ParameterGroup" -> "CacheParameterGroupName";
+            case "AWS::Logs::QueryDefinition" -> "QueryDefinitionId";
+            case "AWS::SES::ReceiptRuleSet" -> "RuleSetName";
             case "AWS::ApiGatewayV2::ApiMapping" -> "ApiMappingId";
             case "AWS::VerifiedPermissions::PolicyStore" -> "PolicyStoreId";
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";

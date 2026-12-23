@@ -21,7 +21,7 @@ import java.util.List;
  * constraint on its elements: {@code Value at 'deliverySourceNames' failed to satisfy constraint:
  * Member must satisfy constraint: [Member must have length less than or equal to 60, ...]}.
  */
-final class CloudWatchLogsRequestShapes {
+public final class CloudWatchLogsRequestShapes {
 
     private static final JsonNode MODEL = VendoredResources.read("aws/logs-delivery-request-shapes.json",
             "Logs request shapes", input -> JacksonConfig.jsonMapper().readTree(input));
@@ -37,7 +37,7 @@ final class CloudWatchLogsRequestShapes {
     private CloudWatchLogsRequestShapes() {
     }
 
-    static void check(String operation, JsonNode request) {
+    public static void check(String operation, JsonNode request) {
         CHECK.check(operation, request);
     }
 

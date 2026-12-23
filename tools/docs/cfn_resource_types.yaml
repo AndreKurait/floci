@@ -272,6 +272,7 @@ notes:
   AWS::RDS::OptionGroup: '`OptionConfigurations` and `Tags` update in place, keeping options and tags added outside the stack; any other change replaces the group'
   AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'
   AWS::ElastiCache::ReplicationGroup: 'starts a real container; modifying an existing group in place is not supported'
+  AWS::ElastiCache::ParameterGroup: 'has a generated name; `Description`, `Properties` and `Tags` update in place, a dropped parameter goes back to the family''s default and one set outside the stack stays; another `CacheParameterGroupFamily` replaces it'
   AWS::ElastiCache::User: Tags are ignored
   AWS::ElastiCache::UserGroup: Tags are ignored
   AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'
@@ -323,6 +324,8 @@ notes:
   AWS::SES::ConfigurationSet: 'Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored'
   AWS::SES::EmailIdentity: 'BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS''s region- and identity-specific zone assignment'
   AWS::SES::ReceiptRule: 'stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery'
+  AWS::SES::ReceiptRuleSet: 'named by `RuleSetName`, else by a generated name; another name replaces it; the active rule set can''t be deleted, so its stack''s delete fails while it is the active one'
+  AWS::SES::Template: '`Ref` and `Id` are the template''s name, `Template/TemplateName` or a generated one, and another name replaces it; everything else updates in place and a dropped part is removed'
   AWS::Events::Archive: '`KmsKeyIdentifier` is stored and returned by DescribeArchive, and the archived events are not encrypted with it'
   AWS::Events::Connection: 'Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied'
   AWS::EventsV2::ResourcePolicy: 'Ref returns the bus ARN'

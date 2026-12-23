@@ -159,6 +159,7 @@ AWS::SES::ConfigurationSet
 AWS::SES::ConfigurationSetEventDestination
 AWS::SES::EmailIdentity
 AWS::SES::ReceiptRule
+AWS::SES::ReceiptRuleSet
 AWS::SSM::Association
 AWS::SSM::Document
 AWS::SSM::PatchBaseline

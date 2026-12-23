@@ -860,6 +860,9 @@
     "Engine",
     "NetworkType"
   ],
+  "AWS::ElastiCache::ParameterGroup": [
+    "CacheParameterGroupFamily"
+  ],
   "AWS::ElastiCache::ReplicationGroup": [
     "AtRestEncryptionEnabled",
     "CacheSubnetGroupName",
@@ -1149,6 +1152,7 @@
     "FilterName",
     "LogGroupName"
   ],
+  "AWS::Logs::QueryDefinition": [],
   "AWS::Logs::ResourcePolicy": [
     "PolicyName"
   ],
@@ -1369,6 +1373,12 @@
   "AWS::SES::ReceiptRule": [
     "Rule/Name",
     "RuleSetName"
+  ],
+  "AWS::SES::ReceiptRuleSet": [
+    "RuleSetName"
+  ],
+  "AWS::SES::Template": [
+    "Template/TemplateName"
   ],
   "AWS::SNS::Subscription": [
     "Endpoint",

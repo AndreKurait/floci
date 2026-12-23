@@ -303,6 +303,24 @@
     "a": {"Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "ElastiCacheParameterGroup": {
+    "type": "AWS::ElastiCache::ParameterGroup",
+    "fixed": {"CacheParameterGroupFamily": "redis7"},
+    "a": {"Description": "one", "Properties": {"timeout": "10", "maxmemory-policy": "allkeys-lru"}, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "two", "Properties": {"timeout": "20", "tcp-keepalive": "60"}, "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "LogsQueryDefinition": {
+    "type": "AWS::Logs::QueryDefinition",
+    "fixed": {},
+    "a": {"Name": "{S}-a", "QueryString": "fields {{field}}", "LogGroupNames": ["/one", "/two"], "Parameters": [{"Name": "field", "DefaultValue": "@message", "Description": "what"}]},
+    "b": {"Name": "{S}-b", "QueryString": "SELECT 1", "QueryLanguage": "SQL"}
+  },
+  "SesTemplate": {
+    "type": "AWS::SES::Template",
+    "fixed": {},
+    "a": {"Template": {"SubjectPart": "one", "TextPart": "text"}, "Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Template": {"SubjectPart": "two", "HtmlPart": "<p>html</p>"}, "Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "TransitGateway": {
     "type": "AWS::EC2::TransitGateway",
     "fixed": {"AmazonSideAsn": 64700, "DefaultRouteTableAssociation": "disable", "DefaultRouteTablePropagation": "disable"},

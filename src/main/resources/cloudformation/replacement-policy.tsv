@@ -171,6 +171,7 @@ AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
+AWS::ElastiCache::ParameterGroup	engine
 AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine
@@ -237,6 +238,7 @@ AWS::Lambda::WebFunctionRevision	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::Logs::QueryDefinition	engine
 AWS::Logs::ResourcePolicy	engine
 AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
 AWS::MWAA::Environment	engine
@@ -281,6 +283,8 @@ AWS::SES::ConfigurationSet	own:Recovery restores the prior tag keys before takin
 AWS::SES::ConfigurationSetEventDestination	own:Cleanup addresses the destination by configuration set and name.
 AWS::SES::EmailIdentity	own:Recovery can restore the prior physical id and attributes before recording the new attempt.
 AWS::SES::ReceiptRule	own:Cleanup addresses the rule by rule set and name.
+AWS::SES::ReceiptRuleSet	engine
+AWS::SES::Template	engine
 AWS::SNS::Subscription	own:Subscribe can return an existing subscription ARN. Rollback uses the creation result.
 AWS::SNS::Topic	own:Rollback preserves a topic the update adopted.
 AWS::SNS::TopicInlinePolicy	engine
