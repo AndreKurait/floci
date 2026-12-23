@@ -902,7 +902,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             view = resolveRouteStates(isSet(routeTable.getOwnerId()) ? routeTable.getOwnerId() : callerAccountId(),
                     routeTable, new HashMap<>(), new HashMap<>());
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not read the route targets' state for route table {0}", routeTable.getRouteTableId());
+            LOG.warnv(e, "Could not read the route targets'' state for route table {0}", routeTable.getRouteTableId());
             return;
         }
         tellRouteTableListeners(listener -> listener.onRouteTableUpdated(region, view), routeTable.getRouteTableId());

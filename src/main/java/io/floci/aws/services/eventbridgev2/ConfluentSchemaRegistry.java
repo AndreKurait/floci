@@ -72,7 +72,7 @@ public class ConfluentSchemaRegistry {
         try {
             headers = invoker.connectionHttpParameters(connection).headers();
         } catch (AwsException e) {
-            LOG.debugv(e, "The connection's credentials are not available for schema {0}: {1}", schemaId,
+            LOG.debugv(e, "The connection''s credentials are not available for schema {0}: {1}", schemaId,
                     e.toString());
             throw new AwsException("SchemaRegistryUnavailableException",
                     "Schema registry temporarily unavailable, retry schema: " + schemaId, 400);

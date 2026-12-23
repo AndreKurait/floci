@@ -2235,7 +2235,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             try {
                 close();
             } catch (IOException e) {
-                LOG.debugv("Could not close the driver's output: {0}", e.getMessage());
+                LOG.debugv("Could not close the driver''s output: {0}", e.getMessage());
             } finally {
                 deleteFiles();
             }
