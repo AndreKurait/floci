@@ -84,9 +84,9 @@ class VpcRoutesTest {
                 new VpcRoutes.Entry("10.98.0.0/16", "10.0.3.2", null, true)), "");
 
         assertEquals(0, run.exit(), run.output());
-        assertEquals(List.of("ip -4 route replace blackhole 10.0.3.0/31 proto 252",
-                "ip -4 route replace blackhole 10.0.3.3/32 proto 252",
-                "ip -4 route replace 10.98.0.0/16 dev flp0a000302 src 10.0.0.9 proto 252"), run.set());
+        assertEquals(List.of("ip -4 route replace 10.98.0.0/16 dev flp0a000302 src 10.0.0.9 proto 252",
+                "ip -4 route replace blackhole 10.0.3.0/31 proto 252",
+                "ip -4 route replace blackhole 10.0.3.3/32 proto 252"), run.set());
     }
 
     /** Where the default route leaves by another network, as an instance's does, and Floci by an address given to it. */
@@ -100,8 +100,8 @@ class VpcRoutesTest {
                 "172.17.0.1", "");
 
         assertEquals(0, run.exit(), run.output());
-        List<String> expected = new ArrayList<>(blackholes("10.0.0.0/32", "10.0.0.3/32", "10.0.0.4/31", "10.0.0.7/32"));
-        expected.add("ip -4 route replace 10.0.4.0/24 via 10.0.1.5 proto 252");
+        List<String> expected = new ArrayList<>(List.of("ip -4 route replace 10.0.4.0/24 via 10.0.1.5 proto 252"));
+        expected.addAll(blackholes("10.0.0.0/32", "10.0.0.3/32", "10.0.0.4/31", "10.0.0.7/32"));
         assertEquals(expected, run.set());
         assertEquals(due, VpcRoutes.setBy(due, run.output()));
     }
@@ -132,11 +132,62 @@ class VpcRoutesTest {
         assertEquals(List.of(), VpcRoutes.setBy(due, run.output()));
     }
 
+    /** Its blocks would win over a wider route in them: AWS sends traffic to the most specific route that matches. */
+    @Test
+    void aBlackholeLeavesTheRangeOfAMoreSpecificRouteToIt() throws Exception {
+        List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.0.0.0/24", null, null),
+                new VpcRoutes.Entry("10.0.0.32/27", "10.0.1.5", "i-1"),
+                new VpcRoutes.Entry("10.0.0.64/26", "10.0.1.6", "i-2"),
+                new VpcRoutes.Entry("10.0.0.160/27", "10.0.1.5", "i-1"),
+                new VpcRoutes.Entry("10.0.0.0/20", "10.0.1.7", "i-3"));
+
+        Run run = run(VpcRoutes.script(due, List.of("10.0.255.1")), "172.17.0.1", "");
+
+        assertEquals(0, run.exit(), run.output());
+        List<String> expected = new ArrayList<>(List.of("ip -4 route replace 10.0.0.32/27 via 10.0.1.5 proto 252",
+                "ip -4 route replace 10.0.0.64/26 via 10.0.1.6 proto 252",
+                "ip -4 route replace 10.0.0.160/27 via 10.0.1.5 proto 252",
+                "ip -4 route replace 10.0.0.0/20 via 10.0.1.7 proto 252"));
+        // The last block is wider than the third route, which wins over it.
+        expected.addAll(blackholes("10.0.0.0/32", "10.0.0.2/31", "10.0.0.4/30", "10.0.0.8/29", "10.0.0.16/28",
+                "10.0.0.128/25"));
+        assertEquals(expected, run.set());
+        assertEquals(due, VpcRoutes.setBy(due, run.output()));
+    }
+
+    /** Its traffic would otherwise go straight onto the VPC's network, past both routes. */
+    @Test
+    void aBlackholeKeepsTheRangeOfAMoreSpecificRouteThatIsNotSet() throws Exception {
+        List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.0.0.0/24", null, null),
+                new VpcRoutes.Entry("10.0.0.0/25", "10.0.1.5", "i-1"),
+                new VpcRoutes.Entry("10.0.0.128/25", "10.0.1.5", "i-1"));
+
+        Run run = run(due, "10.0.0.128/25 via 10.0.1.5");
+
+        assertEquals(1, run.exit(), run.output());
+        assertEquals(blackholes("10.0.0.0/32", "10.0.0.2/31", "10.0.0.4/31", "10.0.0.7/32", "10.0.0.8/29",
+                "10.0.0.16/28", "10.0.0.32/27", "10.0.0.64/26", "10.0.0.128/25"), run.set());
+        assertEquals(List.of(due.get(0)), VpcRoutes.setBy(due, run.output()));
+    }
+
+    /** Set whole, it would drop what Docker's gateway sends and is sent. */
+    @Test
+    void aBlackholeWithNothingLeftToDropIsLeftOut() throws Exception {
+        List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.0.0.0/31", null, null),
+                new VpcRoutes.Entry("10.0.0.0/32", "10.0.1.5", "i-1"));
+
+        Run run = run(VpcRoutes.script(due, List.of("10.0.255.1")), "172.17.0.1", "");
+
+        assertEquals(0, run.exit(), run.output());
+        assertEquals(List.of("ip -4 route replace 10.0.0.0/32 via 10.0.1.5 proto 252"), run.set());
+        assertEquals(List.of(due.get(1)), VpcRoutes.setBy(due, run.output()));
+    }
+
     @Test
     void aBlackholeSetInPartOnlyFailsTheRunAndIsNotReportedSet() throws Exception {
         List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.0.0.0/24", null, null));
 
-        Run run = run(due, "10.0.0.64/26");
+        Run run = run(due, "blackhole 10.0.0.64/26");
 
         assertEquals(1, run.exit(), run.output());
         assertEquals(List.of(), VpcRoutes.setBy(due, run.output()));
@@ -161,7 +212,7 @@ class VpcRoutesTest {
         Path calls = directory.resolve("calls");
         Path output = directory.resolve("output");
         String stubs = """
-                getent() { echo "10.0.0.6 STREAM floci"; }
+                getent() { case "$2" in floci) echo "10.0.0.6 STREAM floci" ;; *) echo "$2 STREAM" ;; esac; }
                 ip() {
                     case "$*" in
                         "-4 route show default") echo "default via $FLOCI_TEST_GATEWAY dev eth0" ;;
@@ -170,7 +221,7 @@ class VpcRoutesTest {
                         "-4 route show match 10.0."*) echo 'default via 10.0.0.1 dev eth0'
                             echo '10.0.0.0/16 dev eth0 proto kernel scope link src 10.0.0.9' ;;
                         "-4 route get "*) echo "$4 dev eth0 src 10.0.0.9 uid 0" ;;
-                        "route replace blackhole $FLOCI_TEST_REFUSED proto 252") return 2 ;;
+                        "route replace $FLOCI_TEST_REFUSED proto 252") return 2 ;;
                         "route replace "*) printf 'ip -4 %s\n' "$*" >> "$FLOCI_TEST_CALLS" ;;
                     esac
                 }

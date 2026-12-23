@@ -403,14 +403,17 @@ public final class VpcRoutes {
      * requests, credentials among them, go, which on AWS no route table can redirect: a route covering one of them is
      * left out and reported. A blackhole inside a network the namespace is on is set around them instead, around
      * Docker's gateway on that network and around the routers of tunnels, as the largest blocks of its destination
-     * without one: left out, it would let the traffic straight onto that network. A name that doesn't resolve fails the script closed: Floci's routes through a gateway
-     * are deleted, its blackholes, which only drop traffic, are kept, and no route is set.
+     * without one: left out, it would let the traffic straight onto that network. A name that doesn't resolve fails the
+     * script closed: Floci's routes through a gateway are deleted, its blackholes, which only drop traffic, are kept,
+     * and no route is set.
      *
-     * <p>Then Floci's routes that aren't among the ones left are deleted, and each of those is added or replaced (a
-     * blackhole, an entry without a gateway, as {@code ip route replace blackhole}),
-     * unless the namespace has a route to that destination that isn't Floci's (the guest's own, or the connected
-     * route of a subnet it is on), which is kept and reported. A route that can't be set is reported and the others
-     * still are; the script then exits non-zero.
+     * <p>Then each of the routes left is added or replaced (a blackhole, an entry without a gateway, as
+     * {@code ip route replace blackhole}), unless the namespace has a route to that destination that isn't Floci's (the
+     * guest's own, or the connected route of a subnet it is on), which is kept and reported. A route that can't be set
+     * is reported and the others still are; the script then exits non-zero. The routes through a gateway go first: a
+     * blackhole set in blocks has none in the range of a more specific one that was set, which its blocks would
+     * otherwise win over, and has all of them where that one wasn't. Floci's routes that aren't among the ones left are
+     * deleted after that.
      *
      * <p>A {@link Entry#tunnel} route goes through an IP-in-IP device to its router ({@value #TUNNEL_PREFIX} and the
      * router's address in hex), from the address the namespace reaches the router at, which the device carries too:
@@ -479,24 +482,31 @@ public final class VpcRoutes {
                 .append(" for (i = 1; i <= NF; i++) { x = n($i); if (x >= base && x < base + size) found = 1 } }\n")
                 .append("    END { exit !found }'\n")
                 .append("}\n")
-                // The largest blocks of $1 that hold none of the addresses in $apart.
+                // The largest blocks of $1 that hold none of the addresses in $apart and are not in a more specific
+                // route of $routed.
                 .append("around() {\n")
-                .append("  echo $apart | awk -v cidr=\"$1\" 'function n(a, p) { split(a, p, \".\");")
+                .append("  echo $apart | awk -v cidr=\"$1\" -v routed=\"$routed\" 'function n(a, p) { split(a, p, \".\");")
                 .append(" return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }\n")
+                .append("    BEGIN { split(cidr, c, \"/\"); count = split(routed, r, \" \"); inner = 0;\n")
+                .append("      for (i = 1; i <= count; i++) { split(r[i], d, \"/\"); if (d[2] + 0 > c[2] + 0) {")
+                .append(" inner++; from[inner] = n(d[1]); to[inner] = from[inner] + 2 ^ (32 - d[2]) } } }\n")
                 .append("    function put(base, prefix, size, i) { size = 2 ^ (32 - prefix);\n")
+                .append("      for (i = 1; i <= inner; i++) if (base >= from[i] && base + size <= to[i]) return\n")
                 .append("      for (i = 1; i <= NF; i++) if (n($i) >= base && n($i) < base + size) {\n")
                 .append("        if (prefix < 32) { put(base, prefix + 1); put(base + size / 2, prefix + 1) }\n")
                 .append("        return }\n")
                 .append("      printf \"%d.%d.%d.%d/%d\\n\", base / 16777216, base / 65536 % 256, base / 256 % 256,")
                 .append(" base % 256, prefix }\n")
-                .append("    { split(cidr, c, \"/\"); put(n(c[1]), c[2] + 0) }'\n")
+                .append("    { put(n(c[1]), c[2] + 0) }'\n")
                 .append("}\n")
                 // Fails, setting nothing, for a destination without such an address, and for one that is not inside a
                 // connected network: its blocks would be more specific than the connected routes it leaves alone whole.
                 .append("blackhole_around() {\n")
                 .append("  ip -4 route show match \"$1\" | grep -q 'proto kernel' || return 1\n")
                 .append("  blocks=$(around \"$1\")\n")
-                .append("  [ -n \"$blocks\" ] && [ \"$blocks\" != \"$1\" ] || return 1\n")
+                .append("  [ \"$blocks\" != \"$1\" ] || return 1\n")
+                .append("  [ -n \"$blocks\" ] || { echo \"left out the route to $1: it covers only addresses of Floci")
+                .append(" and of Docker's gateway, and more specific routes\" >&2; return 0; }\n")
                 .append("  whole=yes\n")
                 .append("  for block in $blocks; do\n")
                 .append("    keep=\"${keep}$block ${block%/32} \"\n")
@@ -522,9 +532,11 @@ public final class VpcRoutes {
                 .append("  ip addr replace \"$src/32\" dev \"$2\" && ip link set \"$2\" up && tunnels=\"$tunnels $2 \"\n")
                 .append("}\n")
                 .append("keep=' '\n")
-                .append("tunnels=' '\n");
-        StringBuilder replace = new StringBuilder();
-        for (Entry route : routes) {
+                .append("tunnels=' '\n")
+                .append("routed=''\n");
+        List<Entry> gatewaysFirst = Stream.concat(routes.stream().filter(route -> route.gatewayIp() != null),
+                routes.stream().filter(route -> route.gatewayIp() == null)).toList();
+        for (Entry route : gatewaysFirst) {
             Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
             boolean blackhole = route.gatewayIp() == null;
             if (destination.isEmpty() || (!blackhole && !isValidIpv4Address(route.gatewayIp()))) {
@@ -541,15 +553,16 @@ public final class VpcRoutes {
                     .append(": it covers an address the namespace reaches Floci at' >&2\n")
                     .append("else\n")
                     .append("  keep=\"${keep}").append(listed).append(" \"\n")
-                    .append("fi\n");
-            replace.append("case \"$keep\" in *\" ").append(cidr).append(" \"*)\n")
+                    .append("fi\n")
+                    .append("case \"$keep\" in *\" ").append(cidr).append(" \"*)\n")
                     .append("  case \"$(ip -4 route show exact ").append(cidr).append(")\" in\n")
                     .append("    ''|*'proto ").append(ROUTE_PROTOCOL).append("'*) ")
                     .append(device != null ? "tunnel " + route.gatewayIp() + " " + device + " && " : "")
                     .append(blackhole ? "ip route replace blackhole " + cidr : "ip route replace " + cidr + " " + via)
                     .append(device != null ? " src \"$src\"" : "")
                     .append(" proto ").append(ROUTE_PROTOCOL)
-                    .append(" && echo '").append(SET_REPORT).append(cidr).append("'")
+                    .append(" && ").append(blackhole ? "" : "routed=\"$routed " + cidr + "\" && ")
+                    .append("echo '").append(SET_REPORT).append(cidr).append("'")
                     .append(" || { echo 'could not route ").append(cidr).append(" ")
                     .append(device != null ? "through the router " + route.gatewayIp() : via)
                     .append("' >&2; status=1; } ;;\n")
@@ -565,7 +578,6 @@ public final class VpcRoutes {
                 .append("  case \"$keep\" in *\" $destination \"*) ;; *) ip route del $type \"$destination\" proto ")
                 .append(ROUTE_PROTOCOL).append(" || echo \"could not delete $destination\" >&2 ;; esac\n")
                 .append("done\n")
-                .append(replace)
                 .append("for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(").append(TUNNEL_PREFIX)
                 .append("[0-9a-f]*\\)[@:].*/\\1/p'); do\n")
                 .append("  case \"$tunnels\" in *\" $device \"*) ;; *) ip link del \"$device\" ;; esac\n")

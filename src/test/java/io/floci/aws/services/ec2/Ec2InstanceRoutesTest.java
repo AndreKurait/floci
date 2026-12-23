@@ -487,20 +487,26 @@ class Ec2InstanceRoutesTest {
                     END { exit !found }'
                 }
                 around() {
-                  echo $apart | awk -v cidr="$1" 'function n(a, p) { split(a, p, "."); return ((p[1] * 256 + p[2]) \
-                * 256 + p[3]) * 256 + p[4] }
+                  echo $apart | awk -v cidr="$1" -v routed="$routed" 'function n(a, p) { split(a, p, "."); return \
+                ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }
+                    BEGIN { split(cidr, c, "/"); count = split(routed, r, " "); inner = 0;
+                      for (i = 1; i <= count; i++) { split(r[i], d, "/"); if (d[2] + 0 > c[2] + 0) { inner++; \
+                from[inner] = n(d[1]); to[inner] = from[inner] + 2 ^ (32 - d[2]) } } }
                     function put(base, prefix, size, i) { size = 2 ^ (32 - prefix);
+                      for (i = 1; i <= inner; i++) if (base >= from[i] && base + size <= to[i]) return
                       for (i = 1; i <= NF; i++) if (n($i) >= base && n($i) < base + size) {
                         if (prefix < 32) { put(base, prefix + 1); put(base + size / 2, prefix + 1) }
                         return }
                       printf "%d.%d.%d.%d/%d\\n", base / 16777216, base / 65536 % 256, base / 256 % 256, base % 256, \
                 prefix }
-                    { split(cidr, c, "/"); put(n(c[1]), c[2] + 0) }'
+                    { put(n(c[1]), c[2] + 0) }'
                 }
                 blackhole_around() {
                   ip -4 route show match "$1" | grep -q 'proto kernel' || return 1
                   blocks=$(around "$1")
-                  [ -n "$blocks" ] && [ "$blocks" != "$1" ] || return 1
+                  [ "$blocks" != "$1" ] || return 1
+                  [ -n "$blocks" ] || { echo "left out the route to $1: it covers only addresses of Floci and of \
+                Docker's gateway, and more specific routes" >&2; return 0; }
                   whole=yes
                   for block in $blocks; do
                     keep="${keep}$block ${block%/32} "
@@ -525,11 +531,33 @@ class Ec2InstanceRoutesTest {
                 }
                 keep=' '
                 tunnels=' '
+                routed=''
                 if covers 10.99.0.0/16; then
                   echo 'left out the route to 10.99.0.0/16: it covers an address the namespace reaches Floci at' >&2
                 else
                   keep="${keep}10.99.0.0/16 "
                 fi
+                case "$keep" in *" 10.99.0.0/16 "*)
+                  case "$(ip -4 route show exact 10.99.0.0/16)" in
+                    ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 && routed="$routed \
+                10.99.0.0/16" && echo 'set the route to 10.99.0.0/16' || { echo 'could not route 10.99.0.0/16 via \
+                10.0.1.5' >&2; status=1; } ;;
+                    *) echo 'kept the route to 10.99.0.0/16 that is not Floci'"'"'s' >&2 ;;
+                  esac ;;
+                esac
+                if covers 10.98.0.0/16; then
+                  echo 'left out the route to 10.98.0.0/16: it covers an address the namespace reaches Floci at' >&2
+                else
+                  keep="${keep}10.98.0.0/16 "
+                fi
+                case "$keep" in *" 10.98.0.0/16 "*)
+                  case "$(ip -4 route show exact 10.98.0.0/16)" in
+                    ''|*'proto 252'*) tunnel 10.0.0.3 flp0a000003 && ip route replace 10.98.0.0/16 dev flp0a000003 \
+                src "$src" proto 252 && routed="$routed 10.98.0.0/16" && echo 'set the route to 10.98.0.0/16' || \
+                { echo 'could not route 10.98.0.0/16 through the router 10.0.0.3' >&2; status=1; } ;;
+                    *) echo 'kept the route to 10.98.0.0/16 that is not Floci'"'"'s' >&2 ;;
+                  esac ;;
+                esac
                 if blackhole_around 192.0.2.7/32; then
                   :
                 elif covers 192.0.2.7/32; then
@@ -537,23 +565,6 @@ class Ec2InstanceRoutesTest {
                 else
                   keep="${keep}192.0.2.7/32 192.0.2.7 "
                 fi
-                if covers 10.98.0.0/16; then
-                  echo 'left out the route to 10.98.0.0/16: it covers an address the namespace reaches Floci at' >&2
-                else
-                  keep="${keep}10.98.0.0/16 "
-                fi
-                ip -4 route show proto 252 | while read -r type destination rest; do
-                  [ "$type" = blackhole ] || { destination=$type; type=; }
-                  case "$keep" in *" $destination "*) ;; *) ip route del $type "$destination" proto 252 || echo \
-                "could not delete $destination" >&2 ;; esac
-                done
-                case "$keep" in *" 10.99.0.0/16 "*)
-                  case "$(ip -4 route show exact 10.99.0.0/16)" in
-                    ''|*'proto 252'*) ip route replace 10.99.0.0/16 via 10.0.1.5 proto 252 && echo 'set the route \
-                to 10.99.0.0/16' || { echo 'could not route 10.99.0.0/16 via 10.0.1.5' >&2; status=1; } ;;
-                    *) echo 'kept the route to 10.99.0.0/16 that is not Floci'"'"'s' >&2 ;;
-                  esac ;;
-                esac
                 case "$keep" in *" 192.0.2.7/32 "*)
                   case "$(ip -4 route show exact 192.0.2.7/32)" in
                     ''|*'proto 252'*) ip route replace blackhole 192.0.2.7/32 proto 252 && echo 'set the route to \
@@ -561,14 +572,11 @@ class Ec2InstanceRoutesTest {
                     *) echo 'kept the route to 192.0.2.7/32 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac
-                case "$keep" in *" 10.98.0.0/16 "*)
-                  case "$(ip -4 route show exact 10.98.0.0/16)" in
-                    ''|*'proto 252'*) tunnel 10.0.0.3 flp0a000003 && ip route replace 10.98.0.0/16 dev flp0a000003 \
-                src "$src" proto 252 && echo 'set the route to 10.98.0.0/16' || { echo 'could not route 10.98.0.0/16 \
-                through the router 10.0.0.3' >&2; status=1; } ;;
-                    *) echo 'kept the route to 10.98.0.0/16 that is not Floci'"'"'s' >&2 ;;
-                  esac ;;
-                esac
+                ip -4 route show proto 252 | while read -r type destination rest; do
+                  [ "$type" = blackhole ] || { destination=$type; type=; }
+                  case "$keep" in *" $destination "*) ;; *) ip route del $type "$destination" proto 252 || echo \
+                "could not delete $destination" >&2 ;; esac
+                done
                 for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(flp[0-9a-f]*\\)[@:].*/\\1/p'); do
                   case "$tunnels" in *" $device "*) ;; *) ip link del "$device" ;; esac
                 done
