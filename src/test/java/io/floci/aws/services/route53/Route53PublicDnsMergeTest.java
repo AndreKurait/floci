@@ -41,13 +41,12 @@ class Route53PublicDnsMergeTest {
         assertEquals(List.of("192.0.2.17"), answer.addresses());
         assertEquals(17, answer.ttlSeconds());
         assertNotNull(answer.authority());
-        assertTrue(answer.aliased());
         verify(server).resolveOwnedName("target.example.test", 1, (ClientVpc) null);
         verifyNoInteractions(lookup);
     }
 
     @Test
-    void anAliasAnswerSaysItsTargetServesTheNameAndAPlainRecordsDoesNot() {
+    void aPublicAliasAnswersWithItsTargetsAddresses() {
         String name = "api.example.test.";
         ResourceRecordSet alias = record(name, "A", "unused", 60);
         alias.setTtl(null);
@@ -62,12 +61,6 @@ class Route53PublicDnsMergeTest {
 
         DnsAnswer answer = source.resolveAuthoritative(name, 1, null, null).orElseThrow();
         assertEquals(List.of("198.51.100.1"), answer.addresses());
-        assertTrue(answer.aliased());
-
-        publish(name, List.of(record(name, "A", "192.0.2.10", 60)));
-        answer = source.resolveAuthoritative(name, 1, null, null).orElseThrow();
-        assertEquals(List.of("192.0.2.10"), answer.addresses());
-        assertFalse(answer.aliased());
     }
 
     @Test

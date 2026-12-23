@@ -146,7 +146,6 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         List<DnsRecord> answers = new ArrayList<>();
         int ttl = Integer.MAX_VALUE;
         boolean upstream = false;
-        boolean aliased = true;
         try {
             String recordType = switch (type) {
                 case 1 -> "A";
@@ -190,7 +189,6 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                 if (record.getRecords() == null) {
                     return Optional.of(DnsAnswer.refused());
                 }
-                aliased = false;
                 for (ResourceRecord value : record.getRecords()) {
                     if (value == null || value.getValue() == null) {
                         return Optional.of(DnsAnswer.refused());
@@ -211,9 +209,6 @@ public class Route53DnsRecordSource implements DnsRecordSource {
                             .endsWith("." + normalized));
             DnsAnswer answer = answers.isEmpty() ? (exists ? DnsAnswer.noData() : DnsAnswer.nxDomain())
                     : DnsAnswer.typedRecords(answers, ttl);
-            if (aliased && !answers.isEmpty()) {
-                answer = answer.viaAlias();
-            }
             ResourceRecord soaValue = soaSet.getRecords().getFirst();
             if (soaValue == null || soaValue.getValue() == null) {
                 return Optional.of(DnsAnswer.refused());
