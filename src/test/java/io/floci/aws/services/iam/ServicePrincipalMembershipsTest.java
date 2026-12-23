@@ -34,6 +34,13 @@ class ServicePrincipalMembershipsTest {
              "arn:aws:iam::246813579014:root":["example.aws.internal"],
              "arn:aws-cn:iam::246813579012:root":["china.example.aws.internal"]}
             """;
+    private static final String KEYED = "credentials.example.com";
+    private static final String KEYED_FIXTURE = """
+            {"arn:aws:iam::246813579012:root":["example.aws.internal",
+              {"name":"credentials.example.com","context":{"credentials.example.com:region":["eu-west-1"],
+                "credentials.example.com:hostclass":["FLEET-A","FLEET-B"]}}],
+             "arn:aws:iam::246813579014:root":["credentials.example.com"]}
+            """;
 
     @TempDir
     Path directory;
@@ -84,7 +91,22 @@ class ServicePrincipalMembershipsTest {
             "{\"arn:aws:iam::246813579012:root\":[1]}", "{\"arn:aws:iam::246813579012:root\":[\"*\"]}",
             "{\"arn:aws:iam::246813579012:root\":[\"example.aws.internal\",\"example.aws.internal\"]}",
             "{\"arn:aws:iam::246813579012:root\":[\" example.aws.internal\"]}",
-            "{\"arn:aws:iam::246813579012:root\":[],\"arn:aws:iam::246813579012:root\":[\"other.aws.internal\"]}"
+            "{\"arn:aws:iam::246813579012:root\":[],\"arn:aws:iam::246813579012:root\":[\"other.aws.internal\"]}",
+            "{\"arn:aws:iam::246813579012:root\":[{}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\"}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"context\":{\"a.example:key\":[\"v\"]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":[]}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"a.example:key\":[\"v\"]},\"x\":1}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"aws:SourceArn\":[\"v\"]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"b.example:key\":[\"v\"]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"a.example:\":[\"v\"]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"a.example:a key\":[\"v\"]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"a.example:key\":\"v\"}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"a.example:key\":[]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"a.example\",\"context\":{\"a.example:key\":[1]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[{\"name\":\"aws\",\"context\":{\"aws:SourceArn\":[\"v\"]}}]}",
+            "{\"arn:aws:iam::246813579012:root\":[\"a.example\",{\"name\":\"a.example\",\"context\":{\"a.example:key\":[\"v\"]}}]}"
     })
     void malformedFixtureIsRejectedInsteadOfGrantingPartialMemberships(String json) {
         assertThrows(IllegalArgumentException.class, () -> load(json));
@@ -147,6 +169,92 @@ class ServicePrincipalMembershipsTest {
                 evaluator.decide(trust, new IamService.CallerArns(
                         "arn:aws:sts::135792468013:assumed-role/customer/s",
                         "arn:aws:iam::135792468013:role/customer"), "135792468013", Map.of()));
+    }
+
+    @Test
+    void aMembershipBringsTheConditionKeysOfItsOwnServicePrincipalAlone() throws Exception {
+        ServicePrincipalMemberships memberships = load(KEYED_FIXTURE);
+        assertTrue(memberships.contains(SESSION, KEYED));
+        assertEquals(Map.of(KEYED + ":region", List.of("eu-west-1"), KEYED + ":hostclass", List.of("FLEET-A", "FLEET-B")),
+                memberships.conditionKeys(SESSION, KEYED));
+        assertEquals(Map.of(), memberships.conditionKeys(SESSION, SERVICE));
+        assertEquals(Map.of(), memberships.conditionKeys(SESSION, null));
+        assertEquals(Map.of(), memberships.conditionKeys("arn:aws:iam::246813579014:role/worker", KEYED));
+        assertEquals(Map.of(), memberships.conditionKeys("arn:aws:iam::135792468013:role/worker", KEYED));
+    }
+
+    /**
+     * A trust that names the service under a condition on the service's own keys holds for a member that brings them,
+     * and only where the statement names the service: the caller's own request carries no such key.
+     */
+    @Test
+    void trustConditionsOnTheServicesOwnKeysHoldForAMemberThatBringsThem() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        AssumeRolePolicyEvaluator evaluator =
+                new AssumeRolePolicyEvaluator(mapper, new IamPolicyEvaluator(mapper, load(KEYED_FIXTURE)));
+        IamService.CallerArns caller = new IamService.CallerArns(SESSION, ROLE);
+        String trust = """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":["sts:AssumeRole","sts:TagSession"],
+                "Principal":{"Service":["ec2.amazonaws.com","credentials.example.com"]},
+                "Condition":{"ForAnyValue:StringLike":{"credentials.example.com:region":["eu-west-1"],
+                  "credentials.example.com:hostclass":["FLEET-B","FLEET-C*"]}}}}
+                """;
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.ALLOW_ACCOUNT, evaluator.decide(trust, caller, ACCOUNT, Map.of()));
+        assertTrue(evaluator.allowsCompanion("sts:TagSession", trust, caller, ACCOUNT, Map.of()));
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.EXPLICIT_DENY,
+                evaluator.decide(trust.replace("\"Allow\"", "\"Deny\""), caller, ACCOUNT, Map.of()));
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.NEUTRAL,
+                evaluator.decide(trust.replace("eu-west-1", "us-east-1"), caller, ACCOUNT, Map.of()));
+
+        // The key is there, so a condition that wants another value does not hold.
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.NEUTRAL, evaluator.decide(
+                trust.replace("ForAnyValue:StringLike", "StringNotLike"), caller, ACCOUNT, Map.of()));
+
+        IamService.CallerArns withoutKeys = new IamService.CallerArns("arn:aws:sts::246813579014:assumed-role/worker/s",
+                "arn:aws:iam::246813579014:role/worker");
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.NEUTRAL,
+                evaluator.decide(trust, withoutKeys, "246813579014", Map.of()));
+
+        String account = "\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":root\"";
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.NEUTRAL, evaluator.decide(trust.replace(
+                "\"Service\":[\"ec2.amazonaws.com\",\"credentials.example.com\"]", account), caller, ACCOUNT, Map.of()));
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.ALLOW_ACCOUNT, evaluator.decide(trust.replace(
+                "\"Service\":", account + ",\"Service\":"), caller, ACCOUNT, Map.of()));
+        // Beside a principal of its own, a statement that needs no such key still names the caller itself.
+        assertEquals(AssumeRolePolicyEvaluator.TrustDecision.ALLOW, evaluator.decide("""
+                {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
+                "Principal":{"AWS":"%s","Service":"credentials.example.com"}}}
+                """.formatted(ROLE), caller, ACCOUNT, Map.of()));
+    }
+
+    /** The same for a resource policy, as which IAM enforcement also reads the trust of a role that is assumed. */
+    @Test
+    void resourcePolicyConditionsOnTheServicesOwnKeysHoldForAMemberThatBringsThem() throws Exception {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper(), load(KEYED_FIXTURE));
+        String policy = """
+                {"Statement":{"Effect":"Allow","Principal":{"Service":["ec2.amazonaws.com","credentials.example.com"]},
+                "Action":"execute-api:Invoke","Resource":"*",
+                "Condition":{"StringEquals":{"credentials.example.com:region":"eu-west-1"}}}}
+                """;
+        assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT, resourceDecisionOn(evaluator, policy));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                resourceDecisionOn(evaluator, policy.replace("\"Allow\"", "\"Deny\"")));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecisionOn(evaluator, policy.replace("eu-west-1", "us-east-1")));
+        // The key is there, so a condition that wants another value or none does not hold.
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                resourceDecisionOn(evaluator, policy.replace("StringEquals", "StringNotEquals")));
+        String account = "\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":root\"";
+        assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecisionOn(evaluator, policy.replace(
+                "\"Service\":[\"ec2.amazonaws.com\",\"credentials.example.com\"]", account)));
+        assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT,
+                resourceDecisionOn(evaluator, policy.replace("\"Service\":", account + ",\"Service\":")));
+        assertEquals(ResourcePolicyDecision.ALLOW, resourceDecisionOn(evaluator, policy
+                .replace("\"Service\":", "\"AWS\":\"" + ROLE + "\",\"Service\":").replace("StringEquals", "StringNotEquals")));
+    }
+
+    private static ResourcePolicyDecision resourceDecisionOn(IamPolicyEvaluator evaluator, String policy) {
+        return evaluator.evaluateResourcePolicyFor(List.of(policy), RequestPrincipal.roleSession(SESSION, ROLE),
+                "execute-api:Invoke", "*", Map.of());
     }
 
     private static String policy(String effect) {

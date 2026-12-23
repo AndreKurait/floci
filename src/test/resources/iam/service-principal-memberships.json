@@ -1,4 +1,5 @@
 {
   "arn:aws:iam::246813579012:root": ["example.aws.internal", "example.amazonaws.com"],
-  "arn:aws:iam::246813579014:root": ["example.aws.internal"]
+  "arn:aws:iam::246813579014:root": ["example.aws.internal",
+    {"name": "credentials.example.com", "context": {"credentials.example.com:region": ["us-east-1"]}}]
 }
