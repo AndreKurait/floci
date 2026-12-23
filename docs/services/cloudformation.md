@@ -2767,7 +2767,7 @@ that a request can leave again, with a stack event such as `Floci stopped before
 | Stored status | What happens |
 |---|---|
 | `DELETE_IN_PROGRESS` | The delete goes on, and ends in `DELETE_COMPLETE` or `DELETE_FAILED` |
-| `CREATE_IN_PROGRESS`, `ROLLBACK_IN_PROGRESS` | The create is rolled back, to `ROLLBACK_COMPLETE` or `ROLLBACK_FAILED`. With `DisableRollback`, and for a nested stack, whose parent deletes it: `CREATE_FAILED` |
+| `CREATE_IN_PROGRESS`, `ROLLBACK_IN_PROGRESS` | The create is rolled back, to `ROLLBACK_COMPLETE` or `ROLLBACK_FAILED`. With `OnFailure` set to `DELETE` the stack is deleted. With `DisableRollback` or `DO_NOTHING`, and for a nested stack, whose parent deletes it: `CREATE_FAILED` |
 | `UPDATE_IN_PROGRESS`, `UPDATE_ROLLBACK_IN_PROGRESS` | `UPDATE_ROLLBACK_FAILED`. The resources the update had started on are `UPDATE_FAILED`, and `ContinueUpdateRollback` rolls them back |
 | `UPDATE_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_COMPLETE`, as the update itself was done. The stack's next update or its delete removes the old resources that are left |
 | `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` | `UPDATE_ROLLBACK_COMPLETE` |
