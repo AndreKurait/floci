@@ -146,16 +146,17 @@ public class StreamBatchFailures {
 
     /**
      * Sends the invocation record of a discarded batch to the mapping's OnFailure destination, if it
-     * has one. A refused send is logged and the batch is dropped all the same, as AWS does.
+     * has one. A refused send is logged and the batch is dropped all the same, as AWS does. Returns whether
+     * the destination took the record.
      */
-    void sendToOnFailureDestination(EventSourceMapping esm, DiscardedBatch batch, InvokeResult invokeResult,
+    boolean sendToOnFailureDestination(EventSourceMapping esm, DiscardedBatch batch, InvokeResult invokeResult,
                                     int invokeCount, String condition) {
         if (esm.getDestinationConfig() == null || esm.getDestinationConfig().getOnFailure() == null) {
-            return;
+            return false;
         }
         String destinationArn = esm.getDestinationConfig().getOnFailure().getDestination();
         if (destinationArn == null || destinationArn.isBlank()) {
-            return;
+            return false;
         }
 
         // A poller thread carries no request context, so the destination's account is set before
@@ -188,13 +189,15 @@ public class StreamBatchFailures {
             } else {
                 LOG.warnv("ESM {0}: unsupported OnFailure destination {1}, discarding the batch",
                         esm.getUuid(), destinationArn);
-                return;
+                return false;
             }
             LOG.infov("ESM {0}: sent the discarded batch of shard {1} to {2}",
                     esm.getUuid(), batch.shardId(), destinationArn);
+            return true;
         } catch (Exception e) {
             LOG.errorv(e, "ESM {0}: failed to send to OnFailure destination {1}, discarding the batch",
                     esm.getUuid(), destinationArn);
+            return false;
         }
     }
 

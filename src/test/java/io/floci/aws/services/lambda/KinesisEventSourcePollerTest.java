@@ -1399,7 +1399,7 @@ class KinesisEventSourcePollerTest {
         KinesisEventSourcePoller real = new KinesisEventSourcePoller(vertx, kinesisService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), esmStore, config, MAPPER,
                 new PipesFilterMatcher(MAPPER), UnenforcedServiceRoles.batchFailures(sqsService, snsService, s3Service, MAPPER, config),
-                keyAuthorizer);
+                keyAuthorizer, new EventSourceMappingActivity());
         try {
             real.startPolling(esm);
 

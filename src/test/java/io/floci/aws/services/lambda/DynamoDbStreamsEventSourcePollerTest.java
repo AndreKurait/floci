@@ -2614,7 +2614,7 @@ class DynamoDbStreamsEventSourcePollerTest {
         Vertx vertx = Vertx.vertx();
         DynamoDbStreamsEventSourcePoller real = new DynamoDbStreamsEventSourcePoller(
                 vertx, reader, executorService, new LambdaTargetResolver(functionStore, aliasStore),
-                store, OBJECT_MAPPER, config, filterMatcher, batchFailures());
+                store, OBJECT_MAPPER, config, filterMatcher, batchFailures(), new EventSourceMappingActivity());
         try {
             real.startPolling(esm);
 

@@ -1106,6 +1106,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_API_MAX_PORT` | `12499` | Last port in the Lambda Runtime API range. One port is held per running container, so the range width caps concurrent executions. Each running container also holds two streaming Docker connections plus one per extension, so a wider range needs a matching `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` |
 | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | `./data/lambda-code` | Directory where Lambda ZIP files are stored |
 | `FLOCI_SERVICES_LAMBDA_POLL_INTERVAL_MS` | `1000` | Event-source mapping poll interval (milliseconds) |
+| `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the `AWS/Lambda` event source mapping metrics of a mapping with `MetricsConfig` `EventCount` |
 | `FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS` | `60` | Wait before the first retry of a failed asynchronous invocation (seconds); the second waits twice this, `0` retries back to back |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_IDLE_TIMEOUT_SECONDS` | `300` | Idle container shutdown timeout (seconds) |
 | `FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS` | `10` | Time a newly started runtime has to finish its init and request its first invocation (seconds). A function whose `Timeout` plus 2 seconds is longer waits that long instead. See [Slow cold starts](#slow-cold-starts) |
@@ -2126,9 +2127,27 @@ rejected with `InvalidParameterValueException`. `GetEventSourceMapping` and
 passes an empty list clears it. A CloudFormation `AWS::Lambda::EventSourceMapping`
 passes `MetricsConfig` on the same way, and a stack update that drops it clears it.
 
-!!! note "Enforcement status"
-    The setting is stored and returned, but Floci does not publish the
-    event source mapping metrics to CloudWatch yet.
+A mapping that is enabled and names `EventCount` publishes the event count metrics to Floci's
+CloudWatch, namespace `AWS/Lambda`, dimension `EventSourceMappingUUID`, unit `Count`. Each minute carries
+one sample of each metric, zero when nothing happened, as AWS emits them:
+
+| Metric | Source |
+|--------|--------|
+| `PolledEventCount`, `FilteredOutEventCount`, `InvokedEventCount`, `FailedInvokeEventCount` | SQS, Kinesis, DynamoDB Streams |
+| `DeletedEventCount` | SQS |
+| `DroppedEventCount`, `OnFailureDestinationDeliveredEventCount` | Kinesis, DynamoDB Streams |
+
+`FailedInvokeEventCount` counts the events of an invocation that failed, throttled calls excepted, and the
+events a `ReportBatchItemFailures` response names. A retried batch counts again, as in AWS. A disabled mapping
+publishes nothing, and so does one that has not named `EventCount`.
+`FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED=false` switches the publisher off. The published
+resource also appears under `AWS::Lambda::EventSourceMapping` for CloudWatch OTel enrichment.
+
+!!! note "Limits"
+    Only the SQS, Kinesis and DynamoDB Streams pollers are counted: a mapping on another source publishes
+    nothing. `CommittedEventCount`, the `ErrorCount` and `KafkaMetrics` groups and provisioned pollers are not
+    published. On a stream mapping with `ParallelizationFactor` above 1, polled, filtered, dropped and
+    delivered events are counted once per round, not once per shard poll.
 
 ### ParallelizationFactor (Kinesis and DynamoDB Streams only)
 

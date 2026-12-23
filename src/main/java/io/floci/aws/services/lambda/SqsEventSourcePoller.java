@@ -68,6 +68,7 @@ public class SqsEventSourcePoller implements Resettable {
     private final String baseUrl;
     private final ObjectMapper objectMapper;
     private final PipesFilterMatcher filterMatcher;
+    private final EventSourceMappingActivity activity;
     private final ConcurrentHashMap<String, Long> timerIds = new ConcurrentHashMap<>();
     // Tracks ESMs with an in-flight poll to prevent concurrent deliveries of the same message
     private final ConcurrentHashMap<String, Boolean> activePolls = new ConcurrentHashMap<>();
@@ -85,9 +86,10 @@ public class SqsEventSourcePoller implements Resettable {
                                 EsmStore esmStore, EmulatorConfig config,
                                 ObjectMapper objectMapper,
                                 PipesFilterMatcher filterMatcher,
-                                SqsKeyAuthorizer keyAuthorizer) {
+                                SqsKeyAuthorizer keyAuthorizer,
+                                EventSourceMappingActivity activity) {
         this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper,
-                filterMatcher, newPollExecutor(), keyAuthorizer);
+                filterMatcher, newPollExecutor(), keyAuthorizer, activity);
     }
 
     /**
@@ -102,6 +104,20 @@ public class SqsEventSourcePoller implements Resettable {
                          PipesFilterMatcher filterMatcher,
                          ExecutorService pollExecutor,
                          SqsKeyAuthorizer keyAuthorizer) {
+        this(vertx, sqsService, executorService, targetResolver, esmStore, config, objectMapper, filterMatcher,
+                pollExecutor, keyAuthorizer, new EventSourceMappingActivity());
+    }
+
+    /** Test seam: {@code activity} counts the events of each mapping for the event source mapping metrics. */
+    SqsEventSourcePoller(Vertx vertx, SqsService sqsService,
+                         LambdaExecutorService executorService,
+                         LambdaTargetResolver targetResolver,
+                         EsmStore esmStore, EmulatorConfig config,
+                         ObjectMapper objectMapper,
+                         PipesFilterMatcher filterMatcher,
+                         ExecutorService pollExecutor,
+                         SqsKeyAuthorizer keyAuthorizer,
+                         EventSourceMappingActivity activity) {
         this.vertx = vertx;
         this.sqsService = sqsService;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
@@ -114,6 +130,7 @@ public class SqsEventSourcePoller implements Resettable {
         this.objectMapper = objectMapper;
         this.filterMatcher = filterMatcher;
         this.pollExecutor = pollExecutor;
+        this.activity = activity;
     }
 
     private static ExecutorService newPollExecutor() {
@@ -255,6 +272,8 @@ public class SqsEventSourcePoller implements Resettable {
                     return;
                 }
 
+                activity.polled(esm.getUuid(), received.size());
+
                 List<Message> messages;
                 Map<String, ReceivedMessage> receivedById;
                 if (window <= 0) {
@@ -309,12 +328,14 @@ public class SqsEventSourcePoller implements Resettable {
                     }
                     matched = EsmFilterCriteriaUtils.selectMatched(
                             messages, recordNodes, filterMatcher.applyFilterCriteria(recordNodes, filterParams));
+                    activity.filteredOut(esm.getUuid(), messages.size() - matched.size());
                     Set<Message> keep = Collections.newSetFromMap(new IdentityHashMap<>());
                     keep.addAll(matched);
                     for (Message m : messages) {
                         if (!keep.contains(m)) {
                             try {
                                 sqsService.deleteMessage(esm.getQueueUrl(), m.getReceiptHandle(), esm.getRegion());
+                                activity.deleted(esm.getUuid(), 1);
                             } catch (Exception e) {
                                 LOG.warnv("ESM {0}: failed to delete filtered-out message {1}: {2}",
                                         esm.getUuid(), m.getMessageId(), e.getMessage());
@@ -329,6 +350,7 @@ public class SqsEventSourcePoller implements Resettable {
                 String eventJson = buildSqsEvent(matched, esm);
                 LOG.infov("ESM {0}: invoking function {1}", esm.getUuid(), fn.getFunctionName());
                 InvokeResult result;
+                activity.invoked(esm.getUuid(), matched.size());
                 try {
                     String qualifier = LambdaTargetResolver.mappingQualifier(esm);
                     result = qualifier == null
@@ -340,6 +362,7 @@ public class SqsEventSourcePoller implements Resettable {
                                 esm.getUuid(), fn.getFunctionName());
                         return;
                     }
+                    activity.failedInvoke(esm.getUuid(), matched.size());
                     throw e;
                 }
 
@@ -352,10 +375,12 @@ public class SqsEventSourcePoller implements Resettable {
                             : matched.stream().filter(m -> !failedIds.contains(m.getMessageId())).toList();
                     LOG.infov("ESM {0}: Lambda succeeded, deleting {1} of {2} delivered message(s) ({3} reported as failed)",
                             esm.getUuid(), toDelete.size(), matched.size(), failedIds.size());
+                    activity.failedInvoke(esm.getUuid(), matched.size() - toDelete.size());
                     for (Message msg : toDelete) {
                         try {
                             sqsService.deleteMessage(esm.getQueueUrl(),
                                     msg.getReceiptHandle(), esm.getRegion());
+                            activity.deleted(esm.getUuid(), 1);
                         } catch (Exception e) {
                             LOG.warnv("Failed to delete message {0}: {1}",
                                     msg.getMessageId(), e.getMessage());
@@ -372,6 +397,7 @@ public class SqsEventSourcePoller implements Resettable {
                 } else {
                     LOG.warnv("ESM {0}: Lambda returned error [{1}], returning {2} delivered message(s) to queue for retry/redrive",
                             esm.getUuid(), result.getFunctionError(), matched.size());
+                    activity.failedInvoke(esm.getUuid(), matched.size());
                     returnMessagesToQueue(esm, matched, receivedById);
                 }
             } catch (Exception e) {

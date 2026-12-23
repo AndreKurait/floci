@@ -645,6 +645,7 @@ floci:
       code-path: ./data/lambda-code
       zip-max-entries: 100000
       poll-interval-ms: 1000
+      cloudwatch-metrics-enabled: true        # FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED - publish AWS/Lambda event source mapping metrics to CloudWatch once a minute, for the mappings that set MetricsConfig EventCount
       async-retry-delay-seconds: 60           # FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS - a failed Event invocation waits this before its first retry and twice this before its second (AWS: 1 min, then 2); 0 retries back to back
       container-idle-timeout-seconds: 300
       init-timeout-seconds: 10                # FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS - time a cold runtime has to request its first invocation; the function's Timeout wins when longer

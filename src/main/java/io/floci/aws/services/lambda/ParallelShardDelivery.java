@@ -80,15 +80,23 @@ final class ParallelShardDelivery<R> {
     private final StreamBatchFailures batchFailures;
     private final LongSupplier clock;
     private final long pollIntervalMs;
+    private final EventSourceMappingActivity activity;
     /** Keyed by {@code uuid:shardId}; a shard with nothing done out of order and nothing to retry has no entry. */
     private final Map<String, Progress<R>> progress = new ConcurrentHashMap<>();
 
     ParallelShardDelivery(ExecutorService executor, StreamBatchFailures batchFailures, LongSupplier clock,
                           long pollIntervalMs) {
+        this(executor, batchFailures, clock, pollIntervalMs, new EventSourceMappingActivity());
+    }
+
+    /** {@code activity} counts the events of each mapping for the event source mapping metrics. */
+    ParallelShardDelivery(ExecutorService executor, StreamBatchFailures batchFailures, LongSupplier clock,
+                          long pollIntervalMs, EventSourceMappingActivity activity) {
         this.executor = executor;
         this.batchFailures = batchFailures;
         this.clock = clock;
         this.pollIntervalMs = pollIntervalMs;
+        this.activity = activity;
     }
 
     /** Also true for a mapping set back to 1 until the records done out of order are behind the checkpoint. */
@@ -150,9 +158,12 @@ final class ParallelShardDelivery<R> {
             done.addAll(earlier.done());
             // A record the stream has trimmed since is not in the window any more.
             done.retainAll(sequenceNumbers(window));
+            // The window starts with the records an earlier round already counted as polled.
+            activity.polled(esm.getUuid(), Math.max(0, window.size() - earlier.seen()));
 
             List<R> open = window.stream().filter(record -> !done.contains(shard.sequenceNumber(record))).toList();
             List<R> matched = shard.matched(open);
+            activity.filteredOut(esm.getUuid(), open.size() - matched.size());
             Set<String> deliverable = sequenceNumbers(matched);
             finish(open.stream().filter(record -> !deliverable.contains(shard.sequenceNumber(record))).toList());
 
@@ -249,6 +260,9 @@ final class ParallelShardDelivery<R> {
                 return;
             }
             int lowestFailed = result.getFunctionError() == null ? shard.lowestFailedIndex(result, records) : 0;
+            if (result.getFunctionError() == null) {
+                activity.failedInvoke(esm.getUuid(), records.size() - lowestFailed);
+            }
             finish(records.subList(0, lowestFailed));
             // A failure is counted, and may discard the batch, only for a mapping that is still polled.
             if (lowestFailed == records.size() || !shard.stillActive()) {
@@ -294,7 +308,13 @@ final class ParallelShardDelivery<R> {
         private void discard(List<R> records, InvokeResult result, int invokeCount, String condition) {
             LOG.warnv("ESM {0}: {1} after {2} invocation(s), discarding {3} record(s) of shard {4}",
                     esm.getUuid(), condition, invokeCount, records.size(), shard.shardId());
-            batchFailures.sendToOnFailureDestination(esm, shard.discardedBatch(records), result, invokeCount, condition);
+            boolean delivered = batchFailures.sendToOnFailureDestination(esm, shard.discardedBatch(records), result,
+                    invokeCount, condition);
+            if (delivered) {
+                activity.onFailureDestinationDelivered(esm.getUuid(), records.size());
+            } else {
+                activity.dropped(esm.getUuid(), records.size());
+            }
             shard.ifStillActive(() -> finish(records));
         }
 

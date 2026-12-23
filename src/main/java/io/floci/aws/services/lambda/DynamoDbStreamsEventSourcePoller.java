@@ -69,6 +69,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
     private volatile boolean quiesced;
     private final ExecutorService pollExecutor;
     private final ParallelShardDelivery<DynamoDbStreamReader.Record> parallelDelivery;
+    private final EventSourceMappingActivity activity;
 
     @Inject
     public DynamoDbStreamsEventSourcePoller(Vertx vertx, DynamoDbStreamReader streamReader,
@@ -78,9 +79,10 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
                                             ObjectMapper objectMapper,
                                             EmulatorConfig config,
                                             PipesFilterMatcher filterMatcher,
-                                            StreamBatchFailures batchFailures) {
+                                            StreamBatchFailures batchFailures,
+                                            EventSourceMappingActivity activity) {
         this(vertx, streamReader, executorService, targetResolver, esmStore, objectMapper, config,
-                filterMatcher, batchFailures, System::currentTimeMillis);
+                filterMatcher, batchFailures, System::currentTimeMillis, newPollExecutor(), activity);
     }
 
     DynamoDbStreamsEventSourcePoller(Vertx vertx, DynamoDbStreamReader streamReader,
@@ -107,6 +109,22 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
                                      StreamBatchFailures batchFailures,
                                      LongSupplier clock,
                                      ExecutorService pollExecutor) {
+        this(vertx, streamReader, executorService, targetResolver, esmStore, objectMapper, config,
+                filterMatcher, batchFailures, clock, pollExecutor, new EventSourceMappingActivity());
+    }
+
+    /** Test seam: {@code activity} counts the events of each mapping for the event source mapping metrics. */
+    DynamoDbStreamsEventSourcePoller(Vertx vertx, DynamoDbStreamReader streamReader,
+                                     LambdaExecutorService executorService,
+                                     LambdaTargetResolver targetResolver,
+                                     EsmStore esmStore,
+                                     ObjectMapper objectMapper,
+                                     EmulatorConfig config,
+                                     PipesFilterMatcher filterMatcher,
+                                     StreamBatchFailures batchFailures,
+                                     LongSupplier clock,
+                                     ExecutorService pollExecutor,
+                                     EventSourceMappingActivity activity) {
         this.vertx = vertx;
         this.streamReader = streamReader;
         this.executorService = executorService;
@@ -118,7 +136,9 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         this.batchFailures = batchFailures;
         this.clock = clock;
         this.pollExecutor = pollExecutor;
-        this.parallelDelivery = new ParallelShardDelivery<>(pollExecutor, batchFailures, clock, pollIntervalMs);
+        this.activity = activity;
+        this.parallelDelivery = new ParallelShardDelivery<>(pollExecutor, batchFailures, clock, pollIntervalMs,
+                activity);
     }
 
     private static ExecutorService newPollExecutor() {
@@ -361,6 +381,8 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
 
         List<DynamoDbStreamReader.Record> matched = matchedRecords(esm, records);
         if (matched.isEmpty()) {
+            activity.polled(esm.getUuid(), records.size());
+            activity.filteredOut(esm.getUuid(), records.size());
             clearBatchState(batchKey);
             advanceCheckpoint(esm, shardId, newestFetchedSeq);
             return;
@@ -373,6 +395,8 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         if (skippedPastRetention(esm, shardId, batchKey, records, now)) {
             return;
         }
+        activity.polled(esm.getUuid(), records.size());
+        activity.filteredOut(esm.getUuid(), records.size() - matched.size());
 
         LOG.infov("DynamoDB Streams ESM {0}: delivering {1} of {2} record(s) to {3}",
                 esm.getUuid(), matched.size(), records.size(), esm.getFunctionName());
@@ -399,6 +423,9 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         CheckpointOutcome outcome = invokeResult.getFunctionError() == null
                 ? successfulInvocationCheckpoint(esm, invokeResult, lastSeq, records, matched)
                 : new CheckpointOutcome(null, 0);
+        if (invokeResult.getFunctionError() == null) {
+            activity.failedInvoke(esm.getUuid(), reportedFailures(records, matched, outcome.lowestFailedIndex()));
+        }
 
         if (outcome.lowestFailedIndex() == records.size()) {
             clearBatchState(batchKey);
@@ -513,9 +540,35 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
     private InvokeResult invoke(EventSourceMapping esm, LambdaFunction fn, List<DynamoDbStreamReader.Record> records) {
         byte[] event = buildDynamoDbEvent(records, esm).getBytes();
         String qualifier = LambdaTargetResolver.mappingQualifier(esm);
-        return qualifier == null
-                ? executorService.invoke(fn, event, InvocationType.RequestResponse)
-                : executorService.invoke(fn, event, InvocationType.RequestResponse, 0, qualifier);
+        activity.invoked(esm.getUuid(), records.size());
+        InvokeResult result;
+        try {
+            result = qualifier == null
+                    ? executorService.invoke(fn, event, InvocationType.RequestResponse)
+                    : executorService.invoke(fn, event, InvocationType.RequestResponse, 0, qualifier);
+        } catch (AwsException e) {
+            if (!"TooManyRequestsException".equals(e.getErrorCode())) {
+                activity.failedInvoke(esm.getUuid(), records.size());
+            }
+            throw e;
+        }
+        if (result.getFunctionError() != null) {
+            activity.failedInvoke(esm.getUuid(), records.size());
+        }
+        return result;
+    }
+
+    /** How many delivered records the function reported as failed: those from its lowest failed one on. */
+    private static int reportedFailures(List<DynamoDbStreamReader.Record> fetched,
+                                        List<DynamoDbStreamReader.Record> delivered, int lowestFailedIndex) {
+        if (lowestFailedIndex >= fetched.size()) {
+            return 0;
+        }
+        Set<String> retried = new HashSet<>();
+        for (DynamoDbStreamReader.Record rec : fetched.subList(lowestFailedIndex, fetched.size())) {
+            retried.add(rec.sequenceNumber());
+        }
+        return (int) delivered.stream().filter(rec -> retried.contains(rec.sequenceNumber())).count();
     }
 
     private record CheckpointOutcome(String checkpoint, int lowestFailedIndex) {}
@@ -529,8 +582,14 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
             clearBatchState(key);
             return;
         }
-        batchFailures.sendToOnFailureDestination(esm, discardedBatch(esm, shardId, failure.records()),
-                failure.invokeResult(), failure.invokeCount(), failure.condition());
+        boolean delivered = batchFailures.sendToOnFailureDestination(esm,
+                discardedBatch(esm, shardId, failure.records()), failure.invokeResult(), failure.invokeCount(),
+                failure.condition());
+        if (delivered) {
+            activity.onFailureDestinationDelivered(esm.getUuid(), failure.records().size());
+        } else {
+            activity.dropped(esm.getUuid(), failure.records().size());
+        }
         clearBatchState(key);
         advanceCheckpoint(esm, shardId, failure.advanceTo());
     }

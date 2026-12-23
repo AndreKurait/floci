@@ -66,6 +66,7 @@ class SqsEventSourcePollerTest {
     private LambdaExecutorService executorService;
     private LambdaFunctionStore functionStore;
     private LambdaAliasStore aliasStore;
+    private final EventSourceMappingActivity activity = new EventSourceMappingActivity();
 
     @BeforeEach
     void setUp() {
@@ -92,7 +93,8 @@ class SqsEventSourcePollerTest {
                 OBJECT_MAPPER,
                 new PipesFilterMatcher(OBJECT_MAPPER),
                 polls,
-                allowQueueKeys());
+                allowQueueKeys(),
+                activity);
         emulatorConfig = config;
     }
 
@@ -837,7 +839,7 @@ class SqsEventSourcePollerTest {
     private void pollerWith(SqsKeyAuthorizer keys) {
         poller =new SqsEventSourcePoller(mock(Vertx.class), sqsService, executorService,
                 new LambdaTargetResolver(functionStore, aliasStore), mock(EsmStore.class), emulatorConfig,
-                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls, keys);
+                OBJECT_MAPPER, new PipesFilterMatcher(OBJECT_MAPPER), polls, keys, activity);
     }
 
     private static final String BODY_PATTERN = "{\"body\":{\"type\":[\"order\"]}}";
@@ -957,6 +959,47 @@ class SqsEventSourcePollerTest {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    @Test
+    void eventSourceMappingActivityCountsPolledFilteredInvokedAndDeletedEvents() {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esmWithFilter(10, BODY_PATTERN);
+        stubReceive(esm, List.of(msgBody("m1", "{\"type\":\"order\"}"), msgBody("m2", "{\"type\":\"refund\"}")));
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult());
+
+        awaitPoll(poller.pollAndInvoke(esm));
+        awaitPollCompleted(esm);
+
+        assertEquals(new EventSourceMappingActivity.Snapshot(2, 1, 1, 0, 2, 0, 0), activity.drain(esm.getUuid()));
+    }
+
+    @Test
+    void eventSourceMappingActivityCountsAFunctionErrorAsFailedInvokesAndDeletesNothing() {
+        LambdaFunction fn = stubThrowFn();
+        EventSourceMapping esm = esm();
+        esm.setBatchSize(2);
+        stubReceive(esm, List.of(message("m1"), message("m2")));
+        when(sqsService.getQueueAttributes(eq(esm.getQueueUrl()), any(), eq("us-east-1")))
+                .thenReturn(Map.of("VisibilityTimeout", "2"));
+        InvokeResult err = new InvokeResult();
+        err.setFunctionError("Handled");
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(err);
+
+        awaitPoll(poller.pollAndInvoke(esm));
+        awaitPollCompleted(esm);
+
+        assertEquals(new EventSourceMappingActivity.Snapshot(2, 0, 2, 2, 0, 0, 0), activity.drain(esm.getUuid()));
+    }
+
+    @Test
+    void eventSourceMappingActivityCountsReportedItemFailuresAsFailedInvokes() {
+        EventSourceMapping esm = pollReportingBatch("{\"batchItemFailures\":[{\"itemIdentifier\":\"m2\"}]}");
+        awaitPollCompleted(esm);
+
+        assertEquals(new EventSourceMappingActivity.Snapshot(2, 0, 2, 1, 1, 0, 0), activity.drain(esm.getUuid()));
     }
 
     // ───────────────────────── ReportBatchItemFailures ─────────────────────────

@@ -4805,6 +4805,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long pollIntervalMs();
 
         /**
+         * Publish the AWS/Lambda event source mapping metrics of the mappings that set
+         * {@code MetricsConfig.Metrics} to {@code EventCount} to CloudWatch once a minute.
+         *
+         * Env var: FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
+        /**
          * Seconds before the first retry of a failed asynchronous invocation. Retry n waits n times
          * this, so the default of 60 matches AWS: one minute, then two. Zero retries back to back.
          */

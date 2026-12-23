@@ -14,7 +14,8 @@ import java.util.List;
  * "MetricsConfig": { "Metrics": ["EventCount"] }
  * }</pre>
  *
- * <p>Floci stores and returns the setting; it does not publish the metrics yet.
+ * <p>Floci stores and returns the setting, and {@code EventCount} makes the mapping publish its AWS/Lambda event
+ * count metrics to CloudWatch.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
