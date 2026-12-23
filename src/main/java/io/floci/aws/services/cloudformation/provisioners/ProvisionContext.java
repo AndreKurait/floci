@@ -352,9 +352,9 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
-     * Resolves an optional property that narrows whom a permission lets in, or null where the template has none. One
-     * that is there but empty, such as a {@code Ref} to a parameter without a value, is refused: without it the
-     * permission would let in everyone its principal names.
+     * Resolves an optional property that limits what a permission, role or user may do, or null where the template has
+     * none, {@code AWS::NoValue} included. One that is there but empty, such as a {@code Ref} to a parameter without a
+     * value, is refused: the resource would be made without the limit.
      */
     public String resolveOptionalLimit(JsonNode props, String name, String resourceType) {
         if (props == null || !props.has(name)) {

@@ -15,6 +15,8 @@ import io.floci.aws.testutil.IamInlinePolicyMock;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,6 +44,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class IamUserCfnProvisionerTest {
@@ -524,29 +527,38 @@ class IamUserCfnProvisionerTest {
         verify(iam, never()).putUserPermissionsBoundary(any(), any(), any());
     }
 
-    // {"Fn::If": [cond, arn, {"Ref": "AWS::NoValue"}]} resolves to "", which must mean
-    // "no boundary", not a policy named "".
     @Test
-    void createTreatsABlankPermissionsBoundaryAsAbsent() {
+    void createWithoutAValueForThePermissionsBoundarySetsNone() {
         stubCreate("custom-user", "/");
 
         provisioner.provision(resource(), props("""
-                {"UserName": "custom-user", "PermissionsBoundary": ""}
-                """), ctx());
+                {"UserName": "custom-user", "PermissionsBoundary": {"Ref": "AWS::NoValue"}}
+                """), ProvisionContexts.standalone(null, null));
 
         verify(iam).createUser(eq("custom-user"), eq("/"), isNull());
     }
 
     @Test
-    void updateTreatsABlankPermissionsBoundaryAsDropped() {
+    void updateWithoutAValueForThePermissionsBoundaryRemovesIt() {
         StackResource r = adoptExistingUser(BOUNDARY_OLD);
 
         provisioner.provision(r, props("""
-                {"UserName": "my-user", "PermissionsBoundary": ""}
-                """), updateCtx("my-user"));
+                {"UserName": "my-user", "PermissionsBoundary": {"Ref": "AWS::NoValue"}}
+                """), ProvisionContexts.standalone("my-user", null));
 
         verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
         verify(iam, never()).putUserPermissionsBoundary(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"\"", "\" \"", "null"})
+    void anEmptyPermissionsBoundaryIsRefusedBeforeTouchingIam(String boundary) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(resource(),
+                props("{\"UserName\":\"custom-user\",\"PermissionsBoundary\":" + boundary + "}"),
+                ProvisionContexts.standalone(null, null)));
+
+        assertEquals("AWS::IAM::User PermissionsBoundary must not be empty.", failure.getMessage());
+        verifyNoInteractions(iam);
     }
 
     @Test

@@ -72,8 +72,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         List<String> managedPolicyArns = ctx.resolveStringList(props, "ManagedPolicyArns");
         List<String> groups = ctx.resolveStringList(props, "Groups");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        // Blank means absent: Fn::If with Ref AWS::NoValue resolves to "" (CDK bootstrap does this).
-        String permissionsBoundary = ctx.resolveOrDefault(props, "PermissionsBoundary", null);
+        String permissionsBoundary = ctx.resolveOptionalLimit(props, "PermissionsBoundary", "AWS::IAM::User");
         LoginProfileSetting loginProfile = resolveLoginProfile(props, ctx);
         boolean loginProfileDropped = loginProfile == null && ctx.previouslyDeclared("LoginProfile");
 
