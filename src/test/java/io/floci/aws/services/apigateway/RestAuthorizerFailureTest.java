@@ -24,6 +24,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -145,6 +146,18 @@ class RestAuthorizerFailureTest {
                 () -> assertEquals(500, invoke()));
         verifyNoInteractions(lambda);
         assertTrue(records.stream().noneMatch(record -> "Authorizer failure: {0}".equals(record.getMessage())));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"tok.*,TOKEN,200", "ken,TOKEN,401", "[,TOKEN,401", "ken,REQUEST,200"})
+    void aTokenThatDoesNotMatchTheValidationExpressionNeverReachesTheFunction(String expression, String type,
+                                                                              int status) {
+        authorizer.setType(type);
+        authorizer.setIdentityValidationExpression(expression);
+        when(direct.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        assertEquals(status, invoke());
+        verify(lambda, times(status == 200 ? 1 : 0)).invokeTarget(anyString(), anyString(), any(byte[].class), any());
     }
 
     private int invoke() {

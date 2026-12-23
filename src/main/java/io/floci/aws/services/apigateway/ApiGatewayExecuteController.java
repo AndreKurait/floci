@@ -1817,6 +1817,9 @@ public class ApiGatewayExecuteController {
             if (("TOKEN".equals(auth.getType()) || ttl > 0) && identities == null) {
                 return authorizerError(scope, GatewayResponseType.UNAUTHORIZED, 401);
             }
+            if ("TOKEN".equals(auth.getType()) && !auth.acceptsIdentity(identities.getFirst())) {
+                return authorizerError(scope, GatewayResponseType.UNAUTHORIZED, 401);
+            }
             RestLambdaAuthorizer.CacheKey key = new RestLambdaAuthorizer.CacheKey(
                     new StageScope(regionResolver.getAccountId(), region, apiId, stageName),
                     stage.getDeploymentId(), auth.getId(), auth.getAuthorizerUri(), auth.getType(),

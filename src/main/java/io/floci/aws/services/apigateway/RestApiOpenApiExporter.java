@@ -74,6 +74,7 @@ final class RestApiOpenApiExporter {
                 put(definition, "authorizerUri", authorizer.getAuthorizerUri());
                 put(definition, "authorizerCredentials", authorizer.getAuthorizerCredentials());
                 put(definition, "identitySource", source);
+                put(definition, "identityValidationExpression", authorizer.getIdentityValidationExpression());
                 if (authorizer.getAuthorizerResultTtlInSeconds() != null) {
                     definition.put("authorizerResultTtlInSeconds",
                             Integer.parseInt(authorizer.getAuthorizerResultTtlInSeconds()));

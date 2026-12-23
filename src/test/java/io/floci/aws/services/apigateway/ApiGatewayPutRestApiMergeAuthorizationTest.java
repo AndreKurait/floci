@@ -410,6 +410,25 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
     }
 
     @Test
+    void mergeKeepsTheValidationExpressionUntilADefinitionNamesOne() throws Exception {
+        String named = "\"type\": \"token\", \"identityValidationExpression\": \"%s\"";
+        String apiId = importApi(REPLACEMENT_URI_SPEC.replace("\"type\": \"token\"", named.formatted("old-.*")));
+        try {
+            assertEquals("old-.*", validationExpression(apiId));
+            merge(apiId, REPLACEMENT_URI_SPEC);
+            assertEquals("old-.*", validationExpression(apiId));
+            merge(apiId, REPLACEMENT_URI_SPEC.replace("\"type\": \"token\"", named.formatted("new-.*")));
+            assertEquals("new-.*", validationExpression(apiId));
+        } finally {
+            given().delete("/restapis/" + apiId).then().statusCode(202);
+        }
+    }
+
+    private static String validationExpression(String apiId) throws Exception {
+        return getJson("/restapis/" + apiId + "/authorizers").at("/item/0/identityValidationExpression").asString(null);
+    }
+
+    @Test
     void replacementWithoutSecurityAndExplicitEmptySecurityRemainPublic() throws Exception {
         String apiId = importApi();
         try {

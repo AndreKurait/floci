@@ -65,6 +65,10 @@ public class CognitoUserPoolAuthorizer {
             if (!providerArns.contains(verifiedPoolArn)) {
                 return new Result(Failure.UNAUTHORIZED, null, null);
             }
+            // An access token has no aud claim, so AWS refuses it when there is a validation expression.
+            if (!authorizer.acceptsIdentity(verified.claims().get("aud") instanceof String audience ? audience : null)) {
+                return new Result(Failure.UNAUTHORIZED, null, null);
+            }
             // Without authorizationScopes API Gateway expects an ID token, so an access token is refused.
             // With scopes it is the other way round: the access token must carry one of them.
             // AWS answers 401, not 403, in both cases.

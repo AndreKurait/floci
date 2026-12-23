@@ -6724,6 +6724,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         credentials = existing.getAuthorizerCredentials();
                     }
                     req.put("authorizerCredentials", credentials);
+                    String validation = importedAuthorizerString(authDef, "identityValidationExpression", schemeName);
+                    if (!authDef.containsKey("identityValidationExpression") && existing != null
+                            && t.equalsIgnoreCase(existing.getType())) {
+                        validation = existing.getIdentityValidationExpression();
+                    }
+                    req.put("identityValidationExpression", validation);
                     req.put("authorizerResultTtlInSeconds", importedAuthorizerTtl(authDef, schemeName));
                     String identitySource = resolveImportedIdentitySource(scheme, authDef, t, schemeName);
                     if (identitySource != null) {

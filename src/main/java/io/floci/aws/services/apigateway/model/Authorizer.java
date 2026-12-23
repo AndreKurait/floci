@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -41,6 +43,18 @@ public class Authorizer {
 
     public String getIdentityValidationExpression() { return identityValidationExpression; }
     public void setIdentityValidationExpression(String expression) { this.identityValidationExpression = expression; }
+
+    /** Whether {@code identity} matches the validation expression, if there is one: a token, or a user pool's audience. */
+    public boolean acceptsIdentity(String identity) {
+        if (identityValidationExpression == null || identityValidationExpression.isEmpty()) {
+            return true;
+        }
+        try {
+            return identity != null && Pattern.matches(identityValidationExpression, identity);
+        } catch (PatternSyntaxException e) {
+            return false;
+        }
+    }
 
     public String getAuthType() { return authType; }
     public void setAuthType(String authType) { this.authType = authType; }
