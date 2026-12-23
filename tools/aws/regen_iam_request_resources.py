@@ -2947,9 +2947,15 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         named = [member for member in located if member in facts and not facts[member]["nested"] and (
             (doc_kind(facts[member]["lead"]) == "name" and doc_names(facts[member]["lead"], kind, formats))
             or (kind_of(held_shapes.get(member, "")) == "name" and stem(held_shapes[member]) == stem(kind)))]
-        if len(named) != 1:
+        # Its body can name it instead, in a structure named as the type: EKS's `identityProviderConfig.name`.
+        within = [path for path in facts if path.count(".") == 1 and path.split(".")[1] == "name"
+                  and re.sub(r"[^a-z0-9]", "", path.split(".")[0].lower()) == re.sub(r"[^a-z0-9]", "", kind.lower())]
+        if labels and not named and len(within) == 1:
+            scope = labels + within
+        elif len(named) == 1:
+            scope = located[:located.index(named[0]) + 1]
+        else:
             continue
-        scope = located[:located.index(named[0]) + 1]
         own = [resource["arn"] for resource in resources if "arn" in resource and resource["arn"] not in scope
                and kind in resource["types"] and related(stem(resource["arn"]), stem(kind))]
         optional = optional_members(models, name)

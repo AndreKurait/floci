@@ -566,6 +566,38 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     @Test
+    void anEksIdentityProviderIsCheckedByTheNameInTheBody() {
+        // Catches: an identity provider read, or taken from its cluster, with a grant on another of the cluster's.
+        String user = user("route-eks-idp");
+        String name = "route-idp-" + suffix();
+        String base = "/clusters/" + name + "/identity-provider-configs";
+        cleanup.register(() -> eks().delete("/clusters/" + name));
+        eks().body("{\"name\":\"" + name + "\",\"version\":\"1.33\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT
+                + ":role/route-eks\"}").post("/clusters").then().statusCode(200);
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            policy(user, allow("eks:AssociateIdentityProviderConfig", "arn:aws:eks:*:" + ACCOUNT + ":cluster/" + name));
+            as(user, "eks").body("{\"oidc\":{\"identityProviderConfigName\":\"idp-" + i + "\",\"clientId\":\"kube\","
+                    + "\"issuerUrl\":\"https://idp-" + i + ".example.com\"}}").post(base + "/associate")
+                    .then().statusCode(200);
+            arns[i] = eks().body(provider("idp-" + i)).post(base + "/describe").then().statusCode(200)
+                    .extract().path("identityProviderConfig.oidc.identityProviderConfigArn");
+        }
+        for (String[] route : new String[][] {{"eks:DescribeIdentityProviderConfig", "/describe"},
+            {"eks:DisassociateIdentityProviderConfig", "/disassociate"}}) {
+            policy(user, allow(route[0], arns[1]));
+            refused(as(user, "eks").body(provider("idp-0")).post(base + route[1]).then(), route[0]);
+            refused(as(user, "eks").body(provider("missing")).post(base + route[1]).then(), route[0]);
+            policy(user, allow(route[0], arns[0]));
+            as(user, "eks").body(provider("idp-0")).post(base + route[1]).then().statusCode(200);
+        }
+    }
+
+    private static String provider(String name) {
+        return "{\"identityProviderConfig\":{\"type\":\"oidc\",\"name\":\"" + name + "\"}}";
+    }
+
+    @Test
     void anEksClusterRouteIsCheckedAgainstTheClusterEksActsOn() {
         // EKS clusters are Regional: a request signed for the cluster's Region is checked against the cluster it
         // acts on, and one signed for another Region acts on that Region's cluster of the name, which is not there.

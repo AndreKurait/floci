@@ -46,6 +46,7 @@ import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.AssociateEncryptionConfigRequest;
+import io.floci.aws.services.eks.model.AssociateIdentityProviderConfigRequest;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -59,6 +60,8 @@ import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.EncryptionConfig;
 import io.floci.aws.services.eks.model.FargateProfile;
 import io.floci.aws.services.eks.model.FargateProfileStatus;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest.IdentityProviderConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
@@ -66,6 +69,7 @@ import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.NodegroupScalingConfig;
 import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
+import io.floci.aws.services.eks.model.OidcIdentityProviderConfig;
 import io.floci.aws.services.eks.model.Provider;
 import io.floci.aws.services.eks.model.RemoteNetworkConfig;
 import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
@@ -1347,7 +1351,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /**
      * The ARN of what an EKS route names in the caller's account, looked up as its handler looks it up: the
      * cluster {@code clusterName} when {@code collection} is null, or else the node group, Fargate profile,
-     * add-on, access entry or Pod Identity association {@code name} in that cluster, by the route's
+     * add-on, identity provider, access entry or Pod Identity association {@code name} in that cluster, by the route's
      * collection segment, or for the update {@code name} the add-on or node group it was made to. Empty when there
      * is none, or the handler would refuse the lookup. Deleted add-ons and Fargate profiles retain their ARN for
      * scoped IAM deletion waiters.
@@ -1365,6 +1369,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 case "access-entries" -> accessEntries.describe(cluster.get(), name).accessEntryArn();
                 case "pod-identity-associations" -> podIdentityAssociations.describe(cluster.get(), name).associationArn();
                 case "updates" -> addons.updatedResourceArn(cluster.get(), name).orElse(null);
+                case "identity-provider-configs" -> EksIdentityProviders.require(cluster.get(),
+                        new IdentityProviderConfigRequest(IdentityProviderConfig.oidc(name), null))
+                        .identityProviderConfigArn();
                 default -> null;
             });
         } catch (AwsException expected) {
@@ -1460,6 +1467,81 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.setEncryptionConfig(encryption);
                 made.add(addons.recordUpdateOf(current, null, "AssociateEncryptionConfig",
                         List.of(new UpdateParam("EncryptionConfig", MAPPER.writeValueAsString(encryption))), kept));
+            });
+            if (made.isEmpty()) {
+                throw clusterNotFound(name);
+            }
+            return made.getFirst();
+        }
+    }
+
+    /** AssociateIdentityProviderConfig: the cluster keeps the provider, and its API server goes on without it. */
+    public Update associateIdentityProviderConfig(String name, AssociateIdentityProviderConfigRequest request) {
+        OidcIdentityProviderConfig requested = request == null ? null : request.oidc();
+        requireClusterInRequestRegion(name);
+        EksIdentityProviders.requireValid(requested);
+        if (request.tags() != null) {
+            checkTagLimits(request.tags());
+        }
+        return changeIdentityProviders(name, "AssociateIdentityProviderConfig", request.clientRequestToken(), request,
+                requested.identityProviderConfigName(), cluster -> {
+                    EksIdentityProviders.requireRoom(cluster, requested);
+                    AwsArnUtils.Arn owner = AwsArnUtils.parse(cluster.getArn());
+                    String arn = AwsArnUtils.Arn.of("eks", owner.region(), owner.accountId(),
+                            EksResourceType.IDENTITY_PROVIDER_CONFIG.prefix() + name + "/" + IdentityProviderConfig.OIDC
+                                    + "/" + requested.identityProviderConfigName() + "/" + UUID.randomUUID())
+                            .toString();
+                    return Stream.concat(EksIdentityProviders.of(cluster).stream(),
+                            Stream.of(requested.associated(name, arn, request.tags()))).toList();
+                });
+    }
+
+    public OidcIdentityProviderConfig describeIdentityProviderConfig(String name,
+                                                                     IdentityProviderConfigRequest request) {
+        return EksIdentityProviders.require(requireClusterInRequestRegion(name), request);
+    }
+
+    public PaginatedResult<IdentityProviderConfig> listIdentityProviderConfigs(String name, Integer maxResults,
+                                                                               String nextToken) {
+        Cluster cluster = requireClusterInRequestRegion(name);
+        return Pagination.paginate(EksIdentityProviders.of(cluster).stream()
+                        .map(config -> IdentityProviderConfig.oidc(config.identityProviderConfigName())).toList(),
+                IdentityProviderConfig::name, EksAccessEntryService.pageSize(maxResults), nextToken,
+                "identity-provider-configs:" + cluster.getArn(), token -> new AwsException(
+                        "InvalidParameterException", "Invalid nextToken", 400));
+    }
+
+    public Update disassociateIdentityProviderConfig(String name, IdentityProviderConfigRequest request) {
+        requireClusterInRequestRegion(name);
+        String provider = request == null || request.identityProviderConfig() == null ? null
+                : request.identityProviderConfig().name();
+        return changeIdentityProviders(name, "DisassociateIdentityProviderConfig",
+                request == null ? null : request.clientRequestToken(), request, provider, cluster -> {
+                    OidcIdentityProviderConfig gone = EksIdentityProviders.require(cluster, request);
+                    return EksIdentityProviders.of(cluster).stream().filter(config -> config != gone).toList();
+                });
+    }
+
+    /** Gives the cluster the providers {@code change} makes of it, and records the {@code operation} that did. */
+    private Update changeIdentityProviders(String name, String operation, String clientRequestToken, Object request,
+                                           String provider,
+                                           Function<Cluster, List<OidcIdentityProviderConfig>> change) {
+        String key = requestClusterKey(name);
+        EksAddonService.KeptRequest kept = EksAddonService.KeptRequest.of(operation, clientRequestToken, request);
+        String accountId = regionResolver.getAccountId();
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = requireClusterInRequestRegion(name);
+            EksAddonService.requireActiveCluster(cluster);
+            Optional<Update> repeated = addons.repeatedUpdate(cluster, null, kept);
+            if (repeated.isPresent()) {
+                return repeated.get();
+            }
+            List<Update> made = new ArrayList<>();
+            saveClusterIfNotDeleting(accountId, key, current -> {
+                current.setIdentityProviderConfigs(change.apply(current));
+                made.add(addons.recordUpdateOf(current, null, operation, List.of(new UpdateParam(
+                        "IdentityProviderConfig",
+                        MAPPER.writeValueAsString(List.of(IdentityProviderConfig.oidc(provider))))), kept));
             });
             if (made.isEmpty()) {
                 throw clusterNotFound(name);
@@ -3709,7 +3791,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         };
         TaggableReads reads = new TaggableReads(storage::get, nodeGroupStorage::get, fargateProfileStorage::get);
         Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
-            case CLUSTER, NODEGROUP, FARGATE_PROFILE ->
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE, IDENTITY_PROVIDER_CONFIG ->
                     taggable(parts[0], clusterKey, childName, resourceArn, reads)
                             .map(found -> applyTags(found.tags(), change, found.retag()));
             case ADDON -> addons == null ? Optional.empty() : storage.get(clusterKey)
@@ -3726,9 +3808,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * The tags of the cluster, node group, Fargate profile, add-on, Pod Identity association or access entry whose
-     * ARN is {@code arn} in {@code account}, read in place where the tag handlers read them and matched on the whole
-     * ARN each records; none when there is no such resource.
+     * The tags of the cluster, node group, Fargate profile, identity provider, add-on, Pod Identity association or
+     * access entry whose ARN is {@code arn} in {@code account}, read in place where the tag handlers read them and
+     * matched on the whole ARN each records; none when there is no such resource.
      */
     Map<String, String> tagsInAccount(String account, String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
@@ -3744,8 +3826,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 key -> AccountAwareStorageBackend.readInAccount(fargateProfileStorage, account, key));
         Optional<Cluster> cluster = reads.cluster().apply(clusterKey);
         Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(EksResourceType.values(), parts[0])) {
-            case CLUSTER, NODEGROUP, FARGATE_PROFILE -> taggable(parts[0], clusterKey, child, arn, reads)
-                    .map(Taggable::tags);
+            case CLUSTER, NODEGROUP, FARGATE_PROFILE, IDENTITY_PROVIDER_CONFIG ->
+                    taggable(parts[0], clusterKey, child, arn, reads).map(Taggable::tags);
             case ADDON -> addons == null ? Optional.empty()
                     : cluster.flatMap(found -> addons.tagsInAccount(account, found, child, arn));
             case POD_IDENTITY_ASSOCIATION -> podIdentityAssociations == null ? Optional.empty()
@@ -3780,9 +3862,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     private record Taggable(Map<String, String> tags, Consumer<Map<String, String>> retag) {}
 
     /**
-     * The cluster, node group or Fargate profile of {@code type} whose ARN is the whole of {@code arn}, read through
-     * {@code reads} by its cluster's key and its own name. Tag changes and tag reads both find it here, so they agree
-     * on which resource an ARN names.
+     * The cluster, node group, Fargate profile or identity provider of {@code type} whose ARN is the whole of
+     * {@code arn}, read through {@code reads} by its cluster's key and its own name. Tag changes and tag reads both
+     * find it here, so they agree on which resource an ARN names.
      */
     private Optional<Taggable> taggable(String type, String clusterKey, String name, String arn, TaggableReads reads) {
         return switch (ArnResourcePrefix.forStem(EksResourceType.values(), type)) {
@@ -3791,6 +3873,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         cluster.setTags(new HashMap<>(next));
                         storage.put(clusterKey, cluster);
                     }));
+            case IDENTITY_PROVIDER_CONFIG -> reads.cluster().apply(clusterKey).flatMap(cluster ->
+                    EksIdentityProviders.of(cluster).stream()
+                            .filter(config -> arn.equals(config.identityProviderConfigArn())).findFirst()
+                            .map(config -> new Taggable(config.tags(), next -> {
+                                cluster.setIdentityProviderConfigs(EksIdentityProviders.of(cluster).stream()
+                                        .map(each -> each == config ? config.withTags(next) : each).toList());
+                                storage.put(clusterKey, cluster);
+                            })));
             case NODEGROUP -> reads.nodegroup().apply(nodeGroupKey(clusterKey, name))
                     .filter(nodegroup -> arn.equals(nodegroup.getNodegroupArn()))
                     .map(nodegroup -> new Taggable(nodegroup.getTags(), next -> {

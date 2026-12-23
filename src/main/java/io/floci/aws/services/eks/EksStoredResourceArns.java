@@ -17,8 +17,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * IAM's lookups of what EKS holds, for the {@code eks} namespace: the node group, add-on, Fargate profile or access
- * entry a request names by its cluster and its name or principal, whose ARN ends in an id EKS minted, which the
+ * IAM's lookups of what EKS holds, for the {@code eks} namespace: the node group, add-on, Fargate profile, identity
+ * provider or access entry a request names by its cluster and its name or principal, whose ARN ends in an id EKS
+ * minted, which the
  * generated request-resource table asks EKS to find, what an access entry records, and the tags of what EKS holds.
  */
 @ApplicationScoped
@@ -30,6 +31,7 @@ public class EksStoredResourceArns implements StoredResourceArns {
             EksResourceType.NODEGROUP.stem(), "node-groups",
             EksResourceType.ADDON.stem(), "addons",
             EksResourceType.FARGATE_PROFILE.stem(), "fargate-profiles",
+            EksResourceType.IDENTITY_PROVIDER_CONFIG.stem(), "identity-provider-configs",
             EksResourceType.ACCESS_ENTRY.stem(), "access-entries");
 
     private final EksService eks;
@@ -47,9 +49,10 @@ public class EksStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The ARN EKS holds the node group, add-on, Fargate profile or access entry under that {@code names}, its
-     * cluster's name and its own name, or an access entry's IAM principal's ARN, in {@code region}, found as its
-     * handlers find it. None for another type, which EKS does not hold, or when it holds no such resource.
+     * The ARN EKS holds the node group, add-on, Fargate profile, identity provider or access entry under that
+     * {@code names}, its cluster's name and its own name, or an access entry's IAM principal's ARN, in
+     * {@code region}, found as its handlers find it. None for another type, which EKS does not hold, or when it
+     * holds no such resource.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {

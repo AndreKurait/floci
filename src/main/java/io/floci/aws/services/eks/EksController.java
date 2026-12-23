@@ -11,6 +11,7 @@ import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociateEncryptionConfigRequest;
+import io.floci.aws.services.eks.model.AssociateIdentityProviderConfigRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterVersionInformation;
@@ -21,6 +22,8 @@ import io.floci.aws.services.eks.model.CreateFargateProfileRequest;
 import io.floci.aws.services.eks.model.CreateNodeGroupRequest;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
 import io.floci.aws.services.eks.model.FargateProfile;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest;
+import io.floci.aws.services.eks.model.IdentityProviderConfigRequest.IdentityProviderConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
@@ -221,13 +224,15 @@ public class EksController {
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
                 && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
-                && cluster.getCreatedWithAutoModeCompute() == null)) {
+                && cluster.getCreatedWithAutoModeCompute() == null
+                && cluster.getIdentityProviderConfigs() == null)) {
             return cluster;
         }
         Cluster response = cluster.copy();
         response.setDockerNameRegion(null);
         response.setExplicitVersion(false);
         response.setK3sVersion(null);
+        response.setIdentityProviderConfigs(null);
         response.setNodeInstanceType(null);
         response.setNodePrivateIp(null);
         response.setNodeSubnetId(null);
@@ -687,9 +692,38 @@ public class EksController {
 
     @GET
     @Path("/clusters/{name}/identity-provider-configs")
-    public Response listIdentityProviderConfigs(@PathParam("name") String name) {
-        eksService.requireClusterInRequestRegion(name);
-        return Response.ok(Map.of("identityProviderConfigs", List.of())).build();
+    public Response listIdentityProviderConfigs(@PathParam("name") String name,
+                                                @QueryParam("maxResults") String maxResults,
+                                                @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<IdentityProviderConfig> page = eksService.listIdentityProviderConfigs(name,
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken);
+        return Response.ok(page.nextToken() == null ? Map.of("identityProviderConfigs", page.items())
+                : Map.of("identityProviderConfigs", page.items(), "nextToken", page.nextToken())).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/identity-provider-configs/associate")
+    public Response associateIdentityProviderConfig(@PathParam("name") String name, JsonNode body) {
+        AssociateIdentityProviderConfigRequest request = bound("AssociateIdentityProviderConfig", body,
+                AssociateIdentityProviderConfigRequest.class);
+        Update update = eksService.associateIdentityProviderConfig(name, request);
+        return Response.ok(Map.of("update", update,
+                "tags", request.tags() == null ? Map.of() : request.tags())).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/identity-provider-configs/describe")
+    public Response describeIdentityProviderConfig(@PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("identityProviderConfig", Map.of("oidc",
+                eksService.describeIdentityProviderConfig(name, bound("DescribeIdentityProviderConfig", body,
+                        IdentityProviderConfigRequest.class))))).build();
+    }
+
+    @POST
+    @Path("/clusters/{name}/identity-provider-configs/disassociate")
+    public Response disassociateIdentityProviderConfig(@PathParam("name") String name, JsonNode body) {
+        return Response.ok(Map.of("update", eksService.disassociateIdentityProviderConfig(name,
+                bound("DisassociateIdentityProviderConfig", body, IdentityProviderConfigRequest.class)))).build();
     }
 
     @POST

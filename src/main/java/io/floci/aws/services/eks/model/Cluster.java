@@ -115,6 +115,11 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String k3sVersion;
 
+    /** The cluster's OIDC identity providers, null for none. Left out of every response by EksController. */
+    @JsonProperty("identityProviderConfigs")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<OidcIdentityProviderConfig> identityProviderConfigs;
+
     /**
      * Resolved Docker container/volume name for this cluster's k3s resources. In-memory only
      * (never part of the AWS response shape): assigned when the container is started, or
@@ -361,6 +366,11 @@ public class Cluster {
     public String getK3sVersion() { return k3sVersion; }
     public void setK3sVersion(String k3sVersion) { this.k3sVersion = k3sVersion; }
 
+    public List<OidcIdentityProviderConfig> getIdentityProviderConfigs() { return identityProviderConfigs; }
+    public void setIdentityProviderConfigs(List<OidcIdentityProviderConfig> configs) {
+        this.identityProviderConfigs = configs == null || configs.isEmpty() ? null : List.copyOf(configs);
+    }
+
     /** The Kubernetes version the cluster's k3s runs, which is not {@code version} once an update changed that. */
     public String runningVersion() { return k3sVersion != null ? k3sVersion : version; }
 
@@ -400,6 +410,7 @@ public class Cluster {
         c.finalizePending = this.finalizePending;
         c.explicitVersion = this.explicitVersion;
         c.k3sVersion = this.k3sVersion;
+        c.identityProviderConfigs = this.identityProviderConfigs;
         c.dockerName = this.dockerName;
         c.dockerNameRegion = this.dockerNameRegion;
         c.nodeInstanceType = this.nodeInstanceType;

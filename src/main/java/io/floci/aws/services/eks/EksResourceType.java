@@ -11,6 +11,7 @@ public enum EksResourceType implements ArnResourcePrefix {
     NODEGROUP("nodegroup/"),
     FARGATE_PROFILE("fargateprofile/"),
     ADDON("addon/"),
+    IDENTITY_PROVIDER_CONFIG("identityproviderconfig/"),
     POD_IDENTITY_ASSOCIATION("podidentityassociation/");
 
     private final String prefix;

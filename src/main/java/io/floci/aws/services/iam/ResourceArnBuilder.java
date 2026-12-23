@@ -1960,8 +1960,8 @@ public class ResourceArnBuilder {
      * tagging route acts on the caller's cluster named by what follows the ARN's last {@code /}, as EKS tags
      * it, whatever the ARN names before that. Deregistering a cluster acts on that cluster, and an EKS
      * Anywhere subscription route on the subscription its id names. Listing clusters, registering one, the
-     * account-wide reads, and an identity provider config or capability, which end in an id Floci does not
-     * keep, name no resource, so they are {@code *}.
+     * account-wide reads, an identity provider config, which the body names, and a capability, which Floci does
+     * not keep, name no resource, so they are {@code *}.
      */
     private String buildEksArn(String path, ContainerRequestContext ctx, String region, String accountId) {
         if (path.equals("/tags") || path.startsWith("/tags/")) {

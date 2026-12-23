@@ -78,7 +78,10 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `DescribeFargateProfile` | Describe a Fargate profile by cluster and name |
 | `ListFargateProfiles` | List Fargate profile names for a cluster |
 | `DeleteFargateProfile` | Delete a Fargate profile |
-| `ListIdentityProviderConfigs` | List a cluster's identity provider configs, always empty since none can be associated |
+| `AssociateIdentityProviderConfig` | Store an OIDC identity provider for a cluster |
+| `DescribeIdentityProviderConfig` | Describe a cluster's identity provider by name |
+| `ListIdentityProviderConfigs` | List a cluster's identity providers |
+| `DisassociateIdentityProviderConfig` | Remove an identity provider from a cluster |
 | `TagResource` | Add tags to a cluster |
 | `UntagResource` | Remove tags from a cluster |
 | `ListTagsForResource` | List tags on a cluster |
@@ -1754,6 +1757,24 @@ A failure to configure the forward (for example on a custom image without `iptab
 
 EC2 metadata options store `HttpPutResponseHopLimit`, but Floci's metadata service sets no TTL on the packets of its answers, so a hop limit is recorded on the instance metadata options model but not enforced.
 
+## External OIDC identity providers
+
+`AssociateIdentityProviderConfig` stores the OIDC identity provider of a cluster's users, and the describe, list,
+disassociate and tag calls work on it. **The cluster does not accept the provider's tokens**: Floci does not configure
+the Kubernetes API server with it. Users sign in to a cluster with IAM, as described under
+[Connecting with `kubectl`](#connecting-with-kubectl-native-aws-workflow).
+
+- Both changes are `Successful` at once. `ListUpdates` and `DescribeUpdate` return them with the types
+  `AssociateIdentityProviderConfig` and `DisassociateIdentityProviderConfig`, and a provider is `ACTIVE` from the start.
+- `identityProviderConfigName`, `issuerUrl` and `clientId` are required. The issuer begins with `https://` and has no
+  query parameters, and the prefixes can't contain `system:`. The issuer is not contacted.
+- A name or an issuer the cluster already has is refused with `ResourceInUseException`. A cluster takes up to 10
+  providers on Kubernetes 1.32 or later, and one on an earlier version.
+- With IAM enforcement on, the associate call is checked on the cluster, and the describe and disassociate calls on the
+  provider's own ARN. The condition keys `eks:clientId` and `eks:issuerUrl` hold what an associate request names.
+
+This provider has nothing to do with the one below, which every cluster has for its service accounts.
+
 ## IRSA (IAM Roles for Service Accounts)
 
 Every cluster gets an OIDC identity provider, so the full IRSA flow (trust policy, service-account token, `sts:AssumeRoleWithWebIdentity`) works end to end without mocked or hardcoded tokens.
@@ -1913,6 +1934,12 @@ Fargate profiles use:
 arn:aws:eks:<region>:<accountId>:fargateprofile/<clusterName>/<fargateProfileName>/<id>
 ```
 
+Identity providers use:
+
+```
+arn:aws:eks:<region>:<accountId>:identityproviderconfig/<clusterName>/oidc/<configName>/<id>
+```
+
 ## Examples
 
 ```bash
@@ -2041,4 +2068,3 @@ eks.deleteCluster(r -> r.name("my-cluster"));
 The following EKS features are not yet supported:
 
 - `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection`, `zonalShiftConfig`, `remoteNetworkConfig`, `controlPlaneScalingConfig` and the EKS Auto Mode members
-- Identity provider configs

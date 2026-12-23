@@ -5195,6 +5195,16 @@ def test_the_vendored_table_finds_an_eks_node_group_by_cluster_and_name():
         assert table["operations"][f"eks:{operation}"]["resources"] == [found], operation
 
 
+def test_the_vendored_table_finds_an_eks_identity_provider_by_the_name_in_the_body():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    found = {"type": "identityproviderconfig", "fill": {}, "find": ["clusterName", "identityProviderConfig.name"],
+             "apis": ["rest-json/2017-11-01"]}
+    for operation in ("DescribeIdentityProviderConfig", "DisassociateIdentityProviderConfig"):
+        assert table["operations"][f"eks:{operation}"]["resources"] == [found], operation
+    # The one that makes it acts on the cluster, as the service reference says.
+    assert table["operations"]["eks:AssociateIdentityProviderConfig"]["types"] == ["cluster"]
+
+
 def test_a_lead_drops_its_own_service_name():
     model = {"metadata": {"serviceFullName": "Amazon Simple Queue Service", "serviceAbbreviation": "Amazon SQS"}}
     assert r._without_service_name("the url of the amazon sqs queue to delete", model) == "the url of the queue to delete"
