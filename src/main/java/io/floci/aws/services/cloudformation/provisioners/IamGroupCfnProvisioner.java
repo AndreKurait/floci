@@ -52,6 +52,12 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
     /** What a stack decides of a group: its path, the managed policies attached to it and its inline policies. */
     private record Settings(String path, Set<String> managedArns, Map<String, String> inlinePolicies) { }
 
+    /** A put of an inline policy: a new document is checked, an earlier one goes back as it was. */
+    @FunctionalInterface
+    private interface InlinePolicyWriter {
+        void write(String groupName, String policyName, String document);
+    }
+
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TYPE);
@@ -82,7 +88,7 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         iam.createGroup(groupName, desired.path());
         r.setPhysicalId(groupName);
         CfnRollback.guarded(r, ctx, true, () -> delete(TYPE, groupName, ctx.region()), () -> { },
-                () -> settle(groupName, desired, Set.of(), Set.of()));
+                () -> settle(groupName, desired, Set.of(), Set.of(), iam::putGroupPolicy));
         if (ctx.isUpdate() && groupName.equals(ctx.priorPhysicalId())) {
             // The one the update started from was gone, so a rollback deletes this one.
             CfnRollback.recordCreatedByUpdate(r, ctx, SNAPSHOT_ATTR);
@@ -110,7 +116,7 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         });
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> settle(current.getGroupName(), desired, ownedArns, ownedNames));
+                () -> settle(current.getGroupName(), desired, ownedArns, ownedNames, iam::putGroupPolicy));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {
@@ -119,14 +125,16 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
                 .forEach(policy -> inline.put(policy.getKey(), JsonNodes.asText(policy.getValue())));
         Settings earlier = new Settings(CfnRollback.snapshotText(snapshot, "path"), texts(snapshot, "managedArns"),
                 inline);
-        settle(r.getPhysicalId(), earlier, texts(snapshot, "touchedArns"), texts(snapshot, "touchedNames"));
+        settle(r.getPhysicalId(), earlier, texts(snapshot, "touchedArns"), texts(snapshot, "touchedNames"),
+                iam::restoreGroupPolicy);
         r.getAttributes().put("Arn", iam.getGroup(r.getPhysicalId()).getArn());
         CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, texts(snapshot, "ownedArns"));
         CfnTrackedSets.write(r, INLINE_NAMES_ATTR, texts(snapshot, "ownedNames"));
     }
 
     /** Gives the group these settings; of its other policies, the ones named in {@code arns} and {@code names} go. */
-    private void settle(String groupName, Settings desired, Set<String> arns, Set<String> names) {
+    private void settle(String groupName, Settings desired, Set<String> arns, Set<String> names,
+                        InlinePolicyWriter inlinePolicies) {
         IamGroup group = iam.getGroup(groupName);
         List<String> attached = List.copyOf(group.getAttachedPolicyArns());
         Map<String, String> inline = Map.copyOf(group.getInlinePolicies());
@@ -142,7 +150,7 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
                 .filter(policy -> !policy.getValue().equals(inline.get(policy.getKey())))
                 .sorted(Comparator.comparingInt(policy -> policy.getValue().length()
                         - inline.getOrDefault(policy.getKey(), "").length()))
-                .forEach(policy -> iam.putGroupPolicy(groupName, policy.getKey(), policy.getValue()));
+                .forEach(policy -> inlinePolicies.write(groupName, policy.getKey(), policy.getValue()));
         arns.stream().filter(arn -> attached.contains(arn) && !desired.managedArns().contains(arn))
                 .forEach(arn -> iam.detachGroupPolicy(groupName, arn));
     }
@@ -205,12 +213,16 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         return values;
     }
 
-    /** Takes every policy off the group, and leaves a group that still has users to IAM's refusal. */
+    /** Takes every policy off the group. One that still has users keeps them and is refused, as IAM refuses it. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         IamGroup group = find(physicalId).orElse(null);
         if (group == null) {
             return;
+        }
+        // Asked before a policy goes: users the stack did not add would stay in the group without its Deny.
+        if (!group.getUserNames().isEmpty()) {
+            throw new AwsException("DeleteConflict", "Cannot delete entity, must remove users from group first.", 409);
         }
         for (String policyArn : new ArrayList<>(group.getAttachedPolicyArns())) {
             CfnDeletes.safeDelete("attached policy " + policyArn + " on group", physicalId,

@@ -119,6 +119,30 @@ class IamGroupCfnProvisionerTest {
         assertHolds("/old/", Set.of(READ), Map.of("changed", document("s3:Get*"), "dropped", document("sns:*")));
     }
 
+    /** A document from before IAM's check of it is put back as it was. */
+    @Test
+    void aRollbackPutsBackADocumentThatWouldBeRefusedToday() {
+        StackResource group = createdGroup(BEFORE);
+        iam.restoreGroupPolicy("team", "changed", document("no action"));
+
+        assertTrue(groups.rollbackUpdate(updated(groups, group, BEFORE, AFTER)));
+
+        assertHolds("/old/", Set.of(READ), Map.of("changed", document("no action"), "dropped", document("sns:*")));
+    }
+
+    @Test
+    void aGroupWithUsersIsNotDeletedAndKeepsItsPolicies() {
+        createdGroup(BEFORE);
+        iam.createUser("ann", "/");
+        iam.addUserToGroup("team", "ann");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> groups.delete("AWS::IAM::Group", "team", "us-east-1"));
+
+        assertEquals("DeleteConflict", refused.getErrorCode());
+        assertHolds("/old/", Set.of(READ), Map.of("changed", document("s3:Get*"), "dropped", document("sns:*")));
+    }
+
     @Test
     void aCreateThatFailsHalfwayLeavesNoGroup() {
         assertThrows(AwsException.class, () -> createdGroup(AFTER.replace("sqs:*", "no action")));
