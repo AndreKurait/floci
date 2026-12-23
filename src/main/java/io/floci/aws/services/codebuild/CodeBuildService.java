@@ -606,6 +606,25 @@ public class CodeBuildService {
                             Integer timeoutOverride,
                             String imageOverride,
                             String computeTypeOverride) {
+        return startBuild(region, account, projectName, buildspecOverride, environmentOverride, artifactsOverride,
+                sourceVersion, timeoutOverride, imageOverride, computeTypeOverride, null, null);
+    }
+
+    /**
+     * Starts a build of {@code projectName}. {@code serviceRoleOverride}, an ARN, and {@code encryptionKeyOverride}
+     * replace the project's service role and key for this build alone, the role the build's calls are decided as and
+     * the key its artifacts are encrypted under; a null one leaves the project's.
+     */
+    public Build startBuild(String region, String account, String projectName,
+                            String buildspecOverride,
+                            ProjectEnvironment environmentOverride,
+                            ProjectArtifacts artifactsOverride,
+                            String sourceVersion,
+                            Integer timeoutOverride,
+                            String imageOverride,
+                            String computeTypeOverride,
+                            String serviceRoleOverride,
+                            String encryptionKeyOverride) {
         Project project = projectsFor(region).get(projectName);
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
@@ -640,9 +659,9 @@ public class CodeBuildService {
         build.setArtifacts(artifactsOverride != null ? artifactsOverride : project.getArtifacts());
         build.setTimeoutInMinutes(timeoutOverride != null ? timeoutOverride : project.getTimeoutInMinutes());
         build.setQueuedTimeoutInMinutes(project.getQueuedTimeoutInMinutes());
-        build.setEncryptionKey(project.getEncryptionKey());
+        build.setEncryptionKey(encryptionKeyOverride != null ? encryptionKeyOverride : project.getEncryptionKey());
         build.setVpcConfig(project.getVpcConfig());
-        build.setServiceRole(project.getServiceRole());
+        build.setServiceRole(serviceRoleOverride != null ? serviceRoleOverride : project.getServiceRole());
 
         build.setEnvironment(env);
 

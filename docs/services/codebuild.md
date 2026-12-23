@@ -137,6 +137,10 @@ needs `s3:GetObject` on the source object and `s3:PutObject` on each artifact ob
 bucket's policy. An object encrypted with an AWS KMS key also needs the role allowed to use the key. A role that is
 refused fails the build in its `DOWNLOAD_SOURCE` phase or its `UPLOAD_ARTIFACTS` phase, with S3's `AccessDenied` message.
 
+`StartBuild` may name another service role (`serviceRoleOverride`, by ARN or by name) or another artifact key
+(`encryptionKeyOverride`) for one build. The build then runs as that role, and its artifacts are encrypted under that key,
+instead of the project's.
+
 ## IAM Condition Keys
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the CodeBuild condition keys that name a path of request members are read from the member at that path, as the [user guide](https://docs.aws.amazon.com/codebuild/latest/userguide/action-context-keys.html) describes them: `codebuild:vpcConfig.vpcId` holds a `CreateProject` or `UpdateProject` request's `vpcConfig.vpcId`, and `codebuild:environment.environmentVariables.name` each of its environment variables' names. A key holding a variable is read under each identifier the request gives: `codebuild:secondarySources/mySecondSource.location` holds the location of the secondary source whose `sourceIdentifier` is `mySecondSource`, and the same goes for `secondaryArtifacts/${artifactIdentifier}`, `fileSystemLocations/${identifier}` and `environment.environmentVariables/${name}.value`. The buildspec keys, which the guide says check only that the field exists, and the keys of `StartBuild` and `StartBuildBatch`, which send `...Override` members, are not read yet.

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeCheck;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.codebuild.CodeBuildService.BuildPage;
 import io.floci.aws.services.codebuild.CodeBuildService.ProjectPage;
 import io.floci.aws.services.codebuild.CodeBuildService.ReportGroupPage;
@@ -44,11 +45,17 @@ public class CodeBuildJsonHandler {
             "aws/codebuild-request-shapes.json", "CodeBuild request shapes", RequestShapeCheck.UNMEASURED_WORDING);
 
     private final CodeBuildService service;
+    private final ServiceRoleCallAuthorizer roles;
     private final ObjectMapper mapper;
 
+    CodeBuildJsonHandler(CodeBuildService service, ObjectMapper mapper) {
+        this(service, mapper, null);
+    }
+
     @Inject
-    public CodeBuildJsonHandler(CodeBuildService service, ObjectMapper mapper) {
+    public CodeBuildJsonHandler(CodeBuildService service, ObjectMapper mapper, ServiceRoleCallAuthorizer roles) {
         this.service = service;
+        this.roles = roles;
         this.mapper = mapper.rebuild()
                 .addModule(new SimpleModule().addDeserializer(Boolean.class, new CheckedBooleanDeserializer()))
                 .build();
@@ -285,8 +292,16 @@ public class CodeBuildJsonHandler {
         String imageOverride = req.has("imageOverride") ? JsonNodes.asText(req.path("imageOverride"), null) : null;
         String computeTypeOverride = req.has("computeTypeOverride") ? JsonNodes.asText(req.path("computeTypeOverride"), null) : null;
 
+        String roleOverride = req.has("serviceRoleOverride")
+                ? JsonNodes.asText(req.path("serviceRoleOverride"), null) : null;
+        String keyOverride = req.has("encryptionKeyOverride")
+                ? JsonNodes.asText(req.path("encryptionKeyOverride"), null) : null;
+
         Build build = service.startBuild(region, account, projectName, buildspecOverride,
-                envOverride, artifactsOverride, sourceVersion, timeout, imageOverride, computeTypeOverride);
+                envOverride, artifactsOverride, sourceVersion, timeout, imageOverride, computeTypeOverride,
+                roleOverride == null || roleOverride.isBlank() ? null
+                        : CodeBuildServiceRole.arn(roleOverride, account, region, roles),
+                keyOverride == null || keyOverride.isBlank() ? null : keyOverride);
         return Response.ok(Map.of("build", build)).build();
     }
 
