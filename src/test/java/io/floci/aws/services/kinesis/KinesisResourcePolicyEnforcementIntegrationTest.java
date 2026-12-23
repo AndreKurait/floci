@@ -182,6 +182,112 @@ class KinesisResourcePolicyEnforcementIntegrationTest {
                 "the caller's own stream of that name was not written to");
     }
 
+    @Test
+    void sameAccountDenyOnGetRecordsInTheStreamsPolicyRefusesARequestThatSendsOnlyTheIterator() {
+        KinesisClient root = root(HOME);
+        String stream = stream(root);
+        Caller named = caller();
+        Caller bystander = caller();
+        allow(named, "kinesis:*", "*");
+        allow(bystander, "kinesis:*", "*");
+        put(named, stream);
+        String iterator = iteratorOf(named.client(), stream);
+        assertEquals(1, records(named, iterator));
+
+        root.putResourcePolicy(r -> r.resourceARN(stream).policy(document(
+                statement("Deny", named.arn(), stream, "GetRecords"))));
+
+        forbidden(() -> records(named, iterator));
+        assertEquals(1, records(bystander, iterator), "the Deny names one principal only");
+        root.deleteResourcePolicy(r -> r.resourceARN(stream));
+        assertEquals(1, records(named, iterator));
+    }
+
+    @Test
+    void sameAccountAllowInTheStreamsPolicyIsEnoughForARequestThatSendsOnlyTheIterator() {
+        KinesisClient root = root(HOME);
+        String stream = stream(root);
+        root.putRecord(r -> r.streamARN(stream).partitionKey("k").data(DATA));
+        Caller named = caller();
+        Caller bystander = caller();
+
+        root.putResourcePolicy(r -> r.resourceARN(stream).policy(document(
+                statement("Allow", named.arn(), stream, "GetShardIterator", "GetRecords"))));
+
+        String iterator = iteratorOf(named.client(), stream);
+        assertEquals(1, records(named, iterator));
+        forbidden(() -> records(bystander, iterator));
+    }
+
+    @Test
+    void sameAccountAGetRecordsNamingAnotherStreamThanItsIteratorReadsIsRefused() {
+        KinesisClient root = root(HOME);
+        String first = stream(root);
+        String second = stream(root);
+        root.putRecord(r -> r.streamARN(second).partitionKey("k").data(DATA));
+        String iterator = iteratorOf(root, second);
+        Caller caller = caller();
+        allow(caller, "kinesis:GetRecords", first);
+
+        forbidden(() -> caller.client().getRecords(r -> r.streamARN(first).shardIterator(iterator)));
+        allow(caller, "kinesis:GetRecords", "*");
+        invalidArgument(() -> caller.client().getRecords(r -> r.streamARN(first).shardIterator(iterator)));
+        assertEquals(1, caller.client().getRecords(r -> r.streamARN(second).shardIterator(iterator)).records().size());
+    }
+
+    @Test
+    void aGetRecordsNamingAnotherAccountsStreamNeverReadsTheCallersOwnStreamOfTheIterator() {
+        KinesisClient owner = root(OTHER);
+        KinesisClient home = root(HOME);
+        String name = EnforcementFixtures.uniqueName("kpe-same-");
+        String theirs = stream(owner, name);
+        String mine = stream(home, name);
+        home.putRecord(r -> r.streamARN(mine).partitionKey("k").data(DATA));
+        String iterator = iteratorOf(home, mine);
+        Caller caller = caller();
+        allow(caller, "kinesis:*", "*");
+
+        owner.putResourcePolicy(r -> r.resourceARN(theirs).policy(document(
+                statement("Allow", caller.arn(), theirs, "GetShardIterator"))));
+        forbidden(() -> caller.client().getRecords(r -> r.streamARN(theirs).shardIterator(iterator)));
+
+        owner.putResourcePolicy(r -> r.resourceARN(theirs).policy(document(
+                statement("Allow", caller.arn(), theirs, "GetShardIterator", "GetRecords"))));
+        notServedHere(() -> caller.client().getRecords(r -> r.streamARN(theirs).shardIterator(iterator)));
+    }
+
+    @Test
+    void sameAccountDenyOnListShardsInTheStreamsPolicyRefusesARequestThatSendsOnlyTheNextToken() {
+        KinesisClient root = root(HOME);
+        String stream = stream(root, EnforcementFixtures.uniqueName("kpe-stream-"), 2);
+        Caller named = caller();
+        allow(named, "kinesis:*", "*");
+        String token = named.client().listShards(r -> r.streamARN(stream).maxResults(1)).nextToken();
+        assertNotNull(token);
+        assertEquals(1, named.client().listShards(r -> r.nextToken(token)).shards().size());
+
+        root.putResourcePolicy(r -> r.resourceARN(stream).policy(document(
+                statement("Deny", named.arn(), stream, "ListShards"))));
+
+        forbidden(() -> named.client().listShards(r -> r.nextToken(token)));
+        root.deleteResourcePolicy(r -> r.resourceARN(stream));
+        assertEquals(1, named.client().listShards(r -> r.nextToken(token)).shards().size());
+    }
+
+    @Test
+    void sameAccountAListShardsNamingAnotherStreamThanItsNextTokenBelongsToIsRefused() {
+        KinesisClient root = root(HOME);
+        String first = stream(root);
+        String second = stream(root, EnforcementFixtures.uniqueName("kpe-stream-"), 2);
+        String token = root.listShards(r -> r.streamARN(second).maxResults(1)).nextToken();
+        Caller caller = caller();
+        allow(caller, "kinesis:ListShards", first);
+
+        forbidden(() -> caller.client().listShards(r -> r.streamARN(first).nextToken(token)));
+        allow(caller, "kinesis:ListShards", "*");
+        invalidArgument(() -> caller.client().listShards(r -> r.streamARN(first).nextToken(token)));
+    }
+
     private Caller caller() {
         String name = EnforcementFixtures.uniqueName("kpe-user-");
         EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port,
@@ -203,7 +309,11 @@ class KinesisResourcePolicyEnforcementIntegrationTest {
     }
 
     private String stream(KinesisClient owner, String name) {
-        owner.createStream(r -> r.streamName(name).shardCount(1));
+        return stream(owner, name, 1);
+    }
+
+    private String stream(KinesisClient owner, String name, int shards) {
+        owner.createStream(r -> r.streamName(name).shardCount(shards));
         cleanup.register(() -> owner.deleteStream(r -> r.streamName(name)));
         return owner.describeStreamSummary(r -> r.streamName(name)).streamDescriptionSummary().streamARN();
     }
@@ -240,6 +350,16 @@ class KinesisResourcePolicyEnforcementIntegrationTest {
         return caller.client().describeStreamSummary(r -> r.streamARN(stream)).streamDescriptionSummary().streamARN();
     }
 
+    private static String iteratorOf(KinesisClient client, String stream) {
+        return client.getShardIterator(r -> r.streamARN(stream).shardId("shardId-000000000000")
+                .shardIteratorType(ShardIteratorType.TRIM_HORIZON)).shardIterator();
+    }
+
+    /** The records a request that sends only the iterator reads, as the SDK is usually called. */
+    private static int records(Caller caller, String iterator) {
+        return caller.client().getRecords(r -> r.shardIterator(iterator)).records().size();
+    }
+
     private static void describe(Caller caller, String consumer) {
         assertEquals(consumer, caller.client().describeStreamConsumer(r -> r.consumerARN(consumer))
                 .consumerDescription().consumerARN());
@@ -249,6 +369,13 @@ class KinesisResourcePolicyEnforcementIntegrationTest {
         KinesisException error = assertThrows(KinesisException.class, call);
         assertEquals(403, error.statusCode());
         assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
+    }
+
+    /** IAM let the request through and the service refuses it for naming a stream the cursor does not belong to. */
+    private static void invalidArgument(Executable call) {
+        KinesisException error = assertThrows(KinesisException.class, call);
+        assertEquals(400, error.statusCode());
+        assertEquals("InvalidArgumentException", error.awsErrorDetails().errorCode());
     }
 
     /**
