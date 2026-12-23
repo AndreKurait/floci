@@ -125,7 +125,9 @@ class CloudFormationStackSetInstanceDeleteIamIntegrationTest {
         String operationStatus = deleteInstance();
 
         assertEquals("FAILED", operationStatus);
-        assertTrue(instances().contains(target), instances());
+        String listing = instances();
+        assertTrue(listing.contains(target), listing);
+        assertTrue(listing.contains("<Status>INOPERABLE</Status>"), listing);
         assertEquals(1, liveSecrets().size());
         String events = stackEvents();
         assertTrue(events.contains("assumed-role/" + STACK_SET_ROLE), events);
