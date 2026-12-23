@@ -191,6 +191,22 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
                 loggedMachine(group, "arn:aws:logs:us-east-1:" + ACCOUNT + ":*"), group));
     }
 
+    /** The key's own policy decides the role's request for the data key as well. */
+    @Test
+    void theKeysPolicyCanDenyTheRoleTheDataKeyItsLogsNeed() {
+        letLogDeliveryDecrypt();
+        String group = logGroup();
+        String machine = loggedMachine(group, "arn:aws:logs:us-east-1:" + ACCOUNT + ":*");
+        assertEquals(1, loggedBySyncExecution(machine, group));
+
+        String role = states.request(ACCOUNT, "DescribeStateMachine", Map.of("stateMachineArn", machine))
+                .jsonPath().getString("roleArn");
+        letLogDeliveryDecrypt(Map.of("Effect", "Deny", "Principal", Map.of("AWS", role),
+                "Action", "kms:GenerateDataKey", "Resource", "*"));
+
+        assertEquals(1, loggedBySyncExecution(machine, group), "the second execution's event is dropped");
+    }
+
     @Test
     void anAwsOwnedKeyNeedsNoPermissionOfTheRole() throws Exception {
         String machine = states.createMachine(ACCOUNT, "owned-", DEFINITION, "STANDARD", role(allow("*", "sqs:*")));
@@ -400,12 +416,16 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
         return machine;
     }
 
-    private void letLogDeliveryDecrypt() {
-        states.kms(ACCOUNT, "PutKeyPolicy", Map.of("KeyId", key, "PolicyName", "default", "Policy", policy(List.of(
+    @SafeVarargs
+    private void letLogDeliveryDecrypt(Map<String, Object>... more) {
+        List<Map<String, Object>> statements = new ArrayList<>(List.of(
                 Map.of("Effect", "Allow", "Principal", Map.of("AWS", "arn:aws:iam::" + ACCOUNT + ":root"),
                         "Action", "kms:*", "Resource", "*"),
                 Map.of("Effect", "Allow", "Principal", Map.of("Service", "delivery.logs.amazonaws.com"),
-                        "Action", "kms:Decrypt", "Resource", "*")))));
+                        "Action", "kms:Decrypt", "Resource", "*")));
+        statements.addAll(List.of(more));
+        states.kms(ACCOUNT, "PutKeyPolicy",
+                Map.of("KeyId", key, "PolicyName", "default", "Policy", policy(statements))).then().statusCode(200);
     }
 
     /** The events {@code group} holds once an execution of {@code machine} has run and its events were delivered. */
