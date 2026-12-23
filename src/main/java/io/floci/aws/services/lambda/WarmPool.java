@@ -814,8 +814,8 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         }
         // However its call ended, it waits for no other environment any more.
         keepOwn(handle);
-        Lease lease = activeLeases.remove(handle);
         if (!owned.containsKey(handle)) {
+            activeLeases.remove(handle);
             return;
         }
         boolean ephemeral = config != null && config.services().lambda().ephemeral();
@@ -826,16 +826,19 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         if (handle.isFaulted()) {
             LOG.infov("Retiring container {0} for function {1}: its runtime or an extension failed",
                     handle.getContainerId(), handle.getFunctionName());
+            activeLeases.remove(handle);
             stopQuietly(handle);
             return;
         }
         if (ephemeral || handle.isHotReload()) {
             LOG.debugv("{0}: stopping container {1} after invocation",
                     handle.isHotReload() ? "Hot-reload" : "Ephemeral", handle.getContainerId());
+            activeLeases.remove(handle);
             stopQuietly(handle);
             return;
         }
 
+        Lease lease = activeLeases.get(handle);
         if (lease == null) {
             LOG.warnv("Container {0} for function {1} has no active warm-pool lease; stopping it",
                     handle.getContainerId(), handle.getFunctionName());
@@ -847,6 +850,8 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
 
     /**
      * Hands a container to the call that has waited longest, puts it into the pool, or stops it when neither can have it.
+     * Its lease ends only in this step, and goes on when a call gets it: a call whose own start failed gives up once no
+     * container is at work, and would otherwise do so just before it is handed this one.
      *
      * @param starting for one that no call has used, its entry in {@link PoolState#spareByEnvironment}: when a call or a
      *                 drain has taken that, the container is theirs; null for one that a call gives back
@@ -859,17 +864,17 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         synchronized (capLock) {
             synchronized (lease.poolState()) {
                 // In one step with the rest, so that a call that comes now finds the one or the other.
-                if (starting != null) {
-                    if (!remove(lease.poolState().spareByEnvironment, lease.environmentKey(), starting)) {
-                        return;
-                    }
-                    activeLeases.remove(handle);
+                if (starting != null
+                        && !remove(lease.poolState().spareByEnvironment, lease.environmentKey(), starting)) {
+                    return;
                 }
-                stale = lifecycleState.stopped || lease.epoch() != lease.poolState().epochByEnvironment
-                        .getOrDefault(lease.environmentKey(), 0L);
+                // Without a lease it has been stopped meanwhile.
+                stale = !activeLeases.containsKey(handle) || lifecycleState.stopped
+                        || lease.epoch() != lease.poolState().epochByEnvironment
+                                .getOrDefault(lease.environmentKey(), 0L);
                 waiting = stale ? null : poll(lease.poolState().waitingByEnvironment, lease.environmentKey());
-                if (waiting != null) {
-                    activeLeases.put(handle, lease);
+                if (waiting == null) {
+                    activeLeases.remove(handle);
                 }
                 returned = !stale && waiting == null
                         && idleSize(lease.poolState(), lease.functionScope()) < maxPoolSizePerFunction;
