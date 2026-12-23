@@ -283,8 +283,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The physical id is the service ARN, not the name, so the name an unnamed service got at
      * create time is read back from the {@code Name} attribute rather than the prior id. An update
-     * that keeps the name and the cluster updates the service in place; a changed name or a
-     * changed cluster (both create-only) is a replacement: the new service is created and the
+     * that keeps the name and the cluster updates the service in place; a changed name, cluster or
+     * scheduling strategy (all create-only) is a replacement: the new service is created and the
      * displaced one deleted once the stack update commits, through the replacement cleanup. Either
      * way the resource completes only once the service is stable, as CloudFormation's does; an
      * in-place update that does not stabilize is put back on the prior configuration.
@@ -314,10 +314,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         Boolean enableExecuteCommand = parseFlag(ctx.resolveOptional(props, "EnableExecuteCommand"),
                 "EnableExecuteCommand");
         String propagateTags = parsePropagateTags(ctx.resolveOptional(props, "PropagateTags"));
-        Set<String> dropped = ctx.changes(SERVICE, props).dropped();
+        String schedulingStrategy = parseSchedulingStrategy(ctx.resolveOptional(props, "SchedulingStrategy"));
+        PropertyChanges changes = ctx.changes(SERVICE, props);
+        Set<String> dropped = changes.dropped();
         String priorName = r.getAttributes().get("Name");
         String serviceName = ctx.resolveOptional(props, "ServiceName");
-        if (serviceName == null || serviceName.isBlank()) {
+        boolean named = serviceName != null && !serviceName.isBlank();
+        if (!named) {
             serviceName = priorName;
         }
         if (serviceName == null || serviceName.isBlank()) {
@@ -327,6 +330,14 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         EcsServiceModel svc;
         boolean inPlace = ctx.isUpdate() && serviceName.equals(priorName)
                 && clusterName(clusterRef).equals(clusterOfServiceArn(ctx.priorPhysicalId()));
+        if (inPlace && changesSchedulingStrategy(ctx, changes)) {
+            // The displaced service keeps its name in the cluster until the update commits.
+            if (named) {
+                throw CfnExceptions.customNamedReplacement(serviceName);
+            }
+            serviceName = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
+            inPlace = false;
+        }
         UpdateServiceRequest restore;
         boolean clearDeploymentConfiguration = false;
         boolean restoreDeploymentConfiguration = false;
@@ -336,8 +347,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             update.setCluster(clusterRef);
             update.setService(serviceName);
             update.setTaskDefinition(taskDefinition);
-            // A missing count is left out of the update, as AWS omits it, so the stored count stays.
-            update.setDesiredCount(desiredCount);
+            // A missing count is left out of the update, as AWS omits it, so the stored count stays. A daemon
+            // service's count is the number of its container instances, whatever the template says.
+            update.setDesiredCount(EcsService.SCHEDULING_DAEMON.equals(schedulingStrategy) ? null : desiredCount);
             update.setNetworkConfiguration(networkConfiguration);
             update.setDeploymentConfiguration(deploymentConfiguration);
             // A dropped strategy or registries stay null, so the stored value stays; only a declared empty list clears it.
@@ -370,6 +382,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setServiceName(serviceName);
             create.setTaskDefinition(taskDefinition);
             create.setDesiredCount(desiredCount != null ? desiredCount : 1);
+            create.setSchedulingStrategy(schedulingStrategy);
             create.setLaunchType(launchType);
             create.setLoadBalancers(loadBalancers);
             create.setNetworkConfiguration(networkConfiguration);
@@ -745,6 +758,24 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", "Value of property " + property + " must be a boolean.", 400);
         }
         return Boolean.parseBoolean(value);
+    }
+
+    /** SchedulingStrategy is REPLICA or DAEMON; an absent one is null, which ECS takes as REPLICA. */
+    private static String parseSchedulingStrategy(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if (!EcsService.DEFAULT_SCHEDULING_STRATEGY.equals(value) && !EcsService.SCHEDULING_DAEMON.equals(value)) {
+            throw new AwsException("ValidationError",
+                    "Value of property SchedulingStrategy must be one of REPLICA or DAEMON.", 400);
+        }
+        return value;
+    }
+
+    /** As the change set decides it, so adding or removing the property counts too. */
+    private static boolean changesSchedulingStrategy(ProvisionContext ctx, PropertyChanges changes) {
+        PropertyChanges.Kind kind = changes.kindOf("SchedulingStrategy");
+        return ctx.priorProperties() != null && kind != null && kind != PropertyChanges.Kind.UNCHANGED;
     }
 
     /** PropagateTags is SERVICE, TASK_DEFINITION or NONE; an absent one is null. */
