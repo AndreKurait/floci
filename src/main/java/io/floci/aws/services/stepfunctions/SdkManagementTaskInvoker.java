@@ -117,21 +117,24 @@ public class SdkManagementTaskInvoker {
     /**
      * The Lambda request a task's input sends, as the API models it: the mapping's {@code UUID}, the path label
      * {@code UpdateEventSourceMapping} takes, from the task's {@code Uuid}, the Step Functions SDK spelling, and the
-     * rest of the input as its body, which holds no {@code UUID} of its own, its {@code KmsKeyArn} spelt as the API
-     * does.
+     * rest of the input as its body, which holds no {@code UUID} of its own, its {@code KmsKeyArn} and the
+     * {@code Uri} of its access configurations spelt as the API does.
      */
     static ObjectNode lambdaRequest(JsonNode input) {
         ObjectNode request = JsonNodeFactory.instance.objectNode();
         if (!input.isObject()) {
             return request;
         }
-        input.properties().forEach(member -> {
+        input.deepCopy().properties().forEach(member -> {
             if (!"Uuid".equals(member.getKey()) && !"UUID".equals(member.getKey())) {
                 request.set("KmsKeyArn".equals(member.getKey()) ? "KMSKeyArn" : member.getKey(), member.getValue());
             }
         });
         if (input.hasNonNull("Uuid")) {
             request.set("UUID", input.get("Uuid"));
+        }
+        for (JsonNode access : request.findParents("Uri")) {
+            ((ObjectNode) access).set("URI", ((ObjectNode) access).remove("Uri"));
         }
         return request;
     }

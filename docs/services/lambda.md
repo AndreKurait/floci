@@ -2085,7 +2085,7 @@ aws lambda update-function-code \
 
 ## Event Source Mappings
 
-Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Self-managed Apache Kafka event source mappings are accepted, validated, persisted, and returned on the wire, but Floci does not run an active Kafka consumer poller:
+Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Mappings to an Amazon MSK cluster or a self-managed Apache Kafka cluster are accepted, validated, kept and returned, but Floci does not poll Kafka, so they never invoke the function.
 
 For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it. Whatever `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says, a mapping never delivers a stream record more than 24 hours old, as on AWS, where the stream has dropped it by then. Such records at the head of a batch are skipped without an OnFailure record, when a batch is first read and when its retry is due, and the records after them follow as a new batch with fresh retries. With the defaults (`-1` or unset), a record that keeps failing holds its shard back until it is 24 hours old, plus at most one retry backoff.
 
@@ -2097,7 +2097,7 @@ For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL
 
 For SQS mappings, a function error returns every delivered message to the queue with the queue's `VisibilityTimeout`, so it is received again after that timeout and the queue's `RedrivePolicy` applies as usual. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, only the messages the function reports are returned and the rest are deleted; a malformed response returns the whole batch.
 
-With [IAM enforcement](iam.md) on, `CreateEventSourceMapping` maps a queue only when the function's execution role is allowed `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on it, whether the mapping is enabled or not. These are the queue actions of `AWSLambdaSQSQueueExecutionRole`, the managed policy the Lambda developer guide names for reading a queue, generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`). Otherwise it fails with an `InvalidParameterValueException` naming the first of the three, in that order, that the role lacks: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now. Kinesis and DynamoDB Streams mappings are not checked this way.
+With [IAM enforcement](iam.md) on, `CreateEventSourceMapping` maps a queue only when the function's execution role is allowed `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on it, whether the mapping is enabled or not. These are the queue actions of `AWSLambdaSQSQueueExecutionRole`, the managed policy the Lambda developer guide names for reading a queue, generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`). Otherwise it fails with an `InvalidParameterValueException` naming the first of the three, in that order, that the role lacks: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now. Mappings to other sources are not checked this way.
 
 A DynamoDB Streams mapping created with `StartingPosition: LATEST` delivers only records written after it is created, so a stream that is empty at creation delivers everything written later. After a restart it still resumes from the trim horizon, because native stream records are volatile. Deleting or disabling a mapping stops any poll that has not yet invoked the function. An invocation already running completes, but its checkpoint is not saved: a deleted mapping is never recreated and its result is dropped, and a disabled mapping re-reads that batch when it is enabled again.
 
@@ -2203,6 +2203,24 @@ or another kind of source, is rejected with `InvalidParameterValueException`.
 [On AWS](https://docs.aws.amazon.com/lambda/latest/dg/esm-logging.html) event source mapping
 logs also need provisioned mode; Floci takes the setting without it. Floci does not poll
 Kafka, so it writes no such logs.
+
+### AmazonManagedKafkaEventSourceConfig (Amazon MSK only)
+
+An [Amazon MSK](https://docs.aws.amazon.com/lambda/latest/dg/msk-esm-parameters.html) mapping has the ARN
+of a cluster, or of a VPC connection, as `EventSourceArn`, one topic in `Topics`, and may have
+`SourceAccessConfigurations`. Floci does not look the cluster up.
+
+- `ConsumerGroupId` is set only on create. A mapping created without one returns its own UUID (AWS's
+  parameter table says only "a unique value"), and an update that names another group is rejected.
+  AWS says the ID "must be unique among all your Kafka event sources"; Floci does not check that.
+- `SchemaRegistryConfig` needs [provisioned mode](#provisionedpollerconfig-sqs-and-kafka-only), so an
+  update cannot end that mode and leave a registry. An update replaces the registry as a whole,
+  and an empty `SchemaRegistryConfig` removes it. The rules and messages are those of the
+  [Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/services-consume-kafka-events.html):
+  a `SchemaRegistryURI` that is an `https` URL or the ARN of an AWS Glue registry, an
+  `EventRecordFormat` of `JSON` or `SOURCE`, at least one of `KEY` and `VALUE` in
+  `SchemaValidationConfigs`, and no `AccessConfigs` for AWS Glue. Floci never reads from the
+  registry, and does not check that the execution role may.
 
 ### MetricsConfig
 
@@ -2399,8 +2417,8 @@ of `{}` or with an empty `Filters` array clears any existing filters.
 !!! warning "SAM event sources"
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
     `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
-    `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig`, `KmsKeyArn` and
-    `DestinationConfig`, so a stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
+    `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig`, `KmsKeyArn`,
+    `AmazonManagedKafkaEventSourceConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
 

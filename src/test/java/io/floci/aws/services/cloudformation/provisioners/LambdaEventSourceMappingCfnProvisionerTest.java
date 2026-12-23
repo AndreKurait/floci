@@ -343,6 +343,29 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         assertEquals(declaredBefore ? "" : null, provisionAndCaptureUpdateRequest(props, context).get("KMSKeyArn"));
     }
 
+    /** A registry an update does not name stays, so the one the template dropped is named as an empty structure. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "true | none | {'SchemaRegistryConfig':{}}",
+        "true | {'ConsumerGroupId':'g'} | {'ConsumerGroupId':'g','SchemaRegistryConfig':{}}",
+        "true | {'SchemaRegistryConfig':{'EventRecordFormat':'JSON'}} "
+                + "| {'SchemaRegistryConfig':{'EventRecordFormat':'JSON'}}",
+        "false | {'ConsumerGroupId':'g'} | {'ConsumerGroupId':'g'}",
+        "false | none | null",
+    })
+    void aSchemaRegistryTheUpdateDropsIsEmptied(boolean declaredBefore, String given, String expected) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        if (!"none".equals(given)) {
+            props.set("AmazonManagedKafkaEventSourceConfig", mapper.readTree(given.replace('\'', '"')));
+        }
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("AmazonManagedKafkaEventSourceConfig")).thenReturn(declaredBefore);
+
+        assertEquals(mapper.readValue(expected.replace('\'', '"'), Map.class),
+                provisionAndCaptureUpdateRequest(props, context).get("AmazonManagedKafkaEventSourceConfig"));
+    }
+
     /** An empty structure is how UpdateEventSourceMapping is asked to remove one. */
     @ParameterizedTest
     @CsvSource({

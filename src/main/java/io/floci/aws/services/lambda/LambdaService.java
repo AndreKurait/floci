@@ -49,6 +49,7 @@ import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.lambda.model.KafkaEventSourceConfig;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -2336,7 +2337,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         boolean hasKafkaSource = request.containsKey("SelfManagedEventSource") && request.get("SelfManagedEventSource") != null;
         boolean hasTopics = request.containsKey("Topics") && request.get("Topics") != null;
         boolean hasEventSourceArn = request.containsKey("EventSourceArn") && request.get("EventSourceArn") != null;
-        boolean isSelfManagedKafka = hasKafkaSource || hasTopics;
+        boolean isManagedKafka = !hasKafkaSource && request.get("EventSourceArn") instanceof String arn
+                && AwsArnUtils.isArnFor(arn, "kafka");
+        boolean isSelfManagedKafka = hasKafkaSource || hasTopics && !isManagedKafka;
 
         // The SourceAccessConfigurations cap applies to every source type, not only self-managed Kafka
         if (request.get("SourceAccessConfigurations") instanceof List<?> accessToCap) {
@@ -2392,52 +2395,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             Map<String, Object> typedSource = (Map<String, Object>) rawSource;
             selfManagedEventSource = typedSource;
 
-            Object rawTopics = request.get("Topics");
-            if (!(rawTopics instanceof List<?> topicList) || topicList.isEmpty()) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Topics must be a non-empty list of strings", 400);
-            }
-            validateTopicConstraints(topicList);
-            List<String> validatedTopics = new ArrayList<>();
-            for (Object item : topicList) {
-                if (!(item instanceof String s) || s.isBlank()) {
-                    throw new AwsException("InvalidParameterValueException",
-                            "Topics elements must be non-blank strings", 400);
-                }
-                validatedTopics.add(s);
-            }
-            topics = validatedTopics;
-
-            if (request.containsKey("SourceAccessConfigurations")) {
-                Object rawAccess = request.get("SourceAccessConfigurations");
-                if (rawAccess != null) {
-                    if (!(rawAccess instanceof List<?> accessList)) {
-                        throw new AwsException("InvalidParameterValueException",
-                                "SourceAccessConfigurations must be a list", 400);
-                    }
-                    List<Map<String, Object>> typedAccess = new ArrayList<>();
-                    for (Object item : accessList) {
-                        if (!(item instanceof Map<?, ?> m)) {
-                            throw new AwsException("InvalidParameterValueException",
-                                    "SourceAccessConfiguration entries must be JSON objects", 400);
-                        }
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> typedMap = (Map<String, Object>) m;
-                        typedAccess.add(typedMap);
-                    }
-                    sourceAccessConfigurations = typedAccess;
-                }
-            }
+            topics = requestedTopics(request);
+            sourceAccessConfigurations = requestedSourceAccess(request);
         } else {
             eventSourceArn = (String) request.get("EventSourceArn");
             if (eventSourceArn == null || eventSourceArn.isBlank()) {
                 throw new AwsException("InvalidParameterValueException", "EventSourceArn is required", 400);
             }
             validatePattern(eventSourceArn, "eventSourceArn", EVENT_SOURCE_ARN_PATTERN);
-            if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !AwsArnUtils.isArnFor(eventSourceArn, "kinesis")
-                    && !AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Only SQS, Kinesis, and DynamoDB Streams event sources are supported.", 400);
+            EventSourceMappingSettings.requireKnownSource(eventSourceArn);
+            if (isManagedKafka) {
+                if (!hasTopics) {
+                    throw new AwsException("InvalidParameterValueException",
+                            "Topics is required for Amazon MSK event sources", 400);
+                }
+                topics = requestedTopics(request);
+                sourceAccessConfigurations = requestedSourceAccess(request);
             }
 
             // Extract region from the event source ARN (parts[3] for all supported ARN formats)
@@ -2471,6 +2444,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 EventSourceMappingSettings.provisionedPollers(request, eventSourceArn);
         EventSourceMappingSettings.requireOneWayToScale(scalingConfig, provisionedPollers);
         String systemLogLevel = EventSourceMappingSettings.systemLogLevel(request, eventSourceArn);
+        KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.created(request, eventSourceArn);
+        KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisionedPollers);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
@@ -2485,7 +2460,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         EventSourceMapping.FilterCriteria filterCriteria = parseFilterCriteria(request, objectMapper);
 
-        StartingPositionSpec startingPosition = parseStartingPosition(request, eventSourceArn, isSelfManagedKafka);
+        StartingPositionSpec startingPosition = parseStartingPosition(request, eventSourceArn);
 
         String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
@@ -2515,6 +2490,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setMetricsConfig(metricsConfig);
         esm.setProvisionedPollerConfig(provisionedPollers);
         esm.setSystemLogLevel(systemLogLevel);
+        esm.setKafkaConfig(kafkaConfig);
         esm.setFunctionResponseTypes(functionResponseTypes);
         esm.setBisectBatchOnFunctionError(bisectBatchOnFunctionError);
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
@@ -2862,7 +2838,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * requests that used to succeed. There is no update counterpart because AWS's
      * UpdateEventSourceMapping does not accept the field at all - it is replace-only.
      */
-    private StartingPositionSpec parseStartingPosition(Map<String, Object> request, String eventSourceArn, boolean isSelfManagedKafka) {
+    private StartingPositionSpec parseStartingPosition(Map<String, Object> request, String eventSourceArn) {
         Object raw = request.get("StartingPosition");
         if (raw == null) {
             return new StartingPositionSpec(null, null);
@@ -2878,13 +2854,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (!"AT_TIMESTAMP".equals(position)) {
             return new StartingPositionSpec(position, null);
         }
-        // AT_TIMESTAMP is supported for Amazon Kinesis and self-managed Apache Kafka event sources -
+        // AT_TIMESTAMP is supported for Amazon Kinesis and Apache Kafka event sources -
         // DynamoDB Streams shard iterators have no timestamp form at all, so silently accepting it there
         // would promise a starting point that can never be honoured.
         boolean isKinesis = AwsArnUtils.isArnFor(eventSourceArn, "kinesis");
-        if (!isKinesis && !isSelfManagedKafka) {
+        if (!isKinesis && !EventSourceMappingSettings.isKafkaSource(eventSourceArn)) {
             throw new AwsException("InvalidParameterValueException",
-                    "AT_TIMESTAMP is only supported for Amazon Kinesis and self-managed Apache Kafka event sources", 400);
+                    "AT_TIMESTAMP is only supported for Amazon Kinesis, Amazon MSK, and self-managed Apache Kafka event "
+                            + "sources", 400);
         }
         Object rawTimestamp = request.get("StartingPositionTimestamp");
         if (rawTimestamp == null) {
@@ -3192,6 +3169,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             String systemLogLevel = EventSourceMappingSettings.systemLogLevel(request, esm.getEventSourceArn());
             changes.add(m -> m.setSystemLogLevel(systemLogLevel));
         }
+        KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.updated(request, esm);
+        KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisioned);
+        changes.add(m -> m.setKafkaConfig(kafkaConfig));
         if (request.containsKey("MetricsConfig")) {
             MetricsConfig metricsConfig = parseMetricsConfig(request);
             changes.add(m -> m.setMetricsConfig(metricsConfig));
@@ -3259,45 +3239,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         if (request.containsKey("Topics")) {
-            Object rawTopics = request.get("Topics");
-            if (!(rawTopics instanceof List<?> topicList) || topicList.isEmpty()) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Topics must be a non-empty list of strings", 400);
-            }
-            validateTopicConstraints(topicList);
-            List<String> validatedTopics = new ArrayList<>();
-            for (Object item : topicList) {
-                if (!(item instanceof String s) || s.isBlank()) {
-                    throw new AwsException("InvalidParameterValueException",
-                            "Topics elements must be non-blank strings", 400);
-                }
-                validatedTopics.add(s);
-            }
-            changes.add(m -> m.setTopics(validatedTopics));
+            List<String> topics = requestedTopics(request);
+            changes.add(m -> m.setTopics(topics));
         }
 
         if (request.containsKey("SourceAccessConfigurations")) {
-            Object rawAccess = request.get("SourceAccessConfigurations");
-            if (rawAccess != null) {
-                if (!(rawAccess instanceof List<?> accessList)) {
-                    throw new AwsException("InvalidParameterValueException",
-                            "SourceAccessConfigurations must be a list", 400);
-                }
-                validateMaxItems(accessList, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
-                List<Map<String, Object>> typedAccess = new ArrayList<>();
-                for (Object item : accessList) {
-                    if (!(item instanceof Map<?, ?> m)) {
-                        throw new AwsException("InvalidParameterValueException",
-                                "SourceAccessConfiguration entries must be JSON objects", 400);
-                    }
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> typedMap = (Map<String, Object>) m;
-                    typedAccess.add(typedMap);
-                }
-                changes.add(m -> m.setSourceAccessConfigurations(typedAccess));
-            } else {
-                changes.add(m -> m.setSourceAccessConfigurations(null));
-            }
+            List<Map<String, Object>> sourceAccess = requestedSourceAccess(request);
+            changes.add(m -> m.setSourceAccessConfigurations(sourceAccess));
         }
 
         String filterKey = authorizedFilterKey(esm, request, filterCriteria, functionArn, caller);
@@ -4036,6 +3984,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         structureMember(request, "MetricsConfig");
         structureMember(request, "ProvisionedPollerConfig");
         structureMember(request, "LoggingConfig");
+        structureMember(request, "AmazonManagedKafkaEventSourceConfig");
         Map<String, Object> destinationConfig = structureMember(request, "DestinationConfig");
         if (destinationConfig != null) {
             structureValue(destinationConfig.get("OnFailure"), "DestinationConfig.OnFailure");
@@ -4243,7 +4192,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /** Validates a request-supplied string against a botocore regex constraint, when present. */
-    private static void validatePattern(Object value, String field, Pattern pattern) {
+    static void validatePattern(Object value, String field, Pattern pattern) {
         if (!(value instanceof String s) || s.isEmpty()) {
             return;
         }
@@ -4266,7 +4215,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /** Enforces a shape's 1-character minimum: an empty string is rejected, and null too when the member is required. */
-    private static void validateNonEmpty(String value, String field, boolean required) {
+    static void validateNonEmpty(String value, String field, boolean required) {
         if ((value == null && required) || (value != null && value.isEmpty())) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + (value == null ? "" : value) + "' at '" + field
@@ -4285,6 +4234,46 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         for (Object topic : topics) {
             validateMaxLength(topic, "topics.member", MAX_TOPIC_LENGTH);
         }
+    }
+
+    private static List<String> requestedTopics(Map<String, Object> request) {
+        if (!(request.get("Topics") instanceof List<?> requested) || requested.isEmpty()) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Topics must be a non-empty list of strings", 400);
+        }
+        validateTopicConstraints(requested);
+        List<String> topics = new ArrayList<>();
+        for (Object item : requested) {
+            if (!(item instanceof String topic) || topic.isBlank()) {
+                throw new AwsException("InvalidParameterValueException",
+                        "Topics elements must be non-blank strings", 400);
+            }
+            topics.add(topic);
+        }
+        return topics;
+    }
+
+    /** The {@code SourceAccessConfigurations} of a create or update request, or {@code null} when it has none. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> requestedSourceAccess(Map<String, Object> request) {
+        Object requested = request.get("SourceAccessConfigurations");
+        if (requested == null) {
+            return null;
+        }
+        if (!(requested instanceof List<?> list)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SourceAccessConfigurations must be a list", 400);
+        }
+        validateMaxItems(list, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
+        List<Map<String, Object>> access = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> entry)) {
+                throw new AwsException("InvalidParameterValueException",
+                        "SourceAccessConfiguration entries must be JSON objects", 400);
+            }
+            access.add((Map<String, Object>) entry);
+        }
+        return access;
     }
 
     private static void validateS3CodeLocation(String bucket, String key, String objectVersion) {

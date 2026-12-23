@@ -45,6 +45,17 @@ class SdkManagementTaskInvokerTest {
     }
 
     @Test
+    void theUriOfAnAccessConfigurationIsTakenAsTheApisUri() {
+        String input = "{\"SourceAccessConfigurations\":[{\"Type\":\"BASIC_AUTH\",\"Uri\":\"arn:s\"}],"
+                + "\"AmazonManagedKafkaEventSourceConfig\":{\"SchemaRegistryConfig\":{\"SchemaRegistryURI\":\"https://r\","
+                + "\"AccessConfigs\":[{\"Type\":\"BASIC_AUTH\",\"Uri\":\"arn:s\"}]}}}";
+        JsonNode task = mapper.readTree(input);
+
+        assertEquals(mapper.readTree(input.replace("\"Uri\"", "\"URI\"")), SdkManagementTaskInvoker.lambdaRequest(task));
+        assertEquals(mapper.readTree(input), task, "the task's input stays as it was");
+    }
+
+    @Test
     void lambdaMappingUpdateUsesSdkUuidWithoutMutatingTheTaskInput() throws Exception {
         when(registry.isServiceEnabled("lambda")).thenReturn(true);
         when(lambda.updateEventSourceMapping(eq("mapping-id"), anyString(), eq(Caller.role(ROLE))))

@@ -1,0 +1,143 @@
+package io.floci.aws.services.lambda;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+
+import java.io.IOException;
+import java.net.URI;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
+
+/** Event source mappings to the sources Floci takes, keeps and returns without polling them. */
+@QuarkusTest
+class EventSourceMappingUnpolledSourcesIntegrationTest {
+
+    private static final String ACCOUNT = "741681430001";
+    private static final String REGION = "eu-west-2";
+    private static final String MAPPINGS = "/2015-03-31/event-source-mappings";
+    private static final String MSK = "arn:aws:kafka:" + REGION + ":" + ACCOUNT + ":cluster/orders/abcd1234-5678-2";
+    private static final String REGISTRY = """
+            {"SchemaRegistryURI": "https://registry.example.com:8081", "EventRecordFormat": "JSON",
+             "SchemaValidationConfigs": [{"Attribute": "VALUE"}]}""";
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+    private String functionName;
+
+    @BeforeEach
+    void createFunction() throws IOException {
+        LambdaClient client = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.of(REGION), endpoint);
+        cleanup.register(client::close);
+        functionName = "esm-unpolled-" + suffix();
+        LambdaFunctionUrlFixtures.createFunction(client, functionName, ACCOUNT, Region.of(REGION), endpoint, cleanup);
+    }
+
+    // ─────────── Amazon MSK ───────────
+
+    @Test
+    void anMskClusterIsMappedWithItsConsumerGroupAndSchemaRegistry() {
+        String uuid = create("""
+                "EventSourceArn": "%s", "Topics": ["orders"], "StartingPosition": "AT_TIMESTAMP",
+                "StartingPositionTimestamp": 1787036486,
+                "SourceAccessConfigurations": [{"Type": "SASL_SCRAM_512_AUTH",
+                  "URI": "arn:aws:secretsmanager:eu-west-2:%s:secret:s"}],
+                "ProvisionedPollerConfig": {"MinimumPollers": 1},
+                "AmazonManagedKafkaEventSourceConfig": {"ConsumerGroupId": "orders-group", "SchemaRegistryConfig": %s}
+                """.formatted(MSK, ACCOUNT, REGISTRY))
+            .statusCode(202)
+            .body("EventSourceArn", equalTo(MSK))
+            .body("BatchSize", equalTo(100))
+            .body("Topics", contains("orders"))
+            .body("StartingPosition", equalTo("AT_TIMESTAMP"))
+            .body("SourceAccessConfigurations[0].Type", equalTo("SASL_SCRAM_512_AUTH"))
+            .body("AmazonManagedKafkaEventSourceConfig.ConsumerGroupId", equalTo("orders-group"))
+            .body("AmazonManagedKafkaEventSourceConfig.SchemaRegistryConfig.EventRecordFormat", equalTo("JSON"))
+            .body("$", not(hasKey("SelfManagedEventSource")))
+            .extract().path("UUID");
+
+        update(uuid, "{\"ProvisionedPollerConfig\": {}}")
+            .statusCode(400)
+            .body("message", startsWith("SchemaRegistryConfig is only available for Provisioned Mode."));
+        update(uuid, """
+                {"ProvisionedPollerConfig": {}, "AmazonManagedKafkaEventSourceConfig": {"SchemaRegistryConfig": {}}}""")
+            .statusCode(202);
+        update(uuid, "{\"AmazonManagedKafkaEventSourceConfig\": {\"ConsumerGroupId\": \"another\"}}")
+            .statusCode(400);
+        read(uuid)
+            .body("$", not(hasKey("ProvisionedPollerConfig")))
+            .body("AmazonManagedKafkaEventSourceConfig.ConsumerGroupId", equalTo("orders-group"))
+            .body("AmazonManagedKafkaEventSourceConfig", not(hasKey("SchemaRegistryConfig")));
+
+        request().when().delete(MAPPINGS + "/" + uuid).then().statusCode(202);
+        request().when().get(MAPPINGS + "/" + uuid).then().statusCode(404);
+    }
+
+    @Test
+    void anMskMappingWithoutAConsumerGroupIsGivenItsOwn() {
+        ValidatableResponse created = create("\"EventSourceArn\": \"" + MSK + "\", \"Topics\": [\"orders\"]")
+            .statusCode(202);
+
+        String uuid = created.extract().path("UUID");
+        created.body("AmazonManagedKafkaEventSourceConfig.ConsumerGroupId", equalTo(uuid));
+        read(uuid).body("AmazonManagedKafkaEventSourceConfig.ConsumerGroupId", equalTo(uuid));
+    }
+
+    @Test
+    void anMskClusterNeedsATopicAndNothingElseTakesOne() {
+        create("\"EventSourceArn\": \"" + MSK + "\"")
+            .statusCode(400)
+            .body("message", equalTo("Topics is required for Amazon MSK event sources"));
+        create("\"EventSourceArn\": \"arn:aws:sqs:eu-west-2:" + ACCOUNT + ":q\", \"Topics\": [\"orders\"]")
+            .statusCode(400)
+            .body("message", equalTo("Cannot specify both EventSourceArn and SelfManagedEventSource/Topics"));
+        create("\"EventSourceArn\": \"" + MSK.replace(":cluster/", ":topic/") + "\", \"Topics\": [\"orders\"]")
+            .statusCode(400)
+            .body("message", containsString("event sources are supported"));
+    }
+
+    // ─────────── Helpers ───────────
+
+    private ValidatableResponse create(String members) {
+        ValidatableResponse response = request()
+                .body("{\"FunctionName\": \"" + functionName + "\", " + members + "}")
+                .when().post(MAPPINGS).then();
+        if (response.extract().statusCode() == 202) {
+            String uuid = response.extract().path("UUID");
+            cleanup.register(() -> request().when().delete(MAPPINGS + "/" + uuid));
+        }
+        return response;
+    }
+
+    private static ValidatableResponse update(String uuid, String body) {
+        return request().body(body).when().put(MAPPINGS + "/" + uuid).then();
+    }
+
+    private static ValidatableResponse read(String uuid) {
+        return request().when().get(MAPPINGS + "/" + uuid).then().statusCode(200);
+    }
+
+    private static RequestSpecification request() {
+        return given().header("Authorization", auth(ACCOUNT, REGION, "lambda")).contentType(ContentType.JSON);
+    }
+}

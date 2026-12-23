@@ -33,6 +33,7 @@ public class EventSourceMapping {
     private MetricsConfig metricsConfig;
     private ProvisionedPollerConfig provisionedPollerConfig;
     private String systemLogLevel;
+    private KafkaEventSourceConfig kafkaConfig;
     private String kmsKeyArn;
     private Boolean bisectBatchOnFunctionError;
     private Integer maximumRetryAttempts;
@@ -128,6 +129,10 @@ public class EventSourceMapping {
     /** The {@code LoggingConfig.SystemLogLevel} of a Kafka mapping. Floci stores and returns it. */
     public String getSystemLogLevel() { return systemLogLevel; }
     public void setSystemLogLevel(String systemLogLevel) { this.systemLogLevel = systemLogLevel; }
+
+    /** The settings of a Kafka source, or {@code null} when none were given. */
+    public KafkaEventSourceConfig getKafkaConfig() { return kafkaConfig; }
+    public void setKafkaConfig(KafkaEventSourceConfig kafkaConfig) { this.kafkaConfig = kafkaConfig; }
 
     /** The customer managed key of the filter criteria, or {@code null} for none. */
     public String getKmsKeyArn() { return kmsKeyArn; }

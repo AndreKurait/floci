@@ -16,6 +16,7 @@ import io.floci.aws.services.lambda.LambdaService.FilterCriteriaView;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.lambda.model.KafkaEventSourceConfig;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
@@ -617,6 +618,14 @@ public class LambdaController {
         }
         if (esm.getSystemLogLevel() != null) {
             node.putObject("LoggingConfig").put("SystemLogLevel", esm.getSystemLogLevel());
+        }
+        if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kafka")) {
+            ObjectNode kafka = node.putObject("AmazonManagedKafkaEventSourceConfig");
+            kafka.put("ConsumerGroupId", KafkaEventSourceSettings.consumerGroupId(esm));
+            KafkaEventSourceConfig config = esm.getKafkaConfig();
+            if (config != null && config.getSchemaRegistryConfig() != null) {
+                kafka.set("SchemaRegistryConfig", objectMapper.valueToTree(config.getSchemaRegistryConfig()));
+            }
         }
         if (esm.getKmsKeyArn() != null) {
             node.put("KMSKeyArn", esm.getKmsKeyArn());

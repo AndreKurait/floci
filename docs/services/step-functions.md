@@ -1372,7 +1372,7 @@ the secret value. Disabled services fail with a catchable service exception.
 
 Lambda `updateEventSourceMapping` tasks identify the mapping with `Uuid` in
 JSONPath `Parameters` or JSONata `Arguments`, following the Step Functions SDK
-parameter spelling. The direct Lambda API and existing task-result fields retain
+parameter spelling, as they do with `KmsKeyArn` and the `Uri` of an access configuration. The direct Lambda API and existing task-result fields retain
 their `UUID` spelling.
 
 ECS `listServices` supports the same `MaxResults` and opaque `NextToken` as the

@@ -26,6 +26,15 @@ final class EventSourceMappingSettings {
     private EventSourceMappingSettings() {
     }
 
+    /** Refuses an ARN that is not of a queue, stream or cluster Floci takes a mapping for. */
+    static void requireKnownSource(String eventSourceArn) {
+        if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !LambdaService.isStreamSource(eventSourceArn)
+                && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "cluster")
+                && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "vpc-connection")) {
+            throw invalid("Only SQS, Kinesis, DynamoDB Streams, and Amazon MSK event sources are supported.");
+        }
+    }
+
     static boolean isKafkaSource(String eventSourceArn) {
         return eventSourceArn == null || AwsArnUtils.isArnFor(eventSourceArn, "kafka");
     }
@@ -100,7 +109,7 @@ final class EventSourceMappingSettings {
         return level;
     }
 
-    private static String text(Map<String, Object> structure, String member, String path) {
+    static String text(Map<String, Object> structure, String member, String path) {
         Object value = structure.get(member);
         if (value != null && !(value instanceof String)) {
             throw new AwsException("SerializationException", path + " must be a string or null", 400);
@@ -108,7 +117,7 @@ final class EventSourceMappingSettings {
         return (String) value;
     }
 
-    private static AwsException invalid(String message) {
+    static AwsException invalid(String message) {
         return new AwsException("InvalidParameterValueException", message, 400);
     }
 }

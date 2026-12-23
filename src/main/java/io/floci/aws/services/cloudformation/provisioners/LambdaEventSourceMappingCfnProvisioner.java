@@ -91,7 +91,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         }
 
         for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig",
-                "ProvisionedPollerConfig", "LoggingConfig")) {
+                "ProvisionedPollerConfig", "LoggingConfig", "AmazonManagedKafkaEventSourceConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
                 if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {
@@ -178,6 +178,9 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
                 req.putIfAbsent(name, Map.of());
             }
         }
+        if (ctx.previouslyDeclared("AmazonManagedKafkaEventSourceConfig")) {
+            emptyDroppedSchemaRegistry(req, "AmazonManagedKafkaEventSourceConfig");
+        }
         if (ctx.previouslyDeclared("BatchSize")) {
             // A null batch size keeps the current one, so a dropped one is set back to the default of the
             // source type: 10 for SQS and 100 for the others (CreateEventSourceMapping, BatchSize).
@@ -241,6 +244,19 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
         if (!desired.isEmpty()) {
             lambdaService.tagResource(esmArn, desired);
         }
+    }
+
+    /**
+     * Asks for the schema registry the template no longer gives to be removed. An update leaves a registry it does not
+     * name as it is, and cannot change the consumer group, the other member, which stays when it is dropped.
+     */
+    private static void emptyDroppedSchemaRegistry(Map<String, Object> req, String name) {
+        Map<Object, Object> config = new HashMap<>();
+        if (req.get(name) instanceof Map<?, ?> given) {
+            config.putAll(given);
+        }
+        config.putIfAbsent("SchemaRegistryConfig", Map.of());
+        req.put(name, config);
     }
 
     private static void putInteger(Map<String, Object> req, JsonNode props, ProvisionContext ctx, String name) {
