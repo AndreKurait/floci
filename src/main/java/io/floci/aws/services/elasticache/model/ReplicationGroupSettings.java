@@ -82,13 +82,18 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
         if (preferredMaintenanceWindow != null && !preferredMaintenanceWindow.isBlank()) {
             BackupWindows.parseMaintenanceWindow(preferredMaintenanceWindow);
         }
+        requireNotificationTopicArn(notificationTopicArn);
+        requireOneOf("IpDiscovery", ipDiscovery, IP_DISCOVERY_VALUES);
+        requireOneOf("NetworkType", networkType, NETWORK_TYPE_VALUES);
+    }
+
+    /** A topic, when one is named, is an SNS topic ARN: the one check every action that takes it shares. */
+    public static void requireNotificationTopicArn(String notificationTopicArn) {
         if (notificationTopicArn != null && !notificationTopicArn.isBlank()
                 && !AwsArnUtils.isArnFor(notificationTopicArn, "sns")) {
             throw new AwsException("InvalidParameterValue",
                     "Invalid NotificationTopicArn: " + notificationTopicArn + ".", 400);
         }
-        requireOneOf("IpDiscovery", ipDiscovery, IP_DISCOVERY_VALUES);
-        requireOneOf("NetworkType", networkType, NETWORK_TYPE_VALUES);
     }
 
     private static void requireOneOf(String name, String value, List<String> allowed) {

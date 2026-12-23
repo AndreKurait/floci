@@ -2560,6 +2560,73 @@ class ElastiCacheServiceTest {
         assertTrue(service.findCacheClusters("no-tls-auth").isEmpty());
     }
 
+    private static ElastiCacheService.CreateCacheClusterRequest cacheClusterWithTopicAndPlacement(
+            String clusterId, String topicArn, List<LogDeliveryConfiguration> logDelivery, String azMode,
+            List<String> zones) {
+        return new ElastiCacheService.CreateCacheClusterRequest(clusterId, "redis", null, null,
+                1, null, AuthMode.NO_AUTH, null, null, null,
+                null, null, null, null, null, null, null, null, "us-east-1", Map.of(), null, null,
+                topicArn, logDelivery, azMode, zones);
+    }
+
+    @Test
+    void cacheClusterStoresItsNotificationTopicAndLogDelivery() {
+        LogDeliveryConfiguration slow = new LogDeliveryConfiguration("slow-log", "kinesis-firehose", null,
+                "slow", "json", "active", null);
+
+        service.createCacheCluster(cacheClusterWithTopicAndPlacement("tf-topic",
+                "arn:aws:sns:us-east-1:000000000000:alerts", List.of(slow), null, null));
+
+        CacheCluster stored = service.findCacheClusters("tf-topic").getFirst();
+        assertEquals("arn:aws:sns:us-east-1:000000000000:alerts", stored.getNotificationTopicArn());
+        assertEquals(List.of(slow), stored.getLogDeliveryConfigurations());
+    }
+
+    @Test
+    void cacheClusterSettlesALogGroupThatDoesNotExistToError() {
+        service.createCacheCluster(cacheClusterWithTopicAndPlacement("tf-logs", null,
+                List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/missing", null, "json",
+                        "active", null)), null, null));
+
+        LogDeliveryConfiguration stored = service.findCacheClusters("tf-logs").getFirst()
+                .getLogDeliveryConfigurations().getFirst();
+        assertEquals("error", stored.status());
+        assertEquals("/cache/missing", stored.logGroup());
+    }
+
+    @Test
+    void cacheClusterRefusesATopicThatIsNotAnSnsArnAndALogTypeAwsRefuses() {
+        AwsException topic = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("bad-topic", "not-an-arn", null, null, null)));
+        assertEquals("InvalidParameterValue", topic.getErrorCode());
+
+        AwsException logType = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("bad-log", null, List.of(new LogDeliveryConfiguration(
+                        "audit-log", "kinesis-firehose", null, "slow", "json", "active", null)), null, null)));
+        assertEquals("InvalidParameterValue", logType.getErrorCode());
+
+        verify(containerManager, never()).tryStart(eq("bad-topic"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("bad-log"), anyString(), any());
+        assertTrue(service.findCacheClusters("bad-topic").isEmpty());
+        assertTrue(service.findCacheClusters("bad-log").isEmpty());
+    }
+
+    @Test
+    void redisCacheClusterRefusesTheZonePlacementOfMemcached() {
+        AwsException azMode = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("az-mode", null, null, "cross-az", null)));
+        assertEquals("InvalidParameterCombination", azMode.getErrorCode());
+
+        AwsException zones = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("az-list", null, null, null, List.of("us-east-1a"))));
+        assertEquals("InvalidParameterCombination", zones.getErrorCode());
+
+        verify(containerManager, never()).tryStart(eq("az-mode"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("az-list"), anyString(), any());
+        assertTrue(service.findCacheClusters("az-mode").isEmpty());
+        assertTrue(service.findCacheClusters("az-list").isEmpty());
+    }
+
     @Test
     void duplicateCacheClusterIdIsRefused() {
         service.createCacheCluster(cacheClusterRequest("dupe", "redis", 1));

@@ -756,6 +756,94 @@ class ElastiCacheQueryHandlerTest {
     }
 
     @Test
+    void createCacheCluster_passesTheTopicAndLogDeliveryToTheService() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(service.createCacheCluster(captor.capture())).thenReturn(redisCacheCluster("tf-redis"));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        p.add("Engine", "redis");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+        addLogDelivery(p, 1, "slow-log", "cloudwatch-logs", "true");
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertEquals(TOPIC_ARN, captor.getValue().notificationTopicArn());
+        assertEquals(List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow-log", null,
+                "json", "active", null)), captor.getValue().logDeliveryConfigurations());
+        assertTrue(captor.getValue().preferredAvailabilityZones().isEmpty());
+    }
+
+    @Test
+    void createCacheCluster_memcachedPassesTheZoneModeAndTheZonesItLists() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(memcachedService.createCacheCluster(captor.capture())).thenReturn(new CacheCluster(
+                "mc", CacheClusterStatus.AVAILABLE, "memcached", "1.6.22",
+                new Endpoint("localhost", 11211), Instant.now()));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "mc");
+        p.add("Engine", "memcached");
+        p.add("NumCacheNodes", "2");
+        p.add("AZMode", "cross-az");
+        p.add("PreferredAvailabilityZones.PreferredAvailabilityZone.2", "us-east-1c");
+        p.add("PreferredAvailabilityZones.PreferredAvailabilityZone.1", "us-east-1a");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertEquals("cross-az", captor.getValue().azMode());
+        assertEquals(List.of("us-east-1a", "us-east-1c"), captor.getValue().preferredAvailabilityZones());
+        assertEquals(TOPIC_ARN, captor.getValue().notificationTopicArn());
+    }
+
+    @Test
+    void describeCacheClusters_reportsTheTopicAndLogDeliveryOfACluster() {
+        CacheCluster cluster = redisCacheCluster("tf-redis");
+        cluster.setNotificationTopicArn(TOPIC_ARN);
+        cluster.setLogDeliveryConfigurations(List.of(
+                new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow-log", null, "json",
+                        "active", null)));
+        when(service.findCacheClusters("tf-redis")).thenReturn(List.of(cluster));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        String body = (String) handler.handle("DescribeCacheClusters", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<NotificationConfiguration><TopicArn>" + TOPIC_ARN
+                + "</TopicArn><TopicStatus>active</TopicStatus></NotificationConfiguration>"), body);
+        assertTrue(body.contains("<LogDeliveryConfigurations><LogDeliveryConfiguration><LogType>slow-log</LogType>"),
+                body);
+        assertTrue(body.contains("<LogGroup>/cache/slow-log</LogGroup>"), body);
+        assertTrue(body.contains("<PreferredAvailabilityZone>us-east-1b</PreferredAvailabilityZone>"), body);
+    }
+
+    @Test
+    void describeCacheClusters_reportsMultipleZonesAndTheZoneOfEachNode() {
+        CacheCluster mc = new CacheCluster("mc", CacheClusterStatus.AVAILABLE, "memcached", "1.6.22",
+                new Endpoint("localhost", 11211), Instant.parse("2026-01-01T00:00:00Z"));
+        mc.setNumCacheNodes(3);
+        mc.setPreferredAvailabilityZone("us-east-1a");
+        mc.setNodeAvailabilityZones(List.of("us-east-1a", "us-east-1b", "us-east-1c"));
+        when(service.findCacheClusters("mc")).thenReturn(List.of());
+        when(service.listMemberCacheClusters("mc")).thenReturn(List.of());
+        when(memcachedService.listCacheClusters("mc")).thenReturn(List.of(mc));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "mc");
+        p.add("ShowCacheNodeInfo", "true");
+        String body = (String) handler.handle("DescribeCacheClusters", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<PreferredAvailabilityZone>Multiple</PreferredAvailabilityZone>"), body);
+        assertTrue(body.contains("<CacheNodeId>0001</CacheNodeId>"), body);
+        assertTrue(body.contains("<CustomerAvailabilityZone>us-east-1a</CustomerAvailabilityZone>"), body);
+        assertTrue(body.contains("<CustomerAvailabilityZone>us-east-1b</CustomerAvailabilityZone>"), body);
+        assertTrue(body.contains("<CustomerAvailabilityZone>us-east-1c</CustomerAvailabilityZone>"), body);
+    }
+
+    @Test
     void createCacheCluster_unknownEngineIsStillRefused() {
         MultivaluedMap<String, String> p = params();
         p.add("CacheClusterId", "mystery");

@@ -26,10 +26,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -54,7 +56,6 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
     private static final String USER_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociUserGroupUpdateSnapshot";
     private static final List<String> UNSUPPORTED_CLUSTER_PROPERTIES = List.of("CacheSecurityGroupNames",
-            "NotificationTopicArn", "AZMode", "PreferredAvailabilityZones", "LogDeliveryConfigurations",
             "SnapshotArns", "SnapshotName");
     private static final List<String> UNSUPPORTED_REPLICATION_GROUP_PROPERTIES = List.of("CacheSecurityGroupNames",
             "PreferredCacheClusterAZs", "SnapshotArns", "GlobalReplicationGroupId", "NodeGroupConfiguration",
@@ -285,10 +286,33 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 && transitEncryption != cluster.isEncryptedInTransit()) {
             changed.add("TransitEncryptionEnabled");
         }
+        String topic = ctx.resolveOptional(props, "NotificationTopicArn");
+        if (topic != null && !topic.equals(cluster.getNotificationTopicArn())) {
+            changed.add("NotificationTopicArn");
+        }
+        // Memcached keeps no log delivery, so a template's list cannot differ from the live cluster
+        List<LogDeliveryConfiguration> logDelivery = logDeliveryConfigurations(props, ctx);
+        if (logDelivery != null && !"memcached".equalsIgnoreCase(cluster.getEngine())
+                && !sameDestinations(logDelivery, cluster.getLogDeliveryConfigurations())) {
+            changed.add("LogDeliveryConfigurations");
+        }
+        List<String> zones = ctx.resolveStringList(props, "PreferredAvailabilityZones");
+        if (!zones.isEmpty() && !sameZones(zones, cluster)) {
+            changed.add("PreferredAvailabilityZones");
+        }
         if (!changed.isEmpty()) {
             LOG.warnv("ElastiCache cache cluster {0}: in-place modification is not supported, changes to {1} "
                     + "are ignored", id, String.join(", ", changed));
         }
+    }
+
+    /** The zones as the cluster has its nodes in them: AWS does not care in which order a template lists them. */
+    private static boolean sameZones(List<String> zones, CacheCluster cluster) {
+        List<String> live = cluster.getNodeAvailabilityZones().isEmpty()
+                ? Collections.nCopies(Math.max(1, cluster.getNumCacheNodes()),
+                        Objects.requireNonNullElse(cluster.getPreferredAvailabilityZone(), ""))
+                : cluster.getNodeAvailabilityZones();
+        return zones.stream().sorted().toList().equals(live.stream().sorted().toList());
     }
 
     private CacheCluster createCluster(String id, String engine, Integer port, JsonNode props,
@@ -317,7 +341,11 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.region(),
                 ctx.resolveTags(props, "Tags"),
                 ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade"),
-                ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled"));
+                ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled"),
+                ctx.resolveOptional(props, "NotificationTopicArn"),
+                logDeliveryConfigurations(props, ctx),
+                ctx.resolveOptional(props, "AZMode"),
+                ctx.resolveStringList(props, "PreferredAvailabilityZones"));
         return "memcached".equalsIgnoreCase(engine)
                 ? memcachedService.createCacheCluster(request)
                 : elastiCacheService.createCacheCluster(request);

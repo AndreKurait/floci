@@ -1671,7 +1671,49 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             String region,
             Map<String, String> tags,
             Boolean autoMinorVersionUpgrade,
-            Boolean transitEncryptionEnabled) {
+            Boolean transitEncryptionEnabled,
+            String notificationTopicArn,
+            List<LogDeliveryConfiguration> logDeliveryConfigurations,
+            String azMode,
+            List<String> preferredAvailabilityZones) {
+
+        public CreateCacheClusterRequest {
+            logDeliveryConfigurations = logDeliveryConfigurations == null
+                    ? List.of() : List.copyOf(logDeliveryConfigurations);
+            preferredAvailabilityZones = preferredAvailabilityZones == null
+                    ? List.of() : List.copyOf(preferredAvailabilityZones);
+        }
+
+        public CreateCacheClusterRequest(
+                String cacheClusterId,
+                String engine,
+                String engineVersion,
+                String cacheNodeType,
+                Integer numCacheNodes,
+                Integer port,
+                AuthMode authMode,
+                String authToken,
+                String cacheParameterGroupName,
+                String cacheSubnetGroupName,
+                Integer snapshotRetentionLimit,
+                String snapshotWindow,
+                String preferredMaintenanceWindow,
+                String preferredAvailabilityZone,
+                List<String> securityGroupIds,
+                String networkType,
+                String ipDiscovery,
+                Boolean atRestEncryptionEnabled,
+                String region,
+                Map<String, String> tags,
+                Boolean autoMinorVersionUpgrade,
+                Boolean transitEncryptionEnabled) {
+            this(cacheClusterId, engine, engineVersion, cacheNodeType, numCacheNodes, port,
+                    authMode, authToken, cacheParameterGroupName, cacheSubnetGroupName,
+                    snapshotRetentionLimit, snapshotWindow, preferredMaintenanceWindow,
+                    preferredAvailabilityZone, securityGroupIds, networkType, ipDiscovery,
+                    atRestEncryptionEnabled, region, tags, autoMinorVersionUpgrade,
+                    transitEncryptionEnabled, null, null, null, null);
+        }
 
         public CreateCacheClusterRequest(
                 String cacheClusterId,
@@ -1801,6 +1843,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         // The snapshot members take the replication group's checks, so one request worded one way
         // is refused the same way whichever action carries it.
         cacheClusterSettings(request).validate();
+        requireTopicAndPlacement(request, false);
+        request.logDeliveryConfigurations().forEach(LogDeliveryConfiguration::validate);
         if (request.preferredMaintenanceWindow() != null && !request.preferredMaintenanceWindow().isBlank()) {
             BackupWindows.parseMaintenanceWindow(request.preferredMaintenanceWindow());
         }
@@ -1858,6 +1902,56 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     private static ReplicationGroupSettings cacheClusterSettings(CreateCacheClusterRequest request) {
         return new ReplicationGroupSettings(request.atRestEncryptionEnabled(), null,
                 request.snapshotRetentionLimit(), request.snapshotWindow());
+    }
+
+    private static final List<String> AZ_MODES = List.of("single-az", "cross-az");
+
+    /** The zones a cross-az Memcached cluster's nodes are spread over: the ones EC2 models for a Region. */
+    private static final int CROSS_AZ_ZONES = 3;
+
+    /**
+     * The notification topic and placement members of a CreateCacheCluster request, checked the same
+     * for every engine. AZMode and PreferredAvailabilityZones place the nodes of a Memcached cluster
+     * and nothing else, and the zones a request lists are one per node.
+     */
+    static void requireTopicAndPlacement(CreateCacheClusterRequest request, boolean memcached) {
+        ReplicationGroupSettings.requireNotificationTopicArn(request.notificationTopicArn());
+        boolean hasAzMode = request.azMode() != null && !request.azMode().isBlank();
+        if (hasAzMode && !AZ_MODES.contains(request.azMode())) {
+            throw new AwsException("InvalidParameterValue", "Invalid AZMode " + request.azMode()
+                    + ". Valid values are " + String.join(", ", AZ_MODES) + ".", 400);
+        }
+        boolean hasZones = !request.preferredAvailabilityZones().isEmpty();
+        if (!memcached && (hasAzMode || hasZones)) {
+            throw new AwsException("InvalidParameterCombination", (hasAzMode ? "AZMode" : "PreferredAvailabilityZones")
+                    + " is only supported for memcached clusters.", 400);
+        }
+        int nodes = request.numCacheNodes() != null ? request.numCacheNodes() : 1;
+        if (hasZones && request.preferredAvailabilityZones().size() != nodes) {
+            throw new AwsException("InvalidParameterCombination", "The number of Availability Zones listed ("
+                    + request.preferredAvailabilityZones().size() + ") must equal the value of NumCacheNodes ("
+                    + nodes + ").", 400);
+        }
+    }
+
+    /**
+     * The zone of each node of a Memcached cluster the request places: the zones it lists, or for
+     * cross-az the first zones of the Region in turn. Empty when it places none, and the cluster's
+     * one zone holds every node.
+     */
+    static List<String> memcachedNodeZones(CreateCacheClusterRequest request, int nodes, String region) {
+        if (!request.preferredAvailabilityZones().isEmpty()) {
+            return request.preferredAvailabilityZones();
+        }
+        if (!"cross-az".equals(request.azMode()) || nodes < 2) {
+            return List.of();
+        }
+        List<String> spread = AvailabilityZones.names(region, Math.min(nodes, CROSS_AZ_ZONES));
+        List<String> zones = new ArrayList<>(nodes);
+        for (int node = 0; node < nodes; node++) {
+            zones.add(spread.get(node % spread.size()));
+        }
+        return zones;
     }
 
     /**
@@ -1965,6 +2059,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         if (request.securityGroupIds() != null && !request.securityGroupIds().isEmpty()) {
             cluster.setSecurityGroupIds(new ArrayList<>(request.securityGroupIds()));
         }
+        cluster.setNotificationTopicArn(request.notificationTopicArn() != null
+                && !request.notificationTopicArn().isBlank() ? request.notificationTopicArn() : null);
+        cluster.setLogDeliveryConfigurations(request.logDeliveryConfigurations().stream()
+                .map(c -> settleLogDelivery(c, request.region())).toList());
     }
 
     private void rollbackCacheCluster(String clusterId, ElastiCacheContainerHandle handle, int proxyPort) {

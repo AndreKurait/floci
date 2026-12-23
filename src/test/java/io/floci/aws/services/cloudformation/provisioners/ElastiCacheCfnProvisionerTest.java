@@ -199,6 +199,117 @@ class ElastiCacheCfnProvisionerTest {
         assertEquals(List.of(), warnings);
     }
 
+    @Test
+    void cacheClusterPassesTheTopicAndLogDeliveryToTheService() throws Exception {
+        CacheCluster created = new CacheCluster("app-cache", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        when(cache.createCacheCluster(any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::CacheCluster", "Cluster"), props("""
+                {"ClusterName":"app-cache","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "NotificationTopicArn":"arn:aws:sns:us-east-1:000000000000:cache-events",
+                 "LogDeliveryConfigurations":[
+                  {"LogType":"slow-log","LogFormat":"json","DestinationType":"cloudwatch-logs",
+                   "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/cache/slow"}}}]}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(cache).createCacheCluster(request.capture());
+        assertEquals("arn:aws:sns:us-east-1:000000000000:cache-events", request.getValue().notificationTopicArn());
+        assertEquals(List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow", null, "json",
+                "active", null)), request.getValue().logDeliveryConfigurations());
+    }
+
+    @Test
+    void memcachedClusterPassesTheZoneModeAndZonesToTheMemcachedService() throws Exception {
+        CacheCluster created = new CacheCluster("mc", CacheClusterStatus.AVAILABLE, "memcached", "1.6",
+                new Endpoint("localhost", 6410), Instant.now());
+        when(memcached.createCacheCluster(any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::CacheCluster", "Mc"), props("""
+                {"ClusterName":"mc","Engine":"memcached","CacheNodeType":"cache.t3.micro","NumCacheNodes":2,
+                 "AZMode":"cross-az","PreferredAvailabilityZones":["us-east-1a","us-east-1b"]}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(memcached).createCacheCluster(request.capture());
+        assertEquals("cross-az", request.getValue().azMode());
+        assertEquals(List.of("us-east-1a", "us-east-1b"), request.getValue().preferredAvailabilityZones());
+    }
+
+    @Test
+    void cacheClusterWithoutTheTopicLogDeliveryAndZonesLeavesThemEmpty() throws Exception {
+        CacheCluster created = new CacheCluster("app-cache", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        when(cache.createCacheCluster(any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::CacheCluster", "Cluster"), props("""
+                {"ClusterName":"app-cache","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(cache).createCacheCluster(request.capture());
+        assertNull(request.getValue().notificationTopicArn());
+        assertNull(request.getValue().azMode());
+        assertEquals(List.of(), request.getValue().logDeliveryConfigurations());
+        assertEquals(List.of(), request.getValue().preferredAvailabilityZones());
+    }
+
+    @Test
+    void cacheClusterUpdateNamesTheTopicLogDeliveryAndZoneChangesItIgnores() throws Exception {
+        CacheCluster existing = new CacheCluster("app-redis", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        existing.setCacheNodeType("cache.t3.micro");
+        existing.setNumCacheNodes(1);
+        existing.setPreferredAvailabilityZone("us-east-1a");
+        existing.setNotificationTopicArn("arn:aws:sns:us-east-1:000000000000:old-events");
+        when(cache.findCacheClusters("app-redis")).thenReturn(List.of(existing));
+
+        List<String> warnings = ignoredChangeWarnings(resource("AWS::ElastiCache::CacheCluster", "Cluster"), """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "NotificationTopicArn":"arn:aws:sns:us-east-1:000000000000:new-events",
+                 "LogDeliveryConfigurations":[
+                  {"LogType":"slow-log","LogFormat":"json","DestinationType":"cloudwatch-logs",
+                   "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/cache/slow"}}}],
+                 "PreferredAvailabilityZones":["us-east-1b"]}
+                """, """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1}
+                """);
+
+        assertEquals(List.of("ElastiCache cache cluster app-redis: in-place modification is not supported, "
+                + "changes to NotificationTopicArn, LogDeliveryConfigurations, PreferredAvailabilityZones "
+                + "are ignored"), warnings);
+    }
+
+    @Test
+    void cacheClusterUpdateWithTheTopicLogDeliveryAndZonesAsStoredWarnsNothing() throws Exception {
+        CacheCluster existing = new CacheCluster("app-redis", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        existing.setCacheNodeType("cache.t3.micro");
+        existing.setNumCacheNodes(1);
+        existing.setPreferredAvailabilityZone("us-east-1a");
+        existing.setNotificationTopicArn("arn:aws:sns:us-east-1:000000000000:cache-events");
+        existing.setLogDeliveryConfigurations(List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs",
+                "/cache/slow", null, "json", "failed", "The log group does not exist")));
+        when(cache.findCacheClusters("app-redis")).thenReturn(List.of(existing));
+
+        List<String> warnings = ignoredChangeWarnings(resource("AWS::ElastiCache::CacheCluster", "Cluster"), """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "NotificationTopicArn":"arn:aws:sns:us-east-1:000000000000:cache-events",
+                 "LogDeliveryConfigurations":[
+                  {"LogType":"slow-log","LogFormat":"json","DestinationType":"cloudwatch-logs",
+                   "DestinationDetails":{"CloudWatchLogsDetails":{"LogGroup":"/cache/slow"}}}],
+                 "PreferredAvailabilityZones":["us-east-1a"]}
+                """, """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1}
+                """);
+
+        assertEquals(List.of(), warnings);
+    }
+
     private ReplicationGroup replicationGroup(String id, int numCacheClusters) {
         ReplicationGroup group = new ReplicationGroup(id, "d", ReplicationGroupStatus.AVAILABLE, AuthMode.NO_AUTH,
                 new Endpoint("localhost", 6420), Instant.now(), 6420);

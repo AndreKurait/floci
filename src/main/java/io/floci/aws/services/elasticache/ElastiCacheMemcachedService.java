@@ -22,6 +22,7 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -103,6 +104,7 @@ public class ElastiCacheMemcachedService {
                     "The request cannot be processed because it would exceed the allowed number "
                             + "of cache nodes in a single cluster.", 400);
         }
+        ElastiCacheService.requireTopicAndPlacement(request, true);
         ElastiCacheService.requireCacheSubnetGroup(subnetGroups, request.cacheSubnetGroupName());
         // Claimed before the store checks rather than after, because no create here or in
         // ElastiCacheService persists its record until its container has started: a store check
@@ -117,6 +119,23 @@ public class ElastiCacheMemcachedService {
             return provisionCacheCluster(request, cacheName, accountId);
         } finally {
             provisioningIds.release(clusterId);
+        }
+    }
+
+    /**
+     * Places the nodes the request spreads over zones. The cluster's own zone is the first of them,
+     * and the per-node list is kept only when the nodes really are in different zones, which is
+     * what a describe reports as {@code Multiple}.
+     */
+    private void applyNodePlacement(CacheCluster cluster, ElastiCacheService.CreateCacheClusterRequest request) {
+        List<String> zones = ElastiCacheService.memcachedNodeZones(request, cluster.getNumCacheNodes(),
+                regionResolver.getRegion());
+        if (zones.isEmpty()) {
+            return;
+        }
+        cluster.setPreferredAvailabilityZone(zones.get(0));
+        if (new HashSet<>(zones).size() > 1) {
+            cluster.setNodeAvailabilityZones(zones);
         }
     }
 
@@ -164,6 +183,13 @@ public class ElastiCacheMemcachedService {
             cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                     && !request.preferredAvailabilityZone().isBlank()
                     ? request.preferredAvailabilityZone() : AvailabilityZones.first(regionResolver.getRegion()));
+            applyNodePlacement(cluster, request);
+            cluster.setNotificationTopicArn(request.notificationTopicArn() != null
+                    && !request.notificationTopicArn().isBlank() ? request.notificationTopicArn() : null);
+            if (!request.logDeliveryConfigurations().isEmpty()) {
+                LOG.warnv("Memcached cluster {0}: LogDeliveryConfigurations is accepted and ignored, "
+                        + "log delivery is a redis and valkey feature here", clusterId);
+            }
             cluster.setArn(regionResolver.buildArn("elasticache", request.region(), ElastiCacheResourceType.CLUSTER.prefix() + clusterId));
             cluster.setTags(request.tags());
             if (handle != null) {

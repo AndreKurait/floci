@@ -42,6 +42,10 @@ public class CacheCluster {
     private String serverlessCacheName;
     private String ownerAccountId;
     private String userGroupId;
+    private String notificationTopicArn;
+    private List<LogDeliveryConfiguration> logDeliveryConfigurations = new ArrayList<>();
+    // A Memcached cluster's zone per node, in node order; empty when the cluster is not spread out
+    private List<String> nodeAvailabilityZones = new ArrayList<>();
 
     // Transient: not persisted, restored on container restart
     private transient String containerId;
@@ -141,6 +145,21 @@ public class CacheCluster {
 
     public String getUserGroupId() { return userGroupId; }
     public void setUserGroupId(String userGroupId) { this.userGroupId = userGroupId; }
+
+    public String getNotificationTopicArn() { return notificationTopicArn; }
+    public void setNotificationTopicArn(String notificationTopicArn) { this.notificationTopicArn = notificationTopicArn; }
+
+    public List<LogDeliveryConfiguration> getLogDeliveryConfigurations() { return logDeliveryConfigurations; }
+    public void setLogDeliveryConfigurations(List<LogDeliveryConfiguration> logDeliveryConfigurations) {
+        this.logDeliveryConfigurations = logDeliveryConfigurations == null
+                ? new ArrayList<>() : new ArrayList<>(logDeliveryConfigurations);
+    }
+
+    public List<String> getNodeAvailabilityZones() { return nodeAvailabilityZones; }
+    public void setNodeAvailabilityZones(List<String> nodeAvailabilityZones) {
+        this.nodeAvailabilityZones = nodeAvailabilityZones == null
+                ? new ArrayList<>() : new ArrayList<>(nodeAvailabilityZones);
+    }
 
     public String getContainerId() { return containerId; }
     public void setContainerId(String containerId) { this.containerId = containerId; }

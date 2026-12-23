@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.elasticache.model.CacheCluster;
 import software.amazon.awssdk.services.elasticache.model.CacheSubnetGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.ElastiCacheException;
 import software.amazon.awssdk.services.elasticache.model.Endpoint;
+import software.amazon.awssdk.services.elasticache.model.LogDeliveryConfiguration;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroup;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.UserGroupNotFoundException;
@@ -258,6 +259,52 @@ class ElastiCacheCfnIntegrationTest {
         CfnStackWaits.awaitStackDeleted(DATA_STACK);
     }
 
+    @Test
+    void cacheClusterAppliesTheTopicLogDeliveryAndNodeZones() {
+        String stack = "elasticache-cfn-placement-it";
+        String topic = "arn:aws:sns:us-east-1:000000000000:cfn-it-alerts";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Placed": {"Type": "AWS::ElastiCache::CacheCluster",
+                           "Properties": {"ClusterName": "cfn-it-placed", "Engine": "memcached",
+                                          "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 2,
+                                          "AZMode": "cross-az",
+                                          "PreferredAvailabilityZones": ["us-east-1c", "us-east-1a"],
+                                          "NotificationTopicArn": "%s"}},
+                "Logged": {"Type": "AWS::ElastiCache::CacheCluster",
+                           "Properties": {"ClusterName": "cfn-it-logged", "Engine": "redis",
+                                          "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                          "NotificationTopicArn": "%s",
+                                          "LogDeliveryConfigurations": [
+                                            {"LogType": "slow-log", "LogFormat": "json",
+                                             "DestinationType": "kinesis-firehose",
+                                             "DestinationDetails": {"KinesisFirehoseDetails":
+                                               {"DeliveryStream": "cfn-it-stream"}}}]}}
+              }
+            }
+            """.formatted(topic, topic));
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            CacheCluster placed = client.describeCacheClusters(
+                    r -> r.cacheClusterId("cfn-it-placed").showCacheNodeInfo(true)).cacheClusters().getFirst();
+            assertEquals(topic, placed.notificationConfiguration().topicArn());
+            assertEquals("Multiple", placed.preferredAvailabilityZone());
+            assertEquals(List.of("us-east-1c", "us-east-1a"), placed.cacheNodes().stream()
+                    .map(node -> node.customerAvailabilityZone()).toList());
+
+            CacheCluster logged = client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-logged"))
+                    .cacheClusters().getFirst();
+            assertEquals(topic, logged.notificationConfiguration().topicArn());
+            LogDeliveryConfiguration delivery = logged.logDeliveryConfigurations().getFirst();
+            assertEquals("slow-log", delivery.logTypeAsString());
+            assertEquals("cfn-it-stream", delivery.destinationDetails().kinesisFirehoseDetails().deliveryStream());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
 
     @Test
     void replicationGroupWithBuiltInDefaultUserExposesEndpoints() throws Exception {

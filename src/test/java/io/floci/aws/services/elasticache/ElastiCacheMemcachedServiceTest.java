@@ -102,6 +102,86 @@ class ElastiCacheMemcachedServiceTest {
     }
 
     @Test
+    void createClusterStoresTheNotificationTopic() {
+        service.createCacheCluster(placed("topic", 1, "arn:aws:sns:us-east-1:000000000000:alerts", null, null));
+
+        assertEquals("arn:aws:sns:us-east-1:000000000000:alerts",
+                service.getCacheCluster("topic").getNotificationTopicArn());
+    }
+
+    @Test
+    void createClusterRefusesATopicThatIsNotAnSnsArn() {
+        AwsException ex = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                placed("bad-topic", 1, "arn:aws:sqs:us-east-1:000000000000:alerts", null, null)));
+
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        verify(containerManager, never()).tryStart(eq("bad-topic"), anyString(), any());
+    }
+
+    @Test
+    void createClusterPlacesEachNodeInTheZoneTheRequestListsForIt() {
+        service.createCacheCluster(placed("listed", 3, null, null,
+                List.of("us-east-1c", "us-east-1a", "us-east-1c")));
+
+        CacheCluster stored = service.getCacheCluster("listed");
+        assertEquals(List.of("us-east-1c", "us-east-1a", "us-east-1c"), stored.getNodeAvailabilityZones());
+        assertEquals("us-east-1c", stored.getPreferredAvailabilityZone());
+    }
+
+    @Test
+    void createClusterWithOneZoneForEveryNodeKeepsTheOneZone() {
+        service.createCacheCluster(placed("same-zone", 2, null, null, List.of("us-east-1b", "us-east-1b")));
+
+        CacheCluster stored = service.getCacheCluster("same-zone");
+        assertEquals("us-east-1b", stored.getPreferredAvailabilityZone());
+        assertTrue(stored.getNodeAvailabilityZones().isEmpty());
+    }
+
+    @Test
+    void createClusterRefusesAZoneListThatIsNotOnePerNode() {
+        AwsException ex = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                placed("short", 3, null, null, List.of("us-east-1a", "us-east-1b"))));
+
+        assertEquals("InvalidParameterCombination", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        verify(containerManager, never()).tryStart(eq("short"), anyString(), any());
+    }
+
+    @Test
+    void createClusterSpreadsTheNodesOverTheRegionsZonesForCrossAz() {
+        service.createCacheCluster(placed("spread", 4, null, "cross-az", null));
+
+        CacheCluster stored = service.getCacheCluster("spread");
+        assertEquals(List.of("us-east-1a", "us-east-1b", "us-east-1c", "us-east-1a"),
+                stored.getNodeAvailabilityZones());
+    }
+
+    @Test
+    void createClusterKeepsASingleNodeInOneZoneForCrossAz() {
+        service.createCacheCluster(placed("lonely", 1, null, "cross-az", null));
+
+        assertTrue(service.getCacheCluster("lonely").getNodeAvailabilityZones().isEmpty());
+    }
+
+    @Test
+    void createClusterKeepsEveryNodeInOneZoneForSingleAz() {
+        service.createCacheCluster(placed("together", 3, null, "single-az", null));
+
+        CacheCluster stored = service.getCacheCluster("together");
+        assertTrue(stored.getNodeAvailabilityZones().isEmpty());
+        assertEquals("us-east-1a", stored.getPreferredAvailabilityZone());
+    }
+
+    @Test
+    void createClusterRefusesAnUnknownAzMode() {
+        AwsException ex = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                placed("odd-mode", 2, null, "multi-az", null)));
+
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        verify(containerManager, never()).tryStart(eq("odd-mode"), anyString(), any());
+    }
+
+    @Test
     void createClusterWithNonexistentSubnetGroupThrows() {
         ElastiCacheService.CreateCacheClusterRequest req = new ElastiCacheService.CreateCacheClusterRequest(
                 "missing-subnets", "memcached", null, null, null, null, null, null,
@@ -466,6 +546,14 @@ class ElastiCacheMemcachedServiceTest {
         when(config.hostname()).thenReturn(Optional.of("localhost"));
         return new ElastiCacheMemcachedService(containerManager, storageFactory, config,
                 new ElastiCacheProvisioningIds(), REGION_RESOLVER);
+    }
+
+    /** A CreateCacheCluster for a Memcached cluster that sets the topic and the placement of its nodes. */
+    private static ElastiCacheService.CreateCacheClusterRequest placed(String clusterId, int nodes, String topicArn,
+                                                                       String azMode, List<String> zones) {
+        return new ElastiCacheService.CreateCacheClusterRequest(clusterId, "memcached", null, null,
+                nodes, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                "us-east-1", null, null, null, topicArn, null, azMode, zones);
     }
 
     /** A CreateCacheCluster for a Memcached cluster that sets nothing but its id. */

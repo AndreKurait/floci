@@ -606,7 +606,11 @@ public class ElastiCacheQueryHandler {
                             region,
                             parseTags(params),
                             boolParam(params, "AutoMinorVersionUpgrade"),
-                            boolParam(params, "TransitEncryptionEnabled"));
+                            boolParam(params, "TransitEncryptionEnabled"),
+                            params.getFirst("NotificationTopicArn"),
+                            parseLogDeliveryConfigurations(params),
+                            params.getFirst("AZMode"),
+                            AwsQueryLists.values(params, "PreferredAvailabilityZones", "PreferredAvailabilityZone"));
             CacheCluster cluster = "memcached".equalsIgnoreCase(engine)
                     ? memcachedService.createCacheCluster(request)
                     : service.createCacheCluster(request);
@@ -1308,7 +1312,17 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             xml.elem("CacheClusterCreateTime", c.getCacheClusterCreateTime().toString());
         }
         if (c.getPreferredAvailabilityZone() != null) {
-            xml.elem("PreferredAvailabilityZone", c.getPreferredAvailabilityZone());
+            xml.elem("PreferredAvailabilityZone", c.getNodeAvailabilityZones().isEmpty()
+                    ? c.getPreferredAvailabilityZone() : "Multiple");
+        }
+        if (c.getNotificationTopicArn() != null) {
+            xml.start("NotificationConfiguration")
+               .elem("TopicArn", c.getNotificationTopicArn())
+               .elem("TopicStatus", "active")
+               .end("NotificationConfiguration");
+        }
+        if (!c.getLogDeliveryConfigurations().isEmpty()) {
+            xml.raw(logDeliveryConfigurationsXml(c.getLogDeliveryConfigurations()));
         }
         if (c.getNetworkType() != null) {
             xml.elem("NetworkType", c.getNetworkType());
@@ -1354,8 +1368,10 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                      .elem("Port", (long) ep.port())
                    .end("Endpoint")
                    .elem("ParameterGroupStatus", "in-sync");
-                if (c.getPreferredAvailabilityZone() != null) {
-                    xml.elem("CustomerAvailabilityZone", c.getPreferredAvailabilityZone());
+                String nodeZone = memcached && node <= c.getNodeAvailabilityZones().size()
+                        ? c.getNodeAvailabilityZones().get(node - 1) : c.getPreferredAvailabilityZone();
+                if (nodeZone != null) {
+                    xml.elem("CustomerAvailabilityZone", nodeZone);
                 }
                 xml.end("CacheNode");
             }
