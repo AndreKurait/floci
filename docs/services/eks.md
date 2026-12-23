@@ -65,6 +65,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `ListUpdates` | List the ids of the updates made to a cluster, one add-on or one node group, oldest first, with pagination |
 | `DescribeUpdate` | Describe an update of an addon, a node group or a cluster's configuration or version |
 | `DeleteAddon` | Delete an addon from a cluster |
+| `DescribeClusterVersions` | Describe the Kubernetes versions a cluster can be created with |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
 | `CreateNodegroup` | Create node group metadata for a cluster |
 | `DescribeNodegroup` | Describe a node group by cluster and name |
@@ -1547,6 +1548,15 @@ update.
 one of these two alone does nothing. A `Version` the template drops stays as it is. A stack update that fails later
 leaves the cluster on the new version, as on AWS: a stack rollback does not roll a cluster's version back. To go back,
 update the stack with the lower version.
+
+`DescribeClusterVersions` lists the versions with a pinned image above, newest first, with the dates of the Amazon EKS
+release calendar and the support status they give today.
+
+- A version past the end of its extended support can still be created in Floci. It is listed as `UNSUPPORTED`, and only
+  when the request asks for it with `includeAll`, `versionStatus`, `clusterVersions` or `defaultOnly`.
+- `defaultVersion` marks the version a cluster created without one reports, 1.29.
+- `kubernetesPatchVersion` is that of the k3s image, and `defaultPlatformVersion` the `eks.1` every cluster reports.
+- `controlPlaneScalingTiers` and `controlPlaneComponentConfig` are left out.
 
 When `--version` is omitted, the cluster version defaults to `1.29` and the container image resolution uses `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` (`rancher/k3s:v1.36.0-k3s1` by default). When a version is explicitly requested, it maps to the corresponding pinned image or template.
 

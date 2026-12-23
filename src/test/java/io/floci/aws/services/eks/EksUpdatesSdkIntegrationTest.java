@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eks.EksClient;
+import software.amazon.awssdk.services.eks.model.ClusterVersionInformation;
 import software.amazon.awssdk.services.eks.model.InvalidParameterException;
 import software.amazon.awssdk.services.eks.model.InvalidRequestException;
 import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
@@ -15,6 +16,7 @@ import software.amazon.awssdk.services.eks.model.Update;
 import software.amazon.awssdk.services.eks.model.UpdateType;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -57,7 +59,8 @@ class EksUpdatesSdkIntegrationTest {
                         .post("/clusters/" + name + "/updates").then().statusCode(400)
                         .body("__type", equalTo("InvalidParameterException"));
 
-                Update up = eks.updateClusterVersion(r -> r.name(name).version("1.32").clientRequestToken("up")).update();
+                Update up = eks.updateClusterVersion(
+                        r -> r.name(name).version("1.32").clientRequestToken("up")).update();
                 assertEquals(UpdateType.VERSION_UPDATE, up.type());
                 assertEquals(List.of("Version=1.32", "PlatformVersion=eks.1"), up.params().stream()
                         .map(param -> param.typeAsString() + "=" + param.value()).toList());
@@ -75,6 +78,24 @@ class EksUpdatesSdkIntegrationTest {
             } finally {
                 eks.deleteCluster(r -> r.name(name));
             }
+        }
+    }
+
+    @Test
+    void theClusterVersionsAreListedThroughTheSdk() {
+        // Catches: a date or a status the SDK can't read, and a filter that doesn't reach the catalog.
+        try (EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
+            List<ClusterVersionInformation> versions = eks.describeClusterVersionsPaginator(
+                    r -> r.includeAll(true).maxResults(3)).clusterVersions().stream().toList();
+            assertEquals(EksClusterManager.SUPPORTED_K8S_VERSIONS.size(), versions.size());
+            ClusterVersionInformation named = eks.describeClusterVersions(r -> r.clusterVersions("1.31"))
+                    .clusterVersions().getFirst();
+            assertEquals("1.31.5", named.kubernetesPatchVersion());
+            assertEquals(Instant.parse("2025-11-26T00:00:00Z"), named.endOfStandardSupportDate());
+            assertEquals(EksService.DEFAULT_K8S_VERSION, eks.describeClusterVersions(r -> r.defaultOnly(true))
+                    .clusterVersions().getFirst().clusterVersion());
+            assertThrows(InvalidParameterException.class,
+                    () -> eks.describeClusterVersions(r -> r.versionStatus("OTHER")));
         }
     }
 

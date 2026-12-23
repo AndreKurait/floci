@@ -12,6 +12,7 @@ import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.aws.services.eks.model.ClusterVersionInformation;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
 import io.floci.aws.services.eks.model.CreateAddonRequest;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
@@ -45,6 +46,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -651,6 +653,24 @@ public class EksController {
         return Response.ok(page.nextToken() == null
                 ? Map.of("addons", page.addons())
                 : Map.of("addons", page.addons(), "nextToken", page.nextToken())).build();
+    }
+
+    @GET
+    @Path("/cluster-versions")
+    public Response describeClusterVersions(@QueryParam("clusterType") String clusterType,
+                                            @QueryParam("clusterVersions") List<String> clusterVersions,
+                                            @QueryParam("defaultOnly") boolean defaultOnly,
+                                            @QueryParam("includeAll") boolean includeAll,
+                                            @QueryParam("status") String status,
+                                            @QueryParam("versionStatus") String versionStatus,
+                                            @QueryParam("maxResults") String maxResults,
+                                            @QueryParam("nextToken") String nextToken) {
+        PaginatedResult<ClusterVersionInformation> page = EksVersionCatalog.describe(
+                new EksVersionCatalog.Query(clusterType, clusterVersions, defaultOnly, includeAll, status,
+                        versionStatus),
+                Pagination.parseMaxResults(maxResults, "InvalidParameterException"), nextToken, Instant.now());
+        return Response.ok(page.nextToken() == null ? Map.of("clusterVersions", page.items())
+                : Map.of("clusterVersions", page.items(), "nextToken", page.nextToken())).build();
     }
 
     @GET

@@ -1171,7 +1171,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         cluster.setLogging(logging);
         cluster.setEncryptionConfig(encryptionConfig);
         cluster.setStatus(ClusterStatus.CREATING);
-        cluster.setPlatformVersion("eks.1");
+        cluster.setPlatformVersion(PLATFORM_VERSION);
         cluster.setCertificateAuthority(new CertificateAuthority(""));
 
         boolean madeNodeEntry = false;
@@ -3853,6 +3853,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     /** The block EKS falls back to when a cluster's hybrid node networks overlap with the ones above. */
     private static final String REMOTE_NETWORK_SERVICE_IPV4_CIDR = "172.16.0.0/16";
     public static final String DEFAULT_K8S_VERSION = "1.29";
+    /** The EKS platform version every cluster reports. */
+    static final String PLATFORM_VERSION = "eks.1";
     public static final Pattern K8S_VERSION_PATTERN = Pattern.compile("^1\\.(\\d+)$");
     public static final int MIN_SUPPORTED_K8S_MINOR = 28;
 
