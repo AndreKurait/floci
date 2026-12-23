@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -501,10 +502,51 @@ public class DynamoDbService {
         this.objectMapper = objectMapper != null ? objectMapper : JacksonConfig.jsonMapper();
         this.vectorIndexAllocationSeconds = vectorIndexAllocationSeconds;
         this.vectorIndexBackfillSeconds = vectorIndexBackfillSeconds;
+        registerLegacyOwners();
         Map<String, TableDefinition> persistedTables = persistedTablesByScopedKey();
         loadPersistedItems(persistedTables);
         rekeyPointInTimeChanges(persistedTables);
         recoverInterruptedJobs();
+    }
+
+    /**
+     * A record saved before accounts kept their own, under a key with no account prefix, belongs to the account its
+     * ARN names. A table's items carry no ARN and follow their table; the point-in-time changes carry none and stay
+     * the default account's, as does any record whose ARN names no account.
+     */
+    private void registerLegacyOwners() {
+        moveLegacyItemsToTheirTablesOwners();
+        AccountAwareStorageBackend.registerLegacyOwner(tableStore,
+                table -> AwsArnUtils.accountOrDefault(table.getTableArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(exportStore,
+                export -> AwsArnUtils.accountOrDefault(export.getExportArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(importStore,
+                imported -> AwsArnUtils.accountOrDefault(imported.getImportArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(backupStore,
+                backup -> AwsArnUtils.accountOrDefault(backup.getBackupArn(), null));
+    }
+
+    private void moveLegacyItemsToTheirTablesOwners() {
+        if (!(tableStore instanceof AccountAwareStorageBackend<TableDefinition> tables)
+                || !(itemStore instanceof AccountAwareStorageBackend<Map<String, JsonNode>> items)) {
+            return;
+        }
+        String defaultAccountId = items.defaultAccountId();
+        tables.scanAllAccountsWithRawKeys().forEach((rawKey, table) -> {
+            String owner = AwsArnUtils.accountOrDefault(table.getTableArn(), null);
+            if (AccountAwareStorageBackend.hasAccountPrefix(rawKey) || !AccountResolver.isAccountId(owner)
+                    || owner.equals(defaultAccountId)) {
+                return;
+            }
+            Optional<Map<String, JsonNode>> legacyItems = items.getLegacyForAccount(defaultAccountId, rawKey);
+            if (legacyItems.isEmpty()) {
+                return;
+            }
+            if (tables.getForAccount(owner, rawKey).isEmpty() && items.getForAccount(owner, rawKey).isEmpty()) {
+                items.putForAccount(owner, rawKey, legacyItems.get());
+            }
+            items.deleteRaw(rawKey);
+        });
     }
 
     /** For tests: the token the pending window of a table holds, or null. */

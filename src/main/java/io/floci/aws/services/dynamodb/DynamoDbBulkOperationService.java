@@ -145,6 +145,8 @@ public class DynamoDbBulkOperationService implements Resettable {
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         this.store = store;
         this.clock = clock;
+        store.registerLegacyOwner(operation ->
+                AwsArnUtils.accountOrDefault(operation.getDescription().getBulkOperationArn(), null));
         failInterruptedOperations();
     }
 
