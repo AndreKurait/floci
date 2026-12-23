@@ -452,6 +452,29 @@ class CodeStoreTest {
     }
 
     /** Reads the code of a function that others deploy and delete meanwhile. */
+    // Catches: code of a closed account staying on disk, another account's going with it, or a stale count of users
+    // that deletes a package too late once the account ID is used again after a reset.
+    @Test
+    void aPurgedAccountLeavesNoCode(@TempDir Path baseDir) throws IOException {
+        CodeStore store = new CodeStore(baseDir);
+        Path code = store.getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(store, code, "a");
+        store.copyForVersion(ACCOUNT_A, REGION, "fn", "1", code);
+        Path otherCode = store.getCodePath(ACCOUNT_B, REGION, "fn");
+        deploy(store, otherCode, "b");
+
+        store.purgeAccount(ACCOUNT_A);
+        store.purgeAccount(ACCOUNT_A);
+
+        assertFalse(Files.exists(baseDir.resolve(ACCOUNT_A)));
+        assertEquals("b", Files.readString(otherCode.resolve("index.js")));
+
+        deploy(store, code, "again");
+        assertEquals(1, packages(baseDir).size());
+        store.delete(ACCOUNT_A, REGION, "fn");
+        assertEquals(List.of(), packages(baseDir));
+    }
+
     private static void start(CodeStore store, String function) throws IOException {
         CodeStore.Held held;
         try {

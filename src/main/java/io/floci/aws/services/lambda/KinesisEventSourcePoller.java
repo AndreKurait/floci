@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -49,7 +50,7 @@ import java.util.concurrent.Executors;
 import java.util.function.LongSupplier;
 
 @ApplicationScoped
-public class KinesisEventSourcePoller implements Resettable {
+public class KinesisEventSourcePoller implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(KinesisEventSourcePoller.class);
     private static final String BATCH_INFO_NAME = "KinesisBatchInfo";
@@ -211,6 +212,13 @@ public class KinesisEventSourcePoller implements Resettable {
         });
         timerIds.put(uuid, timerId);
         LOG.infov("Started Kinesis polling for ESM {0} → {1}", uuid, esm.getEventSourceArn());
+    }
+
+    /** Stops the timers of the account's mappings and forgets the retries they wait for. */
+    @Override
+    public void purgeAccount(String accountId) {
+        esmStore.listAll().stream().filter(esm -> accountId.equals(esm.getAccountId()))
+                .forEach(esm -> stopPolling(esm.getUuid()));
     }
 
     public synchronized void stopPolling(String uuid) {

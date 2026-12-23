@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -28,7 +29,7 @@ import java.util.stream.Collectors;
  * Wraps the storage backend for Lambda functions with region-aware key logic.
  */
 @ApplicationScoped
-public class LambdaFunctionStore implements Resettable {
+public class LambdaFunctionStore implements Resettable, AccountPurgeable {
 
     private final StorageBackend<String, LambdaFunction> backend;
     private final StorageBackend<String, LambdaRuntimeManagementConfig> runtimeManagement;
@@ -89,6 +90,12 @@ public class LambdaFunctionStore implements Resettable {
 
     public void clear() {
         urlIdIndex.clear();
+    }
+
+    /** Forgets the function URLs of the account. */
+    @Override
+    public void purgeAccount(String accountId) {
+        urlIdIndex.values().removeIf(fn -> accountId.equals(AwsArnUtils.accountOrDefault(fn.getFunctionArn(), null)));
     }
 
     private void indexFunction(LambdaFunction fn) {

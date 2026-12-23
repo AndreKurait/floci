@@ -1,6 +1,8 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.core.lifecycle.Resettable;
@@ -10,6 +12,7 @@ import org.jboss.logging.Logger;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -37,7 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * </ul>
  */
 @ApplicationScoped
-public class LambdaConcurrencyLimiter implements Resettable {
+public class LambdaConcurrencyLimiter implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(LambdaConcurrencyLimiter.class);
     /** Tracks malformed ARNs already logged so the warn fires once per unique input. */
@@ -309,6 +312,20 @@ public class LambdaConcurrencyLimiter implements Resettable {
             provisionedByFunction.clear();
             scopeCommittedTotal.clear();
             unreservedByScope.clear();
+        }
+    }
+
+    /** Forgets the account's commitments and counts. A call that still runs holds the counter it gives back to. */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (reservedLock) {
+            for (Map<String, ?> byFunction : List.of(inflight, provisionedByFunction)) {
+                byFunction.keySet().removeIf(arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null)));
+            }
+            for (Map<String, ?> byScope : List.of(reservedByScope, scopeReservedTotal, scopeCommittedTotal,
+                    unreservedByScope)) {
+                byScope.keySet().removeIf(scope -> scope.endsWith(":" + accountId));
+            }
         }
     }
 

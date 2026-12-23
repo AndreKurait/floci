@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -35,6 +36,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -59,7 +61,7 @@ import java.util.function.Supplier;
  * thread after the configured delay, as AWS waits one minute and then two.
  */
 @ApplicationScoped
-public class LambdaExecutorService implements Resettable {
+public class LambdaExecutorService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(LambdaExecutorService.class);
     /** Extra time for a newly started runtime to request its first invocation. */
@@ -97,6 +99,8 @@ public class LambdaExecutorService implements Resettable {
     /** Moved on by a reset so that retries still waiting from before it are dropped. */
     private final AtomicLong generation = new AtomicLong();
     private final Map<String, Long> deletions = new ConcurrentHashMap<>();
+    /** The accounts closed for good since the last reset. Their pending events are dropped as a deleted function's. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private final ExecutorService asyncExecutor;
     /** The time invocations are measured on and the waits they make; the system's outside tests. */
     private final InvocationTimer timer;
@@ -845,7 +849,14 @@ public class LambdaExecutorService implements Resettable {
 
     private boolean stale(AsyncEvent event) {
         return event.generation() != generation.get()
-                || event.deletions() != deletions.getOrDefault(functionKey(event.fn()), 0L);
+                || event.deletions() != deletions.getOrDefault(functionKey(event.fn()), 0L)
+                || purgedAccounts.contains(AwsArnUtils.parse(event.fn().getFunctionArn()).accountId());
+    }
+
+    /** Drops the account's pending asynchronous events: none runs again, or reports to a destination. */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
     }
 
     @PreDestroy
@@ -868,6 +879,7 @@ public class LambdaExecutorService implements Resettable {
         // Only the generation: the deletion counts still fence events from before the reset, so they are
         // kept, one per deleted function, as LambdaService keeps its per-function concurrency locks.
         generation.incrementAndGet();
+        purgedAccounts.clear();
     }
 
     /** {@code ended} gets the result of the last attempt, once no retry follows. */

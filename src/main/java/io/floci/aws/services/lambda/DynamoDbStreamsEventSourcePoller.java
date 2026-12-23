@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -41,7 +42,7 @@ import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class DynamoDbStreamsEventSourcePoller implements Resettable {
+public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DynamoDbStreamsEventSourcePoller.class);
     private static final String BATCH_INFO_NAME = "DDBStreamBatchInfo";
@@ -273,6 +274,13 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
      */
     void mappingDeleted(String uuid) {
         stopped.remove(uuid);
+    }
+
+    /** Stops the timers of the account's mappings and forgets the retries they wait for. */
+    @Override
+    public void purgeAccount(String accountId) {
+        esmStore.listAll().stream().filter(esm -> accountId.equals(esm.getAccountId()))
+                .forEach(esm -> stopPolling(esm.getUuid()));
     }
 
     public synchronized void stopPolling(String uuid) {

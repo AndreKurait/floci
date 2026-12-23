@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -312,5 +314,33 @@ class LambdaConcurrencyLimiterTest {
         try (LambdaConcurrencyLimiter.Permit released = limiter.acquire(fn(null, null))) {
             assertThrows(AwsException.class, () -> limiter.acquire(fn("not-an-arn", null)));
         }
+    }
+
+    // Catches: a closed account whose commitments or counts stay, and one whose purge takes another account's along.
+    @Test
+    void aPurgedAccountLeavesNoCommitmentAndNoCount() {
+        LambdaConcurrencyLimiter limiter = new LambdaConcurrencyLimiter(1000, 100);
+        for (String arn : List.of(ARN, ARN_OTHER_ACCOUNT)) {
+            limiter.setReserved(arn, 5);
+            limiter.setProvisioned(arn, "live", 3);
+        }
+        LambdaConcurrencyLimiter.Permit reserved = limiter.acquire(fn(ARN, 5));
+        LambdaConcurrencyLimiter.Permit unreserved = limiter.acquire(fn(ARN2, null));
+        limiter.acquire(fn(ARN_OTHER_ACCOUNT, 5));
+        limiter.acquire(fn(ARN2_OTHER_ACCOUNT, null));
+        int otherCapacity = limiter.unreservedCapacity("111111111111", REGION);
+
+        limiter.purgeAccount("000000000000");
+        reserved.close();
+        unreserved.close();
+
+        assertEquals(0, limiter.totalReserved("000000000000", REGION));
+        assertEquals(1000, limiter.unreservedCapacity("000000000000", REGION));
+        assertEquals(0, limiter.inflightCount(ARN));
+        assertEquals(0, limiter.unreservedInflightCount("000000000000", REGION));
+        assertEquals(5, limiter.totalReserved("111111111111", REGION));
+        assertEquals(otherCapacity, limiter.unreservedCapacity("111111111111", REGION));
+        assertEquals(1, limiter.inflightCount(ARN_OTHER_ACCOUNT));
+        assertEquals(1, limiter.unreservedInflightCount("111111111111", REGION));
     }
 }

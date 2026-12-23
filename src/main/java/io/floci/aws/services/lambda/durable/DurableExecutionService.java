@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.durable;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -63,7 +64,7 @@ import java.util.regex.Matcher;
  * per-execution lock is released. Lambda is never invoked while a lock is held.
  */
 @ApplicationScoped
-public class DurableExecutionService implements Resettable {
+public class DurableExecutionService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DurableExecutionService.class);
 
@@ -97,6 +98,8 @@ public class DurableExecutionService implements Resettable {
     private final ConcurrentHashMap<String, DurableInvocationLogs> logCaptures = new ConcurrentHashMap<>();
     /** Moves on reset and shutdown so an invocation result from before cannot be written afterwards. */
     private final AtomicLong generation = new AtomicLong();
+    /** The accounts closed for good since the last reset: nothing invokes their executions again. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public DurableExecutionService(StorageFactory storageFactory, ObjectMapper objectMapper, Clock clock,
@@ -464,6 +467,9 @@ public class DurableExecutionService implements Resettable {
     public void sweep() {
         long now = clock.millis();
         for (AccountEntry<DurableExecution> entry : store.scanAllAccountEntries(key -> true)) {
+            if (purgedAccounts.contains(entry.accountId())) {
+                continue;
+            }
             List<Runnable> effects = new ArrayList<>();
             synchronized (lockFor(entry.accountId(), entry.key())) {
                 DurableExecution execution = store.getForAccount(entry.accountId(), entry.key()).orElse(null);
@@ -557,6 +563,30 @@ public class DurableExecutionService implements Resettable {
         completions.clear();
         logCaptures.values().forEach(DurableInvocationLogs::cancel);
         logCaptures.clear();
+        purgedAccounts.clear();
+    }
+
+    /** Invokes the account's executions no more, and ends the calls that wait for one as a missing execution does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        startLocks.keySet().removeIf(key -> key.startsWith(accountId + ":"));
+        completions.forEach((key, waiter) -> {
+            if (key.startsWith(accountId + "/") && completions.remove(key, waiter)) {
+                waiter.completeExceptionally(new AwsException("ResourceNotFoundException", NOT_FOUND, 404));
+            }
+        });
+        logCaptures.forEach((executionArn, logs) -> {
+            if (accountId.equals(AwsArnUtils.accountOrDefault(executionArn, null))) {
+                logs.cancel();
+                logCaptures.remove(executionArn, logs);
+            }
+        });
+    }
+
+    /** Whether what was launched for the account's execution is from before a reset, a shutdown or its purge. */
+    private boolean abandoned(String accountId, long launchGeneration) {
+        return launchGeneration != generation.get() || purgedAccounts.contains(accountId);
     }
 
     @PreDestroy
@@ -591,7 +621,7 @@ public class DurableExecutionService implements Resettable {
         String logArn;
         synchronized (lockFor(accountId, key)) {
             DurableExecution execution = store.getForAccount(accountId, key).orElse(null);
-            if (execution == null || execution.isClosed() || launchGeneration != generation.get()
+            if (execution == null || execution.isClosed() || abandoned(accountId, launchGeneration)
                     || !invocationId.equals(execution.getCurrentInvocationId())) {
                 return;
             }
@@ -646,7 +676,7 @@ public class DurableExecutionService implements Resettable {
         List<Runnable> effects = new ArrayList<>();
         synchronized (lockFor(accountId, key)) {
             DurableExecution execution = store.getForAccount(accountId, key).orElse(null);
-            if (execution == null || launchGeneration != generation.get()
+            if (execution == null || abandoned(accountId, launchGeneration)
                     || !invocationId.equals(execution.getCurrentInvocationId())) {
                 return;
             }
@@ -933,7 +963,7 @@ public class DurableExecutionService implements Resettable {
         long launchGeneration = generation.get();
         return () -> launchExecutor.execute(() -> {
             ChainedOutcome outcome = invokePlainFunction(target, payload, traceId);
-            if (launchGeneration == generation.get()) {
+            if (!abandoned(accountId, launchGeneration)) {
                 finishChainedInvoke(accountId, key, operationId, null, outcome);
             }
         });

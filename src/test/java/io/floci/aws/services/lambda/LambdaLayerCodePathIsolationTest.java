@@ -142,6 +142,21 @@ class LambdaLayerCodePathIsolationTest {
         assertEquals("SerializationException", badArchitectures.getErrorCode());
     }
 
+    // Catches: the content of a closed account's layers staying on disk, or another account's going with it.
+    @Test
+    void aPurgedAccountLeavesNoLayerContent(@TempDir Path baseDir) throws Exception {
+        LambdaLayerService service = serviceFor(baseDir, "111111111111");
+        LambdaLayerVersion closed = publish(service, "A");
+        LambdaLayerVersion other = publish(serviceFor(baseDir, "222222222222"), "B");
+
+        service.purgeAccount("111111111111");
+        service.purgeAccount("111111111111");
+
+        assertFalse(Files.exists(Path.of(closed.getCodeLocalPath())));
+        assertFalse(Files.exists(baseDir.resolve("layers").resolve("111111111111")));
+        assertEqualsContent(other.getCodeLocalPath(), "B");
+    }
+
     private static LambdaLayerVersion publish(LambdaLayerService service, String content) throws Exception {
         return service.publishLayerVersion("us-east-1", LAYER_NAME, request(content), null);
     }

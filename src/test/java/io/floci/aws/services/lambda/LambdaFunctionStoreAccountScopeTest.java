@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
@@ -103,6 +104,25 @@ class LambdaFunctionStoreAccountScopeTest {
                 .stream().map(LambdaFunction::getFunctionName).sorted().toList());
         assertEquals(List.of("legacy-default-fn"), store.listWithVersionsForAccount(DEFAULT_ACCOUNT, REGION)
                 .stream().map(LambdaFunction::getFunctionName).toList());
+    }
+
+    // Catches: a function URL of a closed account that still leads to its function.
+    @Test
+    void aPurgedAccountsFunctionUrlsLeadNowhere() {
+        LambdaFunctionStore store = accountAwareStore();
+        for (String account : List.of(DEFAULT_ACCOUNT, OTHER_ACCOUNT)) {
+            LambdaFunction fn = function("fn", account);
+            LambdaUrlConfig url = new LambdaUrlConfig();
+            url.setFunctionUrl("http://url" + account + ".lambda-url." + REGION + ".localhost:4566/");
+            fn.setUrlConfig(url);
+            store.saveForAccount(account, REGION, fn);
+        }
+
+        store.purgeAccount(OTHER_ACCOUNT);
+
+        assertTrue(store.getByUrlId("url" + OTHER_ACCOUNT).isEmpty());
+        assertTrue(store.getByUrlId("url" + DEFAULT_ACCOUNT).isPresent());
+        assertTrue(store.getForAccount(OTHER_ACCOUNT, REGION, "fn").isPresent(), "the records are deleted later");
     }
 
     private LambdaFunctionStore accountAwareStore() {

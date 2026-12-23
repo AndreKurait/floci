@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
@@ -54,7 +55,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
  * Persisted requests never imply readiness: every new process must finish real initialization.
  */
 @ApplicationScoped
-public class ProvisionedConcurrencyPool implements Resettable {
+public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(ProvisionedConcurrencyPool.class);
     private static final DateTimeFormatter LAST_MODIFIED =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssZ").withZone(ZoneOffset.UTC);
@@ -416,6 +417,36 @@ public class ProvisionedConcurrencyPool implements Resettable {
 
     void deleteFunction(LambdaFunction fn) {
         deleteMatching(baseArn(fn), null);
+    }
+
+    /**
+     * Stops every provisioned environment of the account, also one that still runs a call, and starts none again. One
+     * that is starting is stopped once it has, so the purge fails until then, as it does while one cannot be removed.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<ContainerHandle> retired;
+        synchronized (lock) {
+            for (Allocation allocation : new ArrayList<>(allocations.values())) {
+                Configuration value = allocation.configuration;
+                if (accountId.equals(value.account())) {
+                    allocations.remove(value.key());
+                    concurrencyLimiter.clearProvisioned(value.functionArn(), value.qualifier());
+                    retire(allocation);
+                }
+            }
+            retired = owned.entrySet().stream().filter(entry -> accountId.equals(entry.getValue().account()))
+                    .map(Map.Entry::getKey).toList();
+        }
+        stop(retired);
+        synchronized (lock) {
+            if (owned.values().stream().anyMatch(value -> accountId.equals(value.account()))
+                    || launchingAllocations.stream()
+                            .anyMatch(value -> accountId.equals(value.configuration.account()))) {
+                throw new IllegalStateException("Provisioned Lambda environments of account " + accountId
+                        + " are still there");
+            }
+        }
     }
 
     /** Whether the function has environments here, or some are starting: also those a deletion left to their calls. */

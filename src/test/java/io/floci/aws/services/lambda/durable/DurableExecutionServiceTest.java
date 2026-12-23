@@ -35,6 +35,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -683,6 +685,33 @@ class DurableExecutionServiceTest {
         service.sweep();
 
         assertEquals("\"late\"", service.awaitCompletion(arn).get(5, TimeUnit.SECONDS).getResult());
+    }
+
+    // Catches: a closed account's execution that is invoked again, or whose caller waits for good, and another
+    // account's execution that no longer is.
+    @Test
+    void aPurgeInvokesTheAccountsExecutionsNoMoreAndEndsTheCallsThatWait() {
+        for (int executions = 0; executions < 2; executions++) {
+            invoker.script(event -> {
+                checkpoint(event, token(event), List.of(waitStart("w1", 2)));
+                return pending();
+            });
+        }
+        String arn = start("exec-1", "{}", true).getExecutionArn();
+        CompletableFuture<DurableExecution> caller = service.awaitCompletion(arn);
+        DurableExecution other = service.start(
+                new StartRequest("222222222222", REGION, FUNCTION, "1", "exec-2", "{}", false, null));
+
+        service.purgeAccount(ACCOUNT);
+        clock.advance(Duration.ofSeconds(2));
+        invoker.script(event -> succeeded("\"done\""));
+        service.sweep();
+
+        assertEquals(3, invoker.events.size());
+        assertEquals(other.getExecutionArn(), invoker.events.getLast().get("DurableExecutionArn").asString());
+        ExecutionException ended = assertThrows(ExecutionException.class, () -> caller.get(5, TimeUnit.SECONDS));
+        assertEquals("Durable Execution does not exist", ended.getCause().getMessage());
+        assertEquals(DurableExecutionStatus.RUNNING, service.get(arn).getStatus(), "the records are deleted later");
     }
 
     @Test

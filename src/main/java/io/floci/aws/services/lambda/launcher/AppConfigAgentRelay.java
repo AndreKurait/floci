@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.launcher;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -18,7 +19,6 @@ import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -31,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * function running without the agent, which then refuses its connections as a function without the layer would.
  */
 @ApplicationScoped
-public class AppConfigAgentRelay implements ContainerTeardown {
+public class AppConfigAgentRelay implements ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(AppConfigAgentRelay.class);
     /** The port the agent listens on unless {@code AWS_APPCONFIG_EXTENSION_HTTP_PORT} says otherwise. */
@@ -43,7 +43,8 @@ public class AppConfigAgentRelay implements ContainerTeardown {
     private final ContainerLifecycleManager lifecycleManager;
     private final AppConfigAgent agent;
     private final EmulatorConfig config;
-    private final Set<String> relays = ConcurrentHashMap.newKeySet();
+    /** The relays that are not removed yet, with the account each one's function runs in. */
+    private final Map<String, String> relays = new ConcurrentHashMap<>();
 
     @Inject
     public AppConfigAgentRelay(DockerClient dockerClient, ContainerBuilder containerBuilder,
@@ -79,7 +80,7 @@ public class AppConfigAgentRelay implements ContainerTeardown {
                             ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
                     .build();
             String relay = lifecycleManager.createAndStart(spec).containerId();
-            relays.add(relay);
+            relays.put(relay, function.accountId());
             return relay;
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not start the AppConfig agent relay for container {0}; the function runs without it",
@@ -88,14 +89,13 @@ public class AppConfigAgentRelay implements ContainerTeardown {
         }
     }
 
-    /** Removes {@code relay}, or nothing when it is null. Safe to call twice. */
+    /** Removes {@code relay}, or nothing when it is null. One that stays is tried again later. Safe to call twice. */
     public void stop(String relay) {
         if (relay == null) {
             return;
         }
-        relays.remove(relay);
         try {
-            lifecycleManager.removeIfExists(relay);
+            remove(relay);
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not remove the AppConfig agent relay {0}", relay);
         }
@@ -103,7 +103,20 @@ public class AppConfigAgentRelay implements ContainerTeardown {
 
     @Override
     public void stopManagedContainers() {
-        ContainerTeardowns.stopContainers(List.copyOf(relays), this::stop, "Could not stop every AppConfig agent relay");
+        ContainerTeardowns.stopContainers(List.copyOf(relays.keySet()), this::stop,
+                "Could not stop every AppConfig agent relay");
+    }
+
+    /** Removes the relays of the account's functions, and fails while one stays. */
+    @Override
+    public void purgeAccount(String accountId) {
+        AccountPurgeable.purgeEach(relays.entrySet().stream().filter(relay -> accountId.equals(relay.getValue()))
+                .map(Map.Entry::getKey).toList(), this::remove);
+    }
+
+    private void remove(String relay) {
+        lifecycleManager.removeIfExistsStrict(relay);
+        relays.remove(relay);
     }
 
     private static int parsePort(String port) {

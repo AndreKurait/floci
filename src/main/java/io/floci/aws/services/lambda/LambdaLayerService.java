@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.FileTrees;
@@ -18,6 +19,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -36,7 +38,7 @@ import java.util.stream.Collectors;
  * Business logic for Lambda Layer management.
  */
 @ApplicationScoped
-public class LambdaLayerService {
+public class LambdaLayerService implements AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(LambdaLayerService.class);
 
@@ -569,6 +571,16 @@ public class LambdaLayerService {
     private static String pathSegment(String value) {
         String sanitized = value.replaceAll("[^a-zA-Z0-9_\\-.]", "_");
         return sanitized.isEmpty() || sanitized.chars().allMatch(c -> c == '.') ? "_" : sanitized;
+    }
+
+    /** Deletes the content of every layer version of the account. */
+    @Override
+    public void purgeAccount(String accountId) {
+        try {
+            FileTrees.delete(layersRoot().resolve(pathSegment(accountId)));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete the layers of account " + accountId, e);
+        }
     }
 
     private void deleteDirectory(Path dir) {
