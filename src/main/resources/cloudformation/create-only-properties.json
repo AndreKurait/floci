@@ -649,12 +649,26 @@
     "InstanceId",
     "VolumeId"
   ],
+  "AWS::ECR::PullThroughCacheRule": [
+    "CredentialArn",
+    "CustomRoleArn",
+    "EcrRepositoryPrefix",
+    "UpstreamRegistry",
+    "UpstreamRegistryUrl",
+    "UpstreamRepositoryPrefix",
+    "UpstreamRoleArn"
+  ],
   "AWS::ECR::RegistryPolicy": [],
+  "AWS::ECR::RegistryScanningConfiguration": [],
+  "AWS::ECR::ReplicationConfiguration": [],
   "AWS::ECR::Repository": [
     "RepositoryName",
     "EncryptionConfiguration",
     "EncryptionConfiguration/EncryptionType",
     "EncryptionConfiguration/KmsKey"
+  ],
+  "AWS::ECR::RepositoryCreationTemplate": [
+    "Prefix"
   ],
   "AWS::ECS::CapacityProvider": [
     "AutoScalingGroupProvider/AutoScalingGroupArn",

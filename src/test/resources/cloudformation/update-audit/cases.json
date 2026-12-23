@@ -303,6 +303,12 @@
     "a": {"Tags": [{"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Tags": [{"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "EcrRepositoryCreationTemplate": {
+    "type": "AWS::ECR::RepositoryCreationTemplate",
+    "fixed": {"Prefix": "{S}"},
+    "a": {"AppliedFor": ["REPLICATION"], "Description": "one", "ImageTagMutability": "IMMUTABLE", "CustomRoleArn": "arn:aws:iam::000000000000:role/audit", "RepositoryPolicy": "{\"Version\": \"2012-10-17\", \"Statement\": []}", "ResourceTags": [{"Key": "stage", "Value": "old"}]},
+    "b": {"AppliedFor": ["PULL_THROUGH_CACHE", "CREATE_ON_PUSH"], "EncryptionConfiguration": {"EncryptionType": "KMS"}, "LifecyclePolicy": "{\"rules\": []}"}
+  },
   "ElastiCacheParameterGroup": {
     "type": "AWS::ElastiCache::ParameterGroup",
     "fixed": {"CacheParameterGroupFamily": "redis7"},

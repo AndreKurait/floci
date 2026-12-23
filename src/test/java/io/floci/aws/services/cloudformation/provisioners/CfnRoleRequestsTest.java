@@ -89,6 +89,8 @@ class CfnRoleRequestsTest {
             AWS::Cognito::UserPoolGroup | {"RoleArn":"@a"} | a
             AWS::EC2::FlowLog | {"DeliverLogsPermissionArn":"@a"} | a>vpc-flow-logs
             AWS::EC2::LaunchTemplate | {"LaunchTemplateData":{"IamInstanceProfile":{"Arn":"%1$s"}}} | launched>ec2
+            AWS::ECR::PullThroughCacheRule | {"CustomRoleArn":"@a","UpstreamRoleArn":"@b"} | a>ecr b>ecr
+            AWS::ECR::RepositoryCreationTemplate | {"CustomRoleArn":"@a"} | a>ecr
             AWS::ECS::CapacityProvider | {"ManagedInstancesProvider":{"InfrastructureRoleArn":"@a","InstanceLaunchTemplate":{"Ec2InstanceProfileArn":"%1$s"}}} | \
             a>ecs launched>ecs
             AWS::ECS::Service | {"TaskDefinition":"web:1","Role":"@a","LoadBalancers":[{"AdvancedConfiguration":{"RoleArn":"@b"}}],"VolumeConfigurations":[{"ManagedEBSVolume":{"RoleArn":"@c"}}]} | a>ecs b>ecs c>ecs task>ecs-tasks

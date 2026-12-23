@@ -71,6 +71,7 @@ AWS::EC2::Volume	OutpostArn	accepted and ignored: Floci has no Outposts
 AWS::EC2::Volume	TrimOnAttach	accepted and ignored: Floci does not report TRIM support
 AWS::EC2::Volume	VolumeInitializationRate	accepted and ignored: Floci copies a snapshot at once
 AWS::EC2::VolumeAttachment	EbsCardIndex	accepted and ignored: Floci instances have one EBS card
+AWS::ECR::PullThroughCacheRule	UpstreamRoleArn	accepted and ignored: Floci does not pull from the upstream registry
 AWS::EFS::FileSystem	BypassPolicyLockoutSafetyCheck	Floci's EFS service applies a file system policy without a lockout check, so there is nothing to bypass
 AWS::EKS::Cluster	ActiveCertificateAuthorityId	accepted and ignored: a Floci cluster keeps its one certificate authority, so there is none to rotate to
 AWS::EKS::Cluster	BootstrapSelfManagedAddons	accepted and ignored: the k3s node brings its own pod network, DNS and kube-proxy, and an EKS add-on installs none to take their place

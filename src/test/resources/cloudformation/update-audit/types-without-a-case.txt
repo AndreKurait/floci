@@ -81,7 +81,10 @@ AWS::EC2::VPCCidrBlock
 AWS::EC2::VPCDHCPOptionsAssociation
 AWS::EC2::VPCGatewayAttachment
 AWS::EC2::VolumeAttachment
+AWS::ECR::PullThroughCacheRule
 AWS::ECR::RegistryPolicy
+AWS::ECR::RegistryScanningConfiguration
+AWS::ECR::ReplicationConfiguration
 AWS::ECS::CapacityProvider
 AWS::EMR::Cluster
 AWS::EMR::InstanceFleetConfig

@@ -1,0 +1,263 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.ApiShapeConverter;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ecr.EcrJsonHandler;
+import io.floci.aws.services.ecr.EcrService;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.time.Instant;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.UnaryOperator;
+
+/**
+ * Provisions what an ECR registry holds besides its repositories: {@code AWS::ECR::ReplicationConfiguration},
+ * {@code AWS::ECR::RegistryScanningConfiguration}, {@code AWS::ECR::RepositoryCreationTemplate} and
+ * {@code AWS::ECR::PullThroughCacheRule}. Each makes the request of ECR's API its properties stand for, which is
+ * checked as one made directly.
+ */
+@ApplicationScoped
+public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final String REPLICATION = "AWS::ECR::ReplicationConfiguration";
+    private static final String SCANNING = "AWS::ECR::RegistryScanningConfiguration";
+    private static final String TEMPLATE = "AWS::ECR::RepositoryCreationTemplate";
+    private static final String CACHE_RULE = "AWS::ECR::PullThroughCacheRule";
+    private static final String SNAPSHOT_ATTR = "__FlociEcrRegistryUpdateSnapshot";
+    private static final int CACHE_RULE_PREFIX_MAX = 30;
+    private static final ApiShapeConverter.Rules API_NAMES = new ApiShapeConverter.Rules(
+            Map.of("Key", "Key", "Value", "Value"), Set.of(), Set.of(), true);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** What an update of a template sends for a property to have it as a create without the property leaves it. */
+    private static final JsonNode UNSET = MAPPER.readTree("""
+            {"Description": "", "EncryptionConfiguration": {"encryptionType": "AES256"}, "ResourceTags": [],
+             "ImageTagMutability": "MUTABLE", "RepositoryPolicy": "", "LifecyclePolicy": "", "CustomRoleArn": ""}""");
+
+    private final EcrJsonHandler ecr;
+    private final EcrService service;
+
+    @Inject
+    public EcrRegistryCfnProvisioner(EcrJsonHandler ecr, EcrService service) {
+        this.ecr = ecr;
+        this.service = service;
+    }
+
+    @Override
+    public boolean serviceDisabled() {
+        return service.isDisabled();
+    }
+
+    @Override
+    public String serviceEnabledFlag() {
+        return "floci.services.ecr.enabled";
+    }
+
+    @Override
+    public Set<String> resourceTypes() {
+        return Set.of(REPLICATION, SCANNING, TEMPLATE, CACHE_RULE);
+    }
+
+    @Override
+    public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+        switch (r.getResourceType()) {
+            case REPLICATION -> {
+                put(r, props, ctx, request(ctx, props, "ReplicationConfiguration"));
+                publishRegistry(r, ctx);
+            }
+            case SCANNING -> {
+                put(r, props, ctx, request(ctx, props, "ScanType", "Rules"));
+                publishRegistry(r, ctx);
+            }
+            case TEMPLATE -> {
+                ObjectNode request = request(ctx, props, "Prefix", "AppliedFor", "CustomRoleArn", "Description",
+                        "EncryptionConfiguration", "ImageTagMutability", "ImageTagMutabilityExclusionFilters",
+                        "LifecyclePolicy", "RepositoryPolicy", "ResourceTags");
+                JsonNode answer = put(r, props, ctx, request);
+                if (answer != null) {
+                    JsonNode template = answer.path("repositoryCreationTemplate");
+                    r.setPhysicalId(CfnRollback.snapshotText(request, "prefix"));
+                    r.getAttributes().put("CreatedAt", time(template.path("createdAt")));
+                    r.getAttributes().put("UpdatedAt", time(template.path("updatedAt")));
+                }
+            }
+            case CACHE_RULE -> createCacheRule(r, props, ctx, request(ctx, props, "EcrRepositoryPrefix",
+                    "UpstreamRegistryUrl", "UpstreamRegistry", "UpstreamRepositoryPrefix", "CredentialArn",
+                    "CustomRoleArn"));
+            default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
+        }
+    }
+
+    /** ECR's answer, or null when an update has nothing to change. */
+    private JsonNode put(StackResource r, JsonNode props, ProvisionContext ctx, ObjectNode request) {
+        String type = r.getResourceType();
+        boolean update = ctx.isUpdate() && !ctx.changes(type, props).requiresReplacement()
+                && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        String digest = SettledValues.digest(props, ctx);
+        if (update && SettledValues.unchanged(r, props, digest, ctx)) {
+            return null;
+        }
+        String region = ctx.region();
+        JsonNode answer;
+        if (update) {
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
+            snapshot.set("request", held(type, ctx.priorPhysicalId(), region));
+            if (TEMPLATE.equals(type)) {
+                UNSET.properties().stream().filter(property -> ctx.previouslyDeclared(property.getKey()))
+                        .forEach(property -> request.putIfAbsent(ApiShapeConverter.lowerFirst(property.getKey()),
+                                property.getValue()));
+            }
+            answer = call(update(type), request, region);
+            r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        } else {
+            answer = call(TEMPLATE.equals(type) ? "CreateRepositoryCreationTemplate" : update(type), request, region);
+        }
+        SettledValues.record(r, digest);
+        return answer;
+    }
+
+    private static void publishRegistry(StackResource r, ProvisionContext ctx) {
+        r.setPhysicalId(ctx.accountId());
+        r.getAttributes().put("RegistryId", ctx.accountId());
+    }
+
+    private void createCacheRule(StackResource r, JsonNode props, ProvisionContext ctx, ObjectNode request) {
+        String prefix = CfnRollback.snapshotText(request, "ecrRepositoryPrefix");
+        if (prefix == null) {
+            throw new AwsException("ValidationError", CACHE_RULE + " requires EcrRepositoryPrefix.", 400);
+        }
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+        ProvisionContext.NamedChange name = ctx.changes(CACHE_RULE, props, prefix, r.getLogicalId(),
+                CACHE_RULE_PREFIX_MAX, true, UnaryOperator.identity(), stub);
+        if (ctx.isUpdate() && !stub && !name.replaces()) {
+            return;
+        }
+        call("CreatePullThroughCacheRule", request, ctx.region());
+        r.setPhysicalId(prefix);
+    }
+
+    private static String update(String type) {
+        return switch (type) {
+            case REPLICATION -> "PutReplicationConfiguration";
+            case SCANNING -> "PutRegistryScanningConfiguration";
+            default -> "UpdateRepositoryCreationTemplate";
+        };
+    }
+
+    /** The {@link #update} request that gives the registry what it has now. */
+    private ObjectNode held(String type, String id, String region) {
+        ObjectNode request = MAPPER.createObjectNode();
+        switch (type) {
+            case REPLICATION -> request.set("replicationConfiguration",
+                    call("DescribeRegistry", MAPPER.createObjectNode(), region).path("replicationConfiguration"));
+            case SCANNING -> request.setAll((ObjectNode) call("GetRegistryScanningConfiguration",
+                    MAPPER.createObjectNode(), region).path("scanningConfiguration"));
+            default -> {
+                ObjectNode named = MAPPER.createObjectNode();
+                named.putArray("prefixes").add(id);
+                UNSET.properties().forEach(property ->
+                        request.set(ApiShapeConverter.lowerFirst(property.getKey()), property.getValue()));
+                call("DescribeRepositoryCreationTemplates", named, region).path("repositoryCreationTemplates").path(0)
+                        .properties().forEach(member -> request.set(member.getKey(), member.getValue()));
+                request.remove("createdAt");
+                request.remove("updatedAt");
+            }
+        }
+        return request;
+    }
+
+    private JsonNode call(String action, ObjectNode request, String region) {
+        return (JsonNode) ecr.handle(action, request, region).getEntity();
+    }
+
+    private static ObjectNode request(ProvisionContext ctx, JsonNode props, String... properties) {
+        ObjectNode request = MAPPER.createObjectNode();
+        for (String property : properties) {
+            JsonNode value = props == null ? null : ctx.engine().resolveNodeOmittingNoValue(props.get(property));
+            if (value != null && !value.isNull()) {
+                request.set(ApiShapeConverter.lowerFirst(property),
+                        typed(null, ApiShapeConverter.convert(value, API_NAMES)));
+            }
+        }
+        return request;
+    }
+
+    /** A template may write text as a number, an account ID for one, and the one flag of these requests as text. */
+    private static JsonNode typed(String member, JsonNode value) {
+        if (value.isObject()) {
+            ObjectNode result = MAPPER.createObjectNode();
+            value.properties().forEach(entry -> result.set(entry.getKey(), typed(entry.getKey(), entry.getValue())));
+            return result;
+        }
+        if (value.isArray()) {
+            ArrayNode result = MAPPER.createArrayNode();
+            value.forEach(item -> result.add(typed(member, item)));
+            return result;
+        }
+        String text = JsonNodes.asText(value);
+        return "enabled".equals(member) && ("true".equals(text) || "false".equals(text))
+                ? MAPPER.getNodeFactory().booleanNode("true".equals(text)) : MAPPER.getNodeFactory().stringNode(text);
+    }
+
+    private static String time(JsonNode epochSeconds) {
+        return Instant.ofEpochSecond(epochSeconds.asLong()).toString();
+    }
+
+    @Override
+    public void delete(String resourceType, String physicalId, String region) {
+        ObjectNode request = MAPPER.createObjectNode();
+        switch (resourceType) {
+            case REPLICATION -> {
+                request.putObject("replicationConfiguration").putArray("rules");
+                call(update(REPLICATION), request, region);
+            }
+            case SCANNING -> {
+                request.put("scanType", "BASIC").putArray("rules");
+                call(update(SCANNING), request, region);
+            }
+            case TEMPLATE -> CfnDeletes.safeDelete("repository creation template", physicalId,
+                    () -> call("DeleteRepositoryCreationTemplate", request.put("prefix", physicalId), region),
+                    "TemplateNotFoundException");
+            default -> CfnDeletes.safeDelete("pull through cache rule", physicalId,
+                    () -> call("DeletePullThroughCacheRule", request.put("ecrRepositoryPrefix", physicalId), region),
+                    "PullThroughCacheRuleNotFoundException");
+        }
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        SettledValues.forget(resource);
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        JsonNode before = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (before != null) {
+            call(update(resource.getResourceType()), (ObjectNode) before.path("request"),
+                    CfnRollback.snapshotText(before, "region"));
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
+        }
+        return true;
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+}

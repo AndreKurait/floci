@@ -143,8 +143,12 @@ AWS::EC2::VPCGatewayAttachment	AttachmentType	InternetGatewayId,VpcId,VpnGateway
 AWS::EC2::VPCPeeringConnection	Id,MultipathResilienceStatus	AssumeRoleRegion,PeerOwnerId,PeerRegion,PeerRoleArn,PeerVpcId,PeerVpcPeeringConnectionOptions,Tags,VpcId,VpcPeeringConnectionOptions
 AWS::EC2::Volume	VolumeId	AutoEnableIO,AvailabilityZone,AvailabilityZoneId,Encrypted,Iops,KmsKeyId,MultiAttachEnabled,MultiAvailabilityZoneConfiguration,OutpostArn,Size,SnapshotId,SourceVolumeId,Tags,Throughput,TrimOnAttach,VolumeInitializationRate,VolumeType
 AWS::EC2::VolumeAttachment		Device,EbsCardIndex,InstanceId,VolumeId
+AWS::ECR::PullThroughCacheRule		CredentialArn,CustomRoleArn,EcrRepositoryPrefix,UpstreamRegistry,UpstreamRegistryUrl,UpstreamRepositoryPrefix,UpstreamRoleArn	iam:PassRole
 AWS::ECR::RegistryPolicy	RegistryId	PolicyText
+AWS::ECR::RegistryScanningConfiguration	RegistryId	Rules,ScanType
+AWS::ECR::ReplicationConfiguration	RegistryId	ReplicationConfiguration
 AWS::ECR::Repository	Arn,RepositoryUri	EmptyOnDelete,EncryptionConfiguration,ImageScanningConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,RepositoryName,RepositoryPolicyText,Tags
+AWS::ECR::RepositoryCreationTemplate	CreatedAt,UpdatedAt	AppliedFor,CustomRoleArn,Description,EncryptionConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,Prefix,RepositoryPolicy,ResourceTags	iam:PassRole
 AWS::ECS::CapacityProvider		AutoScalingGroupProvider,ClusterName,ManagedInstancesProvider,Name,Tags	iam:PassRole
 AWS::ECS::Cluster	Arn	CapacityProviders,ClusterName,ClusterSettings,Configuration,DefaultCapacityProviderStrategy,ServiceConnectDefaults,Tags
 AWS::ECS::ClusterCapacityProviderAssociations		CapacityProviders,Cluster,DefaultCapacityProviderStrategy

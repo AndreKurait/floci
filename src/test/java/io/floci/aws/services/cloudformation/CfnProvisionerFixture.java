@@ -98,6 +98,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointServiceCf
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcPeeringConnectionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EfsCfnProvisioner;
@@ -239,6 +240,7 @@ import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
+import io.floci.aws.services.ecr.EcrJsonHandler;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
@@ -599,6 +601,8 @@ final class CfnProvisionerFixture {
             }
             if (ecrService != null) {
                 discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrRegistryCfnProvisioner(new EcrJsonHandler(ecrService, objectMapper),
+                        ecrService));
             }
             if (pipesService != null) {
                 discovered.add(new PipesCfnProvisioner(pipesService, objectMapper));
