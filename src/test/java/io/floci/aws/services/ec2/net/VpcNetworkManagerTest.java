@@ -17,6 +17,7 @@ import com.github.dockerjava.api.command.InspectNetworkCmd;
 import com.github.dockerjava.api.command.ListNetworksCmd;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -61,6 +62,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -86,6 +88,7 @@ import java.util.regex.Pattern;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -682,6 +685,60 @@ class VpcNetworkManagerTest {
         verify(docker.disconnectFromNetworkCmd()).withNetworkId(network);
         assertEquals("111111111111", resolver.getAccountId());
         return namespace;
+    }
+
+    /**
+     * The failure of an attach whose connect ends in {@code connectFailure} (null for one that succeeds, after which
+     * the device is not found) and whose cleanup ends in {@code disconnectFailure}, null for one that succeeds.
+     */
+    private RuntimeException failedAttach(RuntimeException connectFailure, RuntimeException disconnectFailure) {
+        enableAddressSpaceIsolation();
+        ConnectToNetworkCmd connect = nativeHelper("vpc-net", "02:11:22:33:44:55");
+        stubNativeDeviceCommands("02:99:99:99:99:99", "10.0.1.10", 2);
+        if (connectFailure != null) {
+            doThrow(connectFailure).when(connect).exec();
+        }
+        DisconnectFromNetworkCmd disconnect = docker.disconnectFromNetworkCmd();
+        if (disconnectFailure != null) {
+            doThrow(disconnectFailure).when(disconnect).exec();
+        }
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> NativeVpcAddressSpace.attachAdditional(
+                docker, config, "111111111111", REGION, "vpc-net", Cidr4.parse("10.0.0.0/16").orElseThrow(),
+                Cidr4.parse("10.0.1.0/24").orElseThrow(), "helper", "10.0.1.10", "02:11:22:33:44:55"));
+        verify(disconnect).exec();
+        return failure;
+    }
+
+    /** Docker may be adding the endpoint still, so that it lists none, or refuses to remove one, proves nothing. */
+    @Test
+    void anAttachDockerDidNotAnswerIsUnconfirmedUnlessItsEndpointIsRemoved() {
+        RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
+        assertSame(timeout, assertInstanceOf(AttachedDeviceUnconfirmedException.class,
+                failedAttach(timeout, new DockerException("is not connected to the network", 500))).getCause());
+    }
+
+    @Test
+    void anAttachDockerDidNotAnswerIsConfirmedOffOnceItsEndpointIsRemoved() {
+        RuntimeException timeout = new RuntimeException(new SocketTimeoutException("Read timed out"));
+        assertSame(timeout, failedAttach(timeout, null));
+    }
+
+    @Test
+    void anAttachThroughAProxyThatGaveUpIsUnconfirmed() {
+        assertInstanceOf(AttachedDeviceUnconfirmedException.class, failedAttach(
+                new DockerException("gateway timeout", 504), new DockerException("is not connected", 500)));
+    }
+
+    @Test
+    void anAttachDockerRefusedIsConfirmedOffWhenTheNamespaceIsNotOnTheNetwork() {
+        DockerException refused = new DockerException("no available IPv4 addresses on this network", 500);
+        assertSame(refused, failedAttach(refused, new DockerException("is not connected to the network", 500)));
+    }
+
+    @Test
+    void aDeviceThatFailsAfterTheConnectIsUnconfirmedWhileTheNamespaceIsOnTheNetwork() {
+        assertInstanceOf(AttachedDeviceUnconfirmedException.class,
+                failedAttach(null, new RuntimeException(new SocketTimeoutException("Read timed out"))));
     }
 
     /** The protected namespace "helper", which gains a {@code mac} endpoint on {@code network} when connected. */
