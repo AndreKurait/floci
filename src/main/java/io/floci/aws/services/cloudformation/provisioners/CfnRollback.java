@@ -147,6 +147,14 @@ public final class CfnRollback {
     public static final String IAM_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociIamPolicyUpdateSnapshot";
 
     /**
+     * Holds what an in-place {@code AWS::IAM::ManagedPolicy} update changed: the default version it
+     * replaced, the version it created, the documents of the versions it pruned, the principals it attached
+     * and detached, and the target attributes the resource had. Written by {@code IamManagedPolicyCfnProvisioner}
+     * once the update is done and spent by its {@code rollbackUpdate}.
+     */
+    public static final String IAM_MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociIamManagedPolicyUpdateSnapshot";
+
+    /**
      * Holds the targets an EventBridge rule carried before the update in flight reconciled them,
      * with the rule name, bus and region needed to address them again, so a failed stack update can
      * put them back. Written by {@code EventsCfnProvisioner} before its first target call and spent
