@@ -65,6 +65,7 @@ RESOURCE_TYPES = [
     'AWS::EC2::LaunchTemplate',
     'AWS::ECS::TaskDefinition',
     'AWS::EKS::AccessEntry',
+    'AWS::EKS::Addon',
     'AWS::EKS::Cluster',
     'AWS::EKS::Nodegroup',
     'AWS::EMR::Cluster',

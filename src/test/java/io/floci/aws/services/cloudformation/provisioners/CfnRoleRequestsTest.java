@@ -88,6 +88,8 @@ class CfnRoleRequestsTest {
             AWS::ECS::Service | {"TaskDefinition":"web:1","Role":"@a","LoadBalancers":[{"AdvancedConfiguration":{"RoleArn":"@b"}}],"VolumeConfigurations":[{"ManagedEBSVolume":{"RoleArn":"@c"}}]} | a>ecs b>ecs c>ecs task>ecs-tasks
             AWS::ECS::TaskDefinition | {"TaskRoleArn":"@a","ExecutionRoleArn":"@b"} | a>ecs-tasks b>ecs-tasks
             AWS::EFS::FileSystem | {"ReplicationConfiguration":{"Destinations":[{"RoleArn":"@a"}]}} | a>elasticfilesystem
+            AWS::EKS::Addon | {"ServiceAccountRoleArn":"@a","PodIdentityAssociations":[{"RoleArn":"@b"}]} | \
+            a>eks b>eks
             AWS::EKS::Cluster | {"RoleArn":"@a","ComputeConfig":{"NodeRoleArn":"@b"}} | a>eks b>ec2
             AWS::EKS::Nodegroup | {"NodeRole":"@a"} | a>eks
             AWS::EMR::Cluster | {"ServiceRole":"@a","JobFlowRole":"profile","AutoScalingRole":"@b"} | a>elasticmapreduce b>application-autoscaling launched>ec2

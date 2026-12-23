@@ -90,6 +90,8 @@ final class CfnRoleRequests {
             entry("AWS::ECS::TaskDefinition", lower("ecs:RegisterTaskDefinition", "TaskRoleArn", "ExecutionRoleArn")),
             entry("AWS::EFS::FileSystem",
                     sameIn("ReplicationConfiguration", "elasticfilesystem:CreateReplicationConfiguration")),
+            entry("AWS::EKS::Addon",
+                    lower("eks:CreateAddon", "ServiceAccountRoleArn", "PodIdentityAssociations")),
             entry("AWS::EKS::Cluster", lower("eks:CreateCluster", "RoleArn", "ComputeConfig")),
             entry("AWS::EKS::Nodegroup", lower("eks:CreateNodegroup", "NodeRole")),
             entry("AWS::EMR::Cluster",

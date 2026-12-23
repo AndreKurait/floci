@@ -618,6 +618,11 @@
     "ClusterName",
     "Type"
   ],
+  "AWS::EKS::Addon": [
+    "ClusterName",
+    "AddonName",
+    "NamespaceConfig"
+  ],
   "AWS::EKS::Cluster": [
     "OutpostConfig",
     "EncryptionConfig",

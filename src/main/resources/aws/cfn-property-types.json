@@ -16,6 +16,7 @@
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
     "AWS::EKS::AccessEntry": "AWS::EKS::AccessEntry",
+    "AWS::EKS::Addon": "AWS::EKS::Addon",
     "AWS::EKS::Cluster": "AWS::EKS::Cluster",
     "AWS::EKS::Nodegroup": "AWS::EKS::Nodegroup",
     "AWS::EMR::Cluster": "AWS::EMR::Cluster",
@@ -2270,6 +2271,105 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 256
+    },
+    "AWS::EKS::Addon": {
+      "type": "structure",
+      "members": {
+        "ClusterName": "AWS::EKS::Addon.ClusterName",
+        "AddonName": "AWS::EKS::Addon.AddonName",
+        "AddonVersion": "AWS::EKS::Addon.AddonVersion",
+        "PreserveOnDelete": "Boolean",
+        "ResolveConflicts": "AWS::EKS::Addon.ResolveConflicts",
+        "ServiceAccountRoleArn": "AWS::EKS::Addon.ServiceAccountRoleArn",
+        "PodIdentityAssociations": "AWS::EKS::Addon.PodIdentityAssociations",
+        "ConfigurationValues": "AWS::EKS::Addon.ConfigurationValues",
+        "Arn": "String",
+        "NamespaceConfig": "AWS::EKS::Addon.NamespaceConfig",
+        "Tags": "AWS::EKS::Addon.Tags"
+      },
+      "required": [
+        "ClusterName",
+        "AddonName"
+      ]
+    },
+    "AWS::EKS::Addon.AddonName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Addon.AddonVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Addon.ClusterName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Addon.ConfigurationValues": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Addon.NamespaceConfig": {
+      "type": "structure",
+      "members": {
+        "Namespace": "String"
+      },
+      "required": [
+        "Namespace"
+      ]
+    },
+    "AWS::EKS::Addon.PodIdentityAssociations": {
+      "type": "list",
+      "member": "AWS::EKS::Addon/PodIdentityAssociation",
+      "uniqueItems": true
+    },
+    "AWS::EKS::Addon.ResolveConflicts": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Addon.ServiceAccountRoleArn": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::EKS::Addon.Tags": {
+      "type": "list",
+      "member": "AWS::EKS::Addon/Tag",
+      "uniqueItems": true
+    },
+    "AWS::EKS::Addon/PodIdentityAssociation": {
+      "type": "structure",
+      "members": {
+        "ServiceAccount": "String",
+        "RoleArn": "AWS::EKS::Addon/PodIdentityAssociation.RoleArn"
+      },
+      "required": [
+        "ServiceAccount",
+        "RoleArn"
+      ]
+    },
+    "AWS::EKS::Addon/PodIdentityAssociation.RoleArn": {
+      "type": "string",
+      "pattern": "^arn:aws[a-zA-Z-]*:iam::\\d{12}:(role)\\/*"
+    },
+    "AWS::EKS::Addon/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EKS::Addon/Tag.Key",
+        "Value": "AWS::EKS::Addon/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EKS::Addon/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::EKS::Addon/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "AWS::EKS::Cluster": {
       "type": "structure",

@@ -19,7 +19,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -34,8 +36,8 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
     static final String TAG_KEYS_ATTR = "__FlociEksMemberTagKeys";
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<ClusterStatus> CHANGING = EnumSet.of(ClusterStatus.CREATING, ClusterStatus.UPDATING);
-    private static final Duration CLUSTER_TIMEOUT = Duration.ofMinutes(15);
-    private static final Runnable NOTHING = () -> { };
+    private static final Duration TIMEOUT = Duration.ofMinutes(15);
+    static final Runnable NOTHING = () -> { };
 
     /** The member an update starts from, null when there is none, and whether the update replaces it. */
     record Start(String priorId, boolean replaces) {
@@ -48,8 +50,10 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
 
     abstract EksService eks();
 
-    /** Puts back the settings {@code snapshot} holds, the tags aside. */
-    abstract void restore(JsonNode snapshot);
+    /** Puts back the settings {@code snapshot} holds; the tags are put back apart from them. */
+    void restore(JsonNode snapshot) {
+        // Nothing but the tags changes in place.
+    }
 
     void tag(String arn, Map<String, String> tags, String region) {
         eks().tagResource(arn, tags);
@@ -57,6 +61,11 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
 
     void untag(String arn, List<String> keys, String region) {
         eks().untagResource(arn, keys);
+    }
+
+    /** Puts back what the stack recorded of the member before the update {@code snapshot} is of. */
+    void restoreRecords(StackResource r, JsonNode snapshot) {
+        Ec2Tags.restoreRecord(r, TAG_KEYS_ATTR, snapshot);
     }
 
     /** By {@link #undoUpdate}. Each type says so itself, as {@code rollback-policy.tsv} calls the rollback its own. */
@@ -80,21 +89,47 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
      * returned as it is, for the service to refuse.
      */
     Cluster settledCluster(String name) {
-        Instant deadline = Instant.now().plus(CLUSTER_TIMEOUT);
+        return settled("cluster " + name, () -> eks().describeCluster(name),
+                cluster -> CHANGING.contains(cluster.getStatus()));
+    }
+
+    /**
+     * The cluster {@code name} to delete a member from. Empty for a cluster that is gone, being deleted or failed: it
+     * takes no request for its members, and they end with it.
+     */
+    Optional<Cluster> activeCluster(String name) {
+        return found(() -> settledCluster(name)).filter(cluster -> cluster.getStatus() == ClusterStatus.ACTIVE);
+    }
+
+    /** What {@code read} answers, or empty when EKS has no such resource. */
+    static <T> Optional<T> found(Supplier<T> read) {
+        try {
+            return Optional.of(read.get());
+        } catch (AwsException e) {
+            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                return Optional.empty();
+            }
+            throw e;
+        }
+    }
+
+    /** What {@code read} answers for {@code what} once {@code changing} no longer holds of it. */
+    static <T> T settled(String what, Supplier<T> read, Predicate<T> changing) {
+        Instant deadline = Instant.now().plus(TIMEOUT);
         while (true) {
-            Cluster cluster = eks().describeCluster(name);
-            if (!CHANGING.contains(cluster.getStatus())) {
-                return cluster;
+            T state = read.get();
+            if (!changing.test(state)) {
+                return state;
             }
             if (Instant.now().isAfter(deadline)) {
-                throw new AwsException("NotStabilized", "The cluster " + name + " is still " + cluster.getStatus()
-                        + ".", 400);
+                throw new AwsException("NotStabilized", "The EKS " + what + " did not become ready in "
+                        + TIMEOUT.toMinutes() + " minutes.", 400);
             }
             try {
                 Thread.sleep(200);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted waiting for the EKS cluster " + name, e);
+                throw new IllegalStateException("Interrupted waiting for the EKS " + what, e);
             }
         }
     }
@@ -219,7 +254,7 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
             return true;
         }
         undo(snapshot);
-        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
+        restoreRecords(resource, snapshot);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }

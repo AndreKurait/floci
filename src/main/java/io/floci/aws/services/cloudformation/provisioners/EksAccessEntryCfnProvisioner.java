@@ -7,7 +7,6 @@ import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.AccessScope;
 import io.floci.aws.services.eks.model.Cluster;
-import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -166,12 +165,7 @@ public class EksAccessEntryCfnProvisioner extends EksMemberProvisioner {
         if (entry == null) {
             return;
         }
-        Cluster cluster = settledCluster(entry.clusterName());
-        if (cluster.getStatus() != ClusterStatus.ACTIVE) {
-            // A cluster that is being deleted or failed takes no request for its entries, and they end with it.
-            return;
-        }
-        CfnDeletes.safeDelete("EKS access entry", physicalId,
-                () -> entries.delete(cluster, entry.principalArn(), region), "ResourceNotFoundException");
+        activeCluster(entry.clusterName()).ifPresent(cluster -> CfnDeletes.safeDelete("EKS access entry", physicalId,
+                () -> entries.delete(cluster, entry.principalArn(), region), "ResourceNotFoundException"));
     }
 }

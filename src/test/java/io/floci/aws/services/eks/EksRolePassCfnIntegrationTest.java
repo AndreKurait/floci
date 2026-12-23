@@ -100,6 +100,29 @@ class EksRolePassCfnIntegrationTest {
         eks.deleteNodegroup(request -> request.clusterName(name).nodegroupName("ng"));
     }
 
+    @Test
+    void anAddonNeedsTheRolesOfItsServiceAccounts() {
+        // Catches: an add-on's pods given a role by a stack whose caller may not pass it.
+        String role = memberRole();
+        String addon = "\"ClusterName\": \"" + name + "\", \"AddonName\": \"coredns\", ";
+        String irsa = resource("AWS::EKS::Addon", addon + "\"ServiceAccountRoleArn\": \"" + role + "\"");
+        assertRefused(irsa, role, pass(role, "ec2"));
+        String podIdentity = resource("AWS::EKS::Addon", addon
+                + "\"PodIdentityAssociations\": [{\"ServiceAccount\": \"dns\", \"RoleArn\": \"" + role + "\"}]");
+        assertRefused(podIdentity, role, pass(role, "ec2"));
+
+        allow(pass(role, "eks"));
+        CfnStackWaits.createStack(caller, name, podIdentity, "CREATE_COMPLETE");
+        assertTrue(eks.listAddons(request -> request.clusterName(name)).addons().contains("coredns"));
+    }
+
+    /** A role that exists, as EKS looks up the ones of its members, and the cluster of the member. */
+    private String memberRole() {
+        String role = EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, ACCOUNT);
+        eks.createCluster(request -> request.name(name).roleArn(role));
+        return role;
+    }
+
     /** No grant, and each of {@code grants} alone, leaves {@code template}'s stack without the pass of {@code role}. */
     private void assertRefused(String template, String role, String... grants) {
         for (int i = 0; i <= grants.length; i++) {

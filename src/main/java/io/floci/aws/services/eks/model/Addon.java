@@ -24,5 +24,14 @@ public record Addon(
         Map<String, String> tags,
         List<String> podIdentityAssociations,
         String owner,
-        String publisher
-) {}
+        String publisher,
+        AddonNamespaceConfig namespaceConfig
+) {
+    public Addon(String addonArn, String addonName, String addonVersion, String clusterName, String status,
+                 AddonHealth health, double createdAt, double modifiedAt, String serviceAccountRoleArn,
+                 String configurationValues, Map<String, String> tags, List<String> podIdentityAssociations,
+                 String owner, String publisher) {
+        this(addonArn, addonName, addonVersion, clusterName, status, health, createdAt, modifiedAt,
+                serviceAccountRoleArn, configurationValues, tags, podIdentityAssociations, owner, publisher, null);
+    }
+}

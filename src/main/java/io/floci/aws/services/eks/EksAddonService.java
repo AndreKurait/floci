@@ -12,6 +12,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AddonHealth;
 import io.floci.aws.services.eks.model.AddonInfo;
+import io.floci.aws.services.eks.model.AddonNamespaceConfig;
 import io.floci.aws.services.eks.model.AddonPodIdentityAssociation;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
@@ -45,6 +46,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class EksAddonService {
@@ -55,6 +57,8 @@ public class EksAddonService {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int DEFAULT_PAGE_SIZE = 100;
     private static final int MAX_PAGE_SIZE = 100;
+    /** An RFC 1123 DNS label. */
+    private static final Pattern NAMESPACE = Pattern.compile("[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?");
 
     private final StorageBackend<String, StoredAddon> storage;
     private final StorageBackend<String, StoredUpdate> updatesStorage;
@@ -169,8 +173,10 @@ public class EksAddonService {
 
         Map<String, String> tags = request.tags() != null ? request.tags() : Map.of();
         validateTags(tags);
+        String namespace = namespaceOf(request.namespaceConfig());
 
-        List<String> associationArns = createOrLinkPodIdentityAssociations(cluster, addonName, request.podIdentityAssociations());
+        List<String> associationArns = createOrLinkPodIdentityAssociations(cluster, namespace,
+                request.podIdentityAssociations());
 
         double now = EpochSeconds.fromInstant(Instant.now());
         String addonArn = generateAddonArn(cluster, addonName);
@@ -192,7 +198,8 @@ public class EksAddonService {
                 Map.copyOf(tags),
                 List.copyOf(associationArns),
                 owner,
-                publisher
+                publisher,
+                request.namespaceConfig()
         );
 
         storage.put(storageKey, new StoredAddon(addon, request.clientRequestToken()));
@@ -206,12 +213,13 @@ public class EksAddonService {
         if (addonName == null || addonName.isBlank()) {
             throw new AwsException("InvalidParameterException", "addonName is required", 400);
         }
+        return find(cluster, addonName).orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                "No addon: " + addonName + " found for cluster: " + cluster.getName(), 404));
+    }
 
-        String storageKey = prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT);
-        StoredAddon stored = storage.get(storageKey)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No addon: " + addonName + " found for cluster: " + cluster.getName(), 404));
-        return stored.addon();
+    /** The add-on {@code addonName} of {@code cluster}, whatever the cluster's status. */
+    public Optional<Addon> find(Cluster cluster, String addonName) {
+        return storage.get(prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT)).map(StoredAddon::addon);
     }
 
     /**
@@ -243,7 +251,7 @@ public class EksAddonService {
         Addon moved = new Addon(current.addonArn(), current.addonName(), current.addonVersion(), current.clusterName(),
                 to, current.health(), current.createdAt(), EpochSeconds.fromInstant(Instant.now()),
                 current.serviceAccountRoleArn(), current.configurationValues(), current.tags(),
-                current.podIdentityAssociations(), current.owner(), current.publisher());
+                current.podIdentityAssociations(), current.owner(), current.publisher(), current.namespaceConfig());
         AccountAwareStorageBackend.putInAccount(storage, accountId, storageKey,
                 new StoredAddon(moved, stored.get().clientRequestToken()));
         return Optional.of(moved);
@@ -321,13 +329,7 @@ public class EksAddonService {
 
         List<String> updatedAssociations = current.podIdentityAssociations();
         if (request != null && request.podIdentityAssociations() != null) {
-            validatePodIdentityAssociations(cluster, request.podIdentityAssociations());
-            if (podIdentityAssociations != null && current.podIdentityAssociations() != null) {
-                for (String arn : current.podIdentityAssociations()) {
-                    deleteAssociationSilently(cluster, arn);
-                }
-            }
-            updatedAssociations = createOrLinkPodIdentityAssociations(cluster, addonName, request.podIdentityAssociations());
+            updatedAssociations = replaceAssociations(cluster, current, request.podIdentityAssociations());
             params.add(new UpdateParam("PodIdentityAssociations", serializeAssociations(request.podIdentityAssociations())));
         }
 
@@ -347,7 +349,8 @@ public class EksAddonService {
                 current.tags(),
                 updatedAssociations,
                 current.owner(),
-                current.publisher()
+                current.publisher(),
+                current.namespaceConfig()
         );
 
         String token = request != null && request.clientRequestToken() != null
@@ -356,6 +359,41 @@ public class EksAddonService {
         LOG.infov("Updated EKS addon {0} on cluster {1}", addonName, cluster.getName());
 
         return recordUpdate(cluster, "AddonUpdate", params, addonName);
+    }
+
+    /**
+     * Gives an add-on the version, role and configuration of {@code prior} again, and the Pod Identity associations
+     * {@code associations} unless that is null: what undoes a stack's update of it. UpdateAddon cannot, as it leaves
+     * alone what a request does not name, so one that had no configuration would keep the update's.
+     */
+    public synchronized void restore(Cluster cluster, Addon prior, List<AddonPodIdentityAssociation> associations) {
+        Addon current = describe(cluster, prior.addonName());
+        List<String> arns = associations == null ? current.podIdentityAssociations()
+                : replaceAssociations(cluster, current, associations);
+        String storageKey = prefix(cluster) + prior.addonName().toLowerCase(Locale.ROOT);
+        String token = storage.get(storageKey).map(StoredAddon::clientRequestToken).orElse(null);
+        storage.put(storageKey, new StoredAddon(new Addon(current.addonArn(), current.addonName(),
+                prior.addonVersion(), current.clusterName(), current.status(), current.health(), current.createdAt(),
+                EpochSeconds.fromInstant(Instant.now()), prior.serviceAccountRoleArn(), prior.configurationValues(),
+                current.tags(), arns, current.owner(), current.publisher(), current.namespaceConfig()), token));
+    }
+
+    /** The role and service account of each Pod Identity association {@code addon} has. */
+    public List<AddonPodIdentityAssociation> associationsOf(Cluster cluster, Addon addon) {
+        return addon.podIdentityAssociations().stream()
+                .flatMap(arn -> podIdentityAssociations.find(cluster, AwsArnUtils.afterLastSlash(arn)).stream())
+                .map(held -> new AddonPodIdentityAssociation(held.roleArn(), held.serviceAccount())).toList();
+    }
+
+    private List<String> replaceAssociations(Cluster cluster, Addon addon,
+                                             List<AddonPodIdentityAssociation> associations) {
+        validatePodIdentityAssociations(cluster, associations);
+        if (podIdentityAssociations != null && addon.podIdentityAssociations() != null) {
+            for (String arn : addon.podIdentityAssociations()) {
+                deleteAssociationSilently(cluster, arn);
+            }
+        }
+        return createOrLinkPodIdentityAssociations(cluster, namespaceOf(addon.namespaceConfig()), associations);
     }
 
     public synchronized Addon delete(Cluster cluster, String addonName, boolean preserve) {
@@ -397,7 +435,8 @@ public class EksAddonService {
                 current.tags(),
                 current.podIdentityAssociations(),
                 current.owner(),
-                current.publisher()
+                current.publisher(),
+                current.namespaceConfig()
         );
     }
 
@@ -607,14 +646,13 @@ public class EksAddonService {
     }
 
     private List<String> createOrLinkPodIdentityAssociations(Cluster cluster,
-                                                             String addonName,
+                                                             String namespace,
                                                              List<AddonPodIdentityAssociation> associations) {
         if (associations == null || associations.isEmpty()) {
             return List.of();
         }
         validatePodIdentityAssociations(cluster, associations);
         List<String> arns = new ArrayList<>();
-        String namespace = resolveAddonNamespace(addonName);
         for (AddonPodIdentityAssociation assoc : associations) {
             if (podIdentityAssociations != null) {
                 CreatePodIdentityAssociationRequest req = new CreatePodIdentityAssociationRequest(
@@ -650,8 +688,16 @@ public class EksAddonService {
         }
     }
 
-    private static String resolveAddonNamespace(String addonName) {
-        return "kube-system";
+    /** Where an add-on's service accounts are: the namespace its request names, or else the add-ons' own. */
+    private static String namespaceOf(AddonNamespaceConfig config) {
+        if (config == null || config.namespace() == null) {
+            return "kube-system";
+        }
+        if (!NAMESPACE.matcher(config.namespace()).matches()) {
+            throw new AwsException("InvalidParameterException",
+                    "namespaceConfig.namespace must be a valid RFC 1123 DNS label: " + config.namespace(), 400);
+        }
+        return config.namespace();
     }
 
     /**
@@ -673,7 +719,7 @@ public class EksAddonService {
             Addon retagged = new Addon(current.addonArn(), current.addonName(), current.addonVersion(),
                     current.clusterName(), current.status(), current.health(), current.createdAt(),
                     current.modifiedAt(), current.serviceAccountRoleArn(), current.configurationValues(), tags,
-                    current.podIdentityAssociations(), current.owner(), current.publisher());
+                    current.podIdentityAssociations(), current.owner(), current.publisher(), current.namespaceConfig());
             storage.put(storageKey, new StoredAddon(retagged, found.get().clientRequestToken()));
         }
         return Optional.of(tags);
@@ -769,6 +815,7 @@ public class EksAddonService {
                 && Objects.equals(existing.configurationValues(), request.configurationValues())
                 && (request.addonVersion() == null || request.addonVersion().isBlank()
                         || Objects.equals(existing.addonVersion(), request.addonVersion()))
+                && Objects.equals(existing.namespaceConfig(), request.namespaceConfig())
                 && Objects.equals(existingTags, requestTags);
     }
 }

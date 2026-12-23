@@ -129,6 +129,7 @@ AWS::EFS::AccessPoint	EfsCfnProvisioner
 AWS::EFS::FileSystem	EfsCfnProvisioner
 AWS::EFS::MountTarget	EfsCfnProvisioner
 AWS::EKS::AccessEntry	EksAccessEntryCfnProvisioner
+AWS::EKS::Addon	EksAddonCfnProvisioner
 AWS::EKS::Cluster	EksCfnProvisioner
 AWS::EKS::Nodegroup	EksCfnProvisioner
 AWS::EMR::Cluster	EmrCfnProvisioner

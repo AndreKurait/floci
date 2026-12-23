@@ -16,5 +16,13 @@ public record CreateAddonRequest(
         String clientRequestToken,
         String configurationValues,
         Map<String, String> tags,
-        List<AddonPodIdentityAssociation> podIdentityAssociations
-) {}
+        List<AddonPodIdentityAssociation> podIdentityAssociations,
+        AddonNamespaceConfig namespaceConfig
+) {
+    public CreateAddonRequest(String addonName, String addonVersion, String serviceAccountRoleArn,
+                              String resolveConflicts, String clientRequestToken, String configurationValues,
+                              Map<String, String> tags, List<AddonPodIdentityAssociation> podIdentityAssociations) {
+        this(addonName, addonVersion, serviceAccountRoleArn, resolveConflicts, clientRequestToken, configurationValues,
+                tags, podIdentityAssociations, null);
+    }
+}

@@ -1,0 +1,143 @@
+package io.floci.aws.services.eks;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.eks.EksClient;
+import software.amazon.awssdk.services.eks.model.Addon;
+
+import java.util.List;
+import java.util.Map;
+
+import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
+import static io.floci.aws.testing.CfnStackWaits.output;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * The members of a cluster a stack makes: each is created, changed, restored by a rollback, replaced and deleted as
+ * EKS's own operations show it.
+ */
+@QuarkusTest
+class EksMembersCfnIntegrationTest {
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final String name = uniqueName("eks-members-");
+    private EksClient eks;
+    private CloudFormationClient cloudFormation;
+    private String role;
+    private boolean deleted;
+
+    @BeforeEach
+    void setUp() {
+        eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1);
+        cloudFormation = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+        role = EnforcementFixtures.createLambdaRole(cleanup, RestAssured.port, ACCOUNT);
+        eks.createCluster(request -> request.name(name).roleArn(role));
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (!deleted) {
+            CfnStackWaits.deleteStack(cloudFormation, name);
+        }
+        eks.deleteCluster(request -> request.name(name));
+        eks.close();
+        cloudFormation.close();
+    }
+
+    @Test
+    void anAddon() {
+        // Catches: an add-on of a template reported complete with no such add-on on the cluster.
+        Stack created = create(addon("coredns", "one", "v1", ""), "Arn");
+        Addon addon = addon("coredns");
+        assertEquals(name + "|coredns", output(created, "Ref"));
+        assertEquals(addon.addonArn(), output(created, "Arn"));
+        assertEquals("{\"set\": \"one\"}", addon.configurationValues());
+        assertEquals(role, addon.serviceAccountRoleArn());
+        assertEquals("tools", addon.namespaceConfig().namespace());
+        assertEquals(List.of("tools/one"), associations());
+
+        update(addon("coredns", "two", "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(addon.addonArn(), addon("coredns").addonArn());
+        assertSecond();
+
+        update(addon("coredns", "three", "v3", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
+        assertSecond();
+
+        // Both add-ons exist until the update is over, and a service account has one association.
+        update(addon("kube-proxy", "three", "v2", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of("kube-proxy"), addons());
+        assertEquals(List.of("tools/three"), associations());
+        deleteStack();
+        assertEquals(List.of(), addons());
+        assertEquals(List.of(), associations());
+    }
+
+    private void assertSecond() {
+        assertEquals("{\"set\": \"two\"}", addon("coredns").configurationValues());
+        assertEquals(Map.of("stage", "v2"), addon("coredns").tags());
+        assertEquals(List.of("tools/two"), associations());
+    }
+
+    private Stack create(String member, String arnAttribute) {
+        String outputs = """
+                "Outputs": {"Ref": {"Value": {"Ref": "Member"}},
+                            "Arn": {"Value": {"Fn::GetAtt": ["Member", "%s"]}}}
+                """.formatted(arnAttribute);
+        return CfnStackWaits.createStack(cloudFormation, name,
+                "{\"Resources\": {" + member + "}, " + outputs + "}", "CREATE_COMPLETE");
+    }
+
+    private void update(String member, String status) {
+        CfnStackWaits.updateStack(cloudFormation, name, "{\"Resources\": {" + member + "}}", status);
+    }
+
+    private void deleteStack() {
+        CfnStackWaits.deleteStack(cloudFormation, name);
+        deleted = true;
+    }
+
+    private String member(String type, String properties, String stage, String later) {
+        return """
+                "Member": {"Type": "AWS::EKS::%s", "Properties": {"ClusterName": "%s", %s,
+                           "Tags": [{"Key": "stage", "Value": "%s"}]}}%s
+                """.formatted(type, name, properties, stage, later);
+    }
+
+    /** {@code settings} is in the configuration and names the service account of the add-on's one association. */
+    private String addon(String addonName, String settings, String stage, String later) {
+        return member("Addon", """
+                "AddonName": "%s", "ServiceAccountRoleArn": "%s", "ConfigurationValues": "{\\"set\\": \\"%s\\"}",
+                "NamespaceConfig": {"Namespace": "tools"},
+                "PodIdentityAssociations": [{"ServiceAccount": "%s", "RoleArn": "%s"}]
+                """.formatted(addonName, role, settings, settings, role), stage, later);
+    }
+
+    private Addon addon(String addonName) {
+        return eks.describeAddon(request -> request.clusterName(name).addonName(addonName)).addon();
+    }
+
+    private List<String> addons() {
+        return eks.listAddons(request -> request.clusterName(name)).addons();
+    }
+
+    /** The cluster's associations, each as {@code namespace/serviceAccount}. */
+    private List<String> associations() {
+        return eks.listPodIdentityAssociations(request -> request.clusterName(name)).associations().stream()
+                .map(held -> held.namespace() + "/" + held.serviceAccount()).toList();
+    }
+}

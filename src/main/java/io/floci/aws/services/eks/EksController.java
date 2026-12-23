@@ -95,6 +95,7 @@ public class EksController {
     private final EksAccessEntryService accessEntries;
     private final EksPodIdentityAssociationService podIdentityAssociations;
     private final EksAddonService addons;
+    private final EksAddonInstaller addonInstaller;
     private final ObjectMapper objectMapper;
     private final EksClusterManager clusterManager;
     private final ClientVpcs clientVpcs;
@@ -108,6 +109,7 @@ public class EksController {
         this.accessEntries = accessEntries;
         this.podIdentityAssociations = podIdentityAssociations;
         this.addons = addons;
+        this.addonInstaller = new EksAddonInstaller(addons, clusterManager);
         this.objectMapper = objectMapper;
         this.clusterManager = clusterManager;
         this.clientVpcs = clientVpcs;
@@ -459,16 +461,7 @@ public class EksController {
     @Path("/clusters/{name}/addons")
     public Response createAddon(@PathParam("name") String name, CreateAddonRequest request) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Addon addon = addons.create(cluster, request);
-        // After the add-on is stored and outside the add-on service's lock: the node is changed by an exec.
-        if (isPodIdentityAgent(addon)) {
-            clusterManager.podIdentityAgentChanged(cluster);
-        }
-        if (isVpcCni(addon) && clusterManager.vpcCniChanged(cluster)) {
-            // As on AWS: CREATING until the node serves the ENIConfig kind; DescribeAddon, which clients poll, moves it
-            addon = addons.transition(cluster, addon.addonName(), "ACTIVE", "CREATING").orElse(addon);
-        }
-        return Response.ok(Map.of("addon", addon)).build();
+        return Response.ok(Map.of("addon", addonInstaller.create(cluster, request))).build();
     }
 
     @GET
@@ -489,11 +482,7 @@ public class EksController {
     public Response describeAddon(@PathParam("name") String name,
                                   @PathParam("addonName") String addonName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Addon addon = addons.describe(cluster, addonName);
-        if (isVpcCni(addon) && "CREATING".equals(addon.status()) && clusterManager.vpcCniKindServed(cluster)) {
-            addon = addons.transition(cluster, addon.addonName(), "CREATING", "ACTIVE").orElse(addon);
-        }
-        return Response.ok(Map.of("addon", addon)).build();
+        return Response.ok(Map.of("addon", addonInstaller.describe(cluster, addonName))).build();
     }
 
     @POST
@@ -638,14 +627,7 @@ public class EksController {
                                 @PathParam("addonName") String addonName,
                                 @QueryParam("preserve") Boolean preserve) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
-        Addon addon = addons.delete(cluster, addonName, Boolean.TRUE.equals(preserve));
-        // With preserve, EKS leaves the add-on's software running on the cluster, and so its answers.
-        if (isPodIdentityAgent(addon) && !Boolean.TRUE.equals(preserve)) {
-            clusterManager.podIdentityAgentChanged(cluster);
-        }
-        if (isVpcCni(addon) && !Boolean.TRUE.equals(preserve)) {
-            clusterManager.vpcCniChanged(cluster);
-        }
+        Addon addon = addonInstaller.delete(cluster, addonName, Boolean.TRUE.equals(preserve));
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -776,17 +758,5 @@ public class EksController {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         PodIdentityAssociation association = podIdentityAssociations.delete(cluster, associationId);
         return Response.ok(Map.of("association", association)).build();
-    }
-
-    private static boolean isVpcCni(Addon addon) {
-        return isAddon(addon, EksClusterManager.VPC_CNI_ADDON);
-    }
-
-    private static boolean isPodIdentityAgent(Addon addon) {
-        return isAddon(addon, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
-    }
-
-    private static boolean isAddon(Addon addon, String name) {
-        return name.equalsIgnoreCase(addon.addonName());
     }
 }

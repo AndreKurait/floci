@@ -171,9 +171,12 @@ public class EksPodIdentityAssociationService {
         if (associationId == null || associationId.isBlank()) {
             throw invalid("associationId is required");
         }
-        return associations.get(prefix(cluster) + associationId)
-                .map(StoredAssociation::association)
-                .orElseThrow(() -> notFound(associationId));
+        return find(cluster, associationId).orElseThrow(() -> notFound(associationId));
+    }
+
+    /** The association {@code associationId} of {@code cluster}, whatever the cluster's status. */
+    public synchronized Optional<PodIdentityAssociation> find(Cluster cluster, String associationId) {
+        return associations.get(prefix(cluster) + associationId).map(StoredAssociation::association);
     }
 
     public synchronized PodIdentityAssociation update(Cluster cluster, String associationId,
