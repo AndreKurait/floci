@@ -1,5 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -8,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
@@ -1519,6 +1522,194 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void launchPlacesTheInstanceInTheDeclaredAvailabilityZone() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AvailabilityZone\": \"us-east-1b\"}"), ctx());
+
+        assertEquals("us-east-1b", launchedZone());
+    }
+
+    @Test
+    void launchResolvesAnAvailabilityZoneIdToItsZoneName() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        String zoneId = AvailabilityZoneIds.forIndex("us-east-1", 2);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AvailabilityZoneId\": \"" + zoneId + "\"}"), ctx());
+
+        assertEquals(AvailabilityZones.name("us-east-1", 2), launchedZone());
+    }
+
+    @Test
+    void launchWithoutAZoneLeavesTheZoneToTheService() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
+
+        assertNull(launchedZone());
+    }
+
+    @Test
+    void anAvailabilityZoneAndAnAvailabilityZoneIdTogetherFailBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "AvailabilityZone": "us-east-1a", "AvailabilityZoneId": "use1-az1"}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void anAvailabilityZoneIdOutsideTheRegionFailsBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AvailabilityZoneId\": \"use1-az99\"}"), ctx()));
+
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void launchGivesTheDeclaredIpv6AddressCountToThePrimaryInterface() throws Exception {
+        Instance instance = instanceWithInterfaces("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"Ipv6AddressCount\": 2}"), ctx());
+
+        verify(ec2).assignIpv6Addresses("us-east-1", "eni-primary", List.of(), 2);
+        verify(ec2, never()).assignIpv6Addresses(eq("us-east-1"), eq("eni-secondary"), any(), any());
+    }
+
+    @Test
+    void launchGivesTheDeclaredIpv6AddressesToThePrimaryInterface() throws Exception {
+        Instance instance = instanceWithInterfaces("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Ipv6Addresses": [
+                  {"Ipv6Address": "2600:1f18:1::10"}, {"Ipv6Address": "2600:1f18:1::11"}]}
+                """), ctx());
+
+        verify(ec2).assignIpv6Addresses("us-east-1", "eni-primary",
+                List.of("2600:1f18:1::10", "2600:1f18:1::11"), null);
+    }
+
+    @Test
+    void launchWithoutIpv6SettingsAssignsNoAddresses() throws Exception {
+        Instance instance = instanceWithInterfaces("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"Ipv6AddressCount\": 0}"), ctx());
+
+        verify(ec2, never()).assignIpv6Addresses(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void ipv6AddressesAndAnIpv6AddressCountTogetherFailBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Ipv6AddressCount": 1, "Ipv6Addresses": [{"Ipv6Address": "2600:1f18:1::10"}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void ipv6SettingsBesideNetworkInterfacesFailBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Ipv6AddressCount": 1,
+                 "NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-1"}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void aSubnetThatRefusesTheIpv6AddressesFailsTheResourceWithTheInstanceMarkedForRollback() throws Exception {
+        Instance instance = instanceWithInterfaces("i-1");
+        stubLaunch(instance);
+        when(ec2.assignIpv6Addresses("us-east-1", "eni-primary", List.of(), 1))
+                .thenThrow(new AwsException("InvalidParameterValue", "The subnet has no IPv6 block", 400));
+        StackResource r = resource("Server");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"Ipv6AddressCount\": 1}"), ctx()));
+
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        assertEquals("i-1", r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    @Test
+    void changingAnAvailabilityZoneIdOrAnIpv6SettingReplacesTheInstance() throws Exception {
+        for (String[] change : new String[][] {
+                {"\"AvailabilityZoneId\": \"use1-az1\"", "\"AvailabilityZoneId\": \"use1-az2\""},
+                {"\"Ipv6AddressCount\": 1", "\"Ipv6AddressCount\": 2"},
+                {"\"Ipv6Addresses\": [{\"Ipv6Address\": \"2600:1f18:1::10\"}]",
+                        "\"Ipv6Addresses\": [{\"Ipv6Address\": \"2600:1f18:1::11\"}]"}}) {
+            Instance i1 = instanceWithInterfaces("i-1");
+            i1.setImageId("ami-1");
+            Instance i2 = instanceWithInterfaces("i-2");
+            i2.setImageId("ami-1");
+            when(runInstancesWithAnyArguments(ec2)).thenReturn(reservationOf(i1), reservationOf(i2));
+            StackResource r = resource("Server");
+            provisioner.provision(r, props("{\"ImageId\": \"ami-1\", " + change[0] + "}"), ctx(null));
+
+            when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+            r = ProvisionContexts.provisionUpdate(provisioner, r,
+                    props("{\"ImageId\": \"ami-1\", " + change[1] + "}"), ctx("i-1"));
+
+            assertEquals("i-2", r.getPhysicalId(), change[0]);
+            assertTrue(provisioner.hasReplacementUpdate(r), change[0]);
+        }
+    }
+
+    @Test
+    void unchangedAvailabilityZoneIdAndIpv6SettingsReuseTheInstance() throws Exception {
+        Instance i1 = instanceWithInterfaces("i-1");
+        i1.setImageId("ami-1");
+        stubLaunch(i1);
+        StackResource r = resource("Server");
+        String template = "{\"ImageId\": \"ami-1\", \"AvailabilityZoneId\": \"use1-az1\", "
+                + "\"Ipv6AddressCount\": 1}";
+        provisioner.provision(r, props(template), ctx(null));
+
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+        provisioner.provision(r, props(template), ctx("i-1"));
+
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, times(1)));
+        verify(ec2, times(1)).assignIpv6Addresses(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void droppingAnAvailabilityZoneIdOrAnIpv6SettingReplacesTheInstance() throws Exception {
+        for (String declared : List.of("\"AvailabilityZoneId\": \"use1-az1\"", "\"Ipv6AddressCount\": 1")) {
+            Instance i1 = instanceWithInterfaces("i-1");
+            i1.setImageId("ami-1");
+            Instance i2 = instanceWithInterfaces("i-2");
+            i2.setImageId("ami-1");
+            when(runInstancesWithAnyArguments(ec2)).thenReturn(reservationOf(i1), reservationOf(i2));
+            StackResource r = resource("Server");
+            provisioner.provision(r, props("{\"ImageId\": \"ami-1\", " + declared + "}"), ctx(null));
+
+            when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+            r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"), ctx("i-1"));
+
+            assertEquals("i-2", r.getPhysicalId(), declared);
+        }
+    }
+
+    @Test
     void unchangedDeclaredCreateOnlyPropertiesReuseTheInstance() throws Exception {
         Instance i1 = new Instance();
         i1.setInstanceId("i-1");
@@ -2300,6 +2491,29 @@ class Ec2InstanceCfnProvisionerTest {
         r.setResourceType(TYPE);
         r.setAttributes(new HashMap<>());
         return r;
+    }
+
+    /** The zone the launch was asked to place the instance in. */
+    private String launchedZone() {
+        ArgumentCaptor<String> zone = ArgumentCaptor.forClass(String.class);
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), zone.capture(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
+        return zone.getValue();
+    }
+
+    /** An instance with a secondary interface listed before its primary one. */
+    private static Instance instanceWithInterfaces(String instanceId) {
+        Instance instance = new Instance();
+        instance.setInstanceId(instanceId);
+        InstanceNetworkInterface secondary = new InstanceNetworkInterface();
+        secondary.setNetworkInterfaceId("eni-secondary");
+        secondary.setDeviceIndex(1);
+        InstanceNetworkInterface primary = new InstanceNetworkInterface();
+        primary.setNetworkInterfaceId("eni-primary");
+        primary.setDeviceIndex(0);
+        instance.setNetworkInterfaces(new ArrayList<>(List.of(secondary, primary)));
+        return instance;
     }
 
     /** The 28-argument {@code runInstances} overload with every argument matched as any. */

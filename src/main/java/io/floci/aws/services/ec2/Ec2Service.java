@@ -13170,7 +13170,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * DescribeAvailabilityZones does not list would leave a client unable to pair the two, which
      * is the same inconsistency the hardcoded az1 produced, only quieter.
      */
-    static String zoneNameForZoneId(String region, String availabilityZoneId) {
+    public static String zoneNameForZoneId(String region, String availabilityZoneId) {
         int index = AvailabilityZoneIds.indexOf(region, availabilityZoneId);
         if (index >= 1 && index <= MODELLED_ZONE_SUFFIXES.length) {
             return AvailabilityZones.name(region, index);
@@ -27226,7 +27226,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    static void requireIpv6Source(String namedParameter, Integer count) {
+    public static void requireIpv6Source(String namedParameter, Integer count) {
         if (count != null && count < 0) {
             throw new AwsException("InvalidParameterValue", "Ipv6AddressCount must not be negative", 400);
         }

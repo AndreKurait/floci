@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
@@ -32,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -49,11 +51,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final String INSTANCE = "AWS::EC2::Instance";
 
     // Declared values of createOnly properties, recorded so a later update compares against what
-    // the template declared rather than what the instance carries: the launch does not apply
-    // AvailabilityZone, and an instance a stack launched before PrivateIpAddress was applied holds
-    // an auto-assigned address. The __Floci prefix keeps them off the published Fn::GetAtt attributes.
+    // the template declared rather than what the instance carries: an instance a stack launched
+    // before PrivateIpAddress was applied holds an auto-assigned address, and the zone an
+    // AvailabilityZoneId names is a name once launched. The __Floci prefix keeps them off the
+    // published Fn::GetAtt attributes.
     private static final String DECLARED_PRIVATE_IP_ATTR = "__FlociDeclaredPrivateIpAddress";
     private static final String DECLARED_AZ_ATTR = "__FlociDeclaredAvailabilityZone";
+    private static final String DECLARED_AZ_ID_ATTR = "__FlociDeclaredAvailabilityZoneId";
+    private static final String DECLARED_IPV6_COUNT_ATTR = "__FlociDeclaredIpv6AddressCount";
+    private static final String DECLARED_IPV6_ADDRESSES_ATTR = "__FlociDeclaredIpv6Addresses";
     // Keep the resolved primary interface so removal and parameter-only changes replace it too.
     private static final String DECLARED_PRIMARY_INTERFACE_ATTR = "__FlociDeclaredPrimaryNetworkInterface";
     // The instance profile declared last time, the instance's own or its launch template's, so an
@@ -177,6 +183,20 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         String privateIpAddress = ctx.resolveOptional(props, "PrivateIpAddress");
         String availabilityZone = ctx.resolveOptional(props, "AvailabilityZone");
+        String availabilityZoneId = declaredText(ctx.resolveOptional(props, "AvailabilityZoneId"));
+        String launchZone = zoneForLaunch(region, availabilityZone, availabilityZoneId);
+        Integer ipv6AddressCount = ctx.resolveOptionalInt(props, "Ipv6AddressCount");
+        List<String> ipv6Addresses = ipv6Addresses(props, engine);
+        // Checked before anything changes, as RunInstances checks them: the addresses are given to the
+        // primary interface once the instance runs, which a bad combination must not leave behind.
+        Ec2Service.requireIpv6Source(ipv6Addresses.isEmpty() ? null : "Ipv6Addresses", ipv6AddressCount);
+        if (primaryInterface != null && (!ipv6Addresses.isEmpty() || ipv6AddressCount != null)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level IPv6 address may not be specified on the same request",
+                    400);
+        }
+        Map<String, String> declaredCreateOnly = declaredCreateOnly(privateIpAddress, availabilityZone,
+                availabilityZoneId, ipv6AddressCount, ipv6Addresses);
         String userData = ctx.resolveOptional(props, "UserData");
         // The property names a profile; it is resolved to the ARN here, at provision time, as the
         // RunInstances handler resolves IamInstanceProfile.Name, so an unknown name fails the resource.
@@ -209,7 +229,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Instance prior = ctx.isUpdate() ? findInstance(region, ctx.priorPhysicalId()) : null;
         if (prior != null && !createOnlyChanged(prior, imageId, subnetId, keyName)
                 && !primaryInterfaceChanged(attributesBefore, primaryInterface, ctx)
-                && !declaredCreateOnlyChanged(attributesBefore, privateIpAddress, availabilityZone)) {
+                && !declaredCreateOnlyChanged(attributesBefore, declaredCreateOnly)) {
             // A reused instance still has its mutable properties reconciled to the template rather
             // than left at their prior values; re-read it so the published attributes reflect them.
             LaunchTemplateData.MetadataOptions metadataOptionsToApply = Ec2CfnMetadataOptions.toApply(
@@ -259,7 +279,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             Instance current = reconciled != null ? reconciled : prior;
             r.setPhysicalId(current.getInstanceId());
             publishInstanceAttributes(r, current);
-            storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+            storeDeclaredCreateOnly(r, declaredCreateOnly);
             putOrRemove(r, DECLARED_PRIMARY_INTERFACE_ATTR,
                     primaryInterface == null ? null : primaryInterface.toString());
             putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
@@ -288,8 +308,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         try (EbsKeyUser.Scope unchecked = EbsKeyUser.unchecked().enter()) {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                     securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                    associatePublicIp, null, 0, null, metadataOptions, cpuCredits, encodedUserData, false, null, tenancy,
-                    blockDeviceMappings(props, engine, ltData), false, privateIpAddress, null, null,
+                    associatePublicIp, null, 0, launchZone, metadataOptions, cpuCredits, encodedUserData, false,
+                    null, tenancy, blockDeviceMappings(props, engine, ltData), false, privateIpAddress, null, null,
                     shutdownBehavior);
         }
         Instance instance = reservation.getInstances().get(0);
@@ -298,6 +318,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
+        assignIpv6Addresses(region, instance, ipv6Addresses, ipv6AddressCount);
         if (Boolean.TRUE.equals(propagateTags) && !tags.isEmpty()) {
             tagVolumesAttachedAtLaunch(region, instance.getInstanceId(), tags);
         }
@@ -311,7 +332,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // published State is the settled instance's rather than the pending one RunInstances returned.
         Instance launched = findInstance(region, instance.getInstanceId());
         publishInstanceAttributes(r, launched != null ? launched : instance);
-        storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+        storeDeclaredCreateOnly(r, declaredCreateOnly);
         putOrRemove(r, DECLARED_PRIMARY_INTERFACE_ATTR,
                 primaryInterface == null ? null : primaryInterface.toString());
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
@@ -643,17 +664,22 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Whether a createOnly property recorded as declared (PrivateIpAddress, AvailabilityZone) changed
-     * since the last provision. It is compared against the value declared then and recorded on the
-     * resource, not the instance's own, for the reasons given at {@link #DECLARED_PRIVATE_IP_ATTR}.
-     * A property with no recorded prior value is not treated as changed, so adopting this behavior
-     * does not replace instances whose template did not actually change; the value is recorded from
-     * this provision on, and a later change to it then forces replacement.
+     * Whether a createOnly property recorded as declared (PrivateIpAddress, AvailabilityZone,
+     * AvailabilityZoneId, Ipv6AddressCount, Ipv6Addresses) changed since the last provision. It is
+     * compared against the value declared then and recorded on the resource, not the instance's own,
+     * for the reasons given at {@link #DECLARED_PRIVATE_IP_ATTR}. A property with no recorded prior
+     * value is not treated as changed, so adopting this behavior does not replace instances whose
+     * template did not actually change; the value is recorded from this provision on, and a later
+     * change to it then forces replacement.
      */
     private static boolean declaredCreateOnlyChanged(Map<String, String> priorAttributes,
-                                                     String privateIpAddress, String availabilityZone) {
-        return recordedValueChanged(priorAttributes.get(DECLARED_PRIVATE_IP_ATTR), privateIpAddress)
-                || recordedValueChanged(priorAttributes.get(DECLARED_AZ_ATTR), availabilityZone);
+                                                     Map<String, String> declared) {
+        for (Map.Entry<String, String> entry : declared.entrySet()) {
+            if (recordedValueChanged(priorAttributes.get(entry.getKey()), entry.getValue())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean recordedValueChanged(String priorDeclared, String nowDeclared) {
@@ -661,10 +687,69 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return priorDeclared != null && !priorDeclared.equals(now);
     }
 
-    private static void storeDeclaredCreateOnly(StackResource r, String privateIpAddress,
-                                                String availabilityZone) {
-        putOrRemove(r, DECLARED_PRIVATE_IP_ATTR, privateIpAddress);
-        putOrRemove(r, DECLARED_AZ_ATTR, availabilityZone);
+    private static Map<String, String> declaredCreateOnly(String privateIpAddress, String availabilityZone,
+                                                          String availabilityZoneId, Integer ipv6AddressCount,
+                                                          List<String> ipv6Addresses) {
+        Map<String, String> declared = new LinkedHashMap<>();
+        declared.put(DECLARED_PRIVATE_IP_ATTR, privateIpAddress);
+        declared.put(DECLARED_AZ_ATTR, availabilityZone);
+        declared.put(DECLARED_AZ_ID_ATTR, availabilityZoneId);
+        declared.put(DECLARED_IPV6_COUNT_ATTR, ipv6AddressCount == null ? null : ipv6AddressCount.toString());
+        declared.put(DECLARED_IPV6_ADDRESSES_ATTR, ipv6Addresses.isEmpty() ? null : String.join(",", ipv6Addresses));
+        return declared;
+    }
+
+    private static void storeDeclaredCreateOnly(StackResource r, Map<String, String> declared) {
+        declared.forEach((key, value) -> putOrRemove(r, key, value));
+    }
+
+    /**
+     * The zone a launch is placed in: AvailabilityZone, or the zone AvailabilityZoneId names, as the
+     * RunInstances placement is read. Both together are refused, and an id the region does not publish.
+     */
+    private static String zoneForLaunch(String region, String availabilityZone, String availabilityZoneId) {
+        String zone = declaredText(availabilityZone);
+        if (availabilityZoneId == null) {
+            return zone;
+        }
+        if (zone != null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You cannot specify both AvailabilityZone and AvailabilityZoneId", 400);
+        }
+        return Ec2Service.zoneNameForZoneId(region, availabilityZoneId);
+    }
+
+    private static List<String> ipv6Addresses(JsonNode props, CloudFormationTemplateEngine engine) {
+        List<String> addresses = new ArrayList<>();
+        JsonNode declared = props == null ? null : engine.resolveNodeOmittingNoValue(props.get("Ipv6Addresses"));
+        if (declared != null && declared.isArray()) {
+            for (JsonNode item : declared) {
+                String address = item.has("Ipv6Address") ? declaredText(engine.resolve(item.get("Ipv6Address"))) : null;
+                if (address != null) {
+                    addresses.add(address);
+                }
+            }
+        }
+        return addresses;
+    }
+
+    /**
+     * Ipv6AddressCount and Ipv6Addresses: given to the primary interface once the instance runs, as
+     * AssignIpv6Addresses gives them to a running one. A subnet with no IPv6 block refuses them, which
+     * fails the resource, and the rollback mark set after the launch lets the engine remove the instance.
+     */
+    private void assignIpv6Addresses(String region, Instance instance, List<String> addresses, Integer count) {
+        if (addresses.isEmpty() && (count == null || count == 0)) {
+            return;
+        }
+        String interfaceId = instance.getNetworkInterfaces().stream()
+                .filter(attached -> attached.getDeviceIndex() == 0)
+                .map(InstanceNetworkInterface::getNetworkInterfaceId).findFirst().orElse(null);
+        if (interfaceId == null) {
+            throw new AwsException("InvalidParameterValue", "The instance " + instance.getInstanceId()
+                    + " has no primary network interface to give IPv6 addresses to", 400);
+        }
+        ec2Service.assignIpv6Addresses(region, interfaceId, addresses, count);
     }
 
     private static void putOrRemove(StackResource r, String key, String value) {
