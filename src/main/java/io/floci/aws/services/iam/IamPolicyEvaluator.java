@@ -1759,7 +1759,7 @@ public class IamPolicyEvaluator {
         }
         for (Map<String, List<String>> keys : services.values()) {
             Map<String, List<String>> asService = new HashMap<>(ctx == null ? Map.of() : ctx);
-            asService.putAll(keys);
+            asService.putAll(normalizeConditionContext(keys));
             if (matchesConditions(stmt.getConditions(), asService, policyVariables(stmt), stmt.isDeny())) {
                 return PrincipalMatch.ACCOUNT;
             }

@@ -252,6 +252,21 @@ class ServicePrincipalMembershipsTest {
                 .replace("\"Service\":", "\"AWS\":\"" + ROLE + "\",\"Service\":").replace("StringEquals", "StringNotEquals")));
     }
 
+    /** IAM compares the names of condition keys without regard to case, so a Deny on one holds in any spelling. */
+    @Test
+    void aKeyTheMembershipSpellsWithACapitalIsTheOneAResourcePolicyNames() throws Exception {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper(),
+                load(KEYED_FIXTURE.replace(":hostclass", ":HostClass")));
+        String policy = """
+                {"Statement":{"Effect":"Deny","Principal":{"Service":"credentials.example.com"},
+                "Action":"execute-api:Invoke","Resource":"*",
+                "Condition":{"ForAnyValue:StringEquals":{"credentials.example.com:hostClass":"FLEET-A"}}}}
+                """;
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, resourceDecisionOn(evaluator, policy));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecisionOn(evaluator, policy.replace("Deny", "Allow")
+                .replace("ForAnyValue:StringEquals", "ForAllValues:StringNotEquals")));
+    }
+
     private static ResourcePolicyDecision resourceDecisionOn(IamPolicyEvaluator evaluator, String policy) {
         return evaluator.evaluateResourcePolicyFor(List.of(policy), RequestPrincipal.roleSession(SESSION, ROLE),
                 "execute-api:Invoke", "*", Map.of());
