@@ -1416,13 +1416,14 @@ LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS := tools/aws/sources/lambda-cross-account-act
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED_FILE=<manifest> or CHANGED="<paths>" checks only the ones they cover
-	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
-	@# state. Sequential steps in CI stop at the first failure, which once left the action
-	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; apsapis=0; apsquotas=0; apsscraperconfig=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; principaltypes=0; sfnintegrations=0; schedulertargets=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; taggingapi=0; sartagging=0; taggingexceptions=0; lambdacrossaccount=0; \
-	if [ -n "$(CHANGED_FILE)" ] && [ ! -r "$(CHANGED_FILE)" ]; then \
+	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's state. The
+	@# selected checks run four at a time, each with its output kept apart; run_iam_checks.py prints them in the
+	@# order they were selected and names every one that fails. Sequential steps in CI stop at the first
+	@# failure, which once left the action resource gate unexercised while the namespace list was stale.
+	@if [ -n "$(CHANGED_FILE)" ] && [ ! -r "$(CHANGED_FILE)" ]; then \
 		echo "error: cannot read changed-file manifest: $(CHANGED_FILE)"; exit 1; \
 	fi; \
+	checks=$$(mktemp) || exit 1; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	case "$$changed" in *[![:space:]]*) ;; *) changed="";; esac; \
@@ -1439,193 +1440,47 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		echo "not checked, as the change touches none of its files: $$2"; \
 		return 1; \
 	}; \
-	if covers "$(IAM_NAMESPACES_PATHS)" "the service namespace list"; then \
-		$(MAKE) --no-print-directory iam-namespaces-verify || namespaces=$$?; \
-	fi; \
-	if covers "$(IAM_ACTION_RESOURCES_PATHS)" "the action resource map"; then \
-		$(MAKE) --no-print-directory iam-action-resources-verify || actions=$$?; \
-	fi; \
-	if covers "$(IAM_AUTHORIZED_ACTIONS_PATHS)" "the map of operations to their IAM actions"; then \
-		$(MAKE) --no-print-directory iam-authorized-actions-verify || authorized=$$?; \
-	fi; \
-	if covers "$(IAM_PASSED_ROLES_PATHS)" "the table of the roles operations pass"; then \
-		$(MAKE) --no-print-directory iam-passed-roles-verify || passed=$$?; \
-	fi; \
-	if covers "$(IAM_PASSED_NETWORK_CONNECTORS_PATHS)" "the table of the network connectors operations pass"; then \
-		$(MAKE) --no-print-directory iam-passed-network-connectors-verify || connectors=$$?; \
-	fi; \
-	if covers "$(IAM_TAG_ON_CREATE_PATHS)" "the table of the tagging actions creates need"; then \
-		$(MAKE) --no-print-directory iam-tag-on-create-verify || tagged=$$?; \
-	fi; \
-	if covers "$(IAM_REQUEST_RESOURCES_PATHS)" "the table of the resources requests name"; then \
-		$(MAKE) --no-print-directory iam-request-resources-verify || requested=$$?; \
-	fi; \
-	if covers "$(IAM_TAGGING_API_ACTIONS_PATHS)" "the table of the tagging actions each resource needs through the tagging API"; then \
-		$(MAKE) --no-print-directory iam-tagging-api-actions-verify || taggingapi=$$?; \
-	fi; \
-	if covers "$(DYNAMODB_CONDITION_KEYS_PATHS)" "the DynamoDB condition key table"; then \
-		$(MAKE) --no-print-directory dynamodb-condition-keys-verify || dynamodb=$$?; \
-	fi; \
-	if covers "$(IAM_CONDITION_KEYS_PATHS)" "the IAM condition key table"; then \
-		$(MAKE) --no-print-directory iam-condition-keys-verify || conditionkeys=$$?; \
-	fi; \
-	if covers "$(S3CONTROL_TAG_CONDITION_KEYS_PATHS)" "the S3 Control tag condition key table"; then \
-		$(MAKE) --no-print-directory s3control-tag-condition-keys-verify || s3control=$$?; \
-	fi; \
-	if covers "$(REQUEST_CONDITION_KEYS_PATHS)" "the request condition key table"; then \
-		$(MAKE) --no-print-directory request-condition-keys-verify || requestkeys=$$?; \
-	fi; \
-	if covers "$(DOCUMENTED_ROUTES_PATHS)" "the REST routes AWS documents for endpoints botocore does not model"; then \
-		$(MAKE) --no-print-directory documented-routes-verify || routes=$$?; \
-	fi; \
-	if covers "$(CLOUDTRAIL_S3_DATA_EVENTS_PATHS)" "the names CloudTrail records S3 data events under"; then \
-		$(MAKE) --no-print-directory cloudtrail-s3-data-events-verify || cloudtrail=$$?; \
-	fi; \
-	if covers "$(CLOUDWATCH_OTEL_ENRICHMENT_PATHS)" "the metrics CloudWatch's OTel enrichment republishes"; then \
-		$(MAKE) --no-print-directory cloudwatch-otel-enrichment-verify || otelenrichment=$$?; \
-	fi; \
-	if covers "$(ELASTICACHE_OTEL_METRICS_PATHS)" "the OpenTelemetry metrics ElastiCache emits"; then \
-		$(MAKE) --no-print-directory elasticache-otel-metrics-verify || elasticacheotel=$$?; \
-	fi; \
-	if covers "$(APS_PROMETHEUS_APIS_PATHS)" "the Prometheus-compatible APIs AMP serves"; then \
-		$(MAKE) --no-print-directory aps-prometheus-apis-verify || apsapis=$$?; \
-	fi; \
-	if covers "$(APS_QUOTAS_PATHS)" "the quotas AMP gives a workspace"; then \
-		$(MAKE) --no-print-directory aps-quotas-verify || apsquotas=$$?; \
-	fi; \
-	if covers "$(APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS)" "the default scraper configuration AMP gives"; then \
-		$(MAKE) --no-print-directory aps-default-scraper-configuration-verify || apsscraperconfig=$$?; \
-	fi; \
-	if covers "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; then \
-		$(MAKE) --no-print-directory public-access-trusted-keys-verify || publicaccess=$$?; \
-	fi; \
-	if covers "$(IOT_POLICY_VARIABLES_PATHS)" "the policy variables AWS IoT Core gives a connection"; then \
-		$(MAKE) --no-print-directory iot-policy-variables-verify || iotvariables=$$?; \
-	fi; \
-	if covers "$(IAM_GLOBAL_CONDITION_KEYS_PATHS)" "the global condition keys the IAM user guide describes"; then \
-		$(MAKE) --no-print-directory iam-global-condition-keys-verify || globalkeys=$$?; \
-	fi; \
-	if covers "$(KMS_REQUEST_SHAPES_PATHS)" "the values KMS takes in a request parameter"; then \
-		$(MAKE) --no-print-directory kms-request-shapes-verify || kmswindows=$$?; \
-	fi; \
-	if covers "$(CODEARTIFACT_REQUEST_SHAPES_PATHS)" "how long a CodeArtifact token lasts"; then \
-		$(MAKE) --no-print-directory codeartifact-request-shapes-verify || catokens=$$?; \
-	fi; \
-	if covers "$(STS_SESSION_LIMITS_PATHS)" "what an STS session cannot call"; then \
-		$(MAKE) --no-print-directory sts-session-limits-verify || stslimits=$$?; \
-	fi; \
-	if covers "$(SLR_RECORDINGS_PATHS)" "the recorded service-linked role creates"; then \
-		$(MAKE) --no-print-directory slr-verify || slrrecordings=$$?; \
-	fi; \
-	if covers "$(SLR_DOCS_PATHS)" "the service-linked role pages of AWS's documentation"; then \
-		$(MAKE) --no-print-directory slr-docs-verify || slrdocs=$$?; \
-	fi; \
-	if covers "$(SLR_REFUSALS_PATHS)" "the refusals around service-linked roles AWS's evaluation suite records"; then \
-		$(MAKE) --no-print-directory slr-refusals-verify || slrrefusals=$$?; \
-	fi; \
-	if covers "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; then \
-		$(MAKE) --no-print-directory resource-policy-requirements-verify || resourcepolicies=$$?; \
-	fi; \
-	if covers "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; then \
-		$(MAKE) --no-print-directory iam-access-denied-messages-verify || accessdenied=$$?; \
-	fi; \
-	if covers "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; then \
-		$(MAKE) --no-print-directory iam-principal-types-verify || principaltypes=$$?; \
-	fi; \
-	if covers "$(STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS)" "the AWS SDK services and operations Step Functions integrates with"; then \
-		$(MAKE) --no-print-directory stepfunctions-sdk-integrations-verify || sfnintegrations=$$?; \
-	fi; \
-	if covers "$(SCHEDULER_TEMPLATED_TARGETS_PATHS)" "the templated targets of EventBridge Scheduler"; then \
-		$(MAKE) --no-print-directory scheduler-templated-targets-verify || schedulertargets=$$?; \
-	fi; \
-	if covers "$(SNS_SOURCE_OWNER_PATHS)" "the source keys a service publishing to an SNS topic sets"; then \
-		$(MAKE) --no-print-directory sns-source-owner-verify || snssourceowner=$$?; \
-	fi; \
-	if covers "$(LAMBDA_PERMISSION_CONDITIONS_PATHS)" "the conditions Lambda writes for AddPermission"; then \
-		$(MAKE) --no-print-directory lambda-permission-conditions-verify || lambdaconditions=$$?; \
-	fi; \
-	if covers "$(SNS_DEFAULT_TOPIC_POLICY_PATHS)" "the policy SNS gives a new topic"; then \
-		$(MAKE) --no-print-directory sns-default-topic-policy-verify || snsdefaultpolicy=$$?; \
-	fi; \
-	if covers "$(SERVICE_AUTHORIZATION_TAGGING_PATHS)" "the Service Authorization Reference's descriptions of the tagging-only actions"; then \
-		$(MAKE) --no-print-directory service-authorization-tagging-verify || sartagging=$$?; \
-	fi; \
-	if covers "$(TAGGING_API_EXCEPTIONS_PATHS)" "what AWS's pages say of the types and actions of the tagging API action table"; then \
-		$(MAKE) --no-print-directory tagging-api-exceptions-verify || taggingexceptions=$$?; \
-	fi; \
-	if covers "$(LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS)" "the actions the Lambda guide grants other accounts"; then \
-		$(MAKE) --no-print-directory lambda-cross-account-actions-verify || lambdacrossaccount=$$?; \
-	fi; \
-	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
-			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
-			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
-			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] || [ $$apsapis -ne 0 ] \
-			|| [ $$apsquotas -ne 0 ] || [ $$apsscraperconfig -ne 0 ] \
-			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
-			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
-			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
-			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] \
-			|| [ $$principaltypes -ne 0 ] \
-			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
-			|| [ $$snsdefaultpolicy -ne 0 ] \
-			|| [ $$taggingapi -ne 0 ] || [ $$sartagging -ne 0 ] || [ $$taggingexceptions -ne 0 ] || [ $$lambdacrossaccount -ne 0 ]; then \
-		echo ""; \
-		echo "error: verification failed for the following vendored IAM data:"; \
-		if [ $$namespaces -ne 0 ]; then \
-			echo "       the service namespace list, see its message above"; \
-		fi; \
-		if [ $$actions -ne 0 ]; then \
-			echo "       the action resource map, see its message above"; \
-		fi; \
-		if [ $$authorized -ne 0 ]; then \
-			echo "       the map of operations to their IAM actions, see its message above"; \
-		fi; \
-		if [ $$passed -ne 0 ]; then \
-			echo "       the table of the roles operations pass, see its message above"; \
-		fi; \
-		if [ $$connectors -ne 0 ]; then \
-			echo "       the table of the network connectors operations pass, see its message above"; \
-		fi; \
-		if [ $$tagged -ne 0 ]; then \
-			echo "       the table of the tagging actions creates need, see its message above"; \
-		fi; \
-		if [ $$requested -ne 0 ]; then \
-			echo "       the table of the resources requests name, see its message above"; \
-		fi; \
-		if [ $$dynamodb -ne 0 ]; then echo "       the DynamoDB condition key table"; fi; \
-		if [ $$conditionkeys -ne 0 ]; then echo "       the IAM condition key table"; fi; \
-		if [ $$s3control -ne 0 ]; then echo "       the S3 Control tag condition key table"; fi; \
-		if [ $$requestkeys -ne 0 ]; then echo "       the request condition key table"; fi; \
-		if [ $$routes -ne 0 ]; then echo "       the REST routes AWS documents, see its message above"; fi; \
-		if [ $$cloudtrail -ne 0 ]; then echo "       the names CloudTrail records S3 data events under, see its message above"; fi; \
-		if [ $$otelenrichment -ne 0 ]; then echo "       the metrics CloudWatch's OTel enrichment republishes, see its message above"; fi; \
-		if [ $$elasticacheotel -ne 0 ]; then echo "       the OpenTelemetry metrics ElastiCache emits, see its message above"; fi; \
-		if [ $$apsapis -ne 0 ]; then echo "       the Prometheus-compatible APIs AMP serves, see its message above"; fi; \
-		if [ $$apsquotas -ne 0 ]; then echo "       the quotas AMP gives a workspace, see its message above"; fi; \
-		if [ $$apsscraperconfig -ne 0 ]; then echo "       the default scraper configuration AMP gives, see its message above"; fi; \
-		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
-		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
-		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
-		if [ $$kmswindows -ne 0 ]; then echo "       the values KMS takes in a request parameter, see its message above"; fi; \
-		if [ $$catokens -ne 0 ]; then echo "       how long a CodeArtifact token lasts, see its message above"; fi; \
-		if [ $$stslimits -ne 0 ]; then echo "       what an STS session cannot call, see its message above"; fi; \
-		if [ $$slrrecordings -ne 0 ]; then echo "       the recorded service-linked role creates, see its message above"; fi; \
-		if [ $$slrdocs -ne 0 ]; then echo "       the service-linked role pages of AWS's documentation, see its message above"; fi; \
-		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
-		if [ $$resourcepolicies -ne 0 ]; then echo "       the resources whose own policy must allow a request, see its message above"; fi; \
-		if [ $$accessdenied -ne 0 ]; then echo "       the policy types an access denied message names, see its message above"; fi; \
-		if [ $$principaltypes -ne 0 ]; then echo "       the principal types the IAM policy grammar gives, see its message above"; fi; \
-		if [ $$sfnintegrations -ne 0 ]; then echo "       the AWS SDK services and operations Step Functions integrates with, see its message above"; fi; \
-		if [ $$schedulertargets -ne 0 ]; then echo "       the templated targets of EventBridge Scheduler, see its message above"; fi; \
-		if [ $$snssourceowner -ne 0 ]; then echo "       the source keys a service publishing to an SNS topic sets, see its message above"; fi; \
-		if [ $$lambdaconditions -ne 0 ]; then echo "       the conditions Lambda writes for AddPermission, see its message above"; fi; \
-		if [ $$snsdefaultpolicy -ne 0 ]; then echo "       the policy SNS gives a new topic, see its message above"; fi; \
-		if [ $$taggingapi -ne 0 ]; then echo "       the tagging actions each resource needs through the tagging API, see its message above"; fi; \
-		if [ $$sartagging -ne 0 ]; then echo "       the Service Authorization Reference's descriptions of the tagging-only actions, see its message above"; fi; \
-		if [ $$taggingexceptions -ne 0 ]; then echo "       what AWS's pages say of the types and actions of the tagging API action table, see its message above"; fi; \
-		if [ $$lambdacrossaccount -ne 0 ]; then echo "       the actions the Lambda guide grants other accounts, see its message above"; fi; \
-		exit 1; \
-	fi
+	check() { if covers "$$2" "$$3"; then printf '%s\t%s\n' "$$1" "$$3" >> "$$checks"; fi; }; \
+	check iam-namespaces-verify "$(IAM_NAMESPACES_PATHS)" "the service namespace list"; \
+	check iam-action-resources-verify "$(IAM_ACTION_RESOURCES_PATHS)" "the action resource map"; \
+	check iam-authorized-actions-verify "$(IAM_AUTHORIZED_ACTIONS_PATHS)" "the map of operations to their IAM actions"; \
+	check iam-passed-roles-verify "$(IAM_PASSED_ROLES_PATHS)" "the table of the roles operations pass"; \
+	check iam-passed-network-connectors-verify "$(IAM_PASSED_NETWORK_CONNECTORS_PATHS)" "the table of the network connectors operations pass"; \
+	check iam-tag-on-create-verify "$(IAM_TAG_ON_CREATE_PATHS)" "the table of the tagging actions creates need"; \
+	check iam-request-resources-verify "$(IAM_REQUEST_RESOURCES_PATHS)" "the table of the resources requests name"; \
+	check iam-tagging-api-actions-verify "$(IAM_TAGGING_API_ACTIONS_PATHS)" "the table of the tagging actions each resource needs through the tagging API"; \
+	check dynamodb-condition-keys-verify "$(DYNAMODB_CONDITION_KEYS_PATHS)" "the DynamoDB condition key table"; \
+	check iam-condition-keys-verify "$(IAM_CONDITION_KEYS_PATHS)" "the IAM condition key table"; \
+	check s3control-tag-condition-keys-verify "$(S3CONTROL_TAG_CONDITION_KEYS_PATHS)" "the S3 Control tag condition key table"; \
+	check request-condition-keys-verify "$(REQUEST_CONDITION_KEYS_PATHS)" "the request condition key table"; \
+	check documented-routes-verify "$(DOCUMENTED_ROUTES_PATHS)" "the REST routes AWS documents for endpoints botocore does not model"; \
+	check cloudtrail-s3-data-events-verify "$(CLOUDTRAIL_S3_DATA_EVENTS_PATHS)" "the names CloudTrail records S3 data events under"; \
+	check cloudwatch-otel-enrichment-verify "$(CLOUDWATCH_OTEL_ENRICHMENT_PATHS)" "the metrics CloudWatch's OTel enrichment republishes"; \
+	check elasticache-otel-metrics-verify "$(ELASTICACHE_OTEL_METRICS_PATHS)" "the OpenTelemetry metrics ElastiCache emits"; \
+	check aps-prometheus-apis-verify "$(APS_PROMETHEUS_APIS_PATHS)" "the Prometheus-compatible APIs AMP serves"; \
+	check aps-quotas-verify "$(APS_QUOTAS_PATHS)" "the quotas AMP gives a workspace"; \
+	check aps-default-scraper-configuration-verify "$(APS_DEFAULT_SCRAPER_CONFIGURATION_PATHS)" "the default scraper configuration AMP gives"; \
+	check public-access-trusted-keys-verify "$(PUBLIC_ACCESS_TRUSTED_KEYS_PATHS)" "the condition keys services trust to keep a policy private"; \
+	check iot-policy-variables-verify "$(IOT_POLICY_VARIABLES_PATHS)" "the policy variables AWS IoT Core gives a connection"; \
+	check iam-global-condition-keys-verify "$(IAM_GLOBAL_CONDITION_KEYS_PATHS)" "the global condition keys the IAM user guide describes"; \
+	check kms-request-shapes-verify "$(KMS_REQUEST_SHAPES_PATHS)" "the values KMS takes in a request parameter"; \
+	check codeartifact-request-shapes-verify "$(CODEARTIFACT_REQUEST_SHAPES_PATHS)" "how long a CodeArtifact token lasts"; \
+	check sts-session-limits-verify "$(STS_SESSION_LIMITS_PATHS)" "what an STS session cannot call"; \
+	check slr-verify "$(SLR_RECORDINGS_PATHS)" "the recorded service-linked role creates"; \
+	check slr-docs-verify "$(SLR_DOCS_PATHS)" "the service-linked role pages of AWS's documentation"; \
+	check slr-refusals-verify "$(SLR_REFUSALS_PATHS)" "the refusals around service-linked roles AWS's evaluation suite records"; \
+	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
+	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
+	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \
+	check stepfunctions-sdk-integrations-verify "$(STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS)" "the AWS SDK services and operations Step Functions integrates with"; \
+	check scheduler-templated-targets-verify "$(SCHEDULER_TEMPLATED_TARGETS_PATHS)" "the templated targets of EventBridge Scheduler"; \
+	check sns-source-owner-verify "$(SNS_SOURCE_OWNER_PATHS)" "the source keys a service publishing to an SNS topic sets"; \
+	check lambda-permission-conditions-verify "$(LAMBDA_PERMISSION_CONDITIONS_PATHS)" "the conditions Lambda writes for AddPermission"; \
+	check sns-default-topic-policy-verify "$(SNS_DEFAULT_TOPIC_POLICY_PATHS)" "the policy SNS gives a new topic"; \
+	check service-authorization-tagging-verify "$(SERVICE_AUTHORIZATION_TAGGING_PATHS)" "the Service Authorization Reference's descriptions of the tagging-only actions"; \
+	check tagging-api-exceptions-verify "$(TAGGING_API_EXCEPTIONS_PATHS)" "what AWS's pages say of the types and actions of the tagging API action table"; \
+	check lambda-cross-account-actions-verify "$(LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS)" "the actions the Lambda guide grants other accounts"; \
+	$(PYTHON) tools/aws/run_iam_checks.py --make "$(MAKE)" --checks "$$checks"; exit $$?
 
 iam-action-resources-test: ## Run the IAM action resource generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_iam_action_resources.py -q

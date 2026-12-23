@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -43,12 +44,12 @@ class IamDataVerifyTest(unittest.TestCase):
         result, calls = self.run_gate(self.changed_file(paths))
         self.assertEqual(0, result.returncode, result.stderr)
         # The global condition keys generator reads the namespace table for the gateway endpoint services.
-        self.assertEqual(["iam-namespaces-verify", "iam-global-condition-keys-verify"], calls)
+        self.assertCountEqual(["iam-namespaces-verify", "iam-global-condition-keys-verify"], calls)
 
     def test_unrelated_diff_runs_no_checks(self):
         result, calls = self.run_gate(self.changed_file("docs/index.md\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([], calls)
+        self.assertCountEqual([], calls)
 
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
@@ -63,17 +64,17 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["cloudtrail-s3-data-events-verify"], calls)
+        self.assertCountEqual(["cloudtrail-s3-data-events-verify"], calls)
 
     def test_the_cloudwatch_otel_enrichment_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_cloudwatch_otel_enrichment.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["cloudwatch-otel-enrichment-verify"], calls)
+        self.assertCountEqual(["cloudwatch-otel-enrichment-verify"], calls)
 
     def test_the_elasticache_otel_metrics_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_elasticache_otel_metrics.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["elasticache-otel-metrics-verify"], calls)
+        self.assertCountEqual(["elasticache-otel-metrics-verify"], calls)
 
     def test_the_aps_prometheus_apis_check_covers_its_generator(self):
         # The quota and default scraper configuration generators read pages with this generator's helpers, so
@@ -81,7 +82,7 @@ class IamDataVerifyTest(unittest.TestCase):
         # and every table reading them, the resource policy requirements among them.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["iam-authorized-actions-verify", "iam-passed-roles-verify",
+        self.assertCountEqual(["iam-authorized-actions-verify", "iam-passed-roles-verify",
                           "iam-passed-network-connectors-verify", "iam-tag-on-create-verify",
                           "iam-request-resources-verify", "iam-tagging-api-actions-verify",
                           "s3control-tag-condition-keys-verify", "request-condition-keys-verify",
@@ -101,12 +102,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_aps_quotas_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_quotas.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["aps-quotas-verify"], calls)
+        self.assertCountEqual(["aps-quotas-verify"], calls)
 
     def test_the_aps_default_scraper_configuration_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_default_scraper_configuration.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["aps-default-scraper-configuration-verify"], calls)
+        self.assertCountEqual(["aps-default-scraper-configuration-verify"], calls)
 
     def test_the_public_access_trusted_keys_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_public_access_trusted_keys.py", "tools/aws/regen_public_access_trusted_keys.py",
@@ -114,7 +115,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["public-access-trusted-keys-verify"], calls, path)
+            self.assertCountEqual(["public-access-trusted-keys-verify"], calls, path)
 
     def test_the_iot_policy_variables_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_iot_policy_variables.py", "tools/aws/regen_iot_policy_variables.py",
@@ -122,7 +123,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iot-policy-variables-verify"], calls, path)
+            self.assertCountEqual(["iot-policy-variables-verify"], calls, path)
 
     def test_the_iam_global_condition_keys_check_covers_its_fetcher_and_generator(self):
         for path in ("tools/aws/fetch_iam_global_condition_keys.py", "tools/aws/regen_iam_global_condition_keys.py",
@@ -130,7 +131,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iam-global-condition-keys-verify"], calls, path)
+            self.assertCountEqual(["iam-global-condition-keys-verify"], calls, path)
 
     def test_the_sns_source_owner_check_covers_its_files_and_each_starts_the_workflow(self):
         root = Path(__file__).resolve().parents[2]
@@ -148,7 +149,7 @@ class IamDataVerifyTest(unittest.TestCase):
                               "sns-default-topic-policy-verify", "iam-authorized-actions-verify"):
                     self.assertIn(check, calls, path)
             else:
-                self.assertEqual(["sns-source-owner-verify"], calls, path)
+                self.assertCountEqual(["sns-source-owner-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_lambda_permission_conditions_check_covers_its_files_and_each_starts_the_workflow(self):
@@ -162,7 +163,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["lambda-permission-conditions-verify"], calls, path)
+            self.assertCountEqual(["lambda-permission-conditions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_sns_default_topic_policy_check_covers_its_files_and_each_starts_the_workflow(self):
@@ -175,7 +176,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["sns-default-topic-policy-verify"], calls, path)
+            self.assertCountEqual(["sns-default-topic-policy-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_a_module_a_listed_script_imports_at_any_depth_selects_its_checks(self):
@@ -200,7 +201,7 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_a_module_no_listed_script_imports_selects_no_check(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_eks_addon_versions.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([], calls)
+        self.assertCountEqual([], calls)
 
     def assert_covers_every_source_vendored(self, generator_name, check, fetcher_expected):
         """Each module the generator imports to vendor an AWS source, at its top or where it reads the source, with its
@@ -327,12 +328,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_legacy_changed_argument_still_selects(self):
         result, calls = self.run_gate("CHANGED=  tools/aws/regen_service_namespaces.py  ")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["iam-namespaces-verify"], calls)
+        self.assertCountEqual(["iam-namespaces-verify"], calls)
 
     def test_missing_file_fails_without_silently_skipping(self):
         result, calls = self.run_gate(f"CHANGED_FILE={self.directory / 'missing'}")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual([], calls)
+        self.assertCountEqual([], calls)
 
     def test_failed_check_does_not_hide_later_checks(self):
         result, calls = self.run_gate(self.changed_file(
@@ -340,8 +341,8 @@ class IamDataVerifyTest(unittest.TestCase):
         ), fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
         # The S3 data event generator reads its read-only flags through the action resource generator it imports.
-        self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify", "cloudtrail-s3-data-events-verify"],
-                         calls)
+        self.assertCountEqual(["iam-namespaces-verify", "iam-action-resources-verify",
+                               "cloudtrail-s3-data-events-verify"], calls)
         self.assertIn("verification failed", result.stdout)
         self.assertNotIn("does not match upstream", result.stdout)
         self.assertIn("the service namespace list", result.stdout)
@@ -351,7 +352,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["slr-verify"], calls, path)
+            self.assertCountEqual(["slr-verify"], calls, path)
 
     def test_the_service_linked_role_docs_check_covers_its_fetcher_and_the_catalog_it_reads(self):
         """The fetcher keeps a policy its page names only when the managed policy catalog holds it."""
@@ -362,7 +363,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["slr-docs-verify"], calls, path)
+            self.assertCountEqual(["slr-docs-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_service_linked_role_refusals_check_covers_its_fetcher(self):
@@ -373,7 +374,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["slr-refusals-verify"], calls, path)
+            self.assertCountEqual(["slr-refusals-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
         # The pin names the botocore whose IAM model gives each code its status, and is the source of the other
         # generators reading a model of it too.
@@ -392,7 +393,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["resource-policy-requirements-verify"], calls, path)
+            self.assertCountEqual(["resource-policy-requirements-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
         # A type is granted only where the request resources table gives it an ARN format.
         self.calls.unlink(missing_ok=True)
@@ -409,7 +410,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iam-access-denied-messages-verify"], calls, path)
+            self.assertCountEqual(["iam-access-denied-messages-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_iam_principal_types_check_covers_its_fetcher(self):
@@ -424,7 +425,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iam-principal-types-verify"], calls, path)
+            self.assertCountEqual(["iam-principal-types-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_stepfunctions_sdk_integrations_check_covers_its_fetcher(self):
@@ -436,7 +437,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["stepfunctions-sdk-integrations-verify"], calls, path)
+            self.assertCountEqual(["stepfunctions-sdk-integrations-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_scheduler_templated_targets_check_covers_its_fetcher(self):
@@ -448,7 +449,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["scheduler-templated-targets-verify"], calls, path)
+            self.assertCountEqual(["scheduler-templated-targets-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_service_authorization_tagging_check_covers_its_fetcher_and_the_table_read_from_it(self):
@@ -463,7 +464,7 @@ class IamDataVerifyTest(unittest.TestCase):
             # The exceptions fetcher reads a description with this fetcher's reader, so a change to it is one to both.
             fetcher = path == "tools/aws/fetch_service_authorization_tagging.py"
             importers = ["tagging-api-exceptions-verify"] if fetcher else []
-            self.assertEqual(["iam-tagging-api-actions-verify", "service-authorization-tagging-verify", *importers],
+            self.assertCountEqual(["iam-tagging-api-actions-verify", "service-authorization-tagging-verify", *importers],
                              calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
@@ -478,7 +479,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             # The descriptions fetcher reads the file for the actions a type also needs, whose request keys it holds.
             readers = ["service-authorization-tagging-verify"] if path.endswith(".json") else []
-            self.assertEqual(["iam-tagging-api-actions-verify", *readers, "tagging-api-exceptions-verify"], calls,
+            self.assertCountEqual(["iam-tagging-api-actions-verify", *readers, "tagging-api-exceptions-verify"], calls,
                              path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
@@ -491,7 +492,7 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(["iam-request-resources-verify", "lambda-cross-account-actions-verify"], calls, path)
+            self.assertCountEqual(["iam-request-resources-verify", "lambda-cross-account-actions-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
 
@@ -529,14 +530,14 @@ class IamDataVerifyManifestTest(unittest.TestCase):
                         for index in range(12000))
         result, calls = self.run_gate(paths + "src/main/resources/aws/iam-service-namespaces.json\n")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual(["iam-namespaces-verify", "iam-global-condition-keys-verify"], calls)
+        self.assertCountEqual(["iam-namespaces-verify", "iam-global-condition-keys-verify"], calls)
 
     def test_empty_manifest_and_default_run_every_verifier(self):
         default, expected = self.run_gate()
         empty, actual = self.run_gate("")
         blank, blank_calls = self.run_gate("\n  \n")
         self.assertEqual(0, blank.returncode, blank.stdout)
-        self.assertEqual(expected, blank_calls)
+        self.assertCountEqual(expected, blank_calls)
         self.assertEqual(0, default.returncode, default.stdout)
         self.assertEqual(0, empty.returncode, empty.stdout)
         self.assertEqual(39, len(expected))
@@ -547,18 +548,18 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertIn("slr-verify", expected)
         self.assertIn("cloudtrail-s3-data-events-verify", expected)
         self.assertIn("documented-routes-verify", expected)
-        self.assertEqual(expected, actual)
+        self.assertCountEqual(expected, actual)
 
     def test_missing_manifest_fails_before_skipping_checks(self):
         result, calls = self.run_gate(missing=True)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("cannot read changed-file manifest", result.stdout)
-        self.assertEqual([], calls)
+        self.assertCountEqual([], calls)
 
     def test_unrelated_paths_do_not_run_verifiers(self):
         result, calls = self.run_gate("docs/example.md\n")
         self.assertEqual(0, result.returncode, result.stdout)
-        self.assertEqual([], calls)
+        self.assertCountEqual([], calls)
 
     def test_legacy_list_and_manifest_select_the_same_checks(self):
         paths = ["src/main/resources/aws/iam-service-namespaces.json",
@@ -567,9 +568,9 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         manifest, actual = self.run_gate("\n".join(paths))
         self.assertEqual(0, legacy.returncode, legacy.stdout)
         self.assertEqual(0, manifest.returncode, manifest.stdout)
-        self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify",
+        self.assertCountEqual(["iam-namespaces-verify", "iam-action-resources-verify",
                           "iam-global-condition-keys-verify"], expected)
-        self.assertEqual(expected, actual)
+        self.assertCountEqual(expected, actual)
 
     def test_failure_does_not_hide_later_verifier_results(self):
         result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
@@ -581,6 +582,70 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertIn("cloudtrail-s3-data-events-verify", calls)
         self.assertIn("documented-routes-verify", calls)
         self.assertIn("the service namespace list, see its message above", result.stdout)
+
+
+RUNNER = Path(__file__).resolve().parent / "run_iam_checks.py"
+
+STUB = """import os, pathlib, sys, time
+target = sys.argv[-1]
+directory = pathlib.Path(os.environ["CHECK_DIR"])
+(directory / ("started-" + target)).touch()
+if target == os.environ["SLOW_TARGET"]:
+    time.sleep(0.5)
+minimum = int(os.environ["MIN_STARTED"])
+deadline = time.monotonic() + 10
+while len(list(directory.glob("started-*"))) < minimum and time.monotonic() < deadline:
+    time.sleep(0.05)
+if len(list(directory.glob("started-*"))) < minimum:
+    print("did not run beside " + str(minimum) + " others")
+    sys.exit(1)
+print("ran " + target)
+sys.exit(1 if target == os.environ["FAIL_TARGET"] else 0)
+"""
+
+
+class IamChecksRunnerTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.stub = self.directory / "stub.py"
+        self.stub.write_text(STUB)
+
+    def run_checks(self, checks, fail_target="", slow_target="", at_once=0, jobs=None):
+        checks_file = self.directory / "checks.txt"
+        checks_file.write_text("".join(f"{target}\t{description}\n" for target, description in checks))
+        command = [sys.executable, str(RUNNER), "--make", f"{sys.executable} {self.stub}",
+                   "--checks", str(checks_file)]
+        if jobs is not None:
+            command += ["--jobs", str(jobs)]
+        environment = dict(os.environ, CHECK_DIR=str(self.directory), FAIL_TARGET=fail_target,
+                           SLOW_TARGET=slow_target, MIN_STARTED=str(at_once))
+        result = subprocess.run(command, capture_output=True, text=True, env=environment, timeout=120)
+        return result, checks_file.exists()
+
+    def test_every_check_runs_is_printed_in_order_and_each_failure_is_named(self):
+        checks = [("slow-check", "the slow check"), ("fast-check", "the fast check"),
+                  ("broken-check", "the broken check")]
+        result, left_behind = self.run_checks(checks, fail_target="broken-check", slow_target="slow-check")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(3, len(list(self.directory.glob("started-*"))))
+        # The fast check finishes first; its output still follows the slow one's, as the checks were selected.
+        self.assertLess(result.stdout.index("== the slow check"), result.stdout.index("== the fast check"))
+        self.assertIn("the broken check, see its message above", result.stdout)
+        self.assertNotIn("the fast check, see its message above", result.stdout)
+        self.assertFalse(left_behind)
+
+    def test_passing_checks_name_nothing_and_leave_no_file(self):
+        result, left_behind = self.run_checks([("check-a", "check a"), ("check-b", "check b")])
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertNotIn("see its message above", result.stdout)
+        self.assertFalse(left_behind)
+
+    def test_four_checks_run_at_the_same_time(self):
+        checks = [(f"check-{index}", f"check {index}") for index in range(4)]
+        result, _ = self.run_checks(checks, at_once=4)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ name: IAM Data Drift
 #     hand-typed or mistyped entry would enter the repository. It checks only the files it touches,
 #     each with its generator and the modules that generator imports (the paths in the Makefile,
 #     above iam-data-verify): drift in a file it leaves alone is not its doing, and the weekly run
-#     reports it. Changes to Makefile, this workflow or the selector tests also trigger the job
+#     reports it. Changes to Makefile, this workflow, the runner or the selector tests also trigger the job
 #     so the selector regression tests run. Those changes alone select no live-data checks and
 #     cannot be failed by an upstream data outage.
 #   - Weekly, because the files also go stale without anyone touching them: AWS ships services
@@ -563,6 +563,7 @@ on:
       - 'tools/aws/test_fetch_lambda_cross_account_actions.py'
       - '.github/workflows/iam-data-drift.yml'
       - 'tools/aws/test_iam_data_verify.py'
+      - 'tools/aws/run_iam_checks.py'
       - 'tools/aws/import_closure.py'
   schedule:
     # Mondays at 06:00 UTC, before the working week rather than during it.
@@ -584,7 +585,7 @@ jobs:
   iam-data-drift:
     name: Vendored IAM data still matches upstream
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
