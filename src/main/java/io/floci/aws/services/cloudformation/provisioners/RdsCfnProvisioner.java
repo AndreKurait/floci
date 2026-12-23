@@ -41,6 +41,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1545,6 +1546,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
         requireMayPassClusterMonitoringRole(apiSettings, cluster, region);
+        requireMayPassClusterRoles(roles, cluster, readAssociatedRoles(ASSOCIATED_ROLES.read(attributesBefore)), region);
         apiSettings.validate(rdsService, region, id, created,
                 created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
         // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
@@ -1748,6 +1750,28 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (role != null && (cluster == null || !role.equals(cluster.getMonitoringRoleArn()))) {
             operationCaller.requireMayPassRoles(cluster == null ? "rds:CreateDBCluster" : "rds:ModifyDBCluster",
                     Map.of("MonitoringRoleArn", role), region);
+        }
+    }
+
+    /**
+     * Each role the stack is about to associate with the cluster has to be one it may pass, as the
+     * AddRoleToDBCluster request is. Asked before the cluster is created or changed, so a refusal
+     * leaves nothing behind. {@code cluster} is null for a create, which associates every role; an
+     * update adds the roles {@link #reconcileClusterRoles} adds: those the last template did not
+     * declare, or that are no longer attached. A role removed or left as it is asks nothing.
+     */
+    private void requireMayPassClusterRoles(List<DbRoleAssociation> roles, DbCluster cluster,
+                                            List<DbRoleAssociation> lastDeclared, String region) {
+        Set<String> toPass = new LinkedHashSet<>();
+        for (DbRoleAssociation role : roles) {
+            boolean added = cluster == null || !containsRole(lastDeclared, role)
+                    || !containsRole(cluster.getAssociatedRoles(), role);
+            if (added && role.getRoleArn() != null && !role.getRoleArn().isBlank()) {
+                toPass.add(role.getRoleArn());
+            }
+        }
+        for (String roleArn : toPass) {
+            operationCaller.requireMayPassRoles("rds:AddRoleToDBCluster", Map.of("RoleArn", roleArn), region);
         }
     }
 

@@ -3280,6 +3280,179 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).setClusterMonitoringSettings(any(), any(), any(), anyBoolean());
     }
 
+    private static final String ROLE_A = "arn:aws:iam::000000000000:role/rds-s3-import";
+
+    private static final String ROLE_B = "arn:aws:iam::000000000000:role/rds-s3-export";
+
+    private static final String ROLES_RECORD_A = "[{\"RoleArn\":\"" + ROLE_A + "\"}]";
+
+    private static final String ROLES_A_AND_B = "\"AssociatedRoles\":[{\"RoleArn\":\"" + ROLE_A
+            + "\",\"FeatureName\":\"s3Import\"},{\"RoleArn\":\"" + ROLE_B + "\"}]";
+
+    private void createDbClusterAcceptingRoles() {
+        createDbClusterEchoesRequestedId();
+        when(rdsService.addRolesToNewDbCluster(any(), any(), anyList())).thenAnswer(invocation -> {
+            DbCluster withRoles = mock(DbCluster.class);
+            doReturn(invocation.getArgument(1)).when(withRoles).getDbClusterIdentifier();
+            return withRoles;
+        });
+    }
+
+    /**
+     * An UpdateStack of {@code mycluster} to {@code current}, the cluster on file being {@code onFile} and
+     * the roles the last template declared being {@code recordedRoles}; every role call succeeds.
+     */
+    private StackResource updateClusterRoles(DbCluster onFile, String recordedRoles, String current) {
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
+        DbCluster reconciled = mock(DbCluster.class);
+        when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        List<DbRoleAssociation> attached = onFile.getAssociatedRoles();
+        when(reconciled.getAssociatedRoles()).thenReturn(attached);
+        when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any()))
+                .thenReturn(reconciled);
+        when(rdsService.addRoleToDbCluster(eq("us-east-1"), eq("mycluster"), anyString(), any())).thenReturn(reconciled);
+        when(rdsService.removeRoleFromDbCluster(eq("us-east-1"), eq("mycluster"), anyString(), any())).thenReturn(reconciled);
+        return provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
+                "us-east-1", "000000000000", "my-stack", "mycluster",
+                Map.of("__FlociAssociatedRoles", recordedRoles), event -> { },
+                props("{" + CLUSTER_BASE + "}"), null, null, engine());
+    }
+
+    private DbCluster clusterWithRoles(DbRoleAssociation... roles) {
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getAssociatedRoles()).thenReturn(List.of(roles));
+        return onFile;
+    }
+
+    @Test
+    void dbClusterAsksWhetherTheStackMayPassEachAssociatedRoleBeforeItIsCreated() {
+        createDbClusterAcceptingRoles();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + ROLES_A_AND_B + "}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        InOrder order = inOrder(operationCaller, rdsService);
+        order.verify(operationCaller).requireMayPassRoles("rds:AddRoleToDBCluster",
+                Map.of("RoleArn", ROLE_A), "us-east-1");
+        order.verify(operationCaller).requireMayPassRoles("rds:AddRoleToDBCluster",
+                Map.of("RoleArn", ROLE_B), "us-east-1");
+        order.verify(rdsService).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(),
+                any(), any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(),
+                anyBoolean(), any(), anyBoolean(), any(), any());
+        order.verify(rdsService).addRolesToNewDbCluster(eq("us-east-1"), eq("mycluster"), anyList());
+    }
+
+    @Test
+    void dbClusterThatAssociatesOneRoleForTwoFeaturesAsksAboutItOnce() {
+        createDbClusterAcceptingRoles();
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE
+                + ",\"AssociatedRoles\":[{\"RoleArn\":\"" + ROLE_A + "\",\"FeatureName\":\"s3Import\"},"
+                + "{\"RoleArn\":\"" + ROLE_A + "\",\"FeatureName\":\"s3Export\"}]}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(operationCaller, times(1)).requireMayPassRoles(anyString(), anyMap(), anyString());
+    }
+
+    @Test
+    void dbClusterWithNoAssociatedRolesAsksNoOneToPassOne() {
+        createDbClusterAcceptingRoles();
+
+        provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + ",\"AssociatedRoles\":[]}");
+
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+    }
+
+    @Test
+    void dbClusterWhoseAssociatedRoleTheStackMayNotPassFailsBeforeItIsCreated() {
+        createDbClusterAcceptingRoles();
+        doThrow(new AwsException("AccessDenied", "may not pass the role", 403)).when(operationCaller)
+                .requireMayPassRoles("rds:AddRoleToDBCluster", Map.of("RoleArn", ROLE_B), "us-east-1");
+
+        StackResource r = provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + "," + ROLES_A_AND_B + "}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertTrue(r.getStatusReason().contains("may not pass the role"), r.getStatusReason());
+        verifyNoClusterCreated();
+        verify(rdsService, never()).addRolesToNewDbCluster(any(), any(), anyList());
+    }
+
+    @Test
+    void anUpdateAsksWhetherTheStackMayPassOnlyTheRoleItAdds() {
+        StackResource r = updateClusterRoles(clusterWithRoles(new DbRoleAssociation(ROLE_A, null)), ROLES_RECORD_A,
+                "{" + CLUSTER_BASE + ",\"AssociatedRoles\":[{\"RoleArn\":\"" + ROLE_A + "\"},{\"RoleArn\":\""
+                        + ROLE_B + "\"}]}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        InOrder order = inOrder(operationCaller, rdsService);
+        order.verify(operationCaller).requireMayPassRoles("rds:AddRoleToDBCluster",
+                Map.of("RoleArn", ROLE_B), "us-east-1");
+        order.verify(rdsService).addRoleToDbCluster("us-east-1", "mycluster", ROLE_B, null);
+        verify(operationCaller, times(1)).requireMayPassRoles(anyString(), anyMap(), anyString());
+        verify(rdsService, never()).addRoleToDbCluster("us-east-1", "mycluster", ROLE_A, null);
+    }
+
+    @Test
+    void anUpdateThatLeavesARoleAlreadyAttachedAsItIsAsksNoOneToPassIt() {
+        StackResource r = updateClusterRoles(clusterWithRoles(new DbRoleAssociation(ROLE_A, null)), ROLES_RECORD_A,
+                "{" + CLUSTER_BASE + ",\"AssociatedRoles\":[{\"RoleArn\":\"" + ROLE_A + "\"}]}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+        verify(rdsService, never()).addRoleToDbCluster(any(), any(), any(), any());
+    }
+
+    @Test
+    void anUpdateThatAttachesARoleTheLastTemplateDeclaredButWasTakenOffByHandAsksAboutItAgain() {
+        StackResource r = updateClusterRoles(clusterWithRoles(), ROLES_RECORD_A,
+                "{" + CLUSTER_BASE + ",\"AssociatedRoles\":[{\"RoleArn\":\"" + ROLE_A + "\"}]}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(operationCaller).requireMayPassRoles("rds:AddRoleToDBCluster", Map.of("RoleArn", ROLE_A), "us-east-1");
+        verify(rdsService).addRoleToDbCluster("us-east-1", "mycluster", ROLE_A, null);
+    }
+
+    @Test
+    void anUpdateThatDropsARoleRemovesItAndAsksNoOneToPassOne() {
+        StackResource r = updateClusterRoles(clusterWithRoles(new DbRoleAssociation(ROLE_A, null)), ROLES_RECORD_A,
+                "{" + CLUSTER_BASE + ",\"AssociatedRoles\":[]}");
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(rdsService).removeRoleFromDbCluster("us-east-1", "mycluster", ROLE_A, null);
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+    }
+
+    @Test
+    void anUpdateWhoseNewRoleTheStackMayNotPassChangesNothing() {
+        doThrow(new AwsException("AccessDenied", "may not pass the role", 403)).when(operationCaller)
+                .requireMayPassRoles("rds:AddRoleToDBCluster", Map.of("RoleArn", ROLE_B), "us-east-1");
+        DbCluster onFile = clusterWithRoles(new DbRoleAssociation(ROLE_A, null));
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
+
+        StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster",
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\",\"AssociatedRoles\":[{\"RoleArn\":\""
+                        + ROLE_A + "\"},{\"RoleArn\":\"" + ROLE_B + "\"}]}"),
+                engine(), "us-east-1", "000000000000", "my-stack", "mycluster",
+                Map.of("__FlociAssociatedRoles", ROLES_RECORD_A), event -> { },
+                props("{" + CLUSTER_BASE + "}"), null, null, engine());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertTrue(r.getStatusReason().contains("may not pass the role"), r.getStatusReason());
+        verify(rdsService, never()).modifyDbCluster(any(), any(), anyBoolean(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), any());
+        verify(rdsService, never()).addRoleToDbCluster(any(), any(), any(), any());
+        verify(rdsService, never()).removeRoleFromDbCluster(any(), any(), any(), any());
+    }
+
+    @Test
+    void aRollbackThatPutsARoleBackAsksNoOneToPassIt() {
+        StackResource r = clusterAfterUpdate("[]", "[{\"RoleArn\":\"" + ROLE_A + "\"}]");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).addRoleToDbCluster("us-east-1", "cluster", ROLE_A, null);
+        verify(operationCaller, never()).requireMayPassRoles(anyString(), anyMap(), anyString());
+    }
+
     @Test
     void aPasswordSecretThatLostItsKeyDoesNotBlockAnUpdateToANewPassword() {
         SecretVersion version = mock(SecretVersion.class);
