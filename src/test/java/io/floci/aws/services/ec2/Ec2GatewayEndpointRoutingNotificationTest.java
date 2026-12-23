@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
@@ -14,6 +15,7 @@ import org.mockito.InOrder;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -164,8 +166,61 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
+    /** A route table's change is a change to the packet routes of its VPC, whether or not anything listens to tables. */
+    @Test
+    void aRouteTableChangeReconcilesRoutingWithoutARouteTableListener() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        Ec2Service service = service(routing);
+        String vpc = service.createVpc(REGION, "10.195.0.0/16", false).getVpcId();
+        String table = service.createRouteTable(REGION, vpc).getRouteTableId();
+        String gateway = service.createInternetGateway(REGION).getInternetGatewayId();
+        service.attachInternetGateway(REGION, gateway, vpc);
+        clearInvocations(routing);
+
+        service.createRoute(REGION, table, "0.0.0.0/0", null, null, gateway, null, null, null);
+        verify(routing, times(1)).makeRoutedNats(Set.of(vpc));
+        verify(routing, times(1)).reconcile();
+        service.deleteRoute(REGION, table, "0.0.0.0/0", null, null);
+        verify(routing, times(2)).reconcile();
+    }
+
+    /**
+     * A table whose target's state can't be read isn't told to the listeners, which would be told a state that isn't
+     * the target's: the packet routes follow the table as stored, and are still told.
+     */
+    @Test
+    void aRouteTableChangeWhoseTargetStateCantBeReadStillReconcilesRoutingAndTellsNoListener() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        UnreadableNatGateways natGateways = new UnreadableNatGateways();
+        Ec2Service service = service(routing,
+                new InMemoryStorageFactory(ACCOUNT).withStore("ec2-nat-gateways.json", natGateways));
+        AtomicInteger told = new AtomicInteger();
+        service.addRouteTableListener((region, table) -> told.incrementAndGet());
+        String vpc = service.createVpc(REGION, "10.194.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(REGION, vpc, "10.194.1.0/24", REGION + "a").getSubnetId();
+        String table = service.createRouteTable(REGION, vpc).getRouteTableId();
+        String gateway = service.createInternetGateway(REGION).getInternetGatewayId();
+        service.attachInternetGateway(REGION, gateway, vpc);
+        NatGateway nat = service.createNatGateway(REGION, subnet, service.allocateAddress(REGION).getAllocationId(),
+                "public", null, List.of(), List.of(), null, List.of(), null);
+        service.createRoute(REGION, table, "0.0.0.0/0", null, null, null, nat.getNatGatewayId(), null, null);
+        natGateways.unreadable = true;
+        clearInvocations(routing);
+        told.set(0);
+
+        service.associateRouteTable(REGION, table, subnet);
+
+        assertEquals(0, told.get(), "the listeners are told no state that was not read");
+        verify(routing, times(1)).makeRoutedNats(Set.of(vpc));
+        verify(routing, times(1)).reconcile();
+    }
+
     private static Ec2Service service(VpcRoutingManager routing) throws Exception {
+        return service(routing, new InMemoryStorageFactory(ACCOUNT));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Ec2Service service(VpcRoutingManager routing, InMemoryStorageFactory storage) throws Exception {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
@@ -176,7 +231,7 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);
         Ec2Service service = new Ec2Service(config, mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), new Ec2ImageCatalog(),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(ACCOUNT));
+                new Ec2InstanceTypeCatalog(), storage);
         when(routing.enabled()).thenReturn(true);
         Instance<VpcRoutingManager> managers = mock(Instance.class);
         when(managers.get()).thenReturn(routing);
@@ -184,5 +239,17 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         field.setAccessible(true);
         field.set(service, managers);
         return service;
+    }
+
+    private static final class UnreadableNatGateways extends InMemoryStorage<String, NatGateway> {
+        private volatile boolean unreadable;
+
+        @Override
+        public Optional<NatGateway> get(String key) {
+            if (unreadable) {
+                throw new IllegalStateException("The NAT gateway store can't be read");
+            }
+            return super.get(key);
+        }
     }
 }
