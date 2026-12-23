@@ -239,14 +239,32 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void warnIgnoredClusterChanges(String id, CacheCluster cluster, JsonNode props, ProvisionContext ctx) {
+        List<String> changed = new ArrayList<>();
         String nodeType = ctx.resolveOptional(props, "CacheNodeType");
+        if (nodeType != null && !nodeType.equals(cluster.getCacheNodeType())) {
+            changed.add("CacheNodeType");
+        }
         String nodes = ctx.resolveOptional(props, "NumCacheNodes");
+        if (nodes != null && Integer.parseInt(nodes) != cluster.getNumCacheNodes()) {
+            changed.add("NumCacheNodes");
+        }
         String version = ctx.resolveOptional(props, "EngineVersion");
-        boolean changed = (nodeType != null && !nodeType.equals(cluster.getCacheNodeType()))
-                || (nodes != null && Integer.parseInt(nodes) != cluster.getNumCacheNodes())
-                || (version != null && !version.equals(cluster.getEngineVersion()));
-        if (changed) {
-            LOG.warnv("ElastiCache cache cluster {0}: in-place modification is not supported, changes to CacheNodeType, NumCacheNodes and EngineVersion are ignored", id);
+        if (version != null && !version.equals(cluster.getEngineVersion())) {
+            changed.add("EngineVersion");
+        }
+        Boolean autoMinorVersionUpgrade = ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade");
+        if (autoMinorVersionUpgrade != null && autoMinorVersionUpgrade != cluster.isAutoMinorVersionUpgrade()) {
+            changed.add("AutoMinorVersionUpgrade");
+        }
+        // Memcached has no TLS here, so the flag is not stored and cannot differ from the live cluster
+        Boolean transitEncryption = ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled");
+        if (transitEncryption != null && !"memcached".equalsIgnoreCase(cluster.getEngine())
+                && transitEncryption != cluster.isEncryptedInTransit()) {
+            changed.add("TransitEncryptionEnabled");
+        }
+        if (!changed.isEmpty()) {
+            LOG.warnv("ElastiCache cache cluster {0}: in-place modification is not supported, changes to {1} "
+                    + "are ignored", id, String.join(", ", changed));
         }
     }
 
@@ -274,7 +292,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptional(props, "IpDiscovery"),
                 null,
                 ctx.region(),
-                ctx.resolveTags(props, "Tags"));
+                ctx.resolveTags(props, "Tags"),
+                ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade"),
+                ctx.resolveOptionalBoolean(props, "TransitEncryptionEnabled"));
         return "memcached".equalsIgnoreCase(engine)
                 ? memcachedService.createCacheCluster(request)
                 : elastiCacheService.createCacheCluster(request);

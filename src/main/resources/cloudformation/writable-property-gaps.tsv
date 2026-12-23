@@ -202,13 +202,11 @@ AWS::EKS::Cluster	RollbackConfig	accepted and ignored
 AWS::EKS::Nodegroup	ForceUpdateEnabled	accepted and ignored
 AWS::EMR::Cluster	AdditionalInfo	accepted with a warning and not stored, as Floci's RunJobFlow keeps none of it
 AWS::ElastiCache::CacheCluster	AZMode	accepted and ignored, a warning is logged
-AWS::ElastiCache::CacheCluster	AutoMinorVersionUpgrade	accepted and ignored
 AWS::ElastiCache::CacheCluster	LogDeliveryConfigurations	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	NotificationTopicArn	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	PreferredAvailabilityZones	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	SnapshotArns	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	SnapshotName	accepted and ignored, a warning is logged
-AWS::ElastiCache::CacheCluster	TransitEncryptionEnabled	accepted and ignored
 AWS::ElastiCache::ReplicationGroup	AutoMinorVersionUpgrade	accepted and ignored
 AWS::ElastiCache::ReplicationGroup	DataTieringEnabled	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	Durability	accepted and ignored

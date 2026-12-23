@@ -102,6 +102,100 @@ class ElastiCacheCfnProvisionerTest {
         verify(memcached, never()).createCacheCluster(any());
     }
 
+    @Test
+    void cacheClusterPassesAutoMinorVersionUpgradeAndTransitEncryptionToTheService() throws Exception {
+        CacheCluster created = new CacheCluster("app-cache", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        when(cache.createCacheCluster(any())).thenReturn(created);
+        StackResource r = resource("AWS::ElastiCache::CacheCluster", "Cluster");
+
+        provisioner.provision(r, props("""
+                {"ClusterName":"app-cache","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "AutoMinorVersionUpgrade":false,"TransitEncryptionEnabled":"true"}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(cache).createCacheCluster(request.capture());
+        assertEquals(Boolean.FALSE, request.getValue().autoMinorVersionUpgrade());
+        assertEquals(Boolean.TRUE, request.getValue().transitEncryptionEnabled());
+    }
+
+    @Test
+    void cacheClusterWithoutTheTwoFlagsLeavesThemUnset() throws Exception {
+        CacheCluster created = new CacheCluster("app-cache", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        when(cache.createCacheCluster(any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::CacheCluster", "Cluster"), props("""
+                {"ClusterName":"app-cache","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(cache).createCacheCluster(request.capture());
+        assertNull(request.getValue().autoMinorVersionUpgrade());
+        assertNull(request.getValue().transitEncryptionEnabled());
+    }
+
+    @Test
+    void memcachedCacheClusterPassesAutoMinorVersionUpgradeToTheMemcachedService() throws Exception {
+        CacheCluster created = new CacheCluster("mc", CacheClusterStatus.AVAILABLE, "memcached", "1.6",
+                new Endpoint("localhost", 6410), Instant.now());
+        when(memcached.createCacheCluster(any())).thenReturn(created);
+
+        provisioner.provision(resource("AWS::ElastiCache::CacheCluster", "Mc"), props("""
+                {"ClusterName":"mc","Engine":"memcached","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "AutoMinorVersionUpgrade":"false"}
+                """), ctx(null));
+
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> request =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        verify(memcached).createCacheCluster(request.capture());
+        assertEquals(Boolean.FALSE, request.getValue().autoMinorVersionUpgrade());
+    }
+
+    @Test
+    void cacheClusterUpdateNamesTheFlagChangesItIgnores() throws Exception {
+        CacheCluster existing = new CacheCluster("app-redis", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        existing.setCacheNodeType("cache.t3.micro");
+        existing.setNumCacheNodes(1);
+        when(cache.findCacheClusters("app-redis")).thenReturn(List.of(existing));
+
+        List<String> warnings = ignoredChangeWarnings(resource("AWS::ElastiCache::CacheCluster", "Cluster"), """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "AutoMinorVersionUpgrade":false,"TransitEncryptionEnabled":true}
+                """, """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1}
+                """);
+
+        verify(cache, never()).createCacheCluster(any());
+        assertEquals(List.of("ElastiCache cache cluster app-redis: in-place modification is not supported, "
+                + "changes to AutoMinorVersionUpgrade, TransitEncryptionEnabled are ignored"), warnings);
+    }
+
+    @Test
+    void cacheClusterUpdateWithTheFlagsAsStoredWarnsNothing() throws Exception {
+        CacheCluster existing = new CacheCluster("app-redis", CacheClusterStatus.AVAILABLE, "redis", "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        existing.setCacheNodeType("cache.t3.micro");
+        existing.setNumCacheNodes(1);
+        existing.setAutoMinorVersionUpgrade(false);
+        existing.setTransitEncryptionEnabled(true);
+        when(cache.findCacheClusters("app-redis")).thenReturn(List.of(existing));
+
+        List<String> warnings = ignoredChangeWarnings(resource("AWS::ElastiCache::CacheCluster", "Cluster"), """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "AutoMinorVersionUpgrade":false,"TransitEncryptionEnabled":true,"Tags":[{"Key":"a","Value":"b"}]}
+                """, """
+                {"ClusterName":"app-redis","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1,
+                 "AutoMinorVersionUpgrade":false,"TransitEncryptionEnabled":true}
+                """);
+
+        assertEquals(List.of(), warnings);
+    }
+
     private ReplicationGroup replicationGroup(String id, int numCacheClusters) {
         ReplicationGroup group = new ReplicationGroup(id, "d", ReplicationGroupStatus.AVAILABLE, AuthMode.NO_AUTH,
                 new Endpoint("localhost", 6420), Instant.now(), 6420);
