@@ -44,6 +44,10 @@ final class StageResponseCache {
                 && scope.apiId().equals(apiId));
     }
 
+    void dropAccount(String accountId) {
+        stages.keySet().removeIf(scope -> scope.accountId().equals(accountId));
+    }
+
     void clear() {
         stages.clear();
     }

@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -110,7 +111,7 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class ApiGatewayService implements ResourceProvider, Resettable, PassedRoleLookup {
+public class ApiGatewayService implements ResourceProvider, Resettable, AccountPurgeable, PassedRoleLookup {
 
     /** The only partition where API Gateway offers edge-optimized APIs and custom domain names. */
     private static final Set<String> EDGE_OPTIMIZED_PARTITIONS = Set.of("aws");
@@ -3033,6 +3034,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throttleBuckets.clear();
         }
         responseCache.clear();
+    }
+
+    /**
+     * Forgets the account's throttle buckets and cached stage responses, in every Region. A new account with
+     * the same id starts with full buckets and empty caches. Usage counts and the APIs themselves are stored
+     * records and go with the account's storage.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        String accountPrefix = accountId + "::";
+        synchronized (usageLock) {
+            throttleBuckets.keySet().removeIf(k -> k.startsWith(accountPrefix));
+        }
+        responseCache.dropAccount(accountId);
     }
 
     private long usedBetween(String meterKey, LocalDate from, LocalDate to) {
