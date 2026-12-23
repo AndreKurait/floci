@@ -747,8 +747,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         config.services().iam().serviceLinkedRolesFile().ifPresent(ServiceLinkedRoles::extendFrom);
         config.services().iam().bootstrapPrincipalsFile().ifPresent(file -> {
             if (!config.services().iam().enabled() || !config.services().iam().enforcementEnabled()
-                    || !config.auth().validateSignatures() || config.services().iam().seedDeployerPrincipal()) {
-                throw new IllegalStateException("IAM bootstrap requires IAM and SigV4 enforcement enabled and the public deployer seed disabled");
+                    || config.services().iam().seedDeployerPrincipal()) {
+                throw new IllegalStateException("IAM bootstrap requires IAM enforcement enabled and the public deployer seed disabled");
+            }
+            if (!config.auth().validateSignatures()) {
+                LOG.warn("Bootstrap administrators are declared while floci.auth.validate-signatures is off:"
+                        + " a request needs only an administrator's access key ID, as no secret is checked");
             }
             bootstrapPrincipals = new IamBootstrapPrincipals(file,
                     (AccountAwareStorageBackend<IamUser>) users,
