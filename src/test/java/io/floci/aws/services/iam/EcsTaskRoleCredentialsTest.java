@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -208,6 +210,45 @@ class EcsTaskRoleCredentialsTest {
         assertTrue(second.getAccessKeyId().equals(
                 credentials.resolveByPath(path, at(now.plusSeconds(61))).orElseThrow().getAccessKeyId()));
         assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isEmpty());
+    }
+
+    @Test
+    void aRenewalTheTrustRefusesMintsNothingAndTheOldSessionRunsOut() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(60L);
+        credentials = new EcsTaskRoleCredentials(iamService, config);
+        Instant now = clock.instant();
+        String path = credentials.issue(TASK_ARN, roleArn, "000000000000", now).orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+        AtomicInteger asked = new AtomicInteger();
+        AtomicBoolean trusted = new AtomicBoolean(true);
+        credentials.requireTrustOnRenewal(TASK_ARN, () -> {
+            asked.incrementAndGet();
+            return trusted.get();
+        });
+
+        credentials.resolveByPath(path, at(now.plusSeconds(10))).orElseThrow();
+        assertEquals(0, asked.get());
+
+        trusted.set(false);
+        SessionCredential refused = credentials.resolveByPath(path, at(now.plusSeconds(59))).orElseThrow();
+        assertEquals(1, asked.get());
+        assertEquals(first.getAccessKeyId(), refused.getAccessKeyId());
+        assertTrue(credentials.resolveByPath(path, at(now.plusSeconds(61))).isEmpty());
+    }
+
+    @Test
+    void aRenewalTheTrustStillAllowsMintsTheNextSession() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(60L);
+        credentials = new EcsTaskRoleCredentials(iamService, config);
+        Instant now = clock.instant();
+        String path = credentials.issue(TASK_ARN, roleArn, "000000000000", now).orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+        credentials.requireTrustOnRenewal(TASK_ARN, () -> true);
+
+        SessionCredential second = credentials.resolveByPath(path, at(now.plusSeconds(59))).orElseThrow();
+        assertNotEquals(first.getAccessKeyId(), second.getAccessKeyId());
     }
 
     @Test

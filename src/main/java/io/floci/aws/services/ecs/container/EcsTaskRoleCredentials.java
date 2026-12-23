@@ -19,6 +19,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * Mints, rotates, and revokes the IAM sessions vended through the container credentials endpoint
@@ -46,6 +47,8 @@ public class EcsTaskRoleCredentials {
     private final Map<String, Issued> byWorkloadArn = new ConcurrentHashMap<>();
     /** relative URI path -> the session it resolves to, for the credentials endpoint's lookup. */
     private final Map<String, Issued> byPath = new ConcurrentHashMap<>();
+    /** workload ARN -> whether the workload's service would still hand it its role, asked before a renewal mints. */
+    private final Map<String, BooleanSupplier> renewalChecks = new ConcurrentHashMap<>();
 
     @Inject
     public EcsTaskRoleCredentials(IamService iamService, EmulatorConfig config) {
@@ -173,10 +176,33 @@ public class EcsTaskRoleCredentials {
         if (issued == null) {
             return Optional.empty();
         }
+        if (rotationDue(issued, now) && !stillTrusted(issued)) {
+            return issued.session.getExpiration().isAfter(now) ? Optional.of(issued.session) : Optional.empty();
+        }
         return issue(issued.session.getEcsTaskArn(), issued.session.getRoleArn(),
                 issued.session.getOriginAccountId(), issued.session.getRoleSessionName(),
                 issued.session.getSessionPolicyDocument(), issued.session.isWorkloadOutlivesFloci(), now)
                 .map(renewedPath -> byPath.get(renewedPath).session);
+    }
+
+    /**
+     * Has {@link #resolveByPath} ask {@code stillTrusted} before it mints the workload's next session, which the
+     * workload's service did before its first: a refusal mints nothing, and the session the workload has runs out.
+     * Dropped with the workload's sessions, on {@link #revoke(String)}.
+     */
+    public synchronized void requireTrustOnRenewal(String workloadArn, BooleanSupplier stillTrusted) {
+        if (workloadArn != null && byWorkloadArn.containsKey(workloadArn)) {
+            renewalChecks.put(workloadArn, stillTrusted);
+        }
+    }
+
+    private boolean rotationDue(Issued issued, Instant now) {
+        return !issued.session.getExpiration().isAfter(now.plusSeconds(rotationWindowSeconds()));
+    }
+
+    private boolean stillTrusted(Issued issued) {
+        BooleanSupplier check = renewalChecks.get(issued.session.getEcsTaskArn());
+        return check == null || check.getAsBoolean();
     }
 
     /**
@@ -215,6 +241,7 @@ public class EcsTaskRoleCredentials {
 
     private void revoke(Issued issued) {
         byWorkloadArn.remove(issued.session.getEcsTaskArn(), issued);
+        renewalChecks.remove(issued.session.getEcsTaskArn());
         byPath.remove(issued.path, issued);
         iamService.unregisterSession(issued.session.getOriginAccountId(), issued.session.getAccessKeyId());
         for (SessionCredential previous : issued.previous) {

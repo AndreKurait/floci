@@ -83,6 +83,7 @@ public class CodeBuildRoleCredentials {
         if (path.isEmpty()) {
             throw new RoleNotFoundException(notAuthorized(roleArn));
         }
+        sessions.requireTrustOnRenewal(buildArn, () -> refusal(project, roleArn).isEmpty());
         try {
             Optional<String> address = endpoint.serve(network, buildArn);
             if (address.isPresent()) {

@@ -30,6 +30,14 @@ public class EcsRoleTrust {
     }
 
     /**
+     * Whether {@code roleArn} can still be assumed for the task, asked before a renewal of the task's credentials mints
+     * a session: true when the role's trust still allows it, and always with IAM enforcement off.
+     */
+    boolean stillAssumable(String taskArn, String roleArn, String accountId) {
+        return roles.refusal(roleArn, accountId, ECS_TASKS, taskArn, List.of()).isEmpty();
+    }
+
+    /**
      * Stops the launch of {@code task} when {@code roleArn} cannot be assumed for it.
      *
      * @param kind what the role is to the task, as the reason names it

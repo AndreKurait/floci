@@ -2980,6 +2980,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     + "without AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", task.getTaskArn(), taskRoleArn);
             return TaskRoleCredentialEndpoint.none();
         }
+        if (roleTrust != null) {
+            String trustAccount = AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId());
+            taskRoleCredentials.requireTrustOnRenewal(task.getTaskArn(),
+                    () -> roleTrust.stillAssumable(task.getTaskArn(), taskRoleArn, trustAccount));
+        }
         if (task.isOnInstanceNetwork()) {
             return new TaskRoleCredentialEndpoint(relativeUri.get(), null);
         }
