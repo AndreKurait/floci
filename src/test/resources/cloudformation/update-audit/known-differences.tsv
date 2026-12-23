@@ -30,6 +30,8 @@ EventSource	ba	lambda-esm.tumblingWindowInSeconds	the default is written instead
 FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
 Firehose	ba	streams.Destinations	open: UpdateDestination keeps what a call leaves out, but no AWS page says what a stack update sends
 GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
+GlueClassifier	both	classifiers.JsonClassifier.Version	an update gives a classifier its next version
+GlueCrawler	both	crawlers.Version	an update gives a crawler its next version
 Group	ba	autoscaling-groups.defaultInstanceWarmup	open: no AWS page says what dropping it does
 Group	ba	autoscaling-groups.healthCheckType	open: no AWS page says what dropping it does
 Group	ba	autoscaling-groups.instanceMaintenancePolicy	open: no AWS page says what dropping it does

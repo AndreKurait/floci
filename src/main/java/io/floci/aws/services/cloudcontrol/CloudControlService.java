@@ -266,6 +266,11 @@ public class CloudControlService {
                                             String identifier, Map<String, String> attributes,
                                             String model) {}
 
+    /** Types identified by several of their own properties, which the desired state already names. */
+    private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of("AWS::Cognito::IdentityPoolPrincipalTag",
+            "AWS::Glue::Partition", "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::Logs::AccountPolicy",
+            "AWS::S3Tables::Namespace");
+
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
     }
@@ -596,9 +601,7 @@ public class CloudControlService {
         }
         // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>; its model names the template alone.
         int separator = physicalId.indexOf('|');
-        // Each is identified by several of its own properties, which the desired state already names.
-        if (!"AWS::S3Tables::Namespace".equals(typeName) && !"AWS::Logs::AccountPolicy".equals(typeName)
-                && !"AWS::Cognito::IdentityPoolPrincipalTag".equals(typeName)) {
+        if (!IDENTIFIED_BY_PROPERTIES.contains(typeName)) {
             model.put(primaryIdentifierField(typeName),
                     "AWS::VerifiedPermissions::PolicyTemplate".equals(typeName) && separator >= 0
                             ? physicalId.substring(separator + 1) : physicalId);
@@ -621,6 +624,10 @@ public class CloudControlService {
         if ("AWS::AutoScaling::ScheduledAction".equals(typeName) && desiredState != null
                 && desiredState.path("AutoScalingGroupName").isString()) {
             return physicalId + "|" + JsonNodes.asText(desiredState.path("AutoScalingGroupName"));
+        }
+        if ("AWS::Glue::Connection".equals(typeName) && desiredState != null
+                && desiredState.path("CatalogId").isString()) {
+            return JsonNodes.asText(desiredState.path("CatalogId")) + "|" + physicalId;
         }
         if (("AWS::VerifiedPermissions::Policy".equals(typeName)
                 || "AWS::VerifiedPermissions::IdentitySource".equals(typeName)) && desiredState != null
@@ -651,6 +658,13 @@ public class CloudControlService {
             case "AWS::EC2::TransitGatewayRouteTable" -> "TransitGatewayRouteTableId";
             case "AWS::EC2::Volume" -> "VolumeId";
             case "AWS::EC2::NetworkInterfaceAttachment" -> "AttachmentId";
+            case "AWS::Glue::Classifier", "AWS::Glue::Connection", "AWS::Glue::Crawler", "AWS::Glue::CustomEntityType",
+                    "AWS::Glue::DataQualityRuleset", "AWS::Glue::Job", "AWS::Glue::SecurityConfiguration",
+                    "AWS::Glue::Trigger", "AWS::Glue::Workflow" -> "Name";
+            case "AWS::Glue::Database" -> "DatabaseName";
+            case "AWS::Glue::DataCatalogEncryptionSettings" -> "CatalogId";
+            case "AWS::Glue::Registry", "AWS::Glue::Schema", "AWS::Glue::UserDefinedFunction" -> "Arn";
+            case "AWS::Glue::SchemaVersion" -> "VersionId";
             case "AWS::IAM::ServiceLinkedRole" -> "RoleName";
             case "AWS::ECR::PullThroughCacheRule" -> "EcrRepositoryPrefix";
             case "AWS::ECR::RegistryScanningConfiguration", "AWS::ECR::ReplicationConfiguration" -> "RegistryId";

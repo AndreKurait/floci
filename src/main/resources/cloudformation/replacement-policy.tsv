@@ -200,6 +200,15 @@ AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoptio
 AWS::EventsV2::EventBus	engine
 AWS::EventsV2::ResourcePolicy	engine
 AWS::EventsV2::Subscriber	provisioner
+AWS::Glue::Classifier	engine
+AWS::Glue::Connection	engine
+AWS::Glue::Crawler	engine
+AWS::Glue::CustomEntityType	engine
+AWS::Glue::DataQualityRuleset	engine
+AWS::Glue::Job	engine
+AWS::Glue::SecurityConfiguration	engine
+AWS::Glue::Trigger	engine
+AWS::Glue::Workflow	engine
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
 AWS::IAM::AccessKey	engine
 AWS::IAM::Group	engine

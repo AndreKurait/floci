@@ -200,6 +200,15 @@ AWS::Events::Rule	EventsCfnProvisioner
 AWS::EventsV2::EventBus	EventsV2CfnProvisioner
 AWS::EventsV2::ResourcePolicy	EventsV2ResourcePolicyCfnProvisioner
 AWS::EventsV2::Subscriber	EventsV2CfnProvisioner
+AWS::Glue::Classifier	GlueDefinitionCfnProvisioner
+AWS::Glue::Connection	GlueDefinitionCfnProvisioner
+AWS::Glue::Crawler	GlueDefinitionCfnProvisioner
+AWS::Glue::CustomEntityType	GlueDefinitionCfnProvisioner
+AWS::Glue::DataQualityRuleset	GlueDefinitionCfnProvisioner
+AWS::Glue::Job	GlueDefinitionCfnProvisioner
+AWS::Glue::SecurityConfiguration	GlueDefinitionCfnProvisioner
+AWS::Glue::Trigger	GlueDefinitionCfnProvisioner
+AWS::Glue::Workflow	GlueDefinitionCfnProvisioner
 AWS::GuardDuty::MalwareProtectionPlan	GuardDutyMalwareProtectionPlanCfnProvisioner
 AWS::IAM::AccessKey	IamAccessKeyCfnProvisioner
 AWS::IAM::Group	IamGroupCfnProvisioner

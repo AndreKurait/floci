@@ -1,0 +1,152 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * What the types share whose updates change the resource where it is: an update keeps the settings and the tags it found,
+ * and a rollback puts them back.
+ */
+abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
+
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    private static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
+    private static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
+
+    abstract Map<String, String> heldTags(String arn, String region);
+
+    abstract void tag(String arn, Map<String, String> tags, String region);
+
+    abstract void untag(String arn, List<String> keys, String region);
+
+    /** The definition {@code physicalId} names, in the form {@link #restore} takes. */
+    abstract Object held(String resourceType, String physicalId, String region);
+
+    /** Puts back {@code held}, a definition {@link #held} gave before an update. */
+    abstract void restore(String resourceType, String physicalId, JsonNode held, String region);
+
+    /** Ends what an earlier update left on the resource; true for a stub, which a stack made before it had the type. */
+    static boolean begin(StackResource r, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+        return CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
+    }
+
+    /** The template's properties with the types their schema gives them. */
+    static JsonNode values(StackResource r, JsonNode props, ProvisionContext ctx) {
+        return CfnPropertyTypes.readValidated(r.getResourceType(), props, ctx.engine());
+    }
+
+    /** A request with the members of {@code values} named, where it has them. */
+    static ObjectNode take(JsonNode values, String... names) {
+        ObjectNode request = MAPPER.createObjectNode();
+        for (String name : names) {
+            if (values.hasNonNull(name)) {
+                request.set(name, values.get(name));
+            }
+        }
+        return request;
+    }
+
+    /** The structure {@code name} of {@code values}, empty when it has none. */
+    static ObjectNode structure(JsonNode values, String name) {
+        return values.path(name) instanceof ObjectNode structure ? structure.deepCopy() : MAPPER.createObjectNode();
+    }
+
+    /** Gives the member {@code from} the name {@code to}, which the API has for it. */
+    static void rename(ObjectNode structure, String from, String to) {
+        JsonNode value = structure.remove(from);
+        if (value != null) {
+            structure.set(to, value);
+        }
+    }
+
+    static String text(JsonNode values, String name) {
+        return JsonNodes.asText(values.path(name), null);
+    }
+
+    /**
+     * Runs {@code write}, which changes the resource where it is, and gives it {@code tags}. A failure puts back the
+     * definition and the tags it had. A null {@code arn} is for a type without tags.
+     */
+    void change(StackResource r, String arn, Map<String, String> tags, ProvisionContext ctx, Runnable write) {
+        String region = ctx.region();
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
+        snapshot.set("held", MAPPER.valueToTree(held(r.getResourceType(), r.getPhysicalId(), region)));
+        Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        if (arn != null) {
+            snapshot.put("arn", arn);
+            CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), heldTags(arn, region));
+            owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        }
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
+            write.run();
+            if (arn != null) {
+                retag(arn, region, owned, tags);
+            }
+        });
+    }
+
+    /** Records what the resource now has, for the next update to compare. */
+    static void settle(StackResource r, Map<String, String> tags, String digest) {
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+        SettledValues.record(r, digest);
+    }
+
+    private void undo(StackResource r) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return;
+        }
+        String region = CfnRollback.snapshotText(snapshot, "region");
+        restore(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
+        String arn = CfnRollback.snapshotText(snapshot, "arn");
+        if (arn != null) {
+            retag(arn, region, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+            r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());
+        }
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    private void retag(String arn, String region, Collection<String> managed, Map<String, String> tags) {
+        CfnRollback.reconcileTags(heldTags(arn, region), managed, tags,
+                keys -> untag(arn, keys, region), changed -> tag(arn, changed, region));
+    }
+
+    /** What a provisioner's {@code rollbackUpdate} does: undoes a replacement, or puts back what an update found. */
+    boolean undoUpdate(StackResource resource) {
+        SettledValues.forget(resource);
+        if (!ReplacementCleanup.rollback(resource, this::delete)) {
+            undo(resource);
+        }
+        return true;
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        SettledValues.carryFailedUndo(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+}

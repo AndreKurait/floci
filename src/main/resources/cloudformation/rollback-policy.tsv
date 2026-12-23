@@ -200,6 +200,15 @@ AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
 AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
+AWS::Glue::Classifier	own
+AWS::Glue::Connection	own
+AWS::Glue::Crawler	own
+AWS::Glue::CustomEntityType	own
+AWS::Glue::DataQualityRuleset	own
+AWS::Glue::Job	own
+AWS::Glue::SecurityConfiguration	own
+AWS::Glue::Trigger	own
+AWS::Glue::Workflow	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops
 AWS::IAM::Group	own

@@ -1849,6 +1849,42 @@ public class GlueService {
         return regionResolver.buildArn("glue", region, GlueResourceType.WORKFLOW.prefix() + workflowName);
     }
 
+    /** The ARN of the {@code type} named {@code name}, which for one of a database is {@code database/name}. */
+    public String arn(GlueResourceType type, String name, String region) {
+        return regionResolver.buildArn("glue", region, type.prefix() + name);
+    }
+
+    /**
+     * Puts {@code definition}, one this service gave earlier, back as it was then, for a caller that takes its own
+     * change back. An update of a table archived the version that is put back, so that copy goes.
+     */
+    public synchronized void restore(Object definition, String region) {
+        switch (definition) {
+            case Database database -> databaseStore.put(getDatabase(database.getName()).getName(), database);
+            case Table table -> {
+                String database = getDatabase(table.getDatabaseName()).getName();
+                tableStore.put(tableKey(database, table.getName()), table);
+                tableVersionStore.delete(tableVersionKey(database, table.getName(), table.getVersionId()));
+            }
+            case Partition partition -> partitionStore.put(partitionKey(
+                    getTable(partition.getDatabaseName(), partition.getTableName()).getDatabaseName(),
+                    partition.getTableName(), partition.getValues()), partition);
+            case UserDefinedFunction function -> functionStore.put(functionKey(
+                    getDatabase(function.getDatabaseName()).getName(), function.getFunctionName()), function);
+            case Job job -> jobStore.put(job.getName(), job);
+            case Crawler crawler -> crawlerStore.put(crawler.getName(), crawler);
+            case Trigger trigger -> triggerStore.put(trigger.getName(), trigger);
+            case Workflow workflow -> workflowStore.put(workflow.getName(), workflow);
+            case Classifier classifier -> classifierStore.put(classifier.name(), classifier);
+            case Connection connection -> connectionStore.put(connection.getName(), connection);
+            case SecurityConfiguration configuration -> securityConfigurationStore.put(
+                    securityConfigurationKey(region, configuration.getName()), configuration);
+            case DataQualityRuleset ruleset -> dataQualityRulesetStore.put(
+                    dataQualityRulesetKey(region, ruleset.getName()), ruleset);
+            default -> throw new IllegalArgumentException("Not a Glue definition: " + definition.getClass());
+        }
+    }
+
     private static Pattern compileFunctionPattern(String pattern) {
         if (pattern == null) {
             return Pattern.compile(".*");

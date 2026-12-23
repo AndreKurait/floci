@@ -986,6 +986,39 @@
     "StartingPosition",
     "PointInTimeConfiguration"
   ],
+  "AWS::Glue::Classifier": [
+    "CsvClassifier/Name",
+    "GrokClassifier/Name",
+    "JsonClassifier/Name",
+    "XMLClassifier/Name"
+  ],
+  "AWS::Glue::Connection": [
+    "CatalogId",
+    "ConnectionInput/Name"
+  ],
+  "AWS::Glue::Crawler": [
+    "Name"
+  ],
+  "AWS::Glue::CustomEntityType": [
+    "Name"
+  ],
+  "AWS::Glue::DataQualityRuleset": [
+    "Name"
+  ],
+  "AWS::Glue::Job": [
+    "Name"
+  ],
+  "AWS::Glue::SecurityConfiguration": [
+    "Name"
+  ],
+  "AWS::Glue::Trigger": [
+    "Name",
+    "Type",
+    "WorkflowName"
+  ],
+  "AWS::Glue::Workflow": [
+    "Name"
+  ],
   "AWS::GuardDuty::MalwareProtectionPlan": [],
   "AWS::IAM::AccessKey": [
     "UserName",

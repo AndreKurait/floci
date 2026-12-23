@@ -63,6 +63,7 @@ order:
   - AWS::MWAA
   - AWS::Transfer
   - AWS::Backup
+  - AWS::Glue
   - AWS::GuardDuty
   - AWS::Pipes
   - AWS::Kinesis
@@ -176,6 +177,7 @@ service_labels:
   AWS::ElasticLoadBalancingV2: Elastic Load Balancing v2
   AWS::Events: EventBridge
   AWS::EventsV2: EventBridge V2
+  AWS::Glue: Glue
   AWS::GuardDuty: GuardDuty
   AWS::IAM: IAM
   AWS::IoT: IoT Core
@@ -353,6 +355,15 @@ notes:
   AWS::SSM::Association: 'Backing configuration, references, updates, rollback and deletion; State Manager runs it as one `CreateAssociation` makes, see [State Manager associations](ssm.md#state-manager-associations)'
   AWS::SSM::Document: 'JSON content, version selection, replacement and rollback; see SSM documents for unsupported properties'
   AWS::CloudFront::Function: '`KeyValueStoreAssociations` is ignored'
+  AWS::Glue::Classifier: 'takes one of `CsvClassifier`, `GrokClassifier`, `JsonClassifier` and `XMLClassifier`; another name or kind replaces it, and an update leaves a setting that the template drops'
+  AWS::Glue::Connection: 'another name replaces it; an update redefines the connection, so what the template drops is cleared'
+  AWS::Glue::Crawler: 'an update leaves a setting that the template drops, as `UpdateCrawler` does; a running crawler is stopped before it is deleted'
+  AWS::Glue::CustomEntityType: 'an update creates it again under its name, as Glue has no update call for it'
+  AWS::Glue::DataQualityRuleset: '`Description`, `Ruleset` and `Tags` update in place, and a dropped `Description` stays; another `TargetTable` is ignored on an update, as `UpdateDataQualityRuleset` has none'
+  AWS::Glue::Job: 'an update replaces the whole definition, so what the template drops is cleared, but for `GlueVersion` and `Timeout`, which stay'
+  AWS::Glue::SecurityConfiguration: 'an update creates it again under its name, as Glue has no update call for it'
+  AWS::Glue::Trigger: 'another `Type` or `WorkflowName` replaces it; an update leaves a setting that the template drops, and `StartOnCreation` counts for a create alone'
+  AWS::Glue::Workflow: 'an update leaves a setting that the template drops, as `UpdateWorkflow` does'
   AWS::GuardDuty::MalwareProtectionPlan: 'management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected'
   AWS::Bedrock::ApplicationInferenceProfile: 'Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt'
   AWS::BedrockAgentCore::Runtime: 'Ref returns the AgentRuntimeId; LifecycleConfiguration, RequestHeaderConfiguration, FilesystemConfigurations, PlatformVersion and CapacityProviderConfiguration are stored and returned by GetAgentRuntime'

@@ -36,6 +36,24 @@
     "AWS::Events::Connection": "AWS::Events::Connection",
     "AWS::Events::Rule": "AWS::Events::Rule",
     "AWS::EventsV2::ResourcePolicy": "AWS::EventsV2::ResourcePolicy",
+    "AWS::Glue::Classifier": "AWS::Glue::Classifier",
+    "AWS::Glue::Connection": "AWS::Glue::Connection",
+    "AWS::Glue::Crawler": "AWS::Glue::Crawler",
+    "AWS::Glue::CustomEntityType": "AWS::Glue::CustomEntityType",
+    "AWS::Glue::DataCatalogEncryptionSettings": "AWS::Glue::DataCatalogEncryptionSettings",
+    "AWS::Glue::DataQualityRuleset": "AWS::Glue::DataQualityRuleset",
+    "AWS::Glue::Database": "AWS::Glue::Database",
+    "AWS::Glue::Job": "AWS::Glue::Job",
+    "AWS::Glue::Partition": "AWS::Glue::Partition",
+    "AWS::Glue::Registry": "AWS::Glue::Registry",
+    "AWS::Glue::Schema": "AWS::Glue::Schema",
+    "AWS::Glue::SchemaVersion": "AWS::Glue::SchemaVersion",
+    "AWS::Glue::SchemaVersionMetadata": "AWS::Glue::SchemaVersionMetadata",
+    "AWS::Glue::SecurityConfiguration": "AWS::Glue::SecurityConfiguration",
+    "AWS::Glue::Table": "AWS::Glue::Table",
+    "AWS::Glue::Trigger": "AWS::Glue::Trigger",
+    "AWS::Glue::UserDefinedFunction": "AWS::Glue::UserDefinedFunction",
+    "AWS::Glue::Workflow": "AWS::Glue::Workflow",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
@@ -5536,6 +5554,1447 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "AWS::Glue::Classifier": {
+      "type": "structure",
+      "members": {
+        "XMLClassifier": "AWS::Glue::Classifier/XMLClassifier",
+        "CsvClassifier": "AWS::Glue::Classifier/CsvClassifier",
+        "Name": "String",
+        "GrokClassifier": "AWS::Glue::Classifier/GrokClassifier",
+        "JsonClassifier": "AWS::Glue::Classifier/JsonClassifier"
+      }
+    },
+    "AWS::Glue::Classifier/CsvClassifier": {
+      "type": "structure",
+      "members": {
+        "ContainsCustomDatatype": "AWS::Glue::Classifier/CsvClassifier.ContainsCustomDatatype",
+        "QuoteSymbol": "String",
+        "ContainsHeader": "String",
+        "Delimiter": "String",
+        "Header": "AWS::Glue::Classifier/CsvClassifier.Header",
+        "AllowSingleColumn": "Boolean",
+        "CustomDatatypeConfigured": "Boolean",
+        "DisableValueTrimming": "Boolean",
+        "Name": "String"
+      }
+    },
+    "AWS::Glue::Classifier/CsvClassifier.ContainsCustomDatatype": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Classifier/CsvClassifier.Header": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Classifier/GrokClassifier": {
+      "type": "structure",
+      "members": {
+        "CustomPatterns": "String",
+        "GrokPattern": "String",
+        "Classification": "String",
+        "Name": "String"
+      },
+      "required": [
+        "GrokPattern",
+        "Classification"
+      ]
+    },
+    "AWS::Glue::Classifier/JsonClassifier": {
+      "type": "structure",
+      "members": {
+        "JsonPath": "String",
+        "Name": "String"
+      },
+      "required": [
+        "JsonPath"
+      ]
+    },
+    "AWS::Glue::Classifier/XMLClassifier": {
+      "type": "structure",
+      "members": {
+        "RowTag": "String",
+        "Classification": "String",
+        "Name": "String"
+      },
+      "required": [
+        "RowTag",
+        "Classification"
+      ]
+    },
+    "AWS::Glue::Connection": {
+      "type": "structure",
+      "members": {
+        "ConnectionInput": "AWS::Glue::Connection/ConnectionInput",
+        "CatalogId": "String",
+        "Tags": "Json",
+        "Name": "String"
+      },
+      "required": [
+        "ConnectionInput",
+        "CatalogId"
+      ]
+    },
+    "AWS::Glue::Connection/AuthenticationConfiguration": {
+      "type": "structure",
+      "members": {
+        "AuthenticationType": "String",
+        "BasicAuthenticationCredentials": "AWS::Glue::Connection/BasicAuthenticationCredentials",
+        "CustomAuthenticationCredentials": "Json",
+        "KmsKeyArn": "String",
+        "OAuth2Properties": "AWS::Glue::Connection/OAuth2Properties",
+        "SecretArn": "String"
+      },
+      "required": [
+        "AuthenticationType"
+      ]
+    },
+    "AWS::Glue::Connection/AuthorizationCodeProperties": {
+      "type": "structure",
+      "members": {
+        "AuthorizationCode": "String",
+        "RedirectUri": "String"
+      }
+    },
+    "AWS::Glue::Connection/BasicAuthenticationCredentials": {
+      "type": "structure",
+      "members": {
+        "Password": "String",
+        "Username": "String"
+      }
+    },
+    "AWS::Glue::Connection/ConnectionInput": {
+      "type": "structure",
+      "members": {
+        "AthenaProperties": "Json",
+        "AuthenticationConfiguration": "AWS::Glue::Connection/AuthenticationConfiguration",
+        "ConnectionProperties": "Json",
+        "ConnectionType": "String",
+        "Description": "String",
+        "MatchCriteria": "AWS::Glue::Connection/ConnectionInput.MatchCriteria",
+        "Name": "String",
+        "PhysicalConnectionRequirements": "AWS::Glue::Connection/PhysicalConnectionRequirements",
+        "PythonProperties": "Json",
+        "SparkProperties": "Json",
+        "ValidateCredentials": "Boolean",
+        "ValidateForComputeEnvironments": "AWS::Glue::Connection/ConnectionInput.ValidateForComputeEnvironments"
+      },
+      "required": [
+        "ConnectionType"
+      ]
+    },
+    "AWS::Glue::Connection/ConnectionInput.MatchCriteria": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Glue::Connection/ConnectionInput.ValidateForComputeEnvironments": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Glue::Connection/OAuth2ClientApplication": {
+      "type": "structure",
+      "members": {
+        "AWSManagedClientApplicationReference": "String",
+        "UserManagedClientApplicationClientId": "String"
+      }
+    },
+    "AWS::Glue::Connection/OAuth2Credentials": {
+      "type": "structure",
+      "members": {
+        "AccessToken": "String",
+        "JwtToken": "String",
+        "RefreshToken": "String",
+        "UserManagedClientApplicationClientSecret": "String"
+      }
+    },
+    "AWS::Glue::Connection/OAuth2Properties": {
+      "type": "structure",
+      "members": {
+        "AuthorizationCodeProperties": "AWS::Glue::Connection/AuthorizationCodeProperties",
+        "OAuth2ClientApplication": "AWS::Glue::Connection/OAuth2ClientApplication",
+        "OAuth2Credentials": "AWS::Glue::Connection/OAuth2Credentials",
+        "OAuth2GrantType": "String",
+        "TokenUrl": "String",
+        "TokenUrlParametersMap": "Json"
+      }
+    },
+    "AWS::Glue::Connection/PhysicalConnectionRequirements": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZone": "String",
+        "SecurityGroupIdList": "AWS::Glue::Connection/PhysicalConnectionRequirements.SecurityGroupIdList",
+        "SubnetId": "String"
+      }
+    },
+    "AWS::Glue::Connection/PhysicalConnectionRequirements.SecurityGroupIdList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler": {
+      "type": "structure",
+      "members": {
+        "Classifiers": "AWS::Glue::Crawler.Classifiers",
+        "Description": "String",
+        "SchemaChangePolicy": "AWS::Glue::Crawler/SchemaChangePolicy",
+        "Configuration": "String",
+        "RecrawlPolicy": "AWS::Glue::Crawler/RecrawlPolicy",
+        "DatabaseName": "String",
+        "Targets": "AWS::Glue::Crawler/Targets",
+        "CrawlerSecurityConfiguration": "String",
+        "Name": "String",
+        "Role": "String",
+        "LakeFormationConfiguration": "AWS::Glue::Crawler/LakeFormationConfiguration",
+        "Schedule": "AWS::Glue::Crawler/Schedule",
+        "TablePrefix": "String",
+        "Tags": "Json"
+      },
+      "required": [
+        "Role",
+        "Targets"
+      ]
+    },
+    "AWS::Glue::Crawler.Classifiers": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/CatalogTarget": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "DatabaseName": "String",
+        "DlqEventQueueArn": "String",
+        "Tables": "AWS::Glue::Crawler/CatalogTarget.Tables",
+        "EventQueueArn": "String"
+      }
+    },
+    "AWS::Glue::Crawler/CatalogTarget.Tables": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/DeltaTarget": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "CreateNativeDeltaTable": "Boolean",
+        "WriteManifest": "Boolean",
+        "DeltaTables": "AWS::Glue::Crawler/DeltaTarget.DeltaTables"
+      }
+    },
+    "AWS::Glue::Crawler/DeltaTarget.DeltaTables": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/DynamoDBTarget": {
+      "type": "structure",
+      "members": {
+        "Path": "String",
+        "ScanAll": "Boolean",
+        "ScanRate": "Double"
+      }
+    },
+    "AWS::Glue::Crawler/HudiTarget": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "Paths": "AWS::Glue::Crawler/HudiTarget.Paths",
+        "Exclusions": "AWS::Glue::Crawler/HudiTarget.Exclusions",
+        "MaximumTraversalDepth": "Integer"
+      }
+    },
+    "AWS::Glue::Crawler/HudiTarget.Exclusions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/HudiTarget.Paths": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/IcebergTarget": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "Paths": "AWS::Glue::Crawler/IcebergTarget.Paths",
+        "Exclusions": "AWS::Glue::Crawler/IcebergTarget.Exclusions",
+        "MaximumTraversalDepth": "Integer"
+      }
+    },
+    "AWS::Glue::Crawler/IcebergTarget.Exclusions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/IcebergTarget.Paths": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/JdbcTarget": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "Path": "String",
+        "Exclusions": "AWS::Glue::Crawler/JdbcTarget.Exclusions",
+        "EnableAdditionalMetadata": "AWS::Glue::Crawler/JdbcTarget.EnableAdditionalMetadata"
+      }
+    },
+    "AWS::Glue::Crawler/JdbcTarget.EnableAdditionalMetadata": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/JdbcTarget.Exclusions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/LakeFormationConfiguration": {
+      "type": "structure",
+      "members": {
+        "UseLakeFormationCredentials": "Boolean",
+        "AccountId": "String"
+      }
+    },
+    "AWS::Glue::Crawler/MongoDBTarget": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "Path": "String"
+      }
+    },
+    "AWS::Glue::Crawler/RecrawlPolicy": {
+      "type": "structure",
+      "members": {
+        "RecrawlBehavior": "String"
+      }
+    },
+    "AWS::Glue::Crawler/S3Target": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "Path": "String",
+        "SampleSize": "Integer",
+        "Exclusions": "AWS::Glue::Crawler/S3Target.Exclusions",
+        "DlqEventQueueArn": "String",
+        "EventQueueArn": "String"
+      }
+    },
+    "AWS::Glue::Crawler/S3Target.Exclusions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Schedule": {
+      "type": "structure",
+      "members": {
+        "ScheduleExpression": "String"
+      }
+    },
+    "AWS::Glue::Crawler/SchemaChangePolicy": {
+      "type": "structure",
+      "members": {
+        "UpdateBehavior": "String",
+        "DeleteBehavior": "String"
+      }
+    },
+    "AWS::Glue::Crawler/Targets": {
+      "type": "structure",
+      "members": {
+        "S3Targets": "AWS::Glue::Crawler/Targets.S3Targets",
+        "CatalogTargets": "AWS::Glue::Crawler/Targets.CatalogTargets",
+        "DeltaTargets": "AWS::Glue::Crawler/Targets.DeltaTargets",
+        "MongoDBTargets": "AWS::Glue::Crawler/Targets.MongoDBTargets",
+        "JdbcTargets": "AWS::Glue::Crawler/Targets.JdbcTargets",
+        "DynamoDBTargets": "AWS::Glue::Crawler/Targets.DynamoDBTargets",
+        "IcebergTargets": "AWS::Glue::Crawler/Targets.IcebergTargets",
+        "HudiTargets": "AWS::Glue::Crawler/Targets.HudiTargets"
+      }
+    },
+    "AWS::Glue::Crawler/Targets.CatalogTargets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/CatalogTarget",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Targets.DeltaTargets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/DeltaTarget",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Targets.DynamoDBTargets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/DynamoDBTarget",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Targets.HudiTargets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/HudiTarget",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Targets.IcebergTargets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/IcebergTarget",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Targets.JdbcTargets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/JdbcTarget",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Targets.MongoDBTargets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/MongoDBTarget",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Crawler/Targets.S3Targets": {
+      "type": "list",
+      "member": "AWS::Glue::Crawler/S3Target",
+      "uniqueItems": false
+    },
+    "AWS::Glue::CustomEntityType": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "RegexString": "String",
+        "ContextWords": "AWS::Glue::CustomEntityType.ContextWords",
+        "Tags": "Json"
+      }
+    },
+    "AWS::Glue::CustomEntityType.ContextWords": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::DataCatalogEncryptionSettings": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "String",
+        "DataCatalogEncryptionSettings": "AWS::Glue::DataCatalogEncryptionSettings/DataCatalogEncryptionSettings"
+      },
+      "required": [
+        "DataCatalogEncryptionSettings",
+        "CatalogId"
+      ]
+    },
+    "AWS::Glue::DataCatalogEncryptionSettings/ConnectionPasswordEncryption": {
+      "type": "structure",
+      "members": {
+        "KmsKeyId": "String",
+        "ReturnConnectionPasswordEncrypted": "Boolean"
+      }
+    },
+    "AWS::Glue::DataCatalogEncryptionSettings/DataCatalogEncryptionSettings": {
+      "type": "structure",
+      "members": {
+        "ConnectionPasswordEncryption": "AWS::Glue::DataCatalogEncryptionSettings/ConnectionPasswordEncryption",
+        "EncryptionAtRest": "AWS::Glue::DataCatalogEncryptionSettings/EncryptionAtRest"
+      }
+    },
+    "AWS::Glue::DataCatalogEncryptionSettings/EncryptionAtRest": {
+      "type": "structure",
+      "members": {
+        "CatalogEncryptionMode": "String",
+        "CatalogEncryptionServiceRole": "String",
+        "SseAwsKmsKeyId": "String"
+      }
+    },
+    "AWS::Glue::DataQualityRuleset": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Description": "String",
+        "Ruleset": "String",
+        "TargetTable": "AWS::Glue::DataQualityRuleset/DataQualityTargetTable",
+        "ClientToken": "String",
+        "Tags": "AWS::Glue::DataQualityRuleset.Tags"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Glue::DataQualityRuleset.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Glue::DataQualityRuleset/DataQualityTargetTable": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "TableName": "String"
+      },
+      "required": [
+        "DatabaseName",
+        "TableName"
+      ]
+    },
+    "AWS::Glue::Database": {
+      "type": "structure",
+      "members": {
+        "CatalogId": "String",
+        "DatabaseInput": "AWS::Glue::Database/DatabaseInput",
+        "DatabaseName": "String"
+      },
+      "required": [
+        "DatabaseInput",
+        "CatalogId"
+      ]
+    },
+    "AWS::Glue::Database/DataLakePrincipal": {
+      "type": "structure",
+      "members": {
+        "DataLakePrincipalIdentifier": "String"
+      }
+    },
+    "AWS::Glue::Database/DatabaseIdentifier": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "Region": "String",
+        "CatalogId": "String"
+      }
+    },
+    "AWS::Glue::Database/DatabaseInput": {
+      "type": "structure",
+      "members": {
+        "LocationUri": "String",
+        "CreateTableDefaultPermissions": "AWS::Glue::Database/DatabaseInput.CreateTableDefaultPermissions",
+        "Description": "String",
+        "Parameters": "Json",
+        "TargetDatabase": "AWS::Glue::Database/DatabaseIdentifier",
+        "FederatedDatabase": "AWS::Glue::Database/FederatedDatabase",
+        "Name": "String"
+      }
+    },
+    "AWS::Glue::Database/DatabaseInput.CreateTableDefaultPermissions": {
+      "type": "list",
+      "member": "AWS::Glue::Database/PrincipalPrivileges",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Database/FederatedDatabase": {
+      "type": "structure",
+      "members": {
+        "ConnectionName": "String",
+        "Identifier": "String"
+      }
+    },
+    "AWS::Glue::Database/PrincipalPrivileges": {
+      "type": "structure",
+      "members": {
+        "Permissions": "AWS::Glue::Database/PrincipalPrivileges.Permissions",
+        "Principal": "AWS::Glue::Database/DataLakePrincipal"
+      }
+    },
+    "AWS::Glue::Database/PrincipalPrivileges.Permissions": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Job": {
+      "type": "structure",
+      "members": {
+        "Connections": "AWS::Glue::Job/ConnectionsList",
+        "MaxRetries": "Double",
+        "Description": "String",
+        "Timeout": "Integer",
+        "AllocatedCapacity": "Double",
+        "Name": "String",
+        "Role": "String",
+        "DefaultArguments": "Json",
+        "NotificationProperty": "AWS::Glue::Job/NotificationProperty",
+        "WorkerType": "String",
+        "ExecutionClass": "String",
+        "LogUri": "String",
+        "Command": "AWS::Glue::Job/JobCommand",
+        "GlueVersion": "String",
+        "ExecutionProperty": "AWS::Glue::Job/ExecutionProperty",
+        "SecurityConfiguration": "String",
+        "NumberOfWorkers": "Integer",
+        "Tags": "Json",
+        "MaxCapacity": "Double",
+        "NonOverridableArguments": "Json",
+        "MaintenanceWindow": "String",
+        "JobMode": "String",
+        "JobRunQueuingEnabled": "Boolean"
+      },
+      "required": [
+        "Role",
+        "Command"
+      ]
+    },
+    "AWS::Glue::Job/ConnectionsList": {
+      "type": "structure",
+      "members": {
+        "Connections": "AWS::Glue::Job/ConnectionsList.Connections"
+      }
+    },
+    "AWS::Glue::Job/ConnectionsList.Connections": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Job/ExecutionProperty": {
+      "type": "structure",
+      "members": {
+        "MaxConcurrentRuns": "Double"
+      }
+    },
+    "AWS::Glue::Job/JobCommand": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "PythonVersion": "String",
+        "Runtime": "String",
+        "ScriptLocation": "String"
+      }
+    },
+    "AWS::Glue::Job/NotificationProperty": {
+      "type": "structure",
+      "members": {
+        "NotifyDelayAfter": "Integer"
+      }
+    },
+    "AWS::Glue::Partition": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "TableName": "String",
+        "CatalogId": "String",
+        "PartitionInput": "AWS::Glue::Partition/PartitionInput",
+        "IdentifierPartitionInputValues": "String"
+      },
+      "required": [
+        "TableName",
+        "DatabaseName",
+        "CatalogId",
+        "PartitionInput"
+      ]
+    },
+    "AWS::Glue::Partition/Column": {
+      "type": "structure",
+      "members": {
+        "Comment": "String",
+        "Type": "String",
+        "Name": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Glue::Partition/Order": {
+      "type": "structure",
+      "members": {
+        "Column": "String",
+        "SortOrder": "Integer"
+      },
+      "required": [
+        "Column"
+      ]
+    },
+    "AWS::Glue::Partition/PartitionInput": {
+      "type": "structure",
+      "members": {
+        "StorageDescriptor": "AWS::Glue::Partition/StorageDescriptor",
+        "Values": "AWS::Glue::Partition/PartitionInput.Values",
+        "Parameters": "Json"
+      },
+      "required": [
+        "Values"
+      ]
+    },
+    "AWS::Glue::Partition/PartitionInput.Values": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Partition/SchemaId": {
+      "type": "structure",
+      "members": {
+        "RegistryName": "String",
+        "SchemaName": "String",
+        "SchemaArn": "String"
+      }
+    },
+    "AWS::Glue::Partition/SchemaReference": {
+      "type": "structure",
+      "members": {
+        "SchemaId": "AWS::Glue::Partition/SchemaId",
+        "SchemaVersionId": "String",
+        "SchemaVersionNumber": "Integer"
+      }
+    },
+    "AWS::Glue::Partition/SerdeInfo": {
+      "type": "structure",
+      "members": {
+        "Parameters": "Json",
+        "SerializationLibrary": "String",
+        "Name": "String"
+      }
+    },
+    "AWS::Glue::Partition/SkewedInfo": {
+      "type": "structure",
+      "members": {
+        "SkewedColumnValues": "AWS::Glue::Partition/SkewedInfo.SkewedColumnValues",
+        "SkewedColumnValueLocationMaps": "Json",
+        "SkewedColumnNames": "AWS::Glue::Partition/SkewedInfo.SkewedColumnNames"
+      }
+    },
+    "AWS::Glue::Partition/SkewedInfo.SkewedColumnNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Partition/SkewedInfo.SkewedColumnValues": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Partition/StorageDescriptor": {
+      "type": "structure",
+      "members": {
+        "StoredAsSubDirectories": "Boolean",
+        "Parameters": "Json",
+        "BucketColumns": "AWS::Glue::Partition/StorageDescriptor.BucketColumns",
+        "NumberOfBuckets": "Integer",
+        "OutputFormat": "String",
+        "Columns": "AWS::Glue::Partition/StorageDescriptor.Columns",
+        "SerdeInfo": "AWS::Glue::Partition/SerdeInfo",
+        "SortColumns": "AWS::Glue::Partition/StorageDescriptor.SortColumns",
+        "Compressed": "Boolean",
+        "SchemaReference": "AWS::Glue::Partition/SchemaReference",
+        "SkewedInfo": "AWS::Glue::Partition/SkewedInfo",
+        "InputFormat": "String",
+        "Location": "String"
+      }
+    },
+    "AWS::Glue::Partition/StorageDescriptor.BucketColumns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Partition/StorageDescriptor.Columns": {
+      "type": "list",
+      "member": "AWS::Glue::Partition/Column",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Partition/StorageDescriptor.SortColumns": {
+      "type": "list",
+      "member": "AWS::Glue::Partition/Order",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Registry": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Glue::Registry.Arn",
+        "Name": "AWS::Glue::Registry.Name",
+        "Description": "AWS::Glue::Registry.Description",
+        "Tags": "AWS::Glue::Registry.Tags"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Glue::Registry.Arn": {
+      "type": "string",
+      "pattern": "arn:aws(-(cn|us-gov|iso(-[bef])?))?:glue:.*"
+    },
+    "AWS::Glue::Registry.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1000
+    },
+    "AWS::Glue::Registry.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Glue::Registry.Tags": {
+      "type": "list",
+      "member": "AWS::Glue::Registry/Tag",
+      "minItems": 0,
+      "maxItems": 10
+    },
+    "AWS::Glue::Registry/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Glue::Registry/Tag.Key",
+        "Value": "AWS::Glue::Registry/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Glue::Registry/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Glue::Registry/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Glue::Schema": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Glue::Schema.Arn",
+        "Registry": "AWS::Glue::Schema/Registry",
+        "Name": "AWS::Glue::Schema.Name",
+        "Description": "AWS::Glue::Schema.Description",
+        "DataFormat": "String",
+        "Compatibility": "String",
+        "SchemaDefinition": "AWS::Glue::Schema.SchemaDefinition",
+        "CheckpointVersion": "AWS::Glue::Schema/SchemaVersion",
+        "Tags": "AWS::Glue::Schema.Tags",
+        "InitialSchemaVersionId": "AWS::Glue::Schema.InitialSchemaVersionId"
+      },
+      "required": [
+        "Name",
+        "DataFormat",
+        "Compatibility"
+      ]
+    },
+    "AWS::Glue::Schema.Arn": {
+      "type": "string",
+      "pattern": "arn:aws(-(cn|us-gov|iso(-[bef])?))?:glue:.*"
+    },
+    "AWS::Glue::Schema.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1000
+    },
+    "AWS::Glue::Schema.InitialSchemaVersionId": {
+      "type": "string",
+      "pattern": "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+    },
+    "AWS::Glue::Schema.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Glue::Schema.SchemaDefinition": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 170000
+    },
+    "AWS::Glue::Schema.Tags": {
+      "type": "list",
+      "member": "AWS::Glue::Schema/Tag",
+      "minItems": 0,
+      "maxItems": 10
+    },
+    "AWS::Glue::Schema/Registry": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Glue::Schema/Registry.Name",
+        "Arn": "AWS::Glue::Schema/Registry.Arn"
+      }
+    },
+    "AWS::Glue::Schema/Registry.Arn": {
+      "type": "string",
+      "pattern": "arn:aws(-(cn|us-gov|iso(-[bef])?))?:glue:.*"
+    },
+    "AWS::Glue::Schema/Registry.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Glue::Schema/SchemaVersion": {
+      "type": "structure",
+      "members": {
+        "IsLatest": "Boolean",
+        "VersionNumber": "Integer"
+      }
+    },
+    "AWS::Glue::Schema/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Glue::Schema/Tag.Key",
+        "Value": "AWS::Glue::Schema/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Glue::Schema/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Glue::Schema/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Glue::SchemaVersion": {
+      "type": "structure",
+      "members": {
+        "Schema": "AWS::Glue::SchemaVersion/Schema",
+        "SchemaDefinition": "AWS::Glue::SchemaVersion.SchemaDefinition",
+        "VersionId": "AWS::Glue::SchemaVersion.VersionId"
+      },
+      "required": [
+        "Schema",
+        "SchemaDefinition"
+      ]
+    },
+    "AWS::Glue::SchemaVersion.SchemaDefinition": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 170000
+    },
+    "AWS::Glue::SchemaVersion.VersionId": {
+      "type": "string",
+      "pattern": "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+    },
+    "AWS::Glue::SchemaVersion/Schema": {
+      "type": "structure",
+      "members": {
+        "SchemaArn": "AWS::Glue::SchemaVersion/Schema.SchemaArn",
+        "SchemaName": "AWS::Glue::SchemaVersion/Schema.SchemaName",
+        "RegistryName": "AWS::Glue::SchemaVersion/Schema.RegistryName"
+      }
+    },
+    "AWS::Glue::SchemaVersion/Schema.RegistryName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Glue::SchemaVersion/Schema.SchemaArn": {
+      "type": "string",
+      "pattern": "arn:(aws|aws-us-gov|aws-cn):glue:.*"
+    },
+    "AWS::Glue::SchemaVersion/Schema.SchemaName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Glue::SchemaVersionMetadata": {
+      "type": "structure",
+      "members": {
+        "SchemaVersionId": "AWS::Glue::SchemaVersionMetadata.SchemaVersionId",
+        "Key": "AWS::Glue::SchemaVersionMetadata.Key",
+        "Value": "AWS::Glue::SchemaVersionMetadata.Value"
+      },
+      "required": [
+        "SchemaVersionId",
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Glue::SchemaVersionMetadata.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Glue::SchemaVersionMetadata.SchemaVersionId": {
+      "type": "string",
+      "pattern": "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+    },
+    "AWS::Glue::SchemaVersionMetadata.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::Glue::SecurityConfiguration": {
+      "type": "structure",
+      "members": {
+        "EncryptionConfiguration": "AWS::Glue::SecurityConfiguration/EncryptionConfiguration",
+        "Name": "String"
+      },
+      "required": [
+        "EncryptionConfiguration",
+        "Name"
+      ]
+    },
+    "AWS::Glue::SecurityConfiguration/CloudWatchEncryption": {
+      "type": "structure",
+      "members": {
+        "KmsKeyArn": "String",
+        "CloudWatchEncryptionMode": "String"
+      }
+    },
+    "AWS::Glue::SecurityConfiguration/EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "S3Encryptions": "AWS::Glue::SecurityConfiguration/EncryptionConfiguration.S3Encryptions",
+        "JobBookmarksEncryption": "AWS::Glue::SecurityConfiguration/JobBookmarksEncryption",
+        "CloudWatchEncryption": "AWS::Glue::SecurityConfiguration/CloudWatchEncryption"
+      }
+    },
+    "AWS::Glue::SecurityConfiguration/EncryptionConfiguration.S3Encryptions": {
+      "type": "list",
+      "member": "AWS::Glue::SecurityConfiguration/S3Encryption"
+    },
+    "AWS::Glue::SecurityConfiguration/JobBookmarksEncryption": {
+      "type": "structure",
+      "members": {
+        "KmsKeyArn": "String",
+        "JobBookmarksEncryptionMode": "String"
+      }
+    },
+    "AWS::Glue::SecurityConfiguration/S3Encryption": {
+      "type": "structure",
+      "members": {
+        "KmsKeyArn": "String",
+        "S3EncryptionMode": "String"
+      }
+    },
+    "AWS::Glue::Table": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "TableInput": "AWS::Glue::Table/TableInput",
+        "OpenTableFormatInput": "AWS::Glue::Table/OpenTableFormatInput",
+        "CatalogId": "String",
+        "Name": "String"
+      },
+      "required": [
+        "DatabaseName",
+        "CatalogId"
+      ]
+    },
+    "AWS::Glue::Table/Column": {
+      "type": "structure",
+      "members": {
+        "Comment": "String",
+        "Type": "String",
+        "Name": "String"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Glue::Table/IcebergInput": {
+      "type": "structure",
+      "members": {
+        "MetadataOperation": "AWS::Glue::Table/MetadataOperation",
+        "Version": "String",
+        "IcebergTableInput": "AWS::Glue::Table/IcebergTableInput"
+      }
+    },
+    "AWS::Glue::Table/IcebergPartitionField": {
+      "type": "structure",
+      "members": {
+        "SourceId": "Integer",
+        "Transform": "String",
+        "Name": "String",
+        "FieldId": "Integer"
+      },
+      "required": [
+        "SourceId",
+        "Transform",
+        "Name"
+      ]
+    },
+    "AWS::Glue::Table/IcebergPartitionSpec": {
+      "type": "structure",
+      "members": {
+        "Fields": "AWS::Glue::Table/IcebergPartitionSpec.Fields",
+        "SpecId": "Integer"
+      },
+      "required": [
+        "Fields"
+      ]
+    },
+    "AWS::Glue::Table/IcebergPartitionSpec.Fields": {
+      "type": "list",
+      "member": "AWS::Glue::Table/IcebergPartitionField"
+    },
+    "AWS::Glue::Table/IcebergSchema": {
+      "type": "structure",
+      "members": {
+        "SchemaId": "Integer",
+        "IdentifierFieldIds": "AWS::Glue::Table/IcebergSchema.IdentifierFieldIds",
+        "Type": "String",
+        "Fields": "AWS::Glue::Table/IcebergSchema.Fields"
+      },
+      "required": [
+        "Fields"
+      ]
+    },
+    "AWS::Glue::Table/IcebergSchema.Fields": {
+      "type": "list",
+      "member": "AWS::Glue::Table/IcebergStructField"
+    },
+    "AWS::Glue::Table/IcebergSchema.IdentifierFieldIds": {
+      "type": "list",
+      "member": "Integer"
+    },
+    "AWS::Glue::Table/IcebergSortField": {
+      "type": "structure",
+      "members": {
+        "SourceId": "Integer",
+        "Transform": "String",
+        "Direction": "String",
+        "NullOrder": "String"
+      },
+      "required": [
+        "SourceId",
+        "Transform",
+        "Direction",
+        "NullOrder"
+      ]
+    },
+    "AWS::Glue::Table/IcebergSortOrder": {
+      "type": "structure",
+      "members": {
+        "OrderId": "Integer",
+        "Fields": "AWS::Glue::Table/IcebergSortOrder.Fields"
+      },
+      "required": [
+        "OrderId",
+        "Fields"
+      ]
+    },
+    "AWS::Glue::Table/IcebergSortOrder.Fields": {
+      "type": "list",
+      "member": "AWS::Glue::Table/IcebergSortField"
+    },
+    "AWS::Glue::Table/IcebergStructField": {
+      "type": "structure",
+      "members": {
+        "Id": "Integer",
+        "Name": "String",
+        "Type": "String",
+        "Required": "Boolean",
+        "Doc": "String"
+      },
+      "required": [
+        "Id",
+        "Name",
+        "Type",
+        "Required"
+      ]
+    },
+    "AWS::Glue::Table/IcebergTableInput": {
+      "type": "structure",
+      "members": {
+        "Location": "String",
+        "Schema": "AWS::Glue::Table/IcebergSchema",
+        "PartitionSpec": "AWS::Glue::Table/IcebergPartitionSpec",
+        "WriteOrder": "AWS::Glue::Table/IcebergSortOrder",
+        "Properties": "AWS::Glue::Table/IcebergTableInput.Properties"
+      },
+      "required": [
+        "Location",
+        "Schema"
+      ]
+    },
+    "AWS::Glue::Table/IcebergTableInput.Properties": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::Glue::Table/MetadataOperation": {
+      "type": "string"
+    },
+    "AWS::Glue::Table/OpenTableFormatInput": {
+      "type": "structure",
+      "members": {
+        "IcebergInput": "AWS::Glue::Table/IcebergInput"
+      }
+    },
+    "AWS::Glue::Table/Order": {
+      "type": "structure",
+      "members": {
+        "Column": "String",
+        "SortOrder": "Integer"
+      },
+      "required": [
+        "Column",
+        "SortOrder"
+      ]
+    },
+    "AWS::Glue::Table/SchemaId": {
+      "type": "structure",
+      "members": {
+        "RegistryName": "String",
+        "SchemaName": "String",
+        "SchemaArn": "String"
+      }
+    },
+    "AWS::Glue::Table/SchemaReference": {
+      "type": "structure",
+      "members": {
+        "SchemaId": "AWS::Glue::Table/SchemaId",
+        "SchemaVersionId": "String",
+        "SchemaVersionNumber": "Integer"
+      }
+    },
+    "AWS::Glue::Table/SerdeInfo": {
+      "type": "structure",
+      "members": {
+        "Parameters": "Json",
+        "SerializationLibrary": "String",
+        "Name": "String"
+      }
+    },
+    "AWS::Glue::Table/SkewedInfo": {
+      "type": "structure",
+      "members": {
+        "SkewedColumnValues": "AWS::Glue::Table/SkewedInfo.SkewedColumnValues",
+        "SkewedColumnValueLocationMaps": "Json",
+        "SkewedColumnNames": "AWS::Glue::Table/SkewedInfo.SkewedColumnNames"
+      }
+    },
+    "AWS::Glue::Table/SkewedInfo.SkewedColumnNames": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Table/SkewedInfo.SkewedColumnValues": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Table/StorageDescriptor": {
+      "type": "structure",
+      "members": {
+        "StoredAsSubDirectories": "Boolean",
+        "Parameters": "Json",
+        "BucketColumns": "AWS::Glue::Table/StorageDescriptor.BucketColumns",
+        "NumberOfBuckets": "Integer",
+        "OutputFormat": "String",
+        "Columns": "AWS::Glue::Table/StorageDescriptor.Columns",
+        "SerdeInfo": "AWS::Glue::Table/SerdeInfo",
+        "SortColumns": "AWS::Glue::Table/StorageDescriptor.SortColumns",
+        "Compressed": "Boolean",
+        "SchemaReference": "AWS::Glue::Table/SchemaReference",
+        "SkewedInfo": "AWS::Glue::Table/SkewedInfo",
+        "InputFormat": "String",
+        "Location": "String"
+      }
+    },
+    "AWS::Glue::Table/StorageDescriptor.BucketColumns": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Table/StorageDescriptor.Columns": {
+      "type": "list",
+      "member": "AWS::Glue::Table/Column",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Table/StorageDescriptor.SortColumns": {
+      "type": "list",
+      "member": "AWS::Glue::Table/Order",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Table/TableIdentifier": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": "String",
+        "Region": "String",
+        "CatalogId": "String",
+        "Name": "String"
+      }
+    },
+    "AWS::Glue::Table/TableInput": {
+      "type": "structure",
+      "members": {
+        "Owner": "String",
+        "ViewOriginalText": "String",
+        "Description": "String",
+        "TableType": "String",
+        "Parameters": "Json",
+        "ViewExpandedText": "String",
+        "StorageDescriptor": "AWS::Glue::Table/StorageDescriptor",
+        "TargetTable": "AWS::Glue::Table/TableIdentifier",
+        "PartitionKeys": "AWS::Glue::Table/TableInput.PartitionKeys",
+        "Retention": "Integer",
+        "Name": "String",
+        "ViewDefinition": "AWS::Glue::Table/ViewDefinition"
+      }
+    },
+    "AWS::Glue::Table/TableInput.PartitionKeys": {
+      "type": "list",
+      "member": "AWS::Glue::Table/Column",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Table/ViewDefinition": {
+      "type": "structure",
+      "members": {
+        "IsProtected": "Boolean",
+        "Definer": "String",
+        "SubObjects": "AWS::Glue::Table/ViewDefinition.SubObjects",
+        "Representations": "AWS::Glue::Table/ViewDefinition.Representations"
+      }
+    },
+    "AWS::Glue::Table/ViewDefinition.Representations": {
+      "type": "list",
+      "member": "AWS::Glue::Table/ViewRepresentation"
+    },
+    "AWS::Glue::Table/ViewDefinition.SubObjects": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::Glue::Table/ViewRepresentation": {
+      "type": "structure",
+      "members": {
+        "Dialect": "String",
+        "DialectVersion": "String",
+        "ViewOriginalText": "String",
+        "ViewExpandedText": "String",
+        "ValidationConnection": "String"
+      }
+    },
+    "AWS::Glue::Trigger": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "StartOnCreation": "Boolean",
+        "Description": "String",
+        "Actions": "AWS::Glue::Trigger.Actions",
+        "EventBatchingCondition": "AWS::Glue::Trigger/EventBatchingCondition",
+        "WorkflowName": "String",
+        "Schedule": "String",
+        "Tags": "Json",
+        "Name": "String",
+        "Predicate": "AWS::Glue::Trigger/Predicate"
+      },
+      "required": [
+        "Type",
+        "Actions"
+      ]
+    },
+    "AWS::Glue::Trigger.Actions": {
+      "type": "list",
+      "member": "AWS::Glue::Trigger/Action",
+      "uniqueItems": false
+    },
+    "AWS::Glue::Trigger/Action": {
+      "type": "structure",
+      "members": {
+        "NotificationProperty": "AWS::Glue::Trigger/NotificationProperty",
+        "CrawlerName": "String",
+        "Timeout": "Integer",
+        "JobName": "String",
+        "Arguments": "Json",
+        "SecurityConfiguration": "String"
+      }
+    },
+    "AWS::Glue::Trigger/Condition": {
+      "type": "structure",
+      "members": {
+        "JobName": "String",
+        "CrawlerName": "String",
+        "State": "String",
+        "CrawlState": "String",
+        "LogicalOperator": "String"
+      }
+    },
+    "AWS::Glue::Trigger/EventBatchingCondition": {
+      "type": "structure",
+      "members": {
+        "BatchSize": "Integer",
+        "BatchWindow": "Integer"
+      },
+      "required": [
+        "BatchSize"
+      ]
+    },
+    "AWS::Glue::Trigger/NotificationProperty": {
+      "type": "structure",
+      "members": {
+        "NotifyDelayAfter": "Integer"
+      }
+    },
+    "AWS::Glue::Trigger/Predicate": {
+      "type": "structure",
+      "members": {
+        "Logical": "String",
+        "Conditions": "AWS::Glue::Trigger/Predicate.Conditions"
+      }
+    },
+    "AWS::Glue::Trigger/Predicate.Conditions": {
+      "type": "list",
+      "member": "AWS::Glue::Trigger/Condition",
+      "uniqueItems": false
+    },
+    "AWS::Glue::UserDefinedFunction": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "DatabaseName": "AWS::Glue::UserDefinedFunction.DatabaseName",
+        "FunctionName": "AWS::Glue::UserDefinedFunction.FunctionName",
+        "ClassName": "AWS::Glue::UserDefinedFunction.ClassName",
+        "OwnerName": "AWS::Glue::UserDefinedFunction.OwnerName",
+        "OwnerType": "String",
+        "FunctionType": "String",
+        "ResourceUris": "AWS::Glue::UserDefinedFunction.ResourceUris",
+        "ArtifactLocation": "AWS::Glue::UserDefinedFunction.ArtifactLocation",
+        "GovernanceMode": "String"
+      },
+      "required": [
+        "DatabaseName",
+        "FunctionName"
+      ]
+    },
+    "AWS::Glue::UserDefinedFunction.ArtifactLocation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+    },
+    "AWS::Glue::UserDefinedFunction.ClassName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+    },
+    "AWS::Glue::UserDefinedFunction.DatabaseName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+    },
+    "AWS::Glue::UserDefinedFunction.FunctionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+    },
+    "AWS::Glue::UserDefinedFunction.OwnerName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+    },
+    "AWS::Glue::UserDefinedFunction.ResourceUris": {
+      "type": "list",
+      "member": "AWS::Glue::UserDefinedFunction/ResourceUri",
+      "maxItems": 1000
+    },
+    "AWS::Glue::UserDefinedFunction/ResourceUri": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "String",
+        "Uri": "AWS::Glue::UserDefinedFunction/ResourceUri.Uri",
+        "LastModified": "String"
+      }
+    },
+    "AWS::Glue::UserDefinedFunction/ResourceUri.Uri": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+    },
+    "AWS::Glue::Workflow": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "Tags": "Json",
+        "DefaultRunProperties": "Json",
+        "Name": "String",
+        "MaxConcurrentRuns": "Integer"
+      }
     },
     "AWS::Lambda::Function": {
       "type": "structure",
