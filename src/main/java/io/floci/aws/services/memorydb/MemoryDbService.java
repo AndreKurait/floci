@@ -106,6 +106,17 @@ public class MemoryDbService {
                 new TypeReference<Map<String, User>>() {});
         this.acls = storageFactory.create("memorydb", "memorydb-acls.json",
                 new TypeReference<Map<String, Acl>>() {});
+        registerLegacyOwners();
+    }
+
+    /** Clusters, users and ACLs saved before accounts sit under bare keys and go to the account their ARN names. */
+    private void registerLegacyOwners() {
+        AccountAwareStorageBackend.registerLegacyOwner(clusters,
+                cluster -> AwsArnUtils.accountOrDefault(cluster.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(users,
+                user -> AwsArnUtils.accountOrDefault(user.getArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(acls,
+                acl -> AwsArnUtils.accountOrDefault(acl.getArn(), null));
     }
 
     // ──────────────────────────── Clusters ────────────────────────────

@@ -1,5 +1,6 @@
 package io.floci.aws.services.memorydb;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.VpcResource;
@@ -50,6 +51,9 @@ public class MemoryDbSubnetGroups {
         this.regionResolver = regionResolver;
         this.ec2 = ec2;
         this.vpcs = vpcs;
+        // Subnet groups saved before accounts sit under bare keys and go to the account their ARN names.
+        AccountAwareStorageBackend.registerLegacyOwner(groups,
+                group -> AwsArnUtils.accountOrDefault(group.getArn(), null));
     }
 
     /** The name {@code requested} is stored under, and named by in ARNs. */
