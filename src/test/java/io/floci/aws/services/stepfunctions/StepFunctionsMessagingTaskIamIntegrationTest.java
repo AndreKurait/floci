@@ -540,17 +540,40 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         assertEquals(1, sink.receive().size());
     }
 
-    /** The name and each ARN reach the same bus, whichever account the ARN names, so that bus decides. */
-    @ParameterizedTest
-    @CsvSource({"name", "arn", "foreign-arn"})
-    void aBusNamedByItsArnIsTheBusItsLookupReaches(String form) throws Exception {
+    /**
+     * An entry naming another account's bus by its ARN is sent there, never to the state machine's account's bus of
+     * that name, and needs that bus's policy beside the role's: "you can allow PutEvents, PutRule, and PutTargets API
+     * calls from another account" (EventBridge user guide, "Permissions for event buses in Amazon EventBridge").
+     */
+    @Test
+    void aBusOfAnotherAccountNeedsItsPolicyAndReceivesTheEntry() throws Exception {
         Target target = target("events:putEvents");
         String name = busName(target.resourceArn());
-        String given = switch (form) {
-            case "name" -> name;
-            case "arn" -> target.resourceArn();
-            default -> "arn:aws:events:" + REGION + ":" + OTHER_ACCOUNT + ":event-bus/" + name;
-        };
+        String foreignBus = "arn:aws:events:" + REGION + ":" + OTHER_ACCOUNT + ":event-bus/" + name;
+        events(OTHER_ACCOUNT, "CreateEventBus", Map.of("Name", name));
+        cleanup.register(() -> events(OTHER_ACCOUNT, "DeleteEventBus", Map.of("Name", name)));
+        SqsTestQueue foreignSink = eventSink(OTHER_ACCOUNT, name, target.source());
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::events:putEvents",
+                "Parameters", Map.of("Entries", List.of(entry(foreignBus, target.source()))), "End", true);
+        String role = role(STATES_TRUST, allow(foreignBus, "events:PutEvents"));
+
+        assertFailed(terminal(start(machine(task, role), "{}")), "EventBridge.AccessDeniedException");
+        assertEquals(0, foreignSink.receive().size());
+
+        events(OTHER_ACCOUNT, "PutPermission", Map.of("EventBusName", name, "StatementId", "s",
+                "Action", "events:PutEvents", "Principal", ACCOUNT));
+        Response allowed = terminal(start(machine(task, role), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(ACCOUNT, foreignSink.awaitJson(Duration.ofSeconds(5)).path("account").asString());
+        assertNothingDelivered(target);
+    }
+
+    /** The name and the ARN reach the same bus, so that bus decides. */
+    @ParameterizedTest
+    @CsvSource({"name", "arn"})
+    void aBusNamedByItsArnIsTheBusItsLookupReaches(String form) throws Exception {
+        Target target = target("events:putEvents");
+        String given = "arn".equals(form) ? target.resourceArn() : busName(target.resourceArn());
         Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::events:putEvents",
                 "Parameters", Map.of("Entries", List.of(entry(given, target.source()))), "End", true);
 

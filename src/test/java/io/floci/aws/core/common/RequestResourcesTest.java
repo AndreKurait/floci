@@ -2075,8 +2075,8 @@ class RequestResourcesTest {
 
     /**
      * An EventBridge rule is on the event bus its request names, by name or ARN, or on the default one when it names
-     * none, whose rules have no bus in their ARN; a bus of another account names that account's rule, as given and
-     * as the caller's own, which Floci acts on.
+     * none, whose rules have no bus in their ARN; a bus of another account or Region names that one's rule, never the
+     * caller's of that name.
      */
     @Test
     void aRuleIsOnTheEventBusItsRequestNames() {
@@ -2090,10 +2090,12 @@ class RequestResourcesTest {
                 json("{\"Name\":\"r\",\"EventBusName\":\"" + events + "event-bus/orders\"}"), EVENTS));
         assertEquals(List.of(events + "rule/r"), of("events:DescribeRule",
                 json("{\"Name\":\"r\",\"EventBusName\":\"" + events + "event-bus/default\"}"), EVENTS));
-        assertEquals(List.of("arn:aws:events:eu-west-1:111122223333:rule/orders/r",
-                "arn:aws:events:us-east-1:111122223333:rule/orders/r", "arn:aws:events:eu-west-1:000000000000:rule/orders/r",
-                events + "rule/orders/r"), of("events:DescribeRule", json("{\"Name\":\"r\",\"EventBusName\":"
-                + "\"arn:aws:events:eu-west-1:111122223333:event-bus/orders\"}"), EVENTS));
+        assertEquals(List.of("arn:aws:events:eu-west-1:111122223333:rule/orders/r"), of("events:DescribeRule",
+                json("{\"Name\":\"r\",\"EventBusName\":\"arn:aws:events:eu-west-1:111122223333:event-bus/orders\"}"),
+                EVENTS));
+        assertEquals(List.of("arn:aws:events:eu-west-1:000000000000:rule/orders/r"), of("events:DescribeRule",
+                json("{\"Name\":\"r\",\"EventBusName\":\"arn:aws:events:eu-west-1:000000000000:event-bus/orders\"}"),
+                EVENTS));
         // A target's rule is named by Rule.
         assertEquals(List.of(events + "rule/orders/r"), of("events:PutTargets", json("{\"Rule\":\"r\","
                 + "\"EventBusName\":\"orders\",\"Targets\":[{\"Id\":\"1\",\"Arn\":\"arn:aws:sqs:us-east-1:000000000000:q\"}]}"), EVENTS));
@@ -2105,13 +2107,13 @@ class RequestResourcesTest {
     }
 
     /**
-     * A rule on another account's default event bus is that account's, checked as the caller's too, and a bus ARN
-     * leaving its account and Region empty, or a null bus, names the caller's, which the handler acts on.
+     * A rule on another account's default event bus is that account's, and a bus ARN leaving its account and Region
+     * empty, or a null bus, names the caller's, which the handler acts on.
      */
     @Test
     void aRuleIsOnTheEventBusItsHandlerActsOn() {
         String events = "arn:aws:events:us-east-1:000000000000:";
-        assertEquals(List.of("arn:aws:events:us-east-1:111122223333:rule/r", events + "rule/r"),
+        assertEquals(List.of("arn:aws:events:us-east-1:111122223333:rule/r"),
                 of("events:DescribeRule", json("{\"Name\":\"r\",\"EventBusName\":"
                 + "\"arn:aws:events:us-east-1:111122223333:event-bus/default\"}"), EVENTS));
         assertEquals(List.of(events + "rule/orders/r"), of("events:DescribeRule",
@@ -2137,12 +2139,9 @@ class RequestResourcesTest {
                         + "{\"EventBusName\":\"audit\"},{\"EventBusName\":\"orders\"}]}"), EVENTS));
         assertEquals(List.of(events + "event-bus/default"), of("events:PutEvents",
                 json("{\"Entries\":[{\"EventBusName\":null},{\"EventBusName\":\"\"},{\"EventBusName\":\" \"}]}"), EVENTS));
-        // Each ARN puts its entry's bus in its own account and Region, checked as the caller's too.
-        assertEquals(List.of("arn:aws:events:eu-west-1:111122223333:event-bus/orders",
-                "arn:aws:events:us-east-1:111122223333:event-bus/orders",
-                "arn:aws:events:eu-west-1:000000000000:event-bus/orders", events + "event-bus/orders",
-                events + "event-bus/audit", "arn:aws:events:us-east-1:444455556666:event-bus/billing",
-                events + "event-bus/billing"), of("events:PutEvents", json("{\"Entries\":["
+        // Each ARN puts its entry's bus in its own account and Region.
+        assertEquals(List.of("arn:aws:events:eu-west-1:111122223333:event-bus/orders", events + "event-bus/audit",
+                "arn:aws:events:us-east-1:444455556666:event-bus/billing"), of("events:PutEvents", json("{\"Entries\":["
                 + "{\"EventBusName\":\"arn:aws:events:eu-west-1:111122223333:event-bus/orders\"},"
                 + "{\"EventBusName\":\"audit\"},"
                 + "{\"EventBusName\":\"arn:aws:events:us-east-1:444455556666:event-bus/billing\"}]}"), EVENTS));

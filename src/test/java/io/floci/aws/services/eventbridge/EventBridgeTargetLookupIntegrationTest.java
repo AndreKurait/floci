@@ -88,15 +88,23 @@ class EventBridgeTargetLookupIntegrationTest {
         String account = Long.toString(ACCOUNTS.incrementAndGet());
         try (Scenario owner = new Scenario(account, Region.US_EAST_1);
              Scenario other = new Scenario(account, Region.of(otherRegion))) {
-            assertScopedIsolation(owner, other);
+            String arn = assertScopedIsolation(owner, other);
+            if (Region.of(otherRegion).metadata().partition().id().equals("aws")) {
+                assertEquals(Set.of("owned"), names(other.client, arn, owner.target("one"), 100));
+                assertEquals(Set.of("owned"), other.client.listRules(request -> request.eventBusName(arn)).rules()
+                        .stream().map(Rule::name).collect(Collectors.toSet()));
+            } else {
+                assertRefused("ResourceNotFoundException", other.client, arn, owner.target("one"));
+            }
         }
     }
 
     @Test
-    void sameBusNamesAndArnAliasesRemainScopedByAccount() {
+    void sameBusNamesRemainScopedByAccountAndAnotherAccountsArnIsRefused() {
         try (Scenario owner = scenario(Region.US_EAST_1);
              Scenario other = scenario(Region.US_EAST_1)) {
-            assertScopedIsolation(owner, other);
+            String arn = assertScopedIsolation(owner, other);
+            assertRefused("AccessDeniedException", other.client, arn, owner.target("one"));
         }
     }
 
@@ -165,7 +173,15 @@ class EventBridgeTargetLookupIntegrationTest {
         }
     }
 
-    private static void assertScopedIsolation(Scenario owner, Scenario other) {
+    private static void assertRefused(String code, EventBridgeClient client, String busArn, String target) {
+        assertEquals(code, assertThrows(EventBridgeException.class,
+                () -> names(client, busArn, target, 100)).awsErrorDetails().errorCode());
+        assertEquals(code, assertThrows(EventBridgeException.class,
+                () -> client.listRules(request -> request.eventBusName(busArn))).awsErrorDetails().errorCode());
+    }
+
+    /** Checks that each reads its own bus of one name, and returns the ARN of the owner's. */
+    private static String assertScopedIsolation(Scenario owner, Scenario other) {
         String bus = owner.bus("scope");
         other.createBus(bus);
         String target = owner.target("one");
@@ -173,11 +189,7 @@ class EventBridgeTargetLookupIntegrationTest {
         other.rule(bus, "other", target);
         assertEquals(Set.of("owned"), names(owner.client, bus, target, 100));
         assertEquals(Set.of("other"), names(other.client, bus, target, 100));
-        String arn = owner.client.describeEventBus(request -> request.name(bus)).arn();
-        assertEquals(Set.of("other"), names(other.client, arn, target, 100));
-        assertEquals(Set.of("other"), other.client.listRules(request -> request.eventBusName(arn)).rules().stream()
-                .map(Rule::name).collect(Collectors.toSet()));
-        assertEquals(Set.of("owned"), names(owner.client, bus, target, 100));
+        return owner.client.describeEventBus(request -> request.name(bus)).arn();
     }
 
     private static Set<String> names(EventBridgeClient client, String bus, String target, int limit) {

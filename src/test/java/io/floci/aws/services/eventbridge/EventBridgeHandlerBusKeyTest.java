@@ -17,8 +17,10 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * The operations the Amazon EventBridge User Guide says need {@code kms:Decrypt} on an event bus's customer managed key
@@ -28,6 +30,7 @@ class EventBridgeHandlerBusKeyTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
     private static final Caller CALLER = Caller.signer(
             "AWS4-HMAC-SHA256 Credential=AKIDONE/20260101/us-east-1/events/aws4_request");
 
@@ -72,10 +75,31 @@ class EventBridgeHandlerBusKeyTest {
     @Test
     void aBusNamedByAnArnIsCheckedByThatArn() throws Exception {
         String arn = "arn:aws:events:us-east-1:000000000000:event-bus/orders";
+        when(service.busNamedBy(arn, REGION)).thenReturn(
+                new EventBusReference(ACCOUNT, REGION, "orders", ACCOUNT, REGION));
 
         handler.handle("PutRule", MAPPER.readTree("{\"EventBusName\":\"" + arn + "\"}"), REGION, CALLER).close();
 
         verify(busKeys).require(CALLER, "PutRule", arn, REGION);
+    }
+
+    /** The key of another account's bus says nothing to a caller that bus does not take the operation from. */
+    @ParameterizedTest
+    @ValueSource(strings = {"ListRules", "ListRuleNamesByTarget"})
+    void anOperationOfOneAccountIsRefusedOnAnothersBusBeforeItsKeyIsRead(String operation) throws Exception {
+        String arn = "arn:aws:events:us-east-1:111122223333:event-bus/orders";
+        when(service.busNamedBy(arn, REGION)).thenReturn(
+                new EventBusReference("111122223333", REGION, "orders", ACCOUNT, REGION));
+        when(busKeys.notAcrossAccounts(CALLER, operation, arn)).thenReturn(
+                new AwsException("AccessDeniedException", "not across accounts", 400));
+
+        try (Response response = handler.handle(operation, MAPPER.readTree("{\"EventBusName\":\"" + arn + "\"}"),
+                REGION, CALLER)) {
+            assertThat(((AwsErrorResponse) response.getEntity()).message(), is("not across accounts"));
+        }
+
+        verify(busKeys, only()).notAcrossAccounts(CALLER, operation, arn);
+        verify(service, only()).busNamedBy(arn, REGION);
     }
 
     /** What the guide leaves open stays as it was: PutEvents and the operations beside the eight it lists. */

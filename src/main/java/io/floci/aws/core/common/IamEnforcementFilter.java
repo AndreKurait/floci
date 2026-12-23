@@ -3478,6 +3478,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The ARN an access denied message names the signer of {@code authorizationHeader} by: the identity IAM holds its
+     * key for, or its account's root.
+     */
+    public String signerArn(String authorizationHeader) {
+        String akid = authorizationHeader == null ? null : accountResolver.extractAccessKeyId(authorizationHeader);
+        return Optional.ofNullable(akid).flatMap(iamService::resolveCallerArn)
+                .orElseGet(() -> accountRootArns(resolveCredentialAccountId(akid, authorizationHeader)).callerArn());
+    }
+
+    /**
      * The caller {@code akid} acts as in {@code accountId}: the policies IAM holds for it, or, for the account's own
      * root key, which IAM holds none for, an allow of everything its service control policies still limit. Null for
      * a key IAM holds nothing for and has nothing else to check it against. A root key no service control policy

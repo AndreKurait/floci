@@ -38,6 +38,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -49,6 +50,7 @@ import java.util.Set;
 public class EventBridgeHandler {
 
     private static final Logger LOG = Logger.getLogger(EventBridgeHandler.class);
+    private static final String BUS_NAME = "EventBusName";
 
     /**
      * The operations the Amazon EventBridge User Guide says need {@code kms:Decrypt} on the customer managed key of the
@@ -56,6 +58,24 @@ public class EventBridgeHandler {
      */
     private static final Set<String> BUS_KEY_OPERATIONS = Set.of("DescribeRule", "DisableRule", "EnableRule", "ListRules",
             "ListTargetsByRule", "PutRule", "ListRuleNamesByTarget", "PutTargets");
+
+    /**
+     * The operations whose EventBridge API reference takes an event bus by its name or its ARN
+     * ({@code EventBusNameOrArn}), with the member giving it. PutEvents, whose entries each name one, is read by
+     * {@link EventBridgeService#putEventsFromRequest}.
+     */
+    private static final Map<String, String> BUS_MEMBERS = Map.ofEntries(Map.entry("DescribeEventBus", "Name"),
+            Map.entry("DeleteRule", BUS_NAME), Map.entry("DescribeRule", BUS_NAME),
+            Map.entry("DisableRule", BUS_NAME), Map.entry("EnableRule", BUS_NAME),
+            Map.entry("ListRuleNamesByTarget", BUS_NAME), Map.entry("ListRules", BUS_NAME),
+            Map.entry("ListTargetsByRule", BUS_NAME), Map.entry("PutRule", BUS_NAME),
+            Map.entry("PutTargets", BUS_NAME), Map.entry("RemoveTargets", BUS_NAME));
+
+    /** Those of them that name the rule they act on in {@code Rule}; the others name it in {@code Name}. */
+    private static final Set<String> OF_A_RULE = Set.of("ListTargetsByRule", "PutTargets", "RemoveTargets");
+
+    /** Those of them that act in the caller's own account alone ({@link EventBusKeyAuthorizer#notAcrossAccounts}). */
+    private static final Set<String> OWN_ACCOUNT_OPERATIONS = Set.of("ListRules", "ListRuleNamesByTarget");
 
     private final EventBridgeService eventBridgeService;
     private final EventBusKeyAuthorizer busKeys;
@@ -88,55 +108,19 @@ public class EventBridgeHandler {
         LOG.debugv("EventBridge action: {0}", action);
 
         try {
-            if (BUS_KEY_OPERATIONS.contains(action)) {
-                busKeys.require(caller, action, JsonNodes.asText(request.path("EventBusName"), null), region);
+            String busMember = BUS_MEMBERS.get(action);
+            String busName = busMember == null ? null : JsonNodes.asText(request.path(busMember), null);
+            // A plain name is a bus of the account and Region the request runs in.
+            EventBusReference bus = EventBridgeService.isBusArn(busName)
+                    ? eventBridgeService.busNamedBy(busName, region) : null;
+            if (bus != null && bus.inAnotherAccount()) {
+                requireActsAcrossAccounts(caller, action, request, busName);
             }
-            return switch (action) {
-                case "CreateEventBus" -> handleCreateEventBus(request, region);
-                case "DeleteEventBus" -> handleDeleteEventBus(request, region);
-                case "DescribeEventBus" -> handleDescribeEventBus(request, region);
-                case "UpdateEventBus" -> handleUpdateEventBus(request, region);
-                case "ListEventBuses" -> handleListEventBuses(request, region);
-                case "PutRule" -> handlePutRule(request, region);
-                case "DeleteRule" -> handleDeleteRule(request, region);
-                case "DescribeRule" -> handleDescribeRule(request, region);
-                case "ListRules" -> handleListRules(request, region);
-                case "EnableRule" -> handleEnableRule(request, region);
-                case "DisableRule" -> handleDisableRule(request, region);
-                case "PutTargets" -> handlePutTargets(request, region);
-                case "RemoveTargets" -> handleRemoveTargets(request, region);
-                case "ListTargetsByRule" -> handleListTargetsByRule(request, region);
-                case "ListRuleNamesByTarget" -> handleListRuleNamesByTarget(request, region);
-                case "PutEvents" -> handlePutEvents(request, region);
-                case "TestEventPattern" -> handleTestEventPattern(request);
-                case "ListTagsForResource" -> handleListTagsForResource(request, region);
-                case "TagResource" -> handleTagResource(request, region);
-                case "UntagResource" -> handleUntagResource(request, region);
-                case "PutPermission" -> handlePutPermission(request, region);
-                case "RemovePermission" -> handleRemovePermission(request, region);
-                case "CreateArchive" -> handleCreateArchive(request, region);
-                case "DescribeArchive" -> handleDescribeArchive(request, region);
-                case "UpdateArchive" -> handleUpdateArchive(request, region);
-                case "DeleteArchive" -> handleDeleteArchive(request, region);
-                case "ListArchives" -> handleListArchives(request, region);
-                case "CreateConnection" -> handleCreateConnection(request, region);
-                case "DescribeConnection" -> handleDescribeConnection(request, region);
-                case "UpdateConnection" -> handleUpdateConnection(request, region);
-                case "DeleteConnection" -> handleDeleteConnection(request, region);
-                case "ListConnections" -> handleListConnections(request, region);
-                case "CreateApiDestination" -> handleCreateApiDestination(request, region);
-                case "DescribeApiDestination" -> handleDescribeApiDestination(request, region);
-                case "UpdateApiDestination" -> handleUpdateApiDestination(request, region);
-                case "DeleteApiDestination" -> handleDeleteApiDestination(request, region);
-                case "ListApiDestinations" -> handleListApiDestinations(request, region);
-                case "StartReplay" -> handleStartReplay(request, region);
-                case "DescribeReplay" -> handleDescribeReplay(request, region);
-                case "CancelReplay" -> handleCancelReplay(request, region);
-                case "ListReplays" -> handleListReplays(request, region);
-                default -> Response.status(400)
-                        .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
-                        .build();
-            };
+            if (BUS_KEY_OPERATIONS.contains(action)) {
+                busKeys.require(caller, action, busName, region);
+            }
+            return bus == null ? respond(action, request, region, null)
+                    : bus.call(() -> respond(action, request, bus.region(), bus.callerAccountId()));
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
                     .entity(new AwsErrorResponse(e.getErrorCode(), e.getMessage()))
@@ -147,6 +131,75 @@ public class EventBridgeHandler {
                     .entity(new AwsErrorResponse("InternalFailure", e.getMessage()))
                     .build();
         }
+    }
+
+    /**
+     * Refuses {@code action} on another account's event bus where AWS has it act in the caller's own account alone, and
+     * for a rule named outside the characters a rule's name takes: a slash in it would read as another bus's rule in
+     * the ARN that bus's policy was asked for.
+     */
+    private void requireActsAcrossAccounts(Caller caller, String action, JsonNode request, String busArn) {
+        if (OWN_ACCOUNT_OPERATIONS.contains(action)) {
+            throw busKeys.notAcrossAccounts(caller, action, busArn);
+        }
+        if (!"DescribeEventBus".equals(action)) {
+            String member = OF_A_RULE.contains(action) ? "Rule" : "Name";
+            EventBridgeService.validateRuleName(member.toLowerCase(Locale.ROOT),
+                    JsonNodes.asText(request.path(member), null));
+        }
+    }
+
+    /**
+     * @param creatorAccount the account of a caller whose request acts on a bus it names by ARN, or null for a request
+     *                       that runs in its caller's own account
+     */
+    private Response respond(String action, JsonNode request, String region, String creatorAccount) {
+        return switch (action) {
+            case "CreateEventBus" -> handleCreateEventBus(request, region);
+            case "DeleteEventBus" -> handleDeleteEventBus(request, region);
+            case "DescribeEventBus" -> handleDescribeEventBus(request, region);
+            case "UpdateEventBus" -> handleUpdateEventBus(request, region);
+            case "ListEventBuses" -> handleListEventBuses(request, region);
+            case "PutRule" -> handlePutRule(request, region, creatorAccount);
+            case "DeleteRule" -> handleDeleteRule(request, region);
+            case "DescribeRule" -> handleDescribeRule(request, region);
+            case "ListRules" -> handleListRules(request, region);
+            case "EnableRule" -> handleEnableRule(request, region);
+            case "DisableRule" -> handleDisableRule(request, region);
+            case "PutTargets" -> handlePutTargets(request, region);
+            case "RemoveTargets" -> handleRemoveTargets(request, region);
+            case "ListTargetsByRule" -> handleListTargetsByRule(request, region);
+            case "ListRuleNamesByTarget" -> handleListRuleNamesByTarget(request, region);
+            case "PutEvents" -> handlePutEvents(request, region);
+            case "TestEventPattern" -> handleTestEventPattern(request);
+            case "ListTagsForResource" -> handleListTagsForResource(request, region);
+            case "TagResource" -> handleTagResource(request, region);
+            case "UntagResource" -> handleUntagResource(request, region);
+            case "PutPermission" -> handlePutPermission(request, region);
+            case "RemovePermission" -> handleRemovePermission(request, region);
+            case "CreateArchive" -> handleCreateArchive(request, region);
+            case "DescribeArchive" -> handleDescribeArchive(request, region);
+            case "UpdateArchive" -> handleUpdateArchive(request, region);
+            case "DeleteArchive" -> handleDeleteArchive(request, region);
+            case "ListArchives" -> handleListArchives(request, region);
+            case "CreateConnection" -> handleCreateConnection(request, region);
+            case "DescribeConnection" -> handleDescribeConnection(request, region);
+            case "UpdateConnection" -> handleUpdateConnection(request, region);
+            case "DeleteConnection" -> handleDeleteConnection(request, region);
+            case "ListConnections" -> handleListConnections(request, region);
+            case "CreateApiDestination" -> handleCreateApiDestination(request, region);
+            case "DescribeApiDestination" -> handleDescribeApiDestination(request, region);
+            case "UpdateApiDestination" -> handleUpdateApiDestination(request, region);
+            case "DeleteApiDestination" -> handleDeleteApiDestination(request, region);
+            case "ListApiDestinations" -> handleListApiDestinations(request, region);
+            case "StartReplay" -> handleStartReplay(request, region);
+            case "DescribeReplay" -> handleDescribeReplay(request, region);
+            case "CancelReplay" -> handleCancelReplay(request, region);
+            case "ListReplays" -> handleListReplays(request, region);
+            default -> Response.status(400)
+                    .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
+                    .build();
+        };
     }
 
     private Response handleCreateEventBus(JsonNode request, String region) {
@@ -210,7 +263,7 @@ public class EventBridgeHandler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutRule(JsonNode request, String region) {
+    private Response handlePutRule(JsonNode request, String region, String creatorAccount) {
         String name = JsonNodes.asText(request.path("Name"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
@@ -220,7 +273,7 @@ public class EventBridgeHandler {
         String roleArn = JsonNodes.asText(request.path("RoleArn"), null);
         Map<String, String> tags = parseTagsArray(request.path("Tags"));
         Rule rule = eventBridgeService.putRule(name, busName, eventPattern, scheduleExpression,
-                state, description, roleArn, tags, region);
+                state, description, roleArn, tags, region, creatorAccount);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("RuleArn", rule.getArn());
         return Response.ok(response).build();

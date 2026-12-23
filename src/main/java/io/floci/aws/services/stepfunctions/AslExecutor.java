@@ -1701,8 +1701,7 @@ public class AslExecutor {
                         eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns()),
                 new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm),
                         lambdaTaskAuthorizer == null ? null : lambdaTaskAuthorizer::requestConditionSpellingFor,
-                        lambdaTaskAuthorizer == null ? null : lambdaTaskAuthorizer::checkContexts),
-                AwsArnUtils.parse(sm.getStateMachineArn()).accountId());
+                        lambdaTaskAuthorizer == null ? null : lambdaTaskAuthorizer::checkContexts));
         if (required.isEmpty()) {
             return;
         }
@@ -2198,7 +2197,7 @@ public class AslExecutor {
         // EventBridge optimized integration
         if (integration.is("events", "putEvents")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeOptimizedPutEvents(input, region, AwsArnUtils.parse(sm.getStateMachineArn()).accountId());
+            return invokeOptimizedPutEvents(input, region);
         }
 
         // Nested state machine integration
@@ -2569,57 +2568,16 @@ public class AslExecutor {
      * {@code EventBridge.FailedEntry}, carrying the response as the cause so the caller can see
      * which entry it was.
      */
-    private JsonNode invokeOptimizedPutEvents(JsonNode input, String region, String machineAccount) throws Exception {
-        JsonNode request = normalizeOptimizedPutEventsInput(input);
-        JsonNode entries = request.path("Entries");
-        Map<String, List<Integer>> byAccount = new LinkedHashMap<>();
-        if (entries.isArray()) {
-            for (int i = 0; i < entries.size(); i++) {
-                byAccount.computeIfAbsent(NestedTaskCredentials.putEventsAccount(entries.get(i), machineAccount),
-                        account -> new ArrayList<>()).add(i);
-            }
-        }
-        if (byAccount.size() < 2) {
-            String account = byAccount.isEmpty() ? null : byAccount.keySet().iterator().next();
-            return putEventsResult(RequestScopes.callAsChecked(account, () -> putEvents(request, region)));
-        }
-        // Entries reaching buses of different accounts: each account's go there, answered in request order.
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode resultEntries = objectMapper.createArrayNode();
-        JsonNode[] answered = new JsonNode[entries.size()];
-        int failed = 0;
-        for (Map.Entry<String, List<Integer>> group : byAccount.entrySet()) {
-            ObjectNode part = ((ObjectNode) request).deepCopy();
-            ArrayNode partEntries = part.putArray("Entries");
-            group.getValue().forEach(index -> partEntries.add(entries.get(index)));
-            JsonNode partResult = RequestScopes.callAsChecked(group.getKey(), () -> putEvents(part, region));
-            failed += JsonNodes.asInt(partResult.path("FailedEntryCount"), 0);
-            for (int i = 0; i < group.getValue().size(); i++) {
-                answered[group.getValue().get(i)] = partResult.path("Entries").path(i);
-            }
-        }
-        for (JsonNode entry : answered) {
-            resultEntries.add(entry);
-        }
-        result.put("FailedEntryCount", failed);
-        result.set("Entries", resultEntries);
-        return putEventsResult(result);
-    }
-
-    private JsonNode putEvents(JsonNode request, String region) {
+    private JsonNode invokeOptimizedPutEvents(JsonNode input, String region) {
         Response response;
         try {
-            response = eventBridgeHandler.handle("PutEvents", request, region);
+            response = eventBridgeHandler.handle("PutEvents", normalizeOptimizedPutEventsInput(input), region);
         } catch (AwsException e) {
             throw new FailStateException(sdkExceptionName("EventBridge", e.getErrorCode()), e.getMessage());
         }
         if (!(response.getEntity() instanceof JsonNode result)) {
             throw new FailStateException("EventBridge.SdkClientException", "PutEvents returned no response body");
         }
-        return result;
-    }
-
-    private JsonNode putEventsResult(JsonNode result) {
         if (JsonNodes.asInt(result.path("FailedEntryCount"), 0) > 0) {
             throw new FailStateException("EventBridge.FailedEntry", objectMapper.writeValueAsString(result));
         }

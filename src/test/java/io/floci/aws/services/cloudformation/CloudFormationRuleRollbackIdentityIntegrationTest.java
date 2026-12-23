@@ -147,11 +147,29 @@ class CloudFormationRuleRollbackIdentityIntegrationTest {
         }
     }
 
+    /** No rule is made on another account's bus for a stack, nor on the stack account's own bus of that name. */
+    @Test
+    void aRuleOnAnotherAccountsBusFails() {
+        String name = stack.name() + "-rule";
+        EventBridgeClient events = stack.client(EventBridgeClient.builder());
+        events.createEventBus(r -> r.name(bus()));
+        try {
+            String template = singleRuleTemplate(name, true).replace("\"" + bus() + "\"",
+                    "\"arn:aws:events:us-east-1:111122223333:event-bus/" + bus() + "\"");
+            CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()), stack.name(), template,
+                    "ROLLBACK_COMPLETE");
+            assertEquals(0, events.listRules(r -> r.eventBusName(bus())).rules().size());
+        } finally {
+            deleteRule(events, name, bus());
+            events.deleteEventBus(r -> r.name(bus()));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void foreignBusArnAliasPreservesTheLiveRuleAndTargets(boolean rollback) {
+    void busArnAliasPreservesTheLiveRuleAndTargets(boolean rollback) {
         String name = stack.name() + "-rule";
-        String alias = "arn:aws:events:us-west-2:111122223333:event-bus/" + bus();
+        String alias = "arn:aws:events:us-east-1:000000000000:event-bus/" + bus();
         EventBridgeClient events = stack.client(EventBridgeClient.builder());
         try {
             String before = template(name, true, false, 30);
@@ -167,7 +185,7 @@ class CloudFormationRuleRollbackIdentityIntegrationTest {
                         + "},\"Outputs\"");
             }
             Stack updated = stack.update(after, rollback ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE");
-            assertEquals((rollback ? bus() : alias) + "|" + name, CfnStackWaits.output(updated, "RuleRef"));
+            assertEquals(bus() + "|" + name, CfnStackWaits.output(updated, "RuleRef"));
             assertEquals(originalArn, assertDoesNotThrow(
                     () -> events.describeRule(r -> r.name(name).eventBusName(bus()))).arn());
             assertEquals("queue", events.listTargetsByRule(r -> r.rule(name).eventBusName(bus()))
@@ -205,7 +223,7 @@ class CloudFormationRuleRollbackIdentityIntegrationTest {
             assertEquals(original, events.describeRule(r -> r.name(original).eventBusName(bus())).name());
             assertEquals(replacement, events.describeRule(r -> r.name(replacement).eventBusName(bus())).name());
             if (adoptDebtThroughAlias) {
-                String alias = "arn:aws:events:us-west-2:111122223333:event-bus/" + bus();
+                String alias = "arn:aws:events:us-east-1:000000000000:event-bus/" + bus();
                 String next = template(replacement, true, false, 31)
                         .replace("\"EventBusName\":{\"Ref\":\"Bus\"}", "\"EventBusName\":\"" + alias + "\"");
                 stack.update(next, "UPDATE_COMPLETE");

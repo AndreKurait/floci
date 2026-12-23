@@ -38,6 +38,21 @@ class EventBridgeResourcePolicyProviderTest {
     }
 
     @Test
+    void aRuleComesWithThePolicyOfTheBusItIsOn() {
+        String events = "arn:aws:events:us-east-1:" + OWNER + ":";
+        String ofDefault = "{\"Version\":\"2012-10-17\",\"Id\":\"default\",\"Statement\":[]}";
+        when(eventBridgeService.findBusPolicy(BUS)).thenReturn(Optional.of(POLICY));
+        when(eventBridgeService.findBusPolicy(events + "event-bus/default")).thenReturn(Optional.of(ofDefault));
+
+        assertEquals(List.of(new ResourcePolicy(POLICY, OWNER)),
+                provider.getResourcePolicies("events", events + "rule/orders/r"));
+        assertEquals(List.of(new ResourcePolicy(ofDefault, OWNER)),
+                provider.getResourcePolicies("events", events + "rule/r"));
+        assertEquals(List.of(new ResourcePolicy(null, OWNER)),
+                provider.getResourcePolicies("events", events + "rule/other/r"));
+    }
+
+    @Test
     void aBusWithNoPolicyStillHasItsOwner() {
         assertEquals(List.of(new ResourcePolicy(null, OWNER)), provider.getResourcePolicies("events", BUS));
     }
@@ -47,7 +62,9 @@ class EventBridgeResourcePolicyProviderTest {
         String events = "arn:aws:events:us-east-1:" + OWNER + ":";
         assertTrue(provider.getResourcePolicies("events", "*").isEmpty());
         assertTrue(provider.getResourcePolicies("events", events + "event-bus/*").isEmpty());
-        assertTrue(provider.getResourcePolicies("events", events + "rule/orders/r").isEmpty());
+        assertTrue(provider.getResourcePolicies("events", events + "rule/*").isEmpty());
+        assertTrue(provider.getResourcePolicies("events", events + "rule/aws.partner/a/b/r").isEmpty());
+        assertTrue(provider.getResourcePolicies("events", events + "archive/orders").isEmpty());
         assertTrue(provider.getResourcePolicies("events", "arn:aws:events:::event-bus/orders").isEmpty());
         assertTrue(provider.getResourcePolicies("sqs", "arn:aws:sqs:us-east-1:" + OWNER + ":orders").isEmpty());
     }

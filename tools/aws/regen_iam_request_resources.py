@@ -1175,6 +1175,12 @@ DOC_QUALIFIER = (r"^(?:specify )?(?:a |an |the )?(?:[a-z]+ )?(?P<first>{words})(
 # (https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html): the Lambda operations acting on a
 # function in the account its ARN names (`with_in_its_account`).
 LAMBDA_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/lambda-cross-account-actions.json"
+# The type an EventBridge member naming a bus by its name or its ARN is of. An ARN in it names a bus, or a rule on it, in
+# its own account and Region, never the caller's of that name: "EventBridge APIs that accept an event bus Name parameter
+# such as PutRule, PutTargets, DeleteRule, RemoveTargets, DisableRule, and EnableRule also accept the event bus ARN. Use
+# these parameters to reference cross-account or cross-Region event buses through the APIs"
+# (https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-perms.html).
+EVENT_BUS_REFERENCE = ("events", "event-bus")
 # An operation documented as acting on a thing of its service's own inside a resource of a type: "Sends a successful
 # completion response for a callback operation in a durable execution".
 DOC_THING_IN_RE = re.compile(r"\bfor an? (?P<thing>[a-z][a-z -]*?) in an? (?P<phrase>[a-z][a-z -]*?)(?:[.,;]|$)")
@@ -9308,9 +9314,17 @@ def with_in_its_account(entry: dict | None, granted: frozenset[str]) -> dict | N
     function, version or alias the member the guide names one by gives (`function_member`), or, for an operation
     without one, the function among the types its one ARN member may be of (TagResource's `Resource`), read apart from
     those other types. The other resources, and every operation of an action the guide does not list, stay checked as
-    the caller's resource of that name too. tools/aws/test_regen_iam_request_resources.py's `FOREIGN_ARN_PINS` names
-    the tests showing the handler of each operation marked serves that account."""
-    if not entry or entry.get("action") not in granted:
+    the caller's resource of that name too. So is each EventBridge bus, or rule on one, whose bus a member gives by its
+    ARN (`EVENT_BUS_REFERENCE`). tools/aws/test_regen_iam_request_resources.py's `FOREIGN_ARN_PINS` names the tests
+    showing the handler of each operation marked serves that account."""
+    if not entry:
+        return entry
+    namespace, bus = EVENT_BUS_REFERENCE
+    if namespace_of(entry.get("action") or "") == namespace:
+        return {**entry, "resources": [
+            _with_before(resource, "inItsAccount", True, "apis") if bus in (resource.get("arnOf") or {}).values()
+            else resource for resource in entry.get("resources") or []]}
+    if entry.get("action") not in granted:
         return entry
     member = function_member()
     resources = entry.get("resources") or []

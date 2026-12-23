@@ -192,6 +192,16 @@ public class ForwardedRequestAuthorizer {
         return ALLOWED;
     }
 
+    /** The ARN an access denied message names {@code caller} by, or a service's principal. */
+    public String callerArn(Caller caller) {
+        return switch (caller) {
+            case Caller.Signer signer -> iamEnforcementFilter.signerArn(signer.authorization());
+            case Caller.Role role -> role.roleArn();
+            case Caller.Session session -> session.session().callerArn();
+            case Caller.Service service -> ServicePrincipals.of(service.principal());
+        };
+    }
+
     /**
      * Why the policy of {@code target} refuses {@code service} the request, which it makes itself: with the keys the
      * request carries and those the resource gives it, but not those of a request made for a principal.
