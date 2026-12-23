@@ -33,6 +33,8 @@ class CloudFormationStackSetRolePassIamIntegrationTest {
     private static final String STACKS = statement("Allow", "cloudformation:*", "*");
     private static final String FIRST = "arn:aws:iam::" + ACCOUNT + ":role/first";
     private static final String SECOND = "arn:aws:iam::" + ACCOUNT + ":role/second";
+    private static final String DEFAULT = "arn:aws:iam::" + ACCOUNT
+            + ":role/AWSCloudFormationStackSetAdministrationRole";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -78,6 +80,19 @@ class CloudFormationStackSetRolePassIamIntegrationTest {
         assertEquals(FIRST, administrationRole());
     }
 
+    @Test
+    void aSelfManagedStackSetThatNamesNoRoleIsPassedTheDefaultAdministrationRole() {
+        allow(STACKS);
+        caller.createStack(request -> request.stackName(name).templateBody(templateWithoutRole()));
+        CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+        assertTrue(reasons().contains("iam:PassRole on resource: " + DEFAULT), reasons());
+        CfnStackWaits.deleteStack(root, name);
+
+        allow(STACKS + "," + pass(DEFAULT));
+        caller.createStack(request -> request.stackName(name).templateBody(templateWithoutRole()));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+    }
+
     private String administrationRole() {
         return root.describeStackSet(request -> request.stackSetName(name)).stackSet().administrationRoleARN();
     }
@@ -100,6 +115,14 @@ class CloudFormationStackSetRolePassIamIntegrationTest {
                  "PermissionModel": "SELF_MANAGED", "AdministrationRoleARN": "%s",
                  "TemplateBody": "{\\"Resources\\":{\\"Queue\\":{\\"Type\\":\\"AWS::SQS::Queue\\"}}}"}}}}
                 """.formatted(name, role);
+    }
+
+    private String templateWithoutRole() {
+        return """
+                {"Resources": {"Set": {"Type": "AWS::CloudFormation::StackSet", "Properties": {"StackSetName": "%s",
+                 "PermissionModel": "SELF_MANAGED",
+                 "TemplateBody": "{\\"Resources\\":{\\"Queue\\":{\\"Type\\":\\"AWS::SQS::Queue\\"}}}"}}}}
+                """.formatted(name);
     }
 
     private String reasons() {
