@@ -201,6 +201,30 @@ class VpcNetworkManagerTest {
     }
 
     @Test
+    void aClosedAccountsNetworkIsKeptOnlyWhileDockerRefusesToRemoveIt() {
+        String closed = manager.networkName(OTHER_ACCOUNT, REGION, "vpc-1");
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareVpc(OTHER_ACCOUNT, REGION, "vpc-1", "10.1.0.0/16");
+        manager.declareSubnet(OTHER_ACCOUNT, REGION, "vpc-1", "subnet-a", "10.1.1.0/24");
+        String address = manager.allocatePrivateIp(OTHER_ACCOUNT, REGION, "subnet-a").orElseThrow();
+        assertTrue(manager.attach(OTHER_ACCOUNT, REGION, "vpc-1", "subnet-a", "container-1", address).isPresent());
+        RemoveNetworkCmd removal = mock(RemoveNetworkCmd.class);
+        when(docker.removeNetworkCmd(closed)).thenReturn(removal);
+        doThrow(new ConflictException("still attached")).doNothing().when(removal).exec();
+
+        assertThrows(ConflictException.class, () -> manager.purgeAccount(OTHER_ACCOUNT));
+        assertTrue(manager.effectiveVpcCidr(OTHER_ACCOUNT, REGION, "vpc-1").isPresent());
+
+        manager.purgeAccount(OTHER_ACCOUNT);
+
+        verify(removal, times(2)).exec();
+        assertTrue(manager.effectiveVpcCidr(OTHER_ACCOUNT, REGION, "vpc-1").isEmpty());
+        assertTrue(manager.effectiveSubnetCidr(OTHER_ACCOUNT, REGION, "subnet-a").isEmpty());
+        assertTrue(manager.effectiveVpcCidr(ACCOUNT, REGION, "vpc-1").isPresent());
+        verify(docker, never()).removeNetworkCmd(manager.networkName(ACCOUNT, REGION, "vpc-1"));
+    }
+
+    @Test
     void resetClearsPlansLeasesAndPreviousRunNetworksAfterRemoval() {
         existingNetwork("previous", "10.0.0.0/16", bothLabels("vpc-1", "4650"));
         manager.reconcileOrphans((region, vpc) -> Set.of(ACCOUNT));

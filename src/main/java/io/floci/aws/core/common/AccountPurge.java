@@ -6,6 +6,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /** Removes everything Floci keeps for an account: what services keep outside their storage, then the storage. */
@@ -22,14 +23,19 @@ public class AccountPurge {
     }
 
     /**
-     * Purges {@code accountId}. A service that fails does not keep the others from purging it, but the storage is then
-     * left alone and this throws: the records say what is left to remove, so a later call needs them. The storage
-     * comes last for the same reason: from the start of its own purge, a store that opens loses the account's
-     * records at once.
+     * Purges {@code accountId}, in the services' {@linkplain AccountPurgeable#purgeOrder() order}. A service that
+     * fails does not keep the others from purging it, but the storage is then left alone and this throws: the records
+     * say what is left to remove, so a later call needs them. The storage comes last for the same reason: from the
+     * start of its own purge, a store that opens loses the account's records at once.
      */
     public void purge(String accountId) {
-        List<RuntimeException> failures = new ArrayList<>();
+        List<AccountPurgeable> ordered = new ArrayList<>();
         for (AccountPurgeable purgeable : purgeables) {
+            ordered.add(purgeable);
+        }
+        ordered.sort(Comparator.comparingInt(AccountPurgeable::purgeOrder));
+        List<RuntimeException> failures = new ArrayList<>();
+        for (AccountPurgeable purgeable : ordered) {
             try {
                 purgeable.purgeAccount(accountId);
             } catch (RuntimeException e) {

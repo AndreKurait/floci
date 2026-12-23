@@ -2,11 +2,16 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.testing.StorageFactories;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
@@ -21,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -79,6 +85,57 @@ class AccountPurgeTest {
 
         assertEquals(Set.of(), records.keysIn(CLOSED));
         assertTrue(storageFactory.isPurged(CLOSED));
+    }
+
+    @Test
+    void servicesPurgeInTheirOrderAndALaterOneFollowsAFailure() {
+        List<String> purged = new ArrayList<>();
+
+        assertThrows(IllegalStateException.class, () -> accountPurge(ordered(2, () -> purged.add("network")),
+                ordered(1, () -> {
+                    purged.add("instance");
+                    throw new IllegalStateException("still running");
+                }), account -> purged.add("load balancer")).purge(CLOSED));
+
+        assertEquals(List.of("load balancer", "instance", "network"), purged);
+    }
+
+    @Test
+    void ec2InstancesEndAfterTheOtherServicesAndTheirNetworksLast() {
+        VpcNetworkManager networks = inItsOwnOrder(VpcNetworkManager.class);
+        VpcRoutingManager routes = inItsOwnOrder(VpcRoutingManager.class);
+        SecurityGroupFirewallManager firewalls = inItsOwnOrder(SecurityGroupFirewallManager.class);
+        Ec2Service instances = inItsOwnOrder(Ec2Service.class);
+        AccountPurgeable another = inItsOwnOrder(AccountPurgeable.class);
+
+        accountPurge(networks, routes, firewalls, instances, another).purge(CLOSED);
+
+        InOrder order = inOrder(another, instances, firewalls, routes, networks);
+        order.verify(another).purgeAccount(CLOSED);
+        order.verify(instances).purgeAccount(CLOSED);
+        order.verify(firewalls).purgeAccount(CLOSED);
+        order.verify(routes).purgeAccount(CLOSED);
+        order.verify(networks).purgeAccount(CLOSED);
+    }
+
+    private static <T extends AccountPurgeable> T inItsOwnOrder(Class<T> type) {
+        T service = mock(type);
+        when(service.purgeOrder()).thenCallRealMethod();
+        return service;
+    }
+
+    private static AccountPurgeable ordered(int order, Runnable purge) {
+        return new AccountPurgeable() {
+            @Override
+            public void purgeAccount(String accountId) {
+                purge.run();
+            }
+
+            @Override
+            public int purgeOrder() {
+                return order;
+            }
+        };
     }
 
     @SuppressWarnings("unchecked")

@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.PublicApiProxySources;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.ContainerTeardowns;
@@ -54,6 +55,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -73,7 +75,7 @@ import java.util.stream.Stream;
 
 /** Materializes native IPv4 NAT and internet routes between isolated, managed public endpoints. */
 @ApplicationScoped
-public class VpcRoutingManager implements ContainerTeardown, Resettable {
+public class VpcRoutingManager implements ContainerTeardown, Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(VpcRoutingManager.class);
     private static final String COMPONENT = "vpc-public-transport";
     private static final String NAT_SERVICE = "vpc-nat";
@@ -2083,6 +2085,45 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     public synchronized void afterReset() {
         draining = false;
         publishPublicInstances();
+    }
+
+    /** After the firewall, which removes the namespaces that are routed here and then gives up their routes. */
+    @Override
+    public int purgeOrder() {
+        return 3;
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        String prefix = accountId + "/";
+        Set<String> gateways = new LinkedHashSet<>();
+        synchronized (this) {
+            gateways.addAll(nats.keySet());
+            gateways.addAll(natStarts.keySet());
+        }
+        gateways.removeIf(key -> !key.startsWith(prefix));
+        AccountPurgeable.purgeEach(gateways, key -> {
+            String[] gateway = key.split("/", 3);
+            prepareNatDeletion(accountId, gateway[1], gateway[2]);
+            natDeleted(accountId, gateway[1], gateway[2]);
+        });
+        releaseInterfacesOf(prefix);
+    }
+
+    /** Gives up the routes and public addresses of an account's interfaces, none of whose namespaces may be left. */
+    private synchronized void releaseInterfacesOf(String prefix) {
+        Set<String> left = new LinkedHashSet<>(endpoints.keySet());
+        left.addAll(publicAddresses.keySet());
+        left.removeIf(key -> !key.startsWith(prefix));
+        for (String key : left) {
+            Endpoint endpoint = endpoints.get(key);
+            if (endpoint != null && exists(endpoint.helper)) {
+                throw new IllegalStateException("The namespace of " + key + " is still there");
+            }
+        }
+        if (!left.isEmpty()) {
+            unregisterKeys(List.copyOf(left));
+        }
     }
 
     private void requireRunning() {

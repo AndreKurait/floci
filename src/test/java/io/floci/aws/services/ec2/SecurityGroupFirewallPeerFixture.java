@@ -13,6 +13,7 @@ import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
@@ -106,6 +107,8 @@ class SecurityGroupFirewallPeerFixture {
     final Set<String> keepInterfaces = ConcurrentHashMap.newKeySet();
     final Set<String> stoppedHelpers = ConcurrentHashMap.newKeySet();
     final Set<String> missingHelpers = ConcurrentHashMap.newKeySet();
+    /** The containers Docker lists. */
+    final List<Container> listed = new ArrayList<>();
     private final Map<String, String> transportByHelper = new ConcurrentHashMap<>();
     final List<String> violations = Collections.synchronizedList(new ArrayList<>());
     final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
@@ -248,7 +251,7 @@ class SecurityGroupFirewallPeerFixture {
         });
         ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
         when(docker.listContainersCmd()).thenReturn(list);
-        when(list.exec()).thenReturn(List.of());
+        when(list.exec()).thenAnswer(ignored -> List.copyOf(listed));
         when(docker.stopContainerCmd(anyString())).thenAnswer(invocation -> {
             String helper = invocation.getArgument(0);
             StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);

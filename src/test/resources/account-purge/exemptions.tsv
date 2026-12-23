@@ -50,12 +50,8 @@ services.dlm.DlmService	storage only
 services.dynamodb.DynamoDbBulkOperationService	to do: running imports and exports
 services.dynamodb.DynamoDbCapacityMetrics	to do: capacity samples waiting to be published
 services.dynamodb.DynamoDbRuntime	to do: tables held by the DynamoDB backend
-services.ec2.Ec2InstancePorts	to do: published instance ports
-services.ec2.Ec2Service	to do: instance containers, VPC routers and address allocations
 services.ec2.Ec2TerminatedInstanceScheduler	no account state: a sweep over stored records
-services.ec2.Ec2VolumeBlockDeviceManager	to do: volume files and loop devices
-services.ec2.SecurityGroupFirewallManager	to do: the firewalls of its containers and their helpers
-services.ec2.net.VpcRoutingManager	to do: VPC routers, NAT gateways and public addresses
+services.ec2.Ec2VolumeBlockDeviceManager	no account state: Ec2Service deletes the files of an account's volumes
 services.ecr.EcrLifecycleScheduler	no account state: a sweep over stored records
 services.ecs.container.EcsCredentialsProxy	no account state: one forwarding container per Docker network
 services.efs.EfsService	storage only

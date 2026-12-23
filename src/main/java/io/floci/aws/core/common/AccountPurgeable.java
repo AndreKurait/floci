@@ -20,6 +20,14 @@ public interface AccountPurgeable {
     void purgeAccount(String accountId);
 
     /**
+     * Services purge the account in this order, the lowest first: one whose networks, namespaces or instances others
+     * still use comes after them.
+     */
+    default int purgeOrder() {
+        return 0;
+    }
+
+    /**
      * Runs {@code purge} for each of {@code owned}. One that fails does not keep the others from being purged, and is
      * thrown at the end with the failures after it suppressed.
      */

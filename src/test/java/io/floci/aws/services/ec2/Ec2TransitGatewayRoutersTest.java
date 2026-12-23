@@ -394,6 +394,26 @@ class Ec2TransitGatewayRoutersTest {
         }
     }
 
+    /** Behind the updates of its attachments, any of which would set the router up again. */
+    @Test
+    void theRouterOfAClosedAccountsGatewayIsRemovedLast() throws Exception {
+        attach(vpcA, subnetA);
+        attach(vpcB, subnetB);
+        service.awaitRouterUpdates();
+        clearInvocations(routers);
+
+        service.purgeAccount(ACCOUNT);
+
+        InOrder order = inOrder(routers);
+        order.verify(routers).retire(side(vpcA));
+        order.verify(routers).remove(gateway);
+        verify(routers).retire(side(vpcB));
+        verify(routers, never()).ensure(anyString(), any());
+
+        doThrow(new IllegalStateException("Docker does not answer")).when(routers).remove(gateway);
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+    }
+
     private String attach(String vpcId, String subnetId) {
         return service.createTransitGatewayVpcAttachment(REGION, gateway, vpcId, List.of(subnetId), null, List.of())
                 .getTransitGatewayAttachmentId();
