@@ -66,6 +66,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -426,6 +427,48 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertEquals("", commands.getFirst().get(6));
         assertEquals("/dev/loop7", commands.getLast().get(6));
         verify(dockerClient).createVolumeCmd();
+    }
+
+    /** The ninth volume of a host with eight loop devices: the host makes the ninth device after the helper's start. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLoopDeviceWithoutANodeInTheHelperGetsOne(boolean mounted, @TempDir Path directory) throws Exception {
+        List<List<String>> commands;
+        if (mounted) {
+            Instance instance = managedInstance();
+            Volume volume = managedVolume(instance);
+            InspectVolumeResponse binding = managedBinding(volume, instance);
+            when(dockerClient.inspectVolumeCmd(anyString()).exec())
+                    .thenThrow(new NotFoundException("not yet created")).thenReturn(binding);
+            commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "/dev/loop7", "");
+            manager.prepareMount(volume, instance, new Ec2ImageCatalog.VolumeMount("sdf", "/data", "ext4"));
+        } else {
+            commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "1 /dev/loop3 0", "");
+            ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
+            manager.attachVolume(volume(), runningInstance(), "/dev/xvdf");
+        }
+        String volumes = Files.createDirectories(directory.resolve("volumes")) + "/";
+        Path bin = Files.createDirectories(directory.resolve("bin"));
+        Path calls = Files.createFile(directory.resolve("calls"));
+        HelperShellFixture.writeTool(bin, "losetup", """
+                case "$1" in
+                    -f) echo "/dev/loop99 (lost)" ;;
+                    -ln) stat -c %i "$VOLUMES"*.raw ;;
+                    -j) [ ! -s "$CALLS" ] || echo "/dev/loop99: []: ($2)" ;;
+                    -*) exit 1 ;;
+                    *) echo "losetup $1" >> "$CALLS" ;;
+                esac
+                """);
+        HelperShellFixture.writeTool(bin, "mknod", "echo \"mknod $*\" >> \"$CALLS\"\n");
+        HelperShellFixture.writeTool(bin, "blkid", "[ -s \"$CALLS\" ] && echo ext4 || exit 2\n");
+        HelperShellFixture.writeTool(bin, "mkfs.ext4", ":\n");
+        List<String> command = commands.getFirst().stream().map(word -> word.replace("/volumes/", volumes)).toList();
+
+        assertEquals(0, HelperShellFixture.run(command.toArray(String[]::new), directory, Map.of("CALLS", calls.toString(),
+                "VOLUMES", volumes, "PATH", bin + ":" + System.getenv("PATH"))), HelperShellFixture.output(directory));
+
+        assertEquals(List.of("mknod /dev/loop99 b 7 99", "losetup /dev/loop99"), Files.readAllLines(calls));
+        assertEquals(mounted ? "/dev/loop99" : "1 /dev/loop99 0", HelperShellFixture.output(directory).trim());
     }
 
     @Test
@@ -925,6 +968,27 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         verify(lifecycleManager, recreated ? times(1) : never()).stopAndRemove(HELPER_ID, null, 0);
         verify(containerBuilder, recreated ? times(1) : never()).newContainer(HELPER_IMAGE);
+    }
+
+    /**
+     * Docker names an image by its id when the container was created from that, so the image does not show that the helper
+     * is Floci's own. Removing it would end the commands that the first volumes run in it.
+     */
+    @Test
+    void aHelperThatThisProcessHasMadeIsKept(@TempDir Path directory) {
+        helperToBeCreatedOn(directory, HELPER_IMAGE);
+        manager.prepareHelper();
+        InspectContainerResponse made = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(made.getId()).thenReturn(CREATED_HELPER_ID);
+        when(made.getState().getRunning()).thenReturn(true);
+        when(made.getConfig().getImage()).thenReturn("sha256:" + "a".repeat(64));
+        InspectContainerCmd inspect = dockerClient.inspectContainerCmd("helper");
+        doReturn(made).when(inspect).exec();
+
+        manager.prepareHelper();
+
+        verify(lifecycleManager, never()).stopAndRemove(any(), any(), anyInt());
+        verify(containerBuilder, times(1)).newContainer(HELPER_IMAGE);
     }
 
     @Test
