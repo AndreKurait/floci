@@ -1176,13 +1176,15 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Takes the endpoint settings of the document's servers. The endpoint is disabled when either the document or the
-     * template's own property says so.
+     * template's own property says so, and is left as it is when neither says anything.
      */
     private static void applyEndpointConfiguration(JsonNode body, Map<String, Object> request) {
         for (JsonNode server : body.path("servers")) {
             JsonNode configuration = server.path(ApiGatewayV2OpenApiImporter.EXT_ENDPOINT_CONFIGURATION);
-            if ("true".equalsIgnoreCase(textOrNull(configuration, "disableExecuteApiEndpoint"))) {
-                request.put("disableExecuteApiEndpoint", true);
+            String disabled = textOrNull(configuration, "disableExecuteApiEndpoint");
+            if (disabled != null) {
+                request.merge("disableExecuteApiEndpoint", Boolean.parseBoolean(disabled),
+                        (one, other) -> (Boolean) one || (Boolean) other);
             }
             if (request.get("ipAddressType") == null) {
                 request.put("ipAddressType", textOrNull(configuration, "ipAddressType"));

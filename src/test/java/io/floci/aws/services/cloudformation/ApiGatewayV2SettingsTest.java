@@ -213,6 +213,26 @@ class ApiGatewayV2SettingsTest {
     }
 
     @Test
+    void aBodyThatEnablesTheEndpointAgainDoesSoUnlessTheTemplateDisablesIt() throws Exception {
+        String body = """
+                ,%s"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"paths":{},"servers":[
+                  {"url":"https://a.example","x-amazon-apigateway-endpoint-configuration":{%s}}]}""";
+        String disabled = api(body.formatted("", "\"disableExecuteApiEndpoint\":true"));
+        String silent = api(body.formatted("", ""));
+        String enabled = api(body.formatted("", "\"disableExecuteApiEndpoint\":false"));
+        StackResource resource = create(API, disabled);
+        String id = resource.getPhysicalId();
+
+        resource = update(resource, disabled, silent);
+        assertTrue(service.getApi(REGION, id).isDisableExecuteApiEndpoint());
+        resource = update(resource, silent, enabled);
+        assertFalse(service.getApi(REGION, id).isDisableExecuteApiEndpoint());
+        update(resource, enabled, api(body.formatted("\"DisableExecuteApiEndpoint\":true,",
+                "\"disableExecuteApiEndpoint\":false")));
+        assertTrue(service.getApi(REGION, id).isDisableExecuteApiEndpoint());
+    }
+
+    @Test
     void theBasePathOfABodyGoesBeforeItsRoutes() throws Exception {
         for (Map.Entry<String, String> mode : Map.of("prepend", "GET /v1/items", "ignore", "GET /items").entrySet()) {
             StackResource created = create(API,
