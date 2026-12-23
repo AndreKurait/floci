@@ -752,8 +752,27 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             logs = beginLogTail(handle, logTail);
             runtimeApiServer.enqueue(invocation);
 
-            timer.await(CompletableFuture.anyOf(
-                    invocation.getDispatchedFuture(), invocation.getResultFuture()), dispatchWaitMs);
+            CompletableFuture<Object> taken =
+                    CompletableFuture.anyOf(invocation.getDispatchedFuture(), invocation.getResultFuture());
+            CompletableFuture<ContainerHandle> freed = warmPool.freedBefore(handle);
+            if (freed != null) {
+                timer.await(CompletableFuture.anyOf(taken, freed), dispatchWaitMs);
+                if (freed.isDone() && runtimeApiServer.withdraw(invocation)) {
+                    LOG.debugv("A call of function {0} moves to an environment that became free before its own was ready",
+                            fn.getFunctionName());
+                    handle.withdrawFirstInvocation();
+                    warmPool.leaveOwn(fn, handle);
+                    handle = freed.join();
+                    runtimeApiServer = handle.getRuntimeApiServer();
+                    initializing = false;
+                    dispatchWaitMs = dispatchWaitMs(fn.getTimeout(), false, 0, 0);
+                    logs = beginLogTail(handle, logTail);
+                    runtimeApiServer.enqueue(invocation);
+                } else {
+                    warmPool.keepOwn(handle);
+                }
+            }
+            timer.await(taken, dispatchWaitMs);
             InvokeResult result = timer.await(invocation.getResultFuture());
 
             includeLogTail(result, handle, logs);
