@@ -3378,15 +3378,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return Optional.empty();
     }
 
-    /** The task's definition, or null when it has since been deleted. */
+    /**
+     * The task's definition, or null when it has since been deleted. It is read in the account its ARN names: a
+     * container asks for its metadata, and the scheduler for a host's ports, with no account of a request's.
+     */
     private TaskDefinition taskDefinitionOf(EcsTask task) {
-        try {
-            return resolveTaskDefinitionOrThrow(task.getTaskDefinitionArn(), taskRegion(task));
-        } catch (AwsException e) {
-            LOG.debugv("Task {0} references a task definition that is gone: {1}",
-                    task.getTaskArn(), e.getMessage());
-            return null;
-        }
+        return storedTaskDefinition(task.getTaskDefinitionArn()).orElse(null);
     }
 
     public List<EcsTask> describeTasks(String clusterRef, List<String> taskRefs, String region) {
