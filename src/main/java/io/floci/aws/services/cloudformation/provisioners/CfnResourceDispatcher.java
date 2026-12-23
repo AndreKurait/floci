@@ -673,9 +673,14 @@ public class CfnResourceDispatcher {
      * provisioner that owns the type.
      */
     public UpdateCleanupResult completeUpdate(StackResource resource, String region) {
+        return completeUpdate(resource, region, null);
+    }
+
+    /** As {@link #completeUpdate(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
+    public UpdateCleanupResult completeUpdate(StackResource resource, String region, Collection<StackResource> peers) {
         refuseCleanup(resource, region);
         return registry.forType(resource.getResourceType())
-                .map(owner -> owner.completeUpdate(resource))
+                .map(owner -> peers == null ? owner.completeUpdate(resource) : owner.completeUpdate(resource, peers))
                 .filter(UpdateCleanupResult::applicable)
                 .orElseGet(UpdateCleanupResult::notApplicable);
     }
@@ -771,6 +776,12 @@ public class CfnResourceDispatcher {
      * @throws AwsException {@code AccessDenied} when undoing the update is not allowed
      */
     public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress) {
+        return rollbackUpdate(resource, region, progress, null);
+    }
+
+    /** As above, with the {@link #claimingPeers} of the resource. */
+    public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress,
+                                  Collection<StackResource> peers) {
         CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElse(null);
         if (owner == null) {
             return false;
@@ -788,7 +799,8 @@ public class CfnResourceDispatcher {
         if (refused.isPresent()) {
             ReplacementCleanup.keepReplacement(resource);
         }
-        boolean rolledBack = owner.rollbackUpdate(resource, progress);
+        boolean rolledBack = peers == null ? owner.rollbackUpdate(resource, progress)
+                : owner.rollbackUpdate(resource, progress, peers);
         if (refused.isPresent()) {
             ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
         }

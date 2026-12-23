@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.FilterRule;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -905,7 +907,25 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress, Collection<StackResource> peers) {
+        return BUCKET_POLICY.equals(resource.getResourceType()) ? takeMovedPolicyBack(resource, peers)
+                : rollbackUpdate(resource, progress);
+    }
+
+    /**
+     * Takes the policy off the bucket a failed update moved it to, and points the resource back at its old bucket.
+     * Always false, so the stack then writes the previous policy: another resource can have overwritten it since.
+     */
+    private boolean takeMovedPolicyBack(StackResource resource, Collection<StackResource> peers) {
+        ReplacementCleanup.rollback(resource, (type, bucketName, region) -> clearBucketPolicy(bucketName, peers));
+        return false;
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (BUCKET_POLICY.equals(resource.getResourceType())) {
+            return takeMovedPolicyBack(resource, List.of());
+        }
         String snapshot = resource.getAttributes().get(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         if (snapshot != null) {
             s3Service.restoreBucketConfiguration(resource.getPhysicalId(), snapshot);
@@ -913,6 +933,14 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         return ReplacementCleanup.rollback(resource, this::delete);
+    }
+
+    /** The bucket a policy resource left keeps the policy of a peer that took it over in the same update. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        return BUCKET_POLICY.equals(resource.getResourceType())
+                ? ReplacementCleanup.complete(resource, (type, bucketName, region) -> clearBucketPolicy(bucketName, peers))
+                : completeUpdate(resource);
     }
 
     @Override
@@ -1223,8 +1251,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      *
      * <p>The physical id is the bucket name, which is what the registry schema declares:
      * {@code primaryIdentifier} is {@code /properties/Bucket}, and {@code Bucket} is create-only,
-     * so a template that repoints the policy replaces the resource and the id follows. The type has
-     * no {@code readOnlyProperties}, so it has no {@code Fn::GetAtt} and none is invented here.
+     * so a template that repoints the policy replaces the resource and the id follows. The dispatcher
+     * records the replacement, and the bucket it left loses the policy once the update commits. The type
+     * has no {@code readOnlyProperties}, so it has no {@code Fn::GetAtt} and none is invented here.
      */
     private void provisionBucketPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         String bucketName = ctx.resolveOptional(props, "Bucket");
@@ -1253,8 +1282,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     /**
      * A bucket policy clears the bucket unless another policy resource of the stack wrote the policy the bucket
      * holds. A stack update that moves a bucket to a new policy resource writes the new one first, and the delete of
-     * the old must not take it off ({@link CfnWrittenPolicy}). The delete of a replaced policy (the id only) cannot
-     * tell and clears as before.
+     * the old must not take it off ({@link CfnWrittenPolicy}).
      */
     @Override
     public void delete(StackResource resource, String region) {
@@ -1263,15 +1291,11 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void delete(StackResource resource, String region, Collection<StackResource> peers) {
-        String bucketName = resource.getPhysicalId();
-        if (BUCKET_POLICY.equals(resource.getResourceType()) && isSet(bucketName) && !peers.isEmpty()) {
-            s3Service.requireBucketOwnedByRequestAccount(bucketName, "DeleteBucketPolicy");
-            CfnWrittenPolicy.clearUnlessClaimed("S3 bucket policy", bucketName, bucketKey(bucketName),
-                    CfnWrittenPolicy.attributesOf(peers), () -> currentBucketPolicy(bucketName),
-                    () -> s3Service.deleteBucketPolicy(bucketName), "NoSuchBucket");
+        if (BUCKET_POLICY.equals(resource.getResourceType())) {
+            clearBucketPolicy(resource.getPhysicalId(), peers);
             return;
         }
-        delete(resource.getResourceType(), bucketName, region);
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     /** The policy the bucket holds, null when it has none. */
@@ -1297,7 +1321,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         if (BUCKET_POLICY.equals(resourceType)) {
-            deleteBucketPolicyIfPresent(physicalId);
+            clearBucketPolicy(physicalId, List.of());
         }
     }
 
@@ -1312,25 +1336,20 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Clears the policy the stack put on the bucket. AWS removes it on stack delete unless the
-     * resource carries {@code DeletionPolicy: Retain}, and leaving it behind is how a dropped
-     * policy resource reported DELETE_COMPLETE while the bucket kept its policy.
+     * Clears the policy the stack put on the bucket, unless one of the peers claims it. AWS removes
+     * it on stack delete unless the resource carries {@code DeletionPolicy: Retain}, and leaving it
+     * behind is how a dropped policy resource reported DELETE_COMPLETE while the bucket kept its policy.
      *
      * <p>A bucket that is already gone is tolerated: the bucket resource in the same stack may be
      * deleted first, and there is then nothing left to clear.
      */
-    private void deleteBucketPolicyIfPresent(String bucketName) {
-        if (bucketName == null || bucketName.isBlank()) {
+    private void clearBucketPolicy(String bucketName, Collection<StackResource> peers) {
+        if (!isSet(bucketName)) {
             return;
         }
-        try {
-            s3Service.requireBucketOwnedByRequestAccount(bucketName, "DeleteBucketPolicy");
-            s3Service.deleteBucketPolicy(bucketName);
-        } catch (AwsException e) {
-            if (!"NoSuchBucket".equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("Bucket {0} is already gone, so its policy needs no removal", bucketName);
-        }
+        s3Service.requireBucketOwnedByRequestAccount(bucketName, "DeleteBucketPolicy");
+        CfnWrittenPolicy.clearUnlessClaimed("S3 bucket policy", bucketName, bucketKey(bucketName),
+                CfnWrittenPolicy.attributesOf(peers), () -> currentBucketPolicy(bucketName),
+                () -> s3Service.deleteBucketPolicy(bucketName), "NoSuchBucket");
     }
 }

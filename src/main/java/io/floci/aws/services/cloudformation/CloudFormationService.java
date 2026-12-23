@@ -5344,7 +5344,7 @@ public class CloudFormationService implements ResourceProvider {
                 String cleanupPhysicalId = announced.get(resource);
                 UpdateCleanupResult result = deleting.test(resource)
                         ? dispatcher.completeDeleteCleanup(resource, stack.getRegion())
-                        : dispatcher.completeUpdate(resource, stack.getRegion());
+                        : completeUpdate(stack, resource);
                 if (!result.applicable()) {
                     pending.remove(resource);
                     continue;
@@ -5399,6 +5399,12 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         return failures;
+    }
+
+    private UpdateCleanupResult completeUpdate(Stack stack, StackResource resource) {
+        List<StackResource> peers = dispatcher.claimingPeers(resource, stack.resourcesSnapshot().values());
+        return peers.isEmpty() ? dispatcher.completeUpdate(resource, stack.getRegion())
+                : dispatcher.completeUpdate(resource, stack.getRegion(), peers);
     }
 
     private void finishCommittedStackUpdate(
@@ -5869,9 +5875,7 @@ public class CloudFormationService implements ResourceProvider {
                 } else if (rollbackNestedStackTags(resource, region, ownerAccount(stack))
                         || "true".equals(resource.getAttributes().remove(
                         CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR))
-                        || dispatcher.rollbackUpdate(resource, region,
-                                event -> addEvent(stack, resource.getLogicalId(), event.getPhysicalResourceId(),
-                                        resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason()))
+                        || rollbackUpdate(stack, resource, region)
                         || (restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region))) {
                     boolean recoveredPendingUpdate = dispatcher.requiresUpdateRecovery(previous);
                     resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE" : previous.getStatus());
@@ -5906,6 +5910,14 @@ public class CloudFormationService implements ResourceProvider {
         // Back to update order, as the ids are stored on the stack.
         Collections.reverse(failures);
         return failures;
+    }
+
+    private boolean rollbackUpdate(Stack stack, StackResource resource, String region) {
+        Consumer<StackEvent> progress = event -> addEvent(stack, resource.getLogicalId(), event.getPhysicalResourceId(),
+                resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason());
+        List<StackResource> peers = dispatcher.claimingPeers(resource, stack.resourcesSnapshot().values());
+        return peers.isEmpty() ? dispatcher.rollbackUpdate(resource, region, progress)
+                : dispatcher.rollbackUpdate(resource, region, progress, peers);
     }
 
     /** Stores that the resource is owed no rollback any more, so one that a restart cuts off does not repeat it. */

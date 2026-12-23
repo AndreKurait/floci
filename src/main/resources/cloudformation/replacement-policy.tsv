@@ -288,7 +288,7 @@ AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without di
 AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zone.
 AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.
 AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.
-AWS::S3::BucketPolicy	unchecked:not read yet
+AWS::S3::BucketPolicy	engine
 AWS::S3Tables::Namespace	own:A change to a create-only name is refused, so the provisioner never replaces the resource.
 AWS::S3Tables::TableBucket	own:A change to a create-only name is refused, so the provisioner never replaces the resource.
 AWS::S3Vectors::Index	engine

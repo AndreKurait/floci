@@ -186,6 +186,11 @@ public interface CfnResourceProvisioner {
         return rollbackUpdate(resource);
     }
 
+    /** As above, with the peers of {@link #delete(StackResource, String, Collection)} in hand. The default ignores them. */
+    default boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress, Collection<StackResource> peers) {
+        return rollbackUpdate(resource, progress);
+    }
+
     /**
      * True when this provisioner keeps the failed update attempt's own identity and tracking for
      * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it.
@@ -217,6 +222,11 @@ public interface CfnResourceProvisioner {
      */
     default UpdateCleanupResult completeUpdate(StackResource resource) {
         return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    /** As above, with the peers of {@link #delete(StackResource, String, Collection)} in hand. The default ignores them. */
+    default UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource);
     }
 
     /**
