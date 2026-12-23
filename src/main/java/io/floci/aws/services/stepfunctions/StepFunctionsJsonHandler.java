@@ -22,6 +22,7 @@ import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,6 +43,7 @@ import java.util.function.Consumer;
 @ApplicationScoped
 public class StepFunctionsJsonHandler {
 
+    private static final String TRACE_HEADER = "X-Amzn-Trace-Id";
     private static final Duration HISTORY_TOKEN_LIFETIME = Duration.ofHours(24);
     private static final Duration LIST_TOKEN_LIFETIME = Duration.ofHours(24);
 
@@ -461,6 +463,23 @@ public class StepFunctionsJsonHandler {
         }
         response.put("truncated", result.truncated());
         return Response.ok(response).build();
+    }
+
+    /**
+     * {@code request} with the {@code X-Amzn-Trace-Id} header of its HTTP call as the {@code traceHeader} of a
+     * StartExecution or StartSyncExecution whose body names none: Step Functions takes the trace header from either,
+     * the body's first.
+     */
+    public static JsonNode withTraceHeader(String action, JsonNode request, HttpHeaders headers) {
+        String header = headers == null ? null : headers.getHeaderString(TRACE_HEADER);
+        if (header == null || header.isBlank() || !(request instanceof ObjectNode body)
+                || !("StartExecution".equals(action) || "StartSyncExecution".equals(action))
+                || !JsonNodes.asText(request.path("traceHeader"), "").isBlank()) {
+            return request;
+        }
+        ObjectNode withHeader = body.deepCopy();
+        withHeader.put("traceHeader", header.strip());
+        return withHeader;
     }
 
     private Response handleStartExecution(JsonNode request, String region) {

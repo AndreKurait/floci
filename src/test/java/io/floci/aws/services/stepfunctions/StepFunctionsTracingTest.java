@@ -13,6 +13,7 @@ import io.floci.aws.services.xray.XrayService;
 import io.floci.aws.services.xray.model.Trace;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.ws.rs.core.HttpHeaders;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -214,6 +216,56 @@ class StepFunctionsTracingTest {
         assertEquals(1, segments.size());
         assertEquals(header.parent(), segments.get(0).path("id").asString());
         assertEquals("express", segments.get(0).path("name").asString());
+    }
+
+    private ObjectNode startRequestCarryingTheHttpHeader(String machine, String action, String httpHeader) {
+        HttpHeaders headers = mock(HttpHeaders.class);
+        when(headers.getHeaderString("X-Amzn-Trace-Id")).thenReturn(httpHeader);
+        ObjectNode request = sfn.request().put("stateMachineArn", machine).put("input", "{}");
+        return (ObjectNode) StepFunctionsJsonHandler.withTraceHeader(action, request, headers);
+    }
+
+    @Test
+    void theHeaderOfTheHttpCallStartsAnExecutionInThatTrace() {
+        String machine = sfn.createStateMachine("orders", PASSING, false, true);
+
+        JsonNode started = sfn.call("StartExecution",
+                startRequestCarryingTheHttpHeader(machine, "StartExecution", CALLER_HEADER));
+        JsonNode described = sfn.awaitEnded(started.path("executionArn").asString());
+
+        assertEquals(ROOT, XRayTraceIds.parse(described.path("traceHeader").asString()).root());
+        List<JsonNode> segments = segmentsOf(ROOT);
+        assertEquals(1, segments.size());
+        assertEquals(CALLER_SEGMENT, segments.get(0).path("parent_id").asString());
+    }
+
+    @Test
+    void theHeaderOfTheHttpCallStartsASynchronousExecutionInThatTrace() {
+        String machine = sfn.createStateMachine("express", PASSING, true, true);
+
+        JsonNode execution = sfn.call("StartSyncExecution",
+                startRequestCarryingTheHttpHeader(machine, "StartSyncExecution", CALLER_HEADER));
+
+        assertEquals(ROOT, XRayTraceIds.parse(execution.path("traceHeader").asString()).root());
+        assertEquals(CALLER_SEGMENT, segmentsOf(ROOT).get(0).path("parent_id").asString());
+    }
+
+    @Test
+    void theTraceHeaderOfTheBodyWinsOverTheHttpHeader() {
+        String machine = sfn.createStateMachine("orders", PASSING, false, true);
+        String otherRoot = "1-5f3b8a0e-aaaaaaaaaaaaaaaaaaaaaaaa";
+        String bodyHeader = "Root=" + otherRoot + ";Parent=1111111111111111;Sampled=1";
+        HttpHeaders headers = mock(HttpHeaders.class);
+        when(headers.getHeaderString("X-Amzn-Trace-Id")).thenReturn(CALLER_HEADER);
+        ObjectNode request = sfn.request().put("stateMachineArn", machine).put("input", "{}")
+                .put("traceHeader", bodyHeader);
+
+        JsonNode started = sfn.call("StartExecution",
+                (ObjectNode) StepFunctionsJsonHandler.withTraceHeader("StartExecution", request, headers));
+        sfn.awaitEnded(started.path("executionArn").asString());
+
+        assertEquals(1, segmentsOf(otherRoot).size());
+        assertTrue(segmentsOf(ROOT).isEmpty());
     }
 
     @Test

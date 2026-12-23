@@ -184,6 +184,9 @@ public class AwsJsonController {
         Response response;
         try {
             String region = regionResolver.resolveRegion(httpHeaders);
+            if ("states".equals(serviceKey)) {
+                request = StepFunctionsJsonHandler.withTraceHeader(action, request, httpHeaders);
+            }
 
             response = dispatch(targetMatch, request, region, AwsJson11Controller.requestAuthorization(httpHeaders,
                     uriInfo), body);

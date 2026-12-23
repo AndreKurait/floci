@@ -492,7 +492,8 @@ public class AwsJsonCborController {
                         AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "kinesis" -> kinesisJsonHandler.handle(action, request, region,
                         Caller.signer(AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo)));
-                case "states" -> sfnJsonHandler.handle(action, request, region,
+                case "states" -> sfnJsonHandler.handle(action,
+                        StepFunctionsJsonHandler.withTraceHeader(action, request, httpHeaders), region,
                         AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "monitoring" -> cloudWatchMetricsJsonHandler.handle(action, request, region);
                 default -> throw new AwsException("UnknownOperationException", "Unknown operation: " + target, 404);
@@ -571,7 +572,8 @@ public class AwsJsonCborController {
                     AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "kinesis" -> kinesisJsonHandler.handle(operation, request, region,
                     Caller.signer(AwsJson11Controller.requestAuthorization(headers, uriInfo)));
-            case "states" -> sfnJsonHandler.handle(operation, request, region,
+            case "states" -> sfnJsonHandler.handle(operation,
+                    StepFunctionsJsonHandler.withTraceHeader(operation, request, headers), region,
                     AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "monitoring" -> cloudWatchMetricsJsonHandler.handle(operation, request, region);
             case "marketplace" -> descriptor.cborSdkServiceIds().contains(serviceId)

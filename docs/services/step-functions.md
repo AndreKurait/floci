@@ -1775,8 +1775,10 @@ origin `AWS::StepFunctions::StateMachine`, carries the state machine's `resource
 when the execution closes, whichever way it closes. `FAILED` and `TIMED_OUT` set `fault` and `ABORTED` sets `error`.
 Standard and Express executions, `StartExecution` and `StartSyncExecution`, are traced alike.
 
-The trace is the one the request's `traceHeader` names. Its `Parent` becomes the segment's parent. Without a header
-the execution joins the trace of the thread that started it, if there is one, and otherwise begins a new trace. A
+The trace is the one the request's `traceHeader` names, or, when the body names none, the `X-Amzn-Trace-Id` HTTP
+header of the `StartExecution` or `StartSyncExecution` call (over the JSON and CBOR protocols); a `traceHeader` in the
+body wins over the HTTP header. Its `Parent` becomes the segment's parent. Without either the execution joins the
+trace of the thread that started it, if there is one, and otherwise begins a new trace. A
 header that says `Sampled=0`, or `floci.services.xray.enabled=false`, records nothing; the execution then keeps the
 header it received. `DescribeExecution` and `StartSyncExecution` answer with the execution's `traceHeader`, whose
 `Parent` is the state machine's segment, including with `includedData` set to `METADATA_ONLY`. `StartExecution` answers
@@ -1788,8 +1790,8 @@ from whichever thread the state runs on.
 
 Known differences from AWS:
 
-- Only the `traceHeader` field of the request is read. The `X-Amzn-Trace-Id` HTTP header of a `StartExecution` call is
-  not.
+- A `StartExecution` made through an API Gateway AWS integration takes its trace from the `traceHeader` field only:
+  the HTTP header is read on the JSON and CBOR endpoints.
 - The segment has no subsegments for the states or for the integrations they call.
 - Tasks other than the two Lambda tasks above, including `aws-sdk:lambda:invoke`, do not pass the trace on.
 - An execution a restart left running is aborted by the startup sweep and writes no segment.

@@ -107,8 +107,8 @@ traced stage serves a request on the same thread joins the stage's trace, and th
 `_X_AMZN_TRACE_ID` whose `Parent` is the function segment. A 5xx stage response, or a function error,
 sets `fault`; a 4xx stage response sets `error`, and 429 also `throttle`.
 
-A state machine takes the trace from the `traceHeader` of `StartExecution` or `StartSyncExecution` (the HTTP header
-is not read) and writes its segment when the execution closes: `fault` for `FAILED` and `TIMED_OUT`, `error` for
+A state machine takes the trace from the `traceHeader` of `StartExecution` or `StartSyncExecution`, or from the
+`X-Amzn-Trace-Id` header of that call when the body names none, and writes its segment when the execution closes: `fault` for `FAILED` and `TIMED_OUT`, `error` for
 `ABORTED`. The Lambda tasks of the execution continue its trace. See [Step Functions](step-functions.md#x-ray-tracing).
 
 Not recorded: subsegments (`Initialization`, `Invocation`, `Overhead`, integration, authorizer and SDK
