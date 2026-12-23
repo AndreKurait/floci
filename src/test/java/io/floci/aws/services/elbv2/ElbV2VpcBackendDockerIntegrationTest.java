@@ -95,7 +95,53 @@ class ElbV2VpcBackendDockerIntegrationTest {
     }
 
     @Test
-    void sourceGroupsAndEgressControlBothHealthAndForwarding() throws Exception {
+    void proxyForwardsFromTheAdvertisedInterfacesAndBoundsItsOpenFiles() throws Exception {
+        Balancer alb = healthyBalancer(83);
+        for (Container zone : docker.listContainersCmd().withLabelFilter(
+                Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, alb.loadBalancer().loadBalancerArn())).exec()) {
+            ContainerExec.Result bounded = ContainerExec.run(docker, zone.getId(), new String[]{"sh", "-c",
+                    "test $(awk '/open files/ { print $4 }' /proc/$(pidof -s sockd)/limits) -le 65536"}, 5);
+            assertEquals(0, bounded.exitCode(), "the proxy closes every file its limit allows when it starts");
+        }
+    }
+
+    @Test
+    void balancerSourceGroupsControlBothHealthAndForwarding() throws Exception {
+        Balancer alb = healthyBalancer(82);
+        String balancerArn = alb.loadBalancer().loadBalancerArn();
+        Set<String> identities = alb.original().stream().map(NetworkInterface::networkInterfaceId)
+                .collect(Collectors.toSet());
+        alb.elb().setSecurityGroups(r -> r.loadBalancerArn(balancerArn).securityGroups(alb.targetGroup()));
+        health(alb.elb(), alb.targetArn(), "unhealthy");
+        List<NetworkInterface> changed = albInterfaces(alb.ec2(), alb.vpc());
+        assertEquals(identities, changed.stream().map(NetworkInterface::networkInterfaceId).collect(Collectors.toSet()));
+        assertTrue(changed.stream().allMatch(eni -> eni.groups().size() == 1
+                && alb.targetGroup().equals(eni.groups().getFirst().groupId())));
+        response(alb, changed, false);
+
+        alb.elb().setSecurityGroups(r -> r.loadBalancerArn(balancerArn).securityGroups(alb.callerGroup()));
+        health(alb.elb(), alb.targetArn(), "healthy");
+        response(alb, alb.original(), true);
+        deleteAndAssertNothingLeft(alb);
+    }
+
+    @Test
+    void securityGroupEgressControlsBothHealthAndForwarding() throws Exception {
+        Balancer alb = healthyBalancer(81);
+        List<IpPermission> egress = alb.ec2().describeSecurityGroups(r -> r.groupIds(alb.callerGroup()))
+                .securityGroups().getFirst().ipPermissionsEgress();
+        alb.ec2().revokeSecurityGroupEgress(r -> r.groupId(alb.callerGroup()).ipPermissions(egress));
+        health(alb.elb(), alb.targetArn(), "unhealthy");
+        response(alb, alb.original(), false);
+        alb.ec2().authorizeSecurityGroupEgress(r -> r.groupId(alb.callerGroup()).ipPermissions(IpPermission.builder()
+                .ipProtocol("tcp").fromPort(8080).toPort(8080)
+                .ipRanges(range -> range.cidrIp(alb.targetAddress() + "/32")).build()));
+        health(alb.elb(), alb.targetArn(), "healthy");
+        response(alb, alb.original(), true);
+        deleteAndAssertNothingLeft(alb);
+    }
+
+    private Balancer healthyBalancer(int network) throws Exception {
         try {
             Assumptions.assumeTrue("linux".equals(docker.infoCmd().exec().getOsType()), "Linux Docker is required");
         } catch (Exception unavailable) {
@@ -112,10 +158,10 @@ class ElbV2VpcBackendDockerIntegrationTest {
                 .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofSeconds(60))).build();
         cleanup.addFirst(elb::close);
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String vpc = ec2.createVpc(r -> r.cidrBlock("10.83.0.0/16")).vpc().vpcId();
+        String vpc = ec2.createVpc(r -> r.cidrBlock("10." + network + ".0.0/16")).vpc().vpcId();
         cleanup.addFirst(() -> ec2.deleteVpc(r -> r.vpcId(vpc)));
-        String subnetA = subnet(ec2, vpc, "10.83.1.0/24", REGION + "a");
-        String subnetB = subnet(ec2, vpc, "10.83.2.0/24", REGION + "b");
+        String subnetA = subnet(ec2, vpc, "10." + network + ".1.0/24", REGION + "a");
+        String subnetB = subnet(ec2, vpc, "10." + network + ".2.0/24", REGION + "b");
         String callerGroup = group(ec2, vpc, "alb-source-" + suffix);
         String targetGroup = group(ec2, vpc, "alb-target-" + suffix);
         ec2.authorizeSecurityGroupIngress(r -> r.groupId(targetGroup).ipPermissions(IpPermission.builder()
@@ -144,47 +190,24 @@ class ElbV2VpcBackendDockerIntegrationTest {
         List<NetworkInterface> original = albInterfaces(ec2, vpc);
         assertEquals(2, original.size());
         assertEquals(Set.of(subnetA, subnetB), original.stream().map(NetworkInterface::subnetId).collect(Collectors.toSet()));
-        Set<String> identities = original.stream().map(NetworkInterface::networkInterfaceId).collect(Collectors.toSet());
-        response(http, balancer.dnsName(), port, original, true);
-        for (Container zone : docker.listContainersCmd().withLabelFilter(
-                Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, balancer.loadBalancerArn())).exec()) {
-            ContainerExec.Result bounded = ContainerExec.run(docker, zone.getId(), new String[]{"sh", "-c",
-                    "test $(awk '/open files/ { print $4 }' /proc/$(pidof -s sockd)/limits) -le 65536"}, 5);
-            assertEquals(0, bounded.exitCode(), "the proxy closes every file its limit allows when it starts");
-        }
-
-        elb.setSecurityGroups(r -> r.loadBalancerArn(balancer.loadBalancerArn()).securityGroups(targetGroup));
-        health(elb, targetArn, "unhealthy");
-        List<NetworkInterface> changed = albInterfaces(ec2, vpc);
-        assertEquals(identities, changed.stream().map(NetworkInterface::networkInterfaceId).collect(Collectors.toSet()));
-        assertTrue(changed.stream().allMatch(eni -> eni.groups().size() == 1
-                && targetGroup.equals(eni.groups().getFirst().groupId())));
-        response(http, balancer.dnsName(), port, changed, false);
-
-        elb.setSecurityGroups(r -> r.loadBalancerArn(balancer.loadBalancerArn()).securityGroups(callerGroup));
-        health(elb, targetArn, "healthy");
-        response(http, balancer.dnsName(), port, original, true);
-        List<IpPermission> egress = ec2.describeSecurityGroups(r -> r.groupIds(callerGroup))
-                .securityGroups().getFirst().ipPermissionsEgress();
-        ec2.revokeSecurityGroupEgress(r -> r.groupId(callerGroup).ipPermissions(egress));
-        health(elb, targetArn, "unhealthy");
-        response(http, balancer.dnsName(), port, original, false);
-        ec2.authorizeSecurityGroupEgress(r -> r.groupId(callerGroup).ipPermissions(IpPermission.builder()
-                .ipProtocol("tcp").fromPort(8080).toPort(8080)
-                .ipRanges(range -> range.cidrIp(targetAddress + "/32")).build()));
-        health(elb, targetArn, "healthy");
-        response(http, balancer.dnsName(), port, original, true);
-        elb.deleteLoadBalancer(r -> r.loadBalancerArn(balancer.loadBalancerArn()));
-        cleanup.remove(deleteBalancer);
-        assertTrue(albInterfaces(ec2, vpc).isEmpty());
-        assertTrue(docker.listContainersCmd().withShowAll(true).withLabelFilter(
-                Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, balancer.loadBalancerArn())).exec().isEmpty());
+        Balancer alb = new Balancer(ec2, elb, http, vpc, callerGroup, targetGroup, targetArn, targetAddress,
+                balancer, port, original, deleteBalancer);
+        response(alb, original, true);
+        return alb;
     }
 
-    private void response(HttpClient client, String dns, int port, List<NetworkInterface> interfaces,
-                          boolean permitted) throws Exception {
-        Reply reply = client.request(HttpMethod.GET, port, "127.0.0.1", PATH)
-                .compose(request -> request.putHeader("Host", dns).send())
+    private void deleteAndAssertNothingLeft(Balancer alb) {
+        String balancerArn = alb.loadBalancer().loadBalancerArn();
+        alb.elb().deleteLoadBalancer(r -> r.loadBalancerArn(balancerArn));
+        cleanup.remove(alb.deleteBalancer());
+        assertTrue(albInterfaces(alb.ec2(), alb.vpc()).isEmpty());
+        assertTrue(docker.listContainersCmd().withShowAll(true).withLabelFilter(
+                Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, balancerArn)).exec().isEmpty());
+    }
+
+    private void response(Balancer alb, List<NetworkInterface> interfaces, boolean permitted) throws Exception {
+        Reply reply = alb.http().request(HttpMethod.GET, alb.port(), "127.0.0.1", PATH)
+                .compose(request -> request.putHeader("Host", alb.loadBalancer().dnsName()).send())
                 .compose(response -> response.body().map(body -> new Reply(response.statusCode(), body.toString())))
                 .toCompletionStage().toCompletableFuture().get(16, TimeUnit.SECONDS);
         if (!permitted) {
@@ -260,4 +283,9 @@ class ElbV2VpcBackendDockerIntegrationTest {
     }
 
     private record Reply(int status, String body) {}
+
+    private record Balancer(Ec2Client ec2, ElasticLoadBalancingV2Client elb, HttpClient http, String vpc,
+                            String callerGroup, String targetGroup, String targetArn, String targetAddress,
+                            LoadBalancer loadBalancer, int port, List<NetworkInterface> original,
+                            Executable deleteBalancer) {}
 }
