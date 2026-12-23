@@ -544,9 +544,20 @@ class ElbV2DedicatedListenerSocketTest {
         when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
         Listener selected = listener("hidden", "HTTP");
         publishRuntime(plane, selected, REGION, null, List.of(
-                fromSource(selected, "in range", "127.0.0.0/8"), fixedResponse(selected, "other")));
+                fromSource(selected, "in range", "127.0.0.0/8", "::/0"), fixedResponse(selected, "other")));
 
         assertTrue(httpGet(plane.dedicatedPort(selected.getListenerArn(), port -> false), "hidden").endsWith("other"));
+    }
+
+    // Catches: a rule for every address that serves nobody behind a node's relay, though every client is in it.
+    @Test
+    void aSourceIpRuleForEveryIpv4AddressServesTheClientsThatTheNodesRelayHides() throws Exception {
+        when(plane.elbV2Service.dedicatedListenerHost()).thenReturn("127.0.0.1");
+        Listener selected = listener("open", "HTTP");
+        publishRuntime(plane, selected, REGION, null, List.of(
+                fromSource(selected, "everyone", "10.0.0.0/8", "0.0.0.0/0"), fixedResponse(selected, "other")));
+
+        assertTrue(httpGet(plane.dedicatedPort(selected.getListenerArn(), port -> false), "open").endsWith("everyone"));
     }
 
     /** A rule before the default one, for clients in {@code blocks}. */

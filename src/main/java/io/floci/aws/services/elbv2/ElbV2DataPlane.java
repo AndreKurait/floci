@@ -135,6 +135,7 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class ElbV2DataPlane implements Resettable {
 
+    private static final String EVERY_IPV4_ADDRESS = "0.0.0.0/0";
     private static final Logger LOG = Logger.getLogger(ElbV2DataPlane.class);
     private static final HostListenerAddresses.Listener LISTENER = new HostListenerAddresses.Listener(
             "ELBv2 listener port", "floci.services.elbv2.listener-bind-address",
@@ -2338,7 +2339,10 @@ public class ElbV2DataPlane implements Resettable {
                 () -> dispatchListener(req, req.remoteAddress(), null, listener));
     }
 
-    /** {@code source} is the client {@code source-ip} conditions are checked against, null when it is not known. */
+    /**
+     * {@code source} is the client {@code source-ip} conditions are checked against, null for one a node's relay hides,
+     * which is on IPv4, as the relay listens on that alone.
+     */
     private void dispatchListener(HttpServerRequest req, SocketAddress client, SocketAddress source,
                                   RoutedListener listener) {
         ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
@@ -3538,8 +3542,9 @@ public class ElbV2DataPlane implements Resettable {
                         return paramValue != null && globMatches(valuePattern, paramValue);
                     });
                 }
-                case "source-ip" -> source != null && condition.getSourceIpValues().stream()
-                        .anyMatch(block -> CidrCanonicalizer.contains(block, source.hostAddress()));
+                case "source-ip" -> condition.getSourceIpValues().stream().anyMatch(block -> source == null
+                        ? CidrCanonicalizer.sameBlock(block, EVERY_IPV4_ADDRESS)
+                        : CidrCanonicalizer.contains(block, source.hostAddress()));
                 default -> true;
             };
         }
