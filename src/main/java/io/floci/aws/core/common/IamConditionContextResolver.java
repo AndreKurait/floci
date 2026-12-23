@@ -105,6 +105,7 @@ import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -511,10 +512,12 @@ public class IamConditionContextResolver {
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
         Map<String, List<String>> context = new LinkedHashMap<>();
         try {
-            kinesisService.get().resourcePolicyTags(body.path("ResourceARN").stringValue(), region)
+            StoredResourceArns.withEmptyValues(
+                    kinesisService.get().tagsInArnAccount(body.path("ResourceARN").stringValue(), region))
                     .forEach((key, value) -> context.put(RESOURCE_TAG_PREFIX + key, List.of(value)));
         } catch (AwsException expected) {
-            // Missing or foreign resources provide no tags; the handler returns its resource error if authorized.
+            // A resource missing in the account its ARN names provides no tags; the handler returns its resource
+            // error if authorized. A stream of another account is read there, so a Deny on its tags holds.
         }
         return context;
     }
@@ -602,16 +605,38 @@ public class IamConditionContextResolver {
         return conditions.isEmpty() ? null : conditions;
     }
 
-    private static Map<String, String> storedTags(String resource, List<StoredResourceArns> readers) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (StoredResourceArns reader : readers) {
-            tags.putAll(reader.storedTags(resource));
+    private Map<String, String> storedTags(String resource, List<StoredResourceArns> readers) {
+        return inArnScope(resource, () -> {
+            Map<String, String> tags = new LinkedHashMap<>();
+            for (StoredResourceArns reader : readers) {
+                tags.putAll(reader.storedTags(resource));
+            }
+            return tags;
+        });
+    }
+
+    /**
+     * Runs {@code read}, a read of what a service holds for {@code resource}, as the account and in the Region the ARN
+     * names, as {@link StoredResourceArns} promises its readers: a request of one account on a resource of another (a
+     * resource policy lets it in) is decided on the resource's own tags and record, not on those of a resource of the
+     * same name in the caller's account, which a reader that follows the request's scope would otherwise read. A
+     * resource of the request's own account and Region is read as the request stands, and an ARN with no account or no
+     * Region (a bucket, a global resource) leaves that part of the scope alone.
+     */
+    private <T> T inArnScope(String resource, Supplier<T> read) {
+        if (!AwsArnUtils.isArn(resource)) {
+            return read.get();
         }
-        return tags;
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(resource);
+        String account = parsed.accountId().isBlank() || parsed.accountId().equals(regionResolver.getAccountId())
+                ? null : parsed.accountId();
+        String region = parsed.region().isBlank() || parsed.region().equals(regionResolver.getRegion())
+                ? null : parsed.region();
+        return account == null && region == null ? read.get() : RequestScopes.callAs(account, region, read);
     }
 
     /** The resource's own tags override those inherited from its generated tag parent. */
-    private static Map<String, String> withInheritedTags(String resource, List<StoredResourceArns> stored) {
+    private Map<String, String> withInheritedTags(String resource, List<StoredResourceArns> stored) {
         Map<String, String> own = storedTags(resource, stored);
         Optional<String> parent = RequestResourceMembers.table().tagParent(resource);
         if (parent.isEmpty()) {
@@ -670,6 +695,13 @@ public class IamConditionContextResolver {
         if (stored.isEmpty()) {
             return null;
         }
+        return inArnScope(resource, () -> recordConditions(resource, keys, recordKeys, elapsed, stored));
+    }
+
+    private Map<String, List<String>> recordConditions(String resource, Map<String, IamConditionKeys.Resource> keys,
+                                                       Map<String, String> recordKeys,
+                                                       List<ElapsedConditionKeys.Elapsed> elapsed,
+                                                       List<StoredResourceArns> stored) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         keys.forEach((key, held) -> {
             if (held.arn().matcher(resource).matches()) {
@@ -1375,7 +1407,8 @@ public class IamConditionContextResolver {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         if (privateAuthorities != null && privateAuthorities.isResolvable()
                 && body.path("CertificateAuthorityArn").isString()) {
-            privateAuthorities.get().storedTags(body.path("CertificateAuthorityArn").stringValue())
+            String authority = body.path("CertificateAuthorityArn").stringValue();
+            inArnScope(authority, () -> privateAuthorities.get().storedTags(authority))
                     .forEach((key, value) -> conditions.put(RESOURCE_TAG_PREFIX + key, List.of(value)));
         }
         if ("acm-pca:IssueCertificate".equals(action)) {

@@ -280,6 +280,9 @@ public interface StoredResourceArns {
      * resource-tag keys the table gives the ARN's type take as their values ({@code aws:ResourceTag/<key>}); empty
      * when the service holds no such resource or keeps no tags on it. Read on every request checked on such an ARN,
      * so it reads the one resource the ARN names and leaves the resource as it is (a secret's last-accessed date).
+     * {@link IamConditionContextResolver} calls it as the account and in the Region the ARN names, so a reader that
+     * follows the request's scope (account-aware storage, {@link RegionResolver#getAccountId()}) answers for the
+     * resource's own account when the request is another's.
      */
     default Map<String, String> storedTags(String arn) {
         return Map.of();
