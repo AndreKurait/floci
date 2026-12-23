@@ -38,15 +38,16 @@ jobs:
       - name: Every upstream gate step is mirrored here
         run: python3 -I .github/scripts/check_fork_gate_parity.py
 
-  # The push that moves dev-next moves dev to the same commit, and Fork dev image then runs this same ci.yml
-  # on it. While dev is still at this commit, that run is the CI result, and a second 8-shard matrix only
-  # competes with it for runners. Every other case, including a dev that has moved on, runs CI here.
+  # Fork dev image runs this same ci.yml on every commit dev is pushed to. While dev is at this commit, or when
+  # that run of this commit has passed, it is the CI result, and a second 8-shard matrix only competes for
+  # runners. Every other case runs CI here.
   coverage:
     name: Commit already tested by Fork dev image
     if: github.repository == 'AndreKurait/floci'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
     outputs:
       covered: ${{ steps.dev.outputs.covered }}
@@ -61,11 +62,16 @@ jobs:
             dev="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq '.object.sha' || true)"
             if [[ "$dev" == "$GITHUB_SHA" ]]; then
               covered=true
+            else
+              passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/fork-dev-image.yml/runs?branch=dev&event=push&status=success&head_sha=$GITHUB_SHA" --jq '.total_count' || true)"
+              if [[ "$passed" =~ ^[1-9][0-9]*$ ]]; then
+                covered=true
+              fi
             fi
           fi
           echo "covered=$covered" >> "$GITHUB_OUTPUT"
           if [[ "$covered" == "true" ]]; then
-            echo "dev is at $GITHUB_SHA: its Fork dev image run is this commit's CI run, so CI is not repeated here." >> "$GITHUB_STEP_SUMMARY"
+            echo "The Fork dev image run of $GITHUB_SHA on dev is this commit's CI run, so CI is not repeated here." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # dev-next reads its own caches and main's, never dev's: one job fills its copy for the jobs below.
@@ -179,6 +185,7 @@ jobs:
       - run: make iam-action-resources-check
       - run: make iam-authorized-actions-check
       - run: make cfn-property-types-check
+      - run: make cfn-handler-permissions-check
       - run: make slr-test
       - run: make slr-check
 
