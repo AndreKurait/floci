@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.IamRole;
@@ -94,7 +95,8 @@ class RoleArnPartitionTest {
     @SuppressWarnings("unchecked")
     void aRolesRequestIsNotDecidedForItsNameInAnotherPartition() {
         RoleResourceAccessAuthorizer roleAccess = new RoleResourceAccessAuthorizer(iamService, evaluator,
-                mock(Instance.class), scps, new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
+                mock(Instance.class), scps, new ResourceArnBuilder(), mock(IamConditionContextResolver.class),
+                new PassedRoleLookups(iamService, List.of()));
 
         assertTrue(roleAccess.role(inPartition("aws-cn")).isEmpty());
         assertTrue(roleAccess.role(roleArn).isPresent());

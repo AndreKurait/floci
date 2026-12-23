@@ -173,7 +173,7 @@ class RequestChecksFormTest {
         requests.forEach((operation, request) -> {
             List<RequestChecks.Check> byParameters = checks(operation, request);
             List<RequestChecks.Check> carried = RequestChecks.of(operation, SentRequest.form(request), "aws",
-                    "us-east-1", "000000000000", null, null);
+                    "us-east-1", "000000000000", null, new PassedRoleLookups(null, List.of()));
             assertTrue(byParameters.size() > 1, operation);
             assertEquals(byParameters.size(), carried.size(), operation);
             assertEquals(Set.copyOf(byParameters), Set.copyOf(carried), operation);
@@ -181,12 +181,14 @@ class RequestChecksFormTest {
     }
 
     private static List<RequestChecks.Check> checks(String operation, MultivaluedMap<String, String> request) {
-        return RequestChecks.ofForm(operation, request, "aws", "us-east-1", "000000000000", null);
+        return RequestChecks.ofForm(operation, request, "aws", "us-east-1", "000000000000", null,
+        new PassedRoleLookups(null, List.of()), null);
     }
 
     private static List<RequestChecks.Check> json(String operation, String request) throws Exception {
         JsonNode body = JacksonConfig.jsonMapper().readTree(request);
-        return RequestChecks.of(operation, body, "aws", "us-east-1", "000000000000", null);
+        return RequestChecks.of(operation, body, "aws", "us-east-1", "000000000000", null,
+        new PassedRoleLookups(null, List.of()));
     }
 
     private static MultivaluedMap<String, String> form(String... entries) {

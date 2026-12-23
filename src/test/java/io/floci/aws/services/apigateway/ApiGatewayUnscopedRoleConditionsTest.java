@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.SentRequest;
@@ -115,7 +116,7 @@ class ApiGatewayUnscopedRoleConditionsTest {
             when(context.withResourceContext(any(), anyString(), anyString()))
                     .thenAnswer(invocation -> invocation.getArgument(0));
             RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator,
-                    providers, resources, context);
+                    providers, resources, context, new PassedRoleLookups(iam, List.of()));
             ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
             when(catalog.canonicalCredentialScope("acm")).thenReturn("acm");
             ApiGatewayIntegrationAuthorizer authorizer = new ApiGatewayIntegrationAuthorizer(config,
@@ -126,9 +127,10 @@ class ApiGatewayUnscopedRoleConditionsTest {
                     .put("DomainName", "example.test").put("ValidationMethod", "DNS");
             request.putArray("Tags").addObject().put("Key", "Purpose").put("Value", tagValue);
             assertEquals("*", resources.requestChecks("acm:RequestCertificate", request,
-                    "aws", REGION, ACCOUNT).getFirst().resource());
+                    "aws", REGION, ACCOUNT, new PassedRoleLookups(null, List.of())).getFirst().resource());
             assertEquals(List.of(tagValue), resources.requestChecks("acm:RequestCertificate", request,
-                    "aws", REGION, ACCOUNT).getFirst().context().get("aws:RequestTag/Purpose"));
+                    "aws", REGION, ACCOUNT, new PassedRoleLookups(null,
+                            List.of())).getFirst().context().get("aws:RequestTag/Purpose"));
 
             assertEquals(allowed, authorizer.serviceRequestRefusal(role.getArn(), "acm", "RequestCertificate",
                     SentRequest.json(request), REGION,

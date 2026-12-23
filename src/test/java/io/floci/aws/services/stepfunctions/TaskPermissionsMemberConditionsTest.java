@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.RequestContext;
@@ -64,10 +65,12 @@ class TaskPermissionsMemberConditionsTest {
                 TaskPermissionsMemberConditionsTest.<StoredResourceArns>none(), requestContext,
                 new RegionResolver("eu-west-1", "111122223333"), config, null, mock(ResolvedServiceCatalog.class));
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(mock(IamService.class),
-                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), none(), new ResourceArnBuilder(), conditions);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), none(), new ResourceArnBuilder(), conditions,
+                new PassedRoleLookups(null, List.of()));
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(null, null, null, null, access);
 
-        List<Permission> permissions = permissions("default", new TaskPermissions.RequestLookups(null, null,
+        List<Permission> permissions = permissions("default",
+        new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null,
                 authorizer::requestConditionSpellingFor, authorizer::checkContexts));
 
         assertEquals("ecs:RunTask", permissions.getFirst().action());

@@ -324,7 +324,8 @@ class TaskPermissionsTest {
         orders.setKeySchema(List.of(new KeySchemaElement("pk", "HASH")));
         return TaskPermissions.of(integration(tail), json(request), machine("aws"), null, null, false,
                 new TaskPermissions.ControlServices(null, null, null, null, null),
-                new TaskPermissions.RequestLookups(null, name -> "orders".equals(name) ? orders : null))
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()),
+                name -> "orders".equals(name) ? orders : null))
                 .orElseThrow().permissions();
     }
 
@@ -511,7 +512,8 @@ class TaskPermissionsTest {
         List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"),
                 json("{\"Bucket\":\"orders\",\"Key\":\"a.txt\",\"ACL\":\"public-read\"}"), machine("aws"), null, null,
                 false, new TaskPermissions.ControlServices(null, null, null, null, null),
-                new TaskPermissions.RequestLookups(null, null, keys)).orElseThrow().permissions();
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null,
+                keys)).orElseThrow().permissions();
 
         assertEquals(List.of(
                         new Permission("s3:PutObject", "arn:aws:s3:::orders/a.txt",
@@ -767,7 +769,7 @@ class TaskPermissionsTest {
         TaskPermissions.of(integration("elasticmapreduce:addStep"),
                 json("{\"ClusterId\":\"j-1\",\"Step\":{\"Name\":\"s\"}," + role + "}"), machine("aws"), null, null,
                 false, new TaskPermissions.ControlServices(null, null, null, null, null),
-                new TaskPermissions.RequestLookups(null, null, keys)).orElseThrow();
+                new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null, keys)).orElseThrow();
 
         assertEquals(List.of(json("{\"JobFlowId\":\"j-1\",\"Steps\":[{\"Name\":\"s\"}]," + role + "}")),
                 read.stream().distinct().toList());

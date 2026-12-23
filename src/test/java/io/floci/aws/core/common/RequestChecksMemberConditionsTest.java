@@ -41,7 +41,7 @@ class RequestChecksMemberConditionsTest {
         request.add("Namespace", "Allowed");
         request.add("Namespace", "Other");
         List<RequestChecks.Check> checks = RequestChecks.ofForm("cloudwatch:PutMetricData", request,
-                "aws", "us-east-1", "000000000000", null);
+                "aws", "us-east-1", "000000000000", null, new PassedRoleLookups(null, List.of()), null);
 
         assertFalse(checks.isEmpty());
         checks.forEach(check -> assertEquals(List.of("Allowed"), check.context().get("cloudwatch:namespace")));
@@ -219,7 +219,8 @@ class RequestChecksMemberConditionsTest {
                 absent(), absent(), spellings, absent(), request, new RegionResolver("us-east-1", "000000000000"),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null, mock(ResolvedServiceCatalog.class));
         RoleResourceAccessAuthorizer authorizer = new RoleResourceAccessAuthorizer(mock(IamService.class),
-                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), absent(), new ResourceArnBuilder(), conditions);
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), absent(), new ResourceArnBuilder(), conditions,
+                new PassedRoleLookups(null, List.of()));
         AtomicInteger observed = new AtomicInteger();
         String action = action(operation);
         Optional<String> refusal = authorizer.requestRefusalAs(operation, SentRequest.json(body), "aws", "us-east-1",
@@ -258,6 +259,7 @@ class RequestChecksMemberConditionsTest {
 
     private static List<RequestChecks.Check> checks(String operation, String request) throws Exception {
         JsonNode body = JacksonConfig.jsonMapper().readTree(request);
-        return RequestChecks.of(operation, body, "aws", "us-east-1", "000000000000", null);
+        return RequestChecks.of(operation, body, "aws", "us-east-1", "000000000000", null,
+        new PassedRoleLookups(null, List.of()));
     }
 }

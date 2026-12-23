@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer.RoleSessionContext;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -106,7 +107,8 @@ class LambdaTaskAuthorizerTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, new ResourceArnBuilder(), noResourceKeys());
+                iamService, evaluator, providers, new ResourceArnBuilder(), noResourceKeys(),
+                new PassedRoleLookups(iamService, List.of()));
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }
@@ -880,7 +882,7 @@ class LambdaTaskAuthorizerTest {
         when(providers.iterator()).thenAnswer(ignored -> List.of(functionPolicies, bucketPolicies).iterator());
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
-                new ResourceArnBuilder(), noResourceKeys());
+                new ResourceArnBuilder(), noResourceKeys(), new PassedRoleLookups(iamService, List.of()));
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator,
                 new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), providers, access, issuer);
     }

@@ -51,6 +51,21 @@ public final class RequestScopes {
     }
 
     /**
+     * {@link #callAs(String, String, Supplier)}, unless the body runs in {@code accountId} as it is
+     * ({@link RegionResolver#getAccountId}): it then keeps the scope it runs in, so an API request stays one
+     * ({@link RequestContext#isApiRequest}) and what it read before, such as the key of a KMS alias, is what the body
+     * reads.
+     */
+    public static <T> T callInAccount(String accountId, String region, Supplier<T> body) {
+        ArcContainer container = Arc.container();
+        if (container != null && container.isRunning()
+                && container.instance(RegionResolver.class).get().getAccountId().equals(accountId)) {
+            return body.get();
+        }
+        return callAs(accountId, region, body);
+    }
+
+    /**
      * Runs {@code body} the way an AWS service calls another on a customer's behalf, such as an EventBridge rule
      * delivering to its target: as {@code accountId} and in {@code region}, and with none of the credentials of
      * the request that set it off, so nothing in {@code body} takes the sender of an event for the identity the

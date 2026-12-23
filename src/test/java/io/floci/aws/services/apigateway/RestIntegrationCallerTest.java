@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestContext;
@@ -385,7 +386,8 @@ class RestIntegrationCallerTest {
         doAnswer(invocation -> {
             JsonNode body = invocation.<SentRequest>getArgument(2).body();
             RoleResourceAccessAuthorizer.CheckDecision decision = invocation.getArgument(5);
-            for (RequestChecks.Check check : RequestChecks.of("sns:Publish", body, "aws", "us-east-1", OWNER, null)) {
+            for (RequestChecks.Check check : RequestChecks.of("sns:Publish", body, "aws", "us-east-1", OWNER, null,
+                    new PassedRoleLookups(null, List.of()))) {
                 Optional<String> refusal = decision.refusal(check, check.context());
                 if (refusal.isPresent()) {
                     return refusal;
@@ -397,7 +399,7 @@ class RestIntegrationCallerTest {
             MultivaluedMap<String, String> form = invocation.getArgument(2);
             RoleResourceAccessAuthorizer.CheckDecision decision = invocation.getArgument(5);
             for (RequestChecks.Check check : RequestChecks.ofForm("sns:Publish", form, "aws", "us-east-1", OWNER,
-                    null)) {
+                    null, new PassedRoleLookups(null, List.of()), null)) {
                 Optional<String> refusal = decision.refusal(check, check.context());
                 if (refusal.isPresent()) {
                     return refusal;

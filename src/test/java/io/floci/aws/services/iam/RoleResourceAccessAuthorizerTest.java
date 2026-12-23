@@ -13,6 +13,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.InstanceProfile;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -31,8 +32,10 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -80,7 +83,7 @@ class RoleResourceAccessAuthorizerTest {
         when(conditionContext.withResourceContext(any(), anyString(), anyString()))
                 .thenAnswer(call -> call.getArgument(0));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, new ResourceArnBuilder(), conditionContext);
+                providers, new ResourceArnBuilder(), conditionContext, new PassedRoleLookups(iamService, List.of()));
     }
 
     @Test
@@ -299,7 +302,8 @@ class RoleResourceAccessAuthorizerTest {
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
         RoleResourceAccessAuthorizer reading = new RoleResourceAccessAuthorizer(iamService,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, mock(Instance.class),
-                new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored), conditionContext);
+                new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored), conditionContext,
+                new PassedRoleLookups(iamService, List.of()));
         IamAuthorizedActions.Forwarded use = new IamAuthorizedActions.Forwarded("kms:Decrypt", "key", null, null,
                 false, null, null, null);
         when(conditionContext.forwardedConditions(any(), anyString(), anyString(), anyString(), anyString(), any()))
@@ -535,10 +539,80 @@ class RoleResourceAccessAuthorizerTest {
                 ACCOUNT);
     }
 
-    // A role's Deny conditioned on a key a request part carries refuses the call a service makes as the role, a
-    // scheduled RunTask, as it refuses the same request made directly: both read the parts' condition keys.
+    // The roles of the task definition a request starts are passed to the task, so the role the call is made as needs
+    // iam:PassRole on each, though the request names neither.
     @Test
-    void aRequestPartConditionedDenyRefusesTheScheduledRunTaskAsItDoesTheDirectOne() throws Exception {
+    void aRunTaskNeedsPassRoleOnTheRolesOfItsTaskDefinition() throws Exception {
+        String taskRole = "arn:aws:iam::" + ACCOUNT + ":role/task";
+        String executionRole = "arn:aws:iam::" + ACCOUNT + ":role/execution";
+        RoleResourceAccessAuthorizer starting = findingPassedRoles(new PassedRoleLookup() {
+            @Override
+            public List<String> taskDefinitionRoles(String kind, String reference, String region) {
+                return "nightly:1".equals(reference) ? List.of(taskRole, executionRole) : List.of();
+            }
+        });
+        SentRequest runTask = SentRequest.json(JacksonConfig.jsonMapper().readTree("""
+                {"cluster":"default","taskDefinition":"nightly:1"}"""));
+
+        allowed("ecs:RunTask", "*");
+        assertThat(starting.requestRefusal(ROLE, "ecs:RunTask", runTask, "aws", "us-east-1", ACCOUNT).orElse(""),
+                allOf(containsString("iam:PassRole"), containsString(taskRole)));
+
+        allowed("ecs:RunTask", "*", "iam:PassRole", taskRole);
+        assertThat(starting.requestRefusal(ROLE, "ecs:RunTask", runTask, "aws", "us-east-1", ACCOUNT).orElse(""),
+                allOf(containsString("iam:PassRole"), containsString(executionRole)));
+
+        allowed("ecs:RunTask", "*", "iam:PassRole", taskRole, "iam:PassRole", executionRole);
+        assertThat(starting.requestRefusal(ROLE, "ecs:RunTask", runTask, "aws", "us-east-1", ACCOUNT),
+                equalTo(Optional.empty()));
+    }
+
+    // A Query request passes the role its instance profile holds, which only IAM can name.
+    @Test
+    void aQueryRequestNeedsPassRoleOnTheRoleOfItsInstanceProfile() {
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("exec"));
+        when(iamService.findInstanceProfile(ACCOUNT, "workers")).thenReturn(Optional.of(profile));
+        MultivaluedMap<String, String> associate = new MultivaluedHashMap<>();
+        associate.putSingle("InstanceId", "i-0123456789abcdef0");
+        associate.putSingle("IamInstanceProfile.Name", "workers");
+
+        List<String> checked = new ArrayList<>();
+        Optional<String> refusal = authorizer.requestRefusalAsForm("ec2:AssociateIamInstanceProfile", associate,
+                "aws", "us-east-1", ACCOUNT, (check, context) -> {
+                    checked.add(check.action() + " on " + check.resource());
+                    return Optional.empty();
+                });
+
+        assertThat(refusal, equalTo(Optional.empty()));
+        assertThat(checked, hasItem("iam:PassRole on " + ROLE));
+    }
+
+    /** The authorizer, {@code services} finding the roles a request passes. */
+    @SuppressWarnings("unchecked")
+    private RoleResourceAccessAuthorizer findingPassedRoles(PassedRoleLookup services) {
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
+        return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
+                providers, new ResourceArnBuilder(), conditionContext,
+                new PassedRoleLookups(iamService, List.of(services)));
+    }
+
+    /** Gives the role a policy allowing each action on the resource after it. */
+    private void allowed(String... grants) {
+        List<String> policies = new ArrayList<>();
+        for (int i = 0; i < grants.length; i += 2) {
+            policies.add("""
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s"}]}"""
+                    .formatted(grants[i], grants[i + 1]));
+        }
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(policies));
+    }
+
+    // A role's Deny conditioned on a key a request part carries refuses the call a service makes as the role, a
+    // scheduled RunTask, as it refuses the same request made directly.
+    @Test
+    void aRequestPartConditionedDenyRefusesTheRunTaskAServiceMakesAsTheRole() throws Exception {
         when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
                 {"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
                   {"Effect":"Deny","Action":"ecs:RunTask","Resource":"*",
@@ -548,14 +622,10 @@ class RoleResourceAccessAuthorizerTest {
         ObjectNode runTask = (ObjectNode) JacksonConfig.jsonMapper().readTree("""
                 {"cluster":"default","taskDefinition":"nightly:1"}""");
 
-        Optional<String> direct = authorizer.requestRefusal(ROLE, "ecs:RunTask", SentRequest.json(runTask), "aws",
+        Optional<String> refusal = authorizer.requestRefusal(ROLE, "ecs:RunTask", SentRequest.json(runTask), "aws",
                 "us-east-1", ACCOUNT);
-        Optional<String> scheduled = authorizer.requestRefusal(ROLE, "ecs:RunTask", runTask, "aws", "us-east-1",
-                ACCOUNT, (PassedRoleLookups) null);
 
-        assertThat(direct.isPresent(), equalTo(true));
-        assertThat(scheduled.isPresent(), equalTo(true));
-        assertThat(scheduled.orElseThrow(), containsString("ecs:RunTask"));
+        assertThat(refusal.orElse(""), containsString("ecs:RunTask"));
     }
 
     @Test
@@ -914,7 +984,7 @@ class RoleResourceAccessAuthorizerTest {
                 none(), none(), new RequestContext(), new RegionResolver("us-east-1", ACCOUNT),
                 mock(EmulatorConfig.class), null, mock(ResolvedServiceCatalog.class));
         return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, new ResourceArnBuilder(), reading);
+                providers, new ResourceArnBuilder(), reading, new PassedRoleLookups(iamService, List.of()));
     }
 
     /** A policy denying {@code action} where the request's {@code key} is {@code value}. */

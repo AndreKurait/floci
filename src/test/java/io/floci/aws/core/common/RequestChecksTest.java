@@ -19,7 +19,8 @@ class RequestChecksTest {
     private static final String APPLICATION = "arn:aws:emr-serverless:us-east-1:000000000000:/applications/a";
 
     private static List<RequestChecks.Check> checks(String operation, String body) throws Exception {
-        return RequestChecks.of(operation, MAPPER.readTree(body), "aws", "us-east-1", "000000000000", null);
+        return RequestChecks.of(operation, MAPPER.readTree(body), "aws", "us-east-1", "000000000000", null,
+        new PassedRoleLookups(null, List.of()));
     }
 
     @Test
@@ -35,7 +36,8 @@ class RequestChecksTest {
                         new RequestChecks.Check("dynamodb:PutItem", table("aaa"), enclosing, items.at("/0/Put")),
                         new RequestChecks.Check("dynamodb:DeleteItem", table("bbb"), enclosing, items.at("/1/Delete")),
                         new RequestChecks.Check("dynamodb:UpdateItem", table("aaa"), enclosing, items.at("/2/Update"))),
-                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
+                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null,
+                new PassedRoleLookups(null, List.of())));
     }
 
     @Test
@@ -47,7 +49,8 @@ class RequestChecksTest {
         JsonNode items = body.path("TransactItems");
         assertEquals(List.of(new RequestChecks.Check("dynamodb:GetItem", table("aaa"), enclosing, items.at("/0/Get")),
                         new RequestChecks.Check("dynamodb:GetItem", table("bbb"), enclosing, items.at("/1/Get"))),
-                RequestChecks.of("dynamodb:TransactGetItems", body, "aws", "us-east-1", "000000000000", null));
+                RequestChecks.of("dynamodb:TransactGetItems", body, "aws", "us-east-1", "000000000000", null,
+                new PassedRoleLookups(null, List.of())));
     }
 
     @Test
@@ -195,7 +198,8 @@ class RequestChecksTest {
                                 body.at("/TransactItems/0/Put")),
                         new RequestChecks.Check("dynamodb:DeleteItem", tables + "b", enclosing,
                                 body.at("/TransactItems/1/Delete"))),
-                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null));
+                RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1", "000000000000", null,
+                new PassedRoleLookups(null, List.of())));
     }
 
     /**
@@ -272,7 +276,7 @@ class RequestChecksTest {
         }
         JsonNode body = MAPPER.readTree("{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\",\"Item\":{}}}]}");
         RequestChecks.Check item = RequestChecks.of("dynamodb:TransactWriteItems", body, "aws", "us-east-1",
-                "000000000000", null).getFirst();
+                "000000000000", null, new PassedRoleLookups(null, List.of())).getFirst();
         assertEquals(Optional.empty(), RequestChecks.requestKeysOf("dynamodb:TransactWriteItems", item));
         assertEquals(Optional.empty(), RequestChecks.requestKeysOf("emr-serverless:StartJobRun",
                 new RequestChecks.Check("iam:PassRole", "arn:aws:iam::000000000000:role/job", Map.of())));
@@ -539,7 +543,7 @@ class RequestChecksTest {
         List<RequestChecks.Check> checks = RequestChecks.of("sns:CreateTopic", new SentRequest(null, Map.of(
                 "Action", "CreateTopic", "Name", "t", "Tags.member.1.Key", "team", "Tags.member.1.Value", "data",
                 "Attributes.entry.1.key", "HTTPSuccessFeedbackRoleArn", "Attributes.entry.1.value", role)),
-                "aws", "us-east-1", "000000000000", null, null);
+                "aws", "us-east-1", "000000000000", null, new PassedRoleLookups(null, List.of()));
 
         assertEquals(List.of(List.of("data")), checks.stream().filter(check -> check.action().equals("sns:TagResource"))
                 .map(check -> check.context().get("aws:RequestTag/team")).toList());
@@ -633,6 +637,7 @@ class RequestChecksTest {
     @Test
     void anOperationTheTableDoesNotReadNeedsNothing() throws Exception {
         JsonNode body = MAPPER.readTree("{}");
-        assertEquals(List.of(), RequestChecks.of("nothing:DoesIt", body, "aws", "us-east-1", "000000000000", null));
+        assertEquals(List.of(), RequestChecks.of("nothing:DoesIt", body, "aws", "us-east-1", "000000000000", null,
+        new PassedRoleLookups(null, List.of())));
     }
 }

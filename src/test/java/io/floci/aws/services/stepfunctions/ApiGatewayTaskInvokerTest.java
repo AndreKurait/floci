@@ -6,6 +6,7 @@ import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -99,7 +100,8 @@ class ApiGatewayTaskInvokerTest {
         Instance<ResourcePolicyProvider> resourcePolicies = mock(Instance.class);
         when(resourcePolicies.isUnsatisfied()).thenReturn(true);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies,
-                new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
+                new ResourceArnBuilder(), mock(IamConditionContextResolver.class),
+                new PassedRoleLookups(iam, List.of()));
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, policies, trust, resourcePolicies, access);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener, proxy);

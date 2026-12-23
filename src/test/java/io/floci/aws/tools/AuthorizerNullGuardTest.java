@@ -79,8 +79,7 @@ class AuthorizerNullGuardTest {
             entry("SchedulerExecutionRole.topicKeys", REFUSES),
             entry("AslExecutor.lambdaTaskAuthorizer", "names condition keys here; the check itself needs it"),
             entry("LambdaTaskAuthorizer.access", "names condition keys here; the check itself needs it"),
-            entry("LambdaTaskAuthorizer.roleSessions", "the role's stored policies decide"),
-            entry("RequestChecks.roles", "finds only the roles the request names itself, each still checked"));
+            entry("LambdaTaskAuthorizer.roleSessions", "the role's stored policies decide"));
 
     @Test
     void noAuthorizerIsComparedWithNull() throws IOException {

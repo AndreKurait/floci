@@ -3,7 +3,6 @@ package io.floci.aws.services.scheduler;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -27,18 +26,16 @@ public class SchedulerExecutionRole {
     private final EmulatorConfig config;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final ServiceRoleAuthorizer serviceRoles;
-    private final PassedRoleLookups passedRoles;
     private final SqsKeyAuthorizer queueKeys;
     private final SnsKeyAuthorizer topicKeys;
 
     @Inject
     public SchedulerExecutionRole(EmulatorConfig config, RoleResourceAccessAuthorizer roleAccess,
-                                  ServiceRoleAuthorizer serviceRoles, PassedRoleLookups passedRoles,
-                                  SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys) {
+                                  ServiceRoleAuthorizer serviceRoles, SqsKeyAuthorizer queueKeys,
+                                  SnsKeyAuthorizer topicKeys) {
         this.config = config;
         this.roleAccess = roleAccess;
         this.serviceRoles = serviceRoles;
-        this.passedRoles = passedRoles;
         this.queueKeys = queueKeys;
         this.topicKeys = topicKeys;
     }
@@ -84,8 +81,9 @@ public class SchedulerExecutionRole {
         String roleArn = schedule.getTarget().getRoleArn();
         return RequestScopes.callAs(owner.accountId(), region, () -> ScheduleInvoker.LAMBDA_INVOKE.equals(operation)
                 ? invokeRefusal(roleArn, operation, request, owner, region)
-                : roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region, owner.accountId(),
-                        passedRoles)).map(message -> AccessDeniedMessages.withCaller(message, sessionArn(roleArn)));
+                : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(), region,
+                        owner.accountId())).map(message -> AccessDeniedMessages.withCaller(message,
+                        sessionArn(roleArn)));
     }
 
     /**

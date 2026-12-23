@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,7 +34,7 @@ class LambdaInvocationRequestChecksTest {
             ObjectNode original = request.deepCopy();
 
             List<RequestChecks.Check> checks = builder.requestChecks(
-                    operation, request, "aws", "us-east-1", "111122223333");
+                    operation, request, "aws", "us-east-1", "111122223333", new PassedRoleLookups(null, List.of()));
 
             assertEquals(List.of(expected), checks.stream().map(RequestChecks.Check::resource).toList());
             assertEquals(List.of("lambda:InvokeFunction"),
@@ -57,7 +58,7 @@ class LambdaInvocationRequestChecksTest {
             ObjectNode original = request.deepCopy();
 
             List<RequestChecks.Check> checks = builder.requestChecks(
-                    operation, request, "aws", "us-east-1", "111122223333");
+                    operation, request, "aws", "us-east-1", "111122223333", new PassedRoleLookups(null, List.of()));
 
             assertEquals(List.of(expected), checks.stream().map(RequestChecks.Check::resource).toList());
             assertEquals(original, request);
@@ -73,7 +74,8 @@ class LambdaInvocationRequestChecksTest {
             }
 
             List<RequestChecks.Check> checks = builder.requestChecks(
-                    "lambda:Invoke", request, "aws", "us-east-1", "111122223333");
+                    "lambda:Invoke", request, "aws", "us-east-1", "111122223333",
+                            new PassedRoleLookups(null, List.of()));
 
             assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:handler"),
                     checks.stream().map(RequestChecks.Check::resource).toList());
@@ -86,7 +88,7 @@ class LambdaInvocationRequestChecksTest {
                 .put("FunctionName", "handler:live").put("Qualifier", "other");
 
         AwsException failure = assertThrows(AwsException.class, () -> builder.requestChecks(
-                "lambda:Invoke", request, "aws", "us-east-1", "111122223333"));
+                "lambda:Invoke", request, "aws", "us-east-1", "111122223333", new PassedRoleLookups(null, List.of())));
 
         assertEquals("InvalidParameterValueException", failure.getErrorCode());
     }

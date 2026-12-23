@@ -68,17 +68,12 @@ public class EventBridgeV2DeliveryRole {
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region, false).outcome() == Access.Outcome.ALLOWED;
-    }
-
-    /** As {@link #mayCall(SubscriberV2, String, JsonNode, String)}, with the condition keys the request carries. */
-    boolean mayCallWithRequestKeys(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region, true).outcome() == Access.Outcome.ALLOWED;
+        return access(subscriber, operation, request, region).outcome() == Access.Outcome.ALLOWED;
     }
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, telling a role EventBridge may not assume from a refused request. */
     Access access(SubscriberV2 subscriber, String operation, JsonNode request) {
-        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region(), false);
+        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region());
     }
 
     /**
@@ -127,13 +122,9 @@ public class EventBridgeV2DeliveryRole {
         return refusal.isEmpty();
     }
 
-    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region,
-                          boolean requestKeys) {
-        return decide(subscriber, operation, (roleArn, owner) -> requestKeys
-                ? roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
-                        owner.accountId(), null)
-                : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(),
-                        region, owner.accountId()));
+    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+        return decide(subscriber, operation, (roleArn, owner) -> roleAccess.requestRefusal(roleArn, operation,
+                SentRequest.json(request), owner.partition(), region, owner.accountId()));
     }
 
     /**

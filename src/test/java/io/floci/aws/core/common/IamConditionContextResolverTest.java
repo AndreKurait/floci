@@ -3212,7 +3212,7 @@ class IamConditionContextResolverTest {
                              "ReturnValuesOnConditionCheckFailure":"ALL_OLD"}},
                   {"Delete":{"TableName":"FgacTable","Key":{"PK":{"S":"USER_bob"}},
                              "ReturnValuesOnConditionCheckFailure":"NONE"}}]}"""),
-                "aws", "eu-west-1", "123456789012", null, null,
+                "aws", "eu-west-1", "123456789012", null, new PassedRoleLookups(null, List.of()),
                 (action, part) -> resolver.requestPartConditions(operation, action, part, "eu-west-1"));
 
         assertEquals(2, checks.size());

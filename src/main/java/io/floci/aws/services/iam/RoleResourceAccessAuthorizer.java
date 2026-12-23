@@ -55,32 +55,38 @@ public class RoleResourceAccessAuthorizer {
     private final Instance<ScpProvider> scpProvider;
     private final ResourceArnBuilder resourceArns;
     private final IamConditionContextResolver conditionContext;
+    /** Finds the roles a request passes without naming them, such as a task definition's: each needs iam:PassRole. */
+    private final PassedRoleLookups passedRoles;
 
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
                                         Instance<ResourcePolicyProvider> resourcePolicies,
                                         ResourceArnBuilder resourceArns,
-                                        IamConditionContextResolver conditionContext) {
-        this(iamService, evaluator, resourcePolicies, null, resourceArns, conditionContext);
+                                        IamConditionContextResolver conditionContext,
+                                        PassedRoleLookups passedRoles) {
+        this(iamService, evaluator, resourcePolicies, null, resourceArns, conditionContext, passedRoles);
     }
 
     @Inject
     public RoleResourceAccessAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
                                         Instance<ResourcePolicyProvider> resourcePolicies,
                                         Instance<ScpProvider> scpProvider, ResourceArnBuilder resourceArns,
-                                        IamConditionContextResolver conditionContext) {
+                                        IamConditionContextResolver conditionContext,
+                                        PassedRoleLookups passedRoles) {
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.resourcePolicies = resourcePolicies;
         this.scpProvider = scpProvider;
         this.resourceArns = resourceArns;
         this.conditionContext = conditionContext;
+        this.passedRoles = Objects.requireNonNull(passedRoles);
     }
 
     /**
      * Returns why {@code roleArn} may not make the request for {@code operation}, as {@code <namespace>:<Operation>},
      * a JSON request or a Query request's form, that a service sends as the role in the partition, Region and account
      * given, or nothing when it may: each check the same request made directly needs
-     * ({@link ResourceArnBuilder#requestChecks}), with the condition keys the request and its resource give it as they
+     * ({@link ResourceArnBuilder#requestChecks}), {@code iam:PassRole} on each role it passes among them, a task
+     * definition's too, with the condition keys the request and its resource give it as they
      * do a direct request ({@link #checksRefusal}), decided as {@link #refusal} decides it. The action, the resources
      * and their keys come from the generated tables, so a regeneration moves the call and the direct request together.
      * An operation the tables do not read is refused, since nothing says what it may act on.
@@ -100,22 +106,12 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
                                              String accountId, CheckDecision decision) {
-        return requestRefusalAs(operation, request, partition, region, accountId, null, decision);
-    }
-
-    /**
-     * As {@link #requestRefusalAs(String, SentRequest, String, String, String, CheckDecision)}, with {@code roles}
-     * finding the roles the request passes, a task definition's among them, so each needs {@code iam:PassRole} as it
-     * does for the same request made directly; null finds none.
-     */
-    public Optional<String> requestRefusalAs(String operation, SentRequest request, String partition, String region,
-                                             String accountId, PassedRoleLookups roles, CheckDecision decision) {
         RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
         RequestChecks.ContextReader parts =
                 (action, part) -> conditionContext.jsonPartConditions(action, operation, part, region, accountId);
         return checksRefusal(operation, request, region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling, roles),
-                decision);
+                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling,
+                        passedRoles), decision);
     }
 
     /** Decides the same generated checks without converting Query list members into JSON field names. */
@@ -123,9 +119,8 @@ public class RoleResourceAccessAuthorizer {
                                                  String partition, String region, String accountId,
                                                  CheckDecision decision) {
         RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
-        List<RequestChecks.Check> checks = spelling == null
-                ? resourceArns.requestChecksOfForm(operation, request, partition, region, accountId)
-                : resourceArns.requestChecksOfForm(operation, request, partition, region, accountId, spelling);
+        List<RequestChecks.Check> checks = resourceArns.requestChecksOfForm(operation, request, partition, region,
+                accountId, spelling, passedRoles);
         return checksRefusal(operation, request == null ? SentRequest.json(null) : SentRequest.form(request),
                 region, accountId, checks, decision);
     }
@@ -133,23 +128,6 @@ public class RoleResourceAccessAuthorizer {
     /** The registered namespace spelling used by other internal callers of the same generated request checks. */
     public RequestConditionSpelling requestConditionSpellingFor(String operation) {
         return conditionContext.requestConditionSpellingFor(operation);
-    }
-
-    /**
-     * As {@link #requestRefusal(String, String, SentRequest, String, String, String)}, for a JSON request, with
-     * {@code roles} finding the roles the request passes, a task definition's among them. Each request part's condition keys and the
-     * service's spelling are those
-     * {@link #requestRefusalAs(String, SentRequest, String, String, String, CheckDecision)} gives the same request, so a
-     * deny a direct request meets refuses the call a service makes as the role too.
-     */
-    public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
-                                           String region, String accountId, PassedRoleLookups roles) {
-        RequestConditionSpelling spelling = requestConditionSpellingFor(operation);
-        RequestChecks.ContextReader parts = (checked, part) ->
-                conditionContext.jsonPartConditions(checked, operation, part, region, accountId);
-        return checksRefusal(operation, SentRequest.json(request), region, accountId,
-                resourceArns.requestChecks(operation, request, partition, region, accountId, parts, spelling, roles),
-                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
     /**

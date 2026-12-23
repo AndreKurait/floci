@@ -5,6 +5,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -65,6 +66,24 @@ class RequestScopesRegionIntegrationTest {
                 RequestScopes.callAs(null, "ap-southeast-2", regionResolver::getRegion)));
         assertEquals("ap-southeast-2", result.get());
         assertNotEquals("ap-southeast-2", regionResolver.getDefaultRegion());
+    }
+
+    /** An API request reads a KMS alias once, for its check and for what it does, so it has to stay one. */
+    @Test
+    void callInAccountKeepsAnApiRequestOfThatAccountAndLeavesOneOfAnother() {
+        AtomicReference<String> own = new AtomicReference<>();
+        AtomicReference<String> other = new AtomicReference<>();
+        AtomicReference<String> after = new AtomicReference<>();
+        Supplier<String> seen = () -> regionResolver.getAccountId() + "|" + requestContext.isApiRequest();
+        runOffRequestThread(() -> RequestScopes.runAs("111122223333", () -> {
+            requestContext.setApiRequest(true);
+            own.set(RequestScopes.callInAccount("111122223333", "eu-west-1", seen));
+            other.set(RequestScopes.callInAccount("444455556666", "eu-west-1", seen));
+            after.set(seen.get());
+        }));
+        assertEquals("111122223333|true", own.get());
+        assertEquals("444455556666|false", other.get());
+        assertEquals("111122223333|true", after.get());
     }
 
     @Test

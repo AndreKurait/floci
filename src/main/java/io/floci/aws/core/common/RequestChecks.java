@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -79,17 +80,9 @@ public final class RequestChecks {
 
     /**
      * The checks a JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs in the partition,
-     * Region and account given, {@code stored} finding what it names by name ({@link StoredResourceArns}); none for an
-     * operation the request-resource table does not read. A role given by name is the account's of that name.
-     */
-    public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
-                                 StoredResourceArns stored) {
-        return of(operation, body, partition, region, accountId, stored, null);
-    }
-
-    /**
-     * {@link #of(String, JsonNode, String, String, String, StoredResourceArns)}, {@code roles} finding the roles the
-     * request passes as a direct request's are found; without it a role given by name is the account's of that name.
+     * Region and account given, {@code stored} finding what it names by name ({@link StoredResourceArns}) and
+     * {@code roles} the roles it passes, a task definition's among them, as a direct request's are found; none for an
+     * operation the request-resource table does not read.
      */
     public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
                                  StoredResourceArns stored, PassedRoleLookups roles) {
@@ -131,13 +124,10 @@ public final class RequestChecks {
         return readChecks(operation, body, null, partition, region, accountId, stored, roles, conditionKeys, spelling);
     }
 
-    /** The same checks for Query parameters, preserving list members and the first value the handler consumes. */
-    public static List<Check> ofForm(String operation, MultivaluedMap<String, String> parameters, String partition,
-                                     String region, String accountId, StoredResourceArns stored) {
-        return ofForm(operation, parameters, partition, region, accountId, stored, null, null);
-    }
-
-    /** Query checks with the same optional stored-role and condition-key readers as a JSON request. */
+    /**
+     * The same checks for Query parameters, preserving list members and the first value the handler consumes, with the
+     * same condition-key reader as a JSON request.
+     */
     public static List<Check> ofForm(String operation, MultivaluedMap<String, String> parameters, String partition,
                                      String region, String accountId, StoredResourceArns stored,
                                      PassedRoleLookups roles, ContextReader conditionKeys) {
@@ -155,6 +145,20 @@ public final class RequestChecks {
     }
 
     /**
+     * The checks {@link #checksOf} makes, in the account they are asked for: a service finds what a request names by
+     * name, a task definition's roles too, in the account of the request scope, which is another one, or none, where a
+     * service acts as a role of this account.
+     */
+    private static List<Check> readChecks(String operation, JsonNode body, Map<String, String> form,
+                                          String partition, String region, String accountId,
+                                          StoredResourceArns stored, PassedRoleLookups roles,
+                                          ContextReader conditionKeys, RequestConditionSpelling spelling) {
+        Objects.requireNonNull(roles);
+        return RequestScopes.callInAccount(accountId, region, () -> checksOf(operation, body, form, partition, region,
+                accountId, stored, roles, conditionKeys, spelling));
+    }
+
+    /**
      * The checks of an operation on what its request names, as the filter makes them. For one AWS authorizes by actions
      * its request's parts each take, they are: each part's action on what it names
      * ({@link RequestResources#targetsOfBody}), KMS's ReEncrypt as {@code kms:ReEncryptFrom} on its source key and
@@ -166,10 +170,10 @@ public final class RequestChecks {
      * whether the parts are checked on the same resource ({@code kms:ReEncryptOnSameKey}) has it from the resources of
      * all of them.
      */
-    private static List<Check> readChecks(String operation, JsonNode body, Map<String, String> form,
-                                           String partition, String region, String accountId,
-                                           StoredResourceArns stored, PassedRoleLookups roles,
-                                           ContextReader conditionKeys, RequestConditionSpelling spelling) {
+    private static List<Check> checksOf(String operation, JsonNode body, Map<String, String> form,
+                                        String partition, String region, String accountId,
+                                        StoredResourceArns stored, PassedRoleLookups roles,
+                                        ContextReader conditionKeys, RequestConditionSpelling spelling) {
         if (!RequestResources.reads(operation)) {
             return TAGGING_API_WRITES.containsKey(operation) ? taggingApiWrite(operation, body) : List.of();
         }
@@ -551,19 +555,16 @@ public final class RequestChecks {
     /**
      * {@code iam:PassRole} on each role a request for {@code operation} passes (the table is keyed by operation,
      * as the Service Reference lists it, not by the action it is authorized as), with {@code iam:PassedToService} where AWS names the service ({@link PassedRoles}), the
-     * roles found by {@code roles} in the partition, Region and account given; without it a role given by name is the
-     * account's of that name and a resource holding roles holds none.
+     * roles found by {@code roles} in the partition, Region and account given.
      */
     private static List<Check> passedRoles(String operation, JsonNode body, String partition, String region,
                                            String accountId, PassedRoleLookups roles) {
-        PassedRoleLookups lookups = roles != null ? roles : new PassedRoleLookups(null, List.of());
-        return passedRoleChecks(PassedRoles.ofBody(operation, body, lookups.in(partition, accountId, region)));
+        return passedRoleChecks(PassedRoles.ofBody(operation, body, roles.in(partition, accountId, region)));
     }
 
     private static List<Check> passedRolesOfForm(String operation, Map<String, String> form, String partition,
                                                  String region, String accountId, PassedRoleLookups roles) {
-        PassedRoleLookups lookups = roles != null ? roles : new PassedRoleLookups(null, List.of());
-        return passedRoleChecks(PassedRoles.ofForm(operation, form, lookups.in(partition, accountId, region)));
+        return passedRoleChecks(PassedRoles.ofForm(operation, form, roles.in(partition, accountId, region)));
     }
 
     private static List<Check> passedRoleChecks(List<PassedRoles.PassedRole> passedRoles) {

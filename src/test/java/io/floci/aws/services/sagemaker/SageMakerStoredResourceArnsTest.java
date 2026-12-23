@@ -1,6 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -51,7 +52,8 @@ class SageMakerStoredResourceArnsTest {
 
         List<RequestChecks.Check> checks = RequestChecks.of("sagemaker:DeleteUserProfile", mapper.readTree("""
                 {"DomainId":"%s","UserProfileName":"alice"}
-                """.formatted(domainId)), "aws", TARGET_REGION, ACCOUNT, stored);
+                """.formatted(domainId)), "aws", TARGET_REGION, ACCOUNT, stored,
+                new PassedRoleLookups(null, List.of()));
 
         assertFalse(checks.isEmpty());
         assertTrue(checks.stream().allMatch(check -> check.resource().equals(alice)), checks.toString());

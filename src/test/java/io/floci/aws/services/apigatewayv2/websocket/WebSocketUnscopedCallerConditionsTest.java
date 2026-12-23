@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -139,7 +140,7 @@ class WebSocketUnscopedCallerConditionsTest {
                         .thenAnswer(invocation -> invocation.getArgument(0));
                 ResourceArnBuilder resources = new ResourceArnBuilder();
                 RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator,
-                        providers, resources, context);
+                        providers, resources, context, new PassedRoleLookups(iam, List.of()));
                 ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
                 when(catalog.canonicalCredentialScope(protocol.service)).thenReturn(protocol.service);
                 ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
@@ -208,9 +209,10 @@ class WebSocketUnscopedCallerConditionsTest {
                         .put("ValidationMethod", "DNS");
                 request.putArray("Tags").addObject().put("Key", "Purpose").put("Value", tagValue);
                 assertEquals("*", resources.requestChecks(action(), request,
-                        "aws", REGION, ACCOUNT).getFirst().resource());
+                        "aws", REGION, ACCOUNT, new PassedRoleLookups(null, List.of())).getFirst().resource());
                 assertEquals(List.of(tagValue), resources.requestChecks(action(), request,
-                        "aws", REGION, ACCOUNT).getFirst().context().get("aws:RequestTag/Purpose"));
+                        "aws", REGION, ACCOUNT, new PassedRoleLookups(null,
+                                List.of())).getFirst().context().get("aws:RequestTag/Purpose"));
                 return mapper.writeValueAsString(request);
             }
 
@@ -242,7 +244,8 @@ class WebSocketUnscopedCallerConditionsTest {
                 request.putSingle("Tags.member.1.Key", "Purpose");
                 request.putSingle("Tags.member.1.Value", tagValue);
                 assertEquals(List.of(tagValue), resources.requestChecksOfForm(action(), request,
-                        "aws", REGION, ACCOUNT).getFirst().context().get("aws:RequestTag/Purpose"));
+                        "aws", REGION, ACCOUNT, null, new PassedRoleLookups(null,
+                                List.of())).getFirst().context().get("aws:RequestTag/Purpose"));
                 return "Name=topic&Tags.member.1.Key=Purpose&Tags.member.1.Value=" + tagValue;
             }
 

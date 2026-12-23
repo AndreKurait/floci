@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.SentRequest;
@@ -39,7 +40,8 @@ class TaskPermissionsRegisteredSpellingTest {
         RoleResourceAccessAuthorizer access = mock(RoleResourceAccessAuthorizer.class);
         when(access.requestConditionSpellingFor("ecs:RunTask")).thenReturn(spelling);
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(null, null, null, null, access);
-        TaskPermissions.RequestLookups lookups = new TaskPermissions.RequestLookups(null, null,
+        TaskPermissions.RequestLookups lookups = new TaskPermissions.RequestLookups(new PassedRoleLookups(null,
+        List.of()), null,
                 authorizer::requestConditionSpellingFor, null);
 
         Permission permission = TaskPermissionsMemberConditionsTest.permissions(cluster, lookups).getFirst();
@@ -78,7 +80,8 @@ class TaskPermissionsRegisteredSpellingTest {
                     return List.of(launchedAs(check.context(), "EC2"), launchedAs(check.context(), "FARGATE"));
                 });
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(null, null, null, null, access);
-        TaskPermissions.RequestLookups lookups = new TaskPermissions.RequestLookups(null, null,
+        TaskPermissions.RequestLookups lookups = new TaskPermissions.RequestLookups(new PassedRoleLookups(null,
+        List.of()), null,
                 authorizer::requestConditionSpellingFor, authorizer::checkContexts);
 
         List<Permission> permissions = TaskPermissionsMemberConditionsTest.permissions(cluster, lookups);

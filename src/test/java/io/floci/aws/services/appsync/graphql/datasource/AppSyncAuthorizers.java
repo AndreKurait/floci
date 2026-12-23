@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
@@ -34,7 +35,8 @@ final class AppSyncAuthorizers {
         Instance<ScpProvider> scps = mock(Instance.class);
         when(scps.isResolvable()).thenReturn(false);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers, scps,
-                new ResourceArnBuilder(), StoredResourceKeys.resolver("000000000000", "us-east-1", stores));
+                new ResourceArnBuilder(), StoredResourceKeys.resolver("000000000000", "us-east-1", stores),
+                new PassedRoleLookups(iam, List.of()));
         return new AppSyncDataSourceAuthorizer(iam, new AssumeRolePolicyEvaluator(mapper, evaluator), access,
                 regions, mapper, config);
     }

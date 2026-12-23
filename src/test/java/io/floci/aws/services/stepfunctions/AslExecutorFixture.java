@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -371,7 +372,7 @@ final class AslExecutorFixture {
                     lambdaTaskAuthorizer,
                     expressMaxExecutionTime,
                     nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, null, nestedWaiter,
-                    eventBridgeInvoker, null, waits, null,
+                    eventBridgeInvoker, null, waits, new PassedRoleLookups(null, List.of()),
                     hostResolver != null ? hostResolver : InetAddress::getAllByName);
         }
     }

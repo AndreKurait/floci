@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.storage.StorageFactory;
@@ -88,7 +89,8 @@ class LambdaTaskAuthorizerIssuedSessionTest {
             ServiceRoleCallAuthorizer issuer = new ServiceRoleCallAuthorizer(config, iam, trust, evaluator,
                     providers, scps, mock(IamConditionContextResolver.class), clock);
             RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers, scps,
-                    new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
+                    new ResourceArnBuilder(), mock(IamConditionContextResolver.class),
+                    new PassedRoleLookups(iam, List.of()));
             LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, evaluator, trust, providers, access, issuer);
             if (scenario.equals("throwing-callback")) {
                 AtomicReference<IamService.CallerArns> principal = new AtomicReference<>();

@@ -1388,7 +1388,7 @@ class ScheduleInvokerTest {
             }
         };
         List<RequestChecks.Check> checks = RequestChecks.of(operation, request.getValue(), "aws", "us-east-1",
-                "000000000000", operation.startsWith("sqs:") ? queues : null);
+                "000000000000", operation.startsWith("sqs:") ? queues : null, new PassedRoleLookups(null, List.of()));
         assertTrue(checks.stream().anyMatch(check -> check.action().equals(action)
                 && (resource == null || check.resource().equals(resource))), checks.toString());
     }
@@ -1407,23 +1407,24 @@ class ScheduleInvokerTest {
         when(roleAccess.refusal(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenAnswer(call -> allowed.contains(call.<String>getArgument(2)) ? Optional.empty()
                         : Optional.of("not allowed on " + call.getArgument(2)));
-        when(roleAccess.requestRefusal(anyString(), anyString(), any(JsonNode.class), anyString(), anyString(),
-                anyString(), any())).thenAnswer(call -> RequestChecks.of(call.<String>getArgument(1),
-                        call.<JsonNode>getArgument(2), call.getArgument(3), call.getArgument(4), call.getArgument(5),
-                        null).stream()
+        when(roleAccess.requestRefusal(anyString(), anyString(), any(SentRequest.class), anyString(), anyString(),
+                anyString())).thenAnswer(call -> RequestChecks.of(call.<String>getArgument(1),
+                        call.<SentRequest>getArgument(2), call.getArgument(3), call.getArgument(4), call.getArgument(5),
+                        null, new PassedRoleLookups(null, List.of())).stream()
                 .map(check -> roleAccess.refusal(call.getArgument(0), check.action(), check.resource(),
-                        call.getArgument(4), check.context(), call.<JsonNode>getArgument(2)))
+                        call.getArgument(4), check.context(), call.<SentRequest>getArgument(2).body()))
                 .flatMap(Optional::stream).findFirst());
         when(roleAccess.requestRefusalAs(anyString(), any(SentRequest.class), anyString(), anyString(), anyString(),
                 any())).thenAnswer(call -> {
                     RoleResourceAccessAuthorizer.CheckDecision decision = call.getArgument(5);
                     return RequestChecks.of(call.<String>getArgument(0), call.<SentRequest>getArgument(1),
-                                    call.getArgument(2), call.getArgument(3), call.getArgument(4), null, null).stream()
+                                    call.getArgument(2), call.getArgument(3), call.getArgument(4), null,
+                                    new PassedRoleLookups(null, List.of())).stream()
                             .map(check -> decision.refusal(check, check.context()))
                             .flatMap(Optional::stream).findFirst();
                 });
-        return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(PassedRoleLookups.class),
-                mock(SqsKeyAuthorizer.class), mock(SnsKeyAuthorizer.class));
+        return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(SqsKeyAuthorizer.class),
+                mock(SnsKeyAuthorizer.class));
     }
 
     /**

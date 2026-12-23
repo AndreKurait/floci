@@ -701,31 +701,10 @@ public class ResourceArnBuilder {
 
     /**
      * The checks the JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs when made directly
-     * ({@link RequestChecks#of}), what it names found in its namespace's stored state, for a call a service makes to
-     * another as a role, which is no HTTP request of its own.
-     */
-    public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
-                                                   String accountId) {
-        return requestChecks(operation, request, partition, region, accountId, (RequestChecks.ContextReader) null);
-    }
-
-    /** The same request checks with service-resolved condition keys for each action and request element. */
-    public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
-                                                   String accountId, RequestChecks.ContextReader conditions) {
-        return requestChecks(operation, request, partition, region, accountId, conditions, null);
-    }
-
-    /** The same checks with the service's spelling and execution defaults for request members. */
-    public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
-                                                   String accountId, RequestChecks.ContextReader conditions,
-                                                   RequestConditionSpelling spelling) {
-        return requestChecks(operation, request, partition, region, accountId, conditions, spelling, null);
-    }
-
-    /**
-     * The same checks, with {@code roles} finding the roles the request passes: the condition keys of each request
-     * part, the service's spelling and the effective function of an invocation are those a direct request has, so a
-     * call a service makes as a role is checked as the same request made directly.
+     * ({@link RequestChecks#of}), what it names found in its namespace's stored state and the roles it passes found by
+     * {@code roles}, for a call a service makes to another as a role, which is no HTTP request of its own. The
+     * condition keys of each request part, the service's spelling and the effective function of an invocation are
+     * those a direct request has.
      */
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId, RequestChecks.ContextReader conditions,
@@ -740,18 +719,16 @@ public class ResourceArnBuilder {
                 storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, conditions, spelling);
     }
 
-    /** The same generated checks for the original Query parameters sent to a backend. */
-    public List<RequestChecks.Check> requestChecksOfForm(String operation, MultivaluedMap<String, String> request,
-                                                         String partition, String region, String accountId) {
-        return requestChecksOfForm(operation, request, partition, region, accountId, null);
-    }
-
-    /** Query checks with the same namespace spelling as direct request authorization. */
+    /**
+     * The same generated checks for the original Query parameters sent to a backend, with the same namespace spelling
+     * as direct request authorization.
+     */
     public List<RequestChecks.Check> requestChecksOfForm(String operation, MultivaluedMap<String, String> request,
                                                          String partition, String region, String accountId,
-                                                         RequestConditionSpelling spelling) {
+                                                         RequestConditionSpelling spelling,
+                                                         PassedRoleLookups roles) {
         return RequestChecks.ofForm(operation, request, partition, region, accountId,
-                storedResourceArns(operation.substring(0, operation.indexOf(':'))), null, null, spelling);
+                storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, null, spelling);
     }
 
     private static JsonNode resolvedInvocationRequest(String operation, JsonNode request, String partition,
@@ -776,7 +753,7 @@ public class ResourceArnBuilder {
         return qualified;
     }
 
-    /** As {@link #requestChecks(String, JsonNode, String, String, String)}, {@code roles} finding the roles it passes. */
+    /** The same checks, with no condition keys of the service's own reading. */
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId, PassedRoleLookups roles) {
         return requestChecks(operation, request, partition, region, accountId, null, null, roles);

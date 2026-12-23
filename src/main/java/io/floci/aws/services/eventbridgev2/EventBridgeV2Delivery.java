@@ -1011,7 +1011,7 @@ public class EventBridgeV2Delivery {
                     : Map.of("EventBusName", busArn);
             ObjectNode request = JsonNodeFactory.instance.objectNode();
             request.putArray("Entries").add(JacksonConfig.jsonMapper().<JsonNode>valueToTree(putEntry));
-            if (!role.mayCallWithRequestKeys(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
+            if (!role.mayCall(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
                 return accessDenied(busArn);
             }
             if (envelope) {

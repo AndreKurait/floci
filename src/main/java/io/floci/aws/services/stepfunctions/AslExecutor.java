@@ -568,7 +568,7 @@ public class AslExecutor {
                 NestedWaiter nestedWaiter, EventBridgeInvoker eventBridgeInvoker, RegionResolver regionResolver,
                 BoundedWaits waits, PassedRoleLookups passedRoleLookups, HostResolver hostResolver) {
         this.apiGatewayTaskInvoker = apiGatewayTaskInvoker;
-        this.passedRoleLookups = passedRoleLookups;
+        this.passedRoleLookups = Objects.requireNonNull(passedRoleLookups);
         this.emrTaskInvoker = emrTaskInvoker;
         this.emrServerlessTaskInvoker = emrServerlessTaskInvoker;
         this.sdkManagementTaskInvoker = sdkManagementTaskInvoker;

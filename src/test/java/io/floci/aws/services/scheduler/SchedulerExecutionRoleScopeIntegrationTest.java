@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
@@ -11,7 +12,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
@@ -46,8 +46,8 @@ class SchedulerExecutionRoleScopeIntegrationTest {
     @Test
     void aTargetsCallIsCheckedInTheSchedulesAccountAndTheCallsRegion() throws Exception {
         List<String> seen = new ArrayList<>();
-        when(roleAccess.requestRefusal(anyString(), anyString(), any(JsonNode.class), anyString(), anyString(),
-                anyString(), any())).thenAnswer(call -> {
+        when(roleAccess.requestRefusal(anyString(), anyString(), any(SentRequest.class), anyString(), anyString(),
+                anyString())).thenAnswer(call -> {
                     seen.add(regionResolver.getAccountId() + "/" + regionResolver.getRegion());
                     return Optional.empty();
                 });

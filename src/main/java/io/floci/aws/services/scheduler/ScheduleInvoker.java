@@ -141,7 +141,7 @@ public class ScheduleInvoker {
         this(sqsService, sqsJson, lambdaService, snsService, eventBridgeService, ecsService,
                 new EcsJsonHandler(ecsService, objectMapper, new HostVolumePolicy(config)), stepFunctionsService,
                 redshiftDataService, null, null, null, null, null, objectMapper, config, regionResolver, serviceRegistry,
-                new SchedulerExecutionRole(config, null, null, null, null, null));
+                new SchedulerExecutionRole(config, null, null, null, null));
     }
 
     @Inject

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks;
@@ -1644,10 +1645,11 @@ class ResourceArnBuilderTest {
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode().put("QueueUrl", url);
 
         assertEquals(List.of(new RequestChecks.Check("sqs:SendMessage", arn, Map.of())),
-                builder.requestChecks("sqs:SendMessageBatch", request, "aws", "us-east-1", ACCOUNT));
+                builder.requestChecks("sqs:SendMessageBatch", request, "aws", "us-east-1", ACCOUNT,
+                new PassedRoleLookups(null, List.of())));
         assertEquals(List.of(new RequestChecks.Check("sqs:SendMessage", everyQueue, Map.of())),
                 builder.requestChecks("sqs:SendMessageBatch", request.put("QueueUrl", url + "-gone"), "aws",
-                        "us-east-1", ACCOUNT));
+                        "us-east-1", ACCOUNT, new PassedRoleLookups(null, List.of())));
     }
 
     /** A builder reading the stored ARNs of a namespace, for every request of that namespace. */

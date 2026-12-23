@@ -115,7 +115,8 @@ class EventBridgeCrossTenantTargetsTest {
         ServiceRoleCallAuthorizer roleSessions = new ServiceRoleCallAuthorizer(config, iamService, trust, evaluator,
                 providers, scps, mock(IamConditionContextResolver.class), clock);
         RoleResourceAccessAuthorizer roleAccess = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
-                scps, new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
+                scps, new ResourceArnBuilder(), mock(IamConditionContextResolver.class),
+                new PassedRoleLookups(iamService, List.of()));
 
         eventBridgeService = mock(EventBridgeService.class);
         when(eventBridgeService.putEvents(anyList(), anyString(), anyString()))
@@ -134,7 +135,6 @@ class EventBridgeCrossTenantTargetsTest {
                 resolver, mapper, config, null,
                 null, new EventBridgeTargetAccess(config, serviceRoles, roleAccess, roleSessions,
                         new ServiceCallAuthorizer(config, evaluator, providers),
-                        new PassedRoleLookups(iamService, List.of()),
                         allowQueueKeys(), allowing(SnsKeyAuthorizer.class)));
     }
 

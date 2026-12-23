@@ -24,7 +24,8 @@ class RequestChecksTaggedThroughTest {
 
     /** The resources a request for {@code operation} is checked for {@code action} on, in order. */
     private static List<String> checkedFor(String action, String operation, JsonNode body) {
-        return RequestChecks.of(operation, body, "aws", "us-east-1", "000000000000", null).stream()
+        return RequestChecks.of(operation, body, "aws", "us-east-1", "000000000000", null,
+        new PassedRoleLookups(null, List.of())).stream()
                 .filter(check -> action.equals(check.action())).map(RequestChecks.Check::resource).toList();
     }
 

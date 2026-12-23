@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
@@ -153,7 +154,7 @@ class ApiGatewayIntegrationResourceKeysTest {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         AssumeRolePolicyEvaluator assume = new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers,
-                new ResourceArnBuilder(), conditions);
+                new ResourceArnBuilder(), conditions, new PassedRoleLookups(iam, List.of()));
         ServiceRoleAuthorizer serviceRoles = new ServiceRoleAuthorizer(config, iam, evaluator, assume, conditions);
         if (!evaluatesSessions) {
             return new ApiGatewayIntegrationAuthorizer(config, mock(ServiceCallAuthorizer.class), serviceRoles,

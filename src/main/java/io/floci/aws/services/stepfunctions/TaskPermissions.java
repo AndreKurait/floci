@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -113,8 +114,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * What finds what a task's request names beyond the resources it is checked on, as a direct request's is found,
      * reading only.
      *
-     * @param roles  the roles IAM holds by name, an instance profile's roles and an ECS task definition's; without it
-     *               a role given by name is the account's of that name and a resource holding roles holds none
+     * @param roles  the roles IAM holds by name, an instance profile's roles and an ECS task definition's
      * @param tables the DynamoDB table of a name in the state machine's Region, null for none, whose partition key a
      *               request's {@code dynamodb:LeadingKeys} are read by; without it a request offers none
      * @param spellings the namespace's registered member spelling and execution defaults, or none without it
@@ -125,7 +125,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     record RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables,
                           Function<String, RequestConditionSpelling> spellings, CheckKeys keys) {
 
-        static final RequestLookups NONE = new RequestLookups(null, null);
+        /** Finds nothing: a role given by name is the account's of that name, a resource holding roles holds none. */
+        static final RequestLookups NONE = new RequestLookups(new PassedRoleLookups(null, List.of()), null);
+
+        RequestLookups {
+            Objects.requireNonNull(roles);
+        }
 
         RequestLookups(PassedRoleLookups roles, Function<String, TableDefinition> tables) {
             this(roles, tables, null, null);

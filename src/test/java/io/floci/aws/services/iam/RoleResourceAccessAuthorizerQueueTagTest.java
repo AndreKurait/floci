@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
@@ -60,7 +61,7 @@ class RoleResourceAccessAuthorizerQueueTagTest {
                 .thenReturn(Map.of("aws:ResourceTag/env", List.of("prod")));
         RoleResourceAccessAuthorizer authorizer = new RoleResourceAccessAuthorizer(iamService,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, new ResourceArnBuilder(),
-                conditionContext);
+                conditionContext, new PassedRoleLookups(iamService, List.of()));
 
         Optional<String> prod = authorizer.resourceRefusal(ROLE, RECEIVE, PROD_QUEUE, "us-east-1");
         assertThat(prod.isPresent(), equalTo(true));

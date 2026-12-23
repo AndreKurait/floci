@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.RequestContext;
@@ -297,7 +298,7 @@ class LambdaTaskAuthorizerResourceKeysTest {
         when(providers.iterator()).thenAnswer(call -> List.<ResourcePolicyProvider>of().iterator());
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
-                new ResourceArnBuilder(), resolverReading(stores));
+                new ResourceArnBuilder(), resolverReading(stores), new PassedRoleLookups(iamService, List.of()));
         return new LambdaTaskAuthorizer(iamService, evaluator,
                 new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), providers, access);
     }
