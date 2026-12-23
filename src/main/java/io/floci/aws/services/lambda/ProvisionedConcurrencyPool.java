@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.launcher.RetainedLaunchException;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -841,9 +842,11 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                 }
                 if (current(allocation)) {
                     allocation.status = "FAILED";
+                    EnvironmentKeyRefusedException keyRefused = EnvironmentKeyRefusedException.findIn(failure);
+                    Throwable failed = keyRefused != null ? keyRefused : failure;
                     allocation.reason = "Execution environment initialization failed: "
-                            + failure.getClass().getSimpleName()
-                            + (failure.getMessage() == null ? "" : ": " + failure.getMessage());
+                            + (keyRefused != null ? keyRefused.getErrorCode() : failure.getClass().getSimpleName())
+                            + (failed.getMessage() == null ? "" : ": " + failed.getMessage());
                     retired = retire(allocation);
                 }
             }

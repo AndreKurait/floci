@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.InvocationLogTail;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
@@ -407,11 +408,12 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             return new InvokeResult(202, null, new byte[0], null, requestId);
         }
 
+        // Asked before capacity is taken: a refusal after it would lose the provisioned environment taken with it.
+        environmentRefusal(fn).ifPresent(refusal -> {
+            throw refusal;
+        });
         Capacity capacity = acquire(latest(lambdaService, fn), fn, invokedQualifier);
         try {
-            environmentRefusal(fn).ifPresent(refusal -> {
-                throw refusal;
-            });
             return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail,
                     capacity.provisioned());
         } finally {
@@ -524,11 +526,18 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             return;
         }
         LambdaFunction function;
+        Optional<AwsException> refusal;
         try {
             function = latest(resolveLambdaService(), event.fn());
+            // The function the event runs, not its latest version: a version keeps the key it was published with.
+            refusal = environmentRefusal(event.fn());
         } catch (RuntimeException e) {
             LOG.warnv("Could not look up {0} for an async attempt: {1}", event.fn().getFunctionName(), e.getMessage());
             routePreviousOrUnknownError(event, previous, attempt, e);
+            return;
+        }
+        if (refusal.isPresent()) {
+            waitForKey(event, attempt, previous, throttledWaitMs, refusal.get());
             return;
         }
         Capacity capacity;
@@ -555,17 +564,12 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         }
         InvokeResult result;
         try (LambdaConcurrencyLimiter.Permit ignored = capacity.permit()) {
-            Optional<AwsException> refusal = environmentRefusal(function);
-            if (refusal.isPresent()) {
-                // AWS returns an event that fails with a system error (500-series) to the queue, to be tried again
-                // until its maximum age, which is how a throttled one waits too: no attempt is spent, and the
-                // refusal is what the event ends with if the key stays unusable.
-                schedule(event, throttledWaitMs, attempt, previous != null ? previous : refused(event, refusal.get()),
-                        Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
-                return;
-            }
             result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(),
                     null, null, false, capacity.provisioned());
+        } catch (EnvironmentKeyRefusedException refused) {
+            // The key went unusable between the check above and the start of a cold environment.
+            waitForKey(event, attempt, previous, throttledWaitMs, refused);
+            return;
         } catch (DockerCapacityExceededException throttled) {
             // Lambda's Docker budget is full: backed off like a throttled event, which it is to the caller.
             schedule(event, throttledWaitMs, attempt, previous, Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
@@ -580,6 +584,17 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             return;
         }
         schedule(event, asyncRetryDelayMs * attempt, attempt + 1, result, THROTTLED_RETRY_FIRST_WAIT_MS);
+    }
+
+    /**
+     * AWS returns an event that fails with a system error (500-series) to the queue, to be tried again until its maximum
+     * age, which is how a throttled one waits too: no attempt is spent, and the refusal is what the event ends with if
+     * the key stays unusable.
+     */
+    private void waitForKey(AsyncEvent event, int attempt, InvokeResult previous, long throttledWaitMs,
+                            AwsException refusal) {
+        schedule(event, throttledWaitMs, attempt, previous != null ? previous : refused(event, refusal),
+                Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
     }
 
     /**
@@ -762,6 +777,11 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             if (overBudget != null) {
                 // Out of Floci's Docker budget for Lambda is AWS's throttle, not a function error.
                 throw overBudget;
+            }
+            EnvironmentKeyRefusedException keyRefused = EnvironmentKeyRefusedException.findIn(e);
+            if (keyRefused != null) {
+                // The key went unusable since the check before this call: the error Invoke lists, not an init error.
+                throw keyRefused;
             }
             LOG.warnv("Failed to acquire container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
             return new Run(new InvokeResult(200, "Unhandled",

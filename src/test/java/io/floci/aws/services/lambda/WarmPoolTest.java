@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyCheckedLauncher;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -1788,6 +1790,49 @@ class WarmPoolTest {
                     () -> pool.initializeEnvironment(version, 5000)));
 
             assertSame(later, pool.acquire(version));
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    // Catches: the first environment of a SnapStart version, which runs the function's init code, starting while the
+    // function's environment key is refused.
+    @Test
+    void initializeEnvironment_startsNothingWhileTheEnvironmentKeyIsRefused() {
+        LambdaEnvironmentKeyAuthorizer keys = mock(LambdaEnvironmentKeyAuthorizer.class);
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        when(keys.invocationRefusal(version)).thenReturn(Optional.of(
+                new AwsException("KMSDisabledException", "the key is disabled", 502)));
+        stubConfig(Optional.empty(), 0, 15);
+        WarmPool pool = new WarmPool(new EnvironmentKeyCheckedLauncher(containerLauncher, keys), config, clock, null);
+        pool.init();
+        try {
+            EnvironmentKeyRefusedException refused = assertThrows(EnvironmentKeyRefusedException.class,
+                    () -> pool.initializeEnvironment(version, 5000));
+
+            assertEquals("KMSDisabledException", refused.getErrorCode());
+            verify(containerLauncher, never()).launch(any());
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void acquire_startsNothingWhileTheEnvironmentKeyIsRefusedAndStartsOnceItIsUsable() {
+        LambdaEnvironmentKeyAuthorizer keys = mock(LambdaEnvironmentKeyAuthorizer.class);
+        LambdaFunction version = scopedFunction("111111111111", "us-east-1", "7");
+        when(keys.invocationRefusal(version)).thenReturn(
+                Optional.of(new AwsException("KMSInvalidStateException", "pending deletion", 502)), Optional.empty());
+        ContainerHandle started = new ContainerHandle("cid-started", "snap-fn", null, ContainerState.WARM);
+        when(containerLauncher.launch(version)).thenReturn(started);
+        stubConfig(Optional.empty(), 0, 15);
+        WarmPool pool = new WarmPool(new EnvironmentKeyCheckedLauncher(containerLauncher, keys), config, clock, null);
+        pool.init();
+        try {
+            assertThrows(EnvironmentKeyRefusedException.class, () -> pool.acquire(version));
+            verify(containerLauncher, never()).launch(any());
+
+            assertSame(started, pool.acquire(version));
         } finally {
             pool.shutdown();
         }

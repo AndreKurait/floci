@@ -10,6 +10,7 @@ import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyCheckedLauncher;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.launcher.RetainedLaunchException;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -710,6 +711,27 @@ class ProvisionedConcurrencyPoolTest {
         await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> "FAILED".equals(get().status()));
         assertEquals(get(), pool.list(REGION, "example", ACCOUNT, null, null).items().getFirst().status());
+    }
+
+    // Catches: provisioned concurrency starting environments, which run the function's init code, for a function whose
+    // environment key cannot decrypt its variables.
+    @Test
+    void anAllocationWhoseEnvironmentKeyIsRefusedStartsNothingAndFailsWithTheRefusal() {
+        LambdaEnvironmentKeyAuthorizer keys = mock(LambdaEnvironmentKeyAuthorizer.class);
+        when(keys.invocationRefusal(any())).thenReturn(Optional.of(
+                new AwsException("KMSDisabledException", "the key is disabled", 502)));
+        pool.shutdown();
+        pool = new ProvisionedConcurrencyPool(new EnvironmentKeyCheckedLauncher(launcher, keys), functions, aliases,
+                storage, Clock.systemUTC(), 4, 8, false, 15);
+
+        put(1);
+
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> "FAILED".equals(get().status()));
+        assertEquals(0, launcher.launchCalls.get(), "the key was refused, so nothing may start");
+        assertEquals("Execution environment initialization failed: KMSDisabledException: the key is disabled",
+                get().reason());
+        assertNull(pool.acquire(version, "live"));
     }
 
     @Test

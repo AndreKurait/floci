@@ -5,6 +5,7 @@ import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -1420,6 +1421,127 @@ class LambdaExecutorServiceTest {
         assertEquals(204, result.getStatusCode());
         verify(lambdaService, never()).environmentRefusal(any());
         verify(warmPool, never()).acquire(any());
+    }
+
+    // Catches: a refused run taking the one provisioned environment and not giving it back, so the next call after
+    // the key is enabled again finds none and starts a cold one.
+    @Test
+    void eventInvocation_whoseEnvironmentKeyIsRefused_keepsTheProvisionedEnvironmentForTheRunAfterTheKeyIsBack() {
+        AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
+        LambdaService lambdaService = eventInvokeConfig(2, 21600);
+        AwsException refusal = new AwsException("KMSDisabledException", "the key is disabled", 502);
+        when(lambdaService.environmentRefusal(fn)).thenReturn(Optional.of(refusal), Optional.empty());
+        LambdaExecutorService timed = timedExecutor(router, lambdaService, RETRY_DELAY);
+        RuntimeApiServer runtime = mock(RuntimeApiServer.class);
+        ContainerHandle environment = new ContainerHandle("cid-provisioned", "test-fn", runtime, ContainerState.WARM);
+        AtomicReference<ContainerHandle> idle = new AtomicReference<>(environment);
+        when(warmPool.acquireProvisioned(fn, "live")).thenAnswer(call -> idle.getAndSet(null));
+        doAnswer(call -> {
+            idle.set(call.getArgument(0));
+            return null;
+        }).when(warmPool).release(environment);
+        when(concurrencyLimiter.acquireProvisioned(any())).thenReturn(() -> {});
+        InvokeResult success = new InvokeResult(200, null, "{}".getBytes(), null, "request");
+        doAnswer(call -> {
+            PendingInvocation pending = call.getArgument(0);
+            pending.getResultFuture().complete(success);
+            return pending.getResultFuture();
+        }).when(runtime).enqueue(any());
+
+        assertEquals(202, timed.invoke(fn, "{}".getBytes(), InvocationType.Event, 0, "live").getStatusCode());
+        time.runDue();
+
+        verify(warmPool, never()).acquireProvisioned(any(), any());
+        assertSame(environment, idle.get());
+        verify(runtime, never()).enqueue(any());
+
+        time.advance(THROTTLED_RETRY_POLL);
+
+        verify(warmPool).acquireProvisioned(fn, "live");
+        verify(runtime).enqueue(any());
+        verify(warmPool, never()).acquire(any());
+        verify(router).route(eq(fn), any(), eq(success), eq(1), eq(0), eq("live"));
+        assertSame(environment, idle.get());
+    }
+
+    // Catches: a call that the key refuses taking provisioned capacity or a permit before it is turned away.
+    @Test
+    void syncInvocation_whoseEnvironmentKeyIsRefused_takesNeitherProvisionedEnvironmentNorPermit() {
+        LambdaService lambdaService = mock(LambdaService.class);
+        when(lambdaService.environmentRefusal(fn)).thenReturn(Optional.of(
+                new AwsException("KMSDisabledException", "the key is disabled", 502)));
+        LambdaExecutorService keyedExecutor = registerExecutor(new LambdaExecutorService(warmPool,
+                JacksonConfig.jsonMapper(), concurrencyLimiter, mock(AsyncInvokeDestinationRouter.class), lambdaService));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> keyedExecutor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse, 0, "live"));
+
+        assertEquals("KMSDisabledException", ex.getErrorCode());
+        verify(warmPool, never()).acquireProvisioned(any(), any());
+        verify(concurrencyLimiter, never()).acquire(any());
+        verify(concurrencyLimiter, never()).acquireProvisioned(any());
+    }
+
+    // Catches: an event of a published version asking about the key of the function's latest version, which may be
+    // another key than the one the version was published with.
+    @Test
+    void eventInvocation_ofAVersionWhoseKeyIsRefused_waitsEvenWhenTheLatestKeyIsUsable() {
+        LambdaFunction version = new LambdaFunction();
+        version.setFunctionName("test-fn");
+        version.setFunctionArn(fn.getFunctionArn());
+        version.setVersion("3");
+        LambdaService lambdaService = mock(LambdaService.class);
+        when(lambdaService.isLive(version)).thenReturn(true);
+        when(lambdaService.findLatest(version)).thenReturn(Optional.of(fn));
+        when(lambdaService.environmentRefusal(version)).thenReturn(Optional.of(
+                new AwsException("KMSDisabledException", "the key is disabled", 502)));
+        LambdaExecutorService timed = timedExecutor(mock(AsyncInvokeDestinationRouter.class), lambdaService, RETRY_DELAY);
+
+        assertEquals(202, timed.invoke(version, "{}".getBytes(), InvocationType.Event).getStatusCode());
+        time.runDue();
+
+        verify(lambdaService).environmentRefusal(version);
+        verify(lambdaService, never()).environmentRefusal(fn);
+        verify(warmPool, never()).acquire(any());
+        assertEquals(1, time.pendingTasks());
+    }
+
+    // Catches: a key that goes unusable between the check and the start of a cold environment answered as a failure of
+    // the function's init, which Lambda does not do for a key it cannot use.
+    @Test
+    void syncInvocation_whoseKeyIsRefusedAtTheStartOfTheEnvironment_answersTheKmsError() {
+        when(warmPool.acquire(fn)).thenThrow(new IllegalStateException("launch failed",
+                new EnvironmentKeyRefusedException(new AwsException("KMSDisabledException", "the key is disabled", 502))));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
+
+        assertEquals("KMSDisabledException", ex.getErrorCode());
+        assertEquals(502, ex.getHttpStatus());
+    }
+
+    @Test
+    void eventInvocation_whoseKeyIsRefusedAtTheStartOfTheEnvironment_waitsForTheKeyWithoutSpendingAnAttempt()
+            throws Exception {
+        AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
+        ManualRetries retries = new ManualRetries();
+        LambdaExecutorService retryExecutor = manualRetryExecutor(router, eventInvokeConfig(0, 21600), retries);
+        RuntimeApiServer rtas = mock(RuntimeApiServer.class);
+        List<Instant> enqueuedAt = failEveryAttempt(rtas, failedAttempt("req-key-at-start"));
+        ContainerHandle handle = warmPool.acquire(fn);
+        when(warmPool.acquire(any()))
+                .thenThrow(new IllegalStateException("launch failed", new EnvironmentKeyRefusedException(
+                        new AwsException("KMSDisabledException", "the key is disabled", 502))))
+                .thenReturn(handle);
+        CountDownLatch routed = countRoutes(router);
+
+        byte[] payload = "{}".getBytes();
+        retryExecutor.invoke(fn, payload, InvocationType.Event);
+        retries.runUntil(routed);
+
+        assertEquals(List.of(1000L), retries.delays);
+        assertEquals(1, enqueuedAt.size());
+        verify(router).route(eq(fn), eq(payload), any(InvokeResult.class), eq(1), eq(0), isNull());
     }
 
     // Catches: a launch refused by Lambda's Docker budget answered as an Unhandled function error

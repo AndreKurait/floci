@@ -1,7 +1,10 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyCheckedLauncher;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -23,6 +26,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.after;
@@ -42,6 +46,7 @@ class PreInitializedEnvironmentsTest {
     private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(1);
 
     private final LambdaRuntimeLauncher launcher = mock(LambdaRuntimeLauncher.class);
+    private final LambdaEnvironmentKeyAuthorizer keys = mock(LambdaEnvironmentKeyAuthorizer.class);
     private final MutableClock clock = new MutableClock();
     private WarmPool pool;
 
@@ -66,7 +71,7 @@ class PreInitializedEnvironmentsTest {
         when(lambda.containerDrainTimeoutSeconds()).thenReturn(15);
         when(lambda.preInitializedFunctions()).thenReturn(Optional.of(List.of(functions)));
         when(launcher.isAlive(any())).thenReturn(true);
-        pool = new WarmPool(launcher, config, clock);
+        pool = new WarmPool(new EnvironmentKeyCheckedLauncher(launcher, keys), config, clock);
     }
 
     private static LambdaFunction function(String name) {
@@ -108,6 +113,22 @@ class PreInitializedEnvironmentsTest {
         assertEquals(Set.of(first, second), Set.of(pool.acquire(orders), pool.acquire(orders)));
         verify(launcher, times(2)).launch(orders);
         assertSame(third, pool.acquire(orders));
+    }
+
+    // Catches: an environment started ahead of calls, which runs the function's init code, while the function's
+    // environment key is refused; the first call then finds none and is refused itself.
+    @Test
+    void aFunctionWhoseEnvironmentKeyIsRefusedStartsNoEnvironmentAheadOfItsCalls() {
+        start("orders");
+        LambdaFunction orders = function("orders");
+        when(keys.invocationRefusal(orders)).thenReturn(Optional.of(
+                new AwsException("KMSDisabledException", "the key is disabled", 502)));
+
+        pool.deployed(orders, null);
+
+        verify(keys, timeout(5000)).invocationRefusal(orders);
+        verify(launcher, after(200).never()).launch(any());
+        assertThrows(EnvironmentKeyRefusedException.class, () -> pool.acquire(orders));
     }
 
     @Test

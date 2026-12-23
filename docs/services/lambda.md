@@ -380,7 +380,14 @@ the vendored AWS pages and `make iam-data-verify` compares with the live ones.
   still unusable when the event expires, the failure destination gets the error `Invoke` lists for the
   key's state (`KMSDisabledException`, `KMSInvalidStateException` or `KMSNotFoundException`, status 502,
   with the same message). AWS's pages do not say whether this holds for a refused key, or what such an
-  event sends to its destination, so that is not a measured value.
+  event sends to its destination, so that is not a measured value. A refused run takes nothing from a
+  function's provisioned concurrency: the key is asked before an environment is taken, so once the key is
+  usable again the same environment serves the next call.
+- No environment of such a function starts while its key is refused, whoever asks for it: a call's cold
+  start, an environment started ahead of calls, a provisioned concurrency environment (the allocation
+  fails with the refusal as its reason) and the first environment of a SnapStart version (the version is
+  still published, with no environment kept, and its calls are refused as above). The check stands in
+  front of the launcher, so no way to start an environment skips it.
 - `CreateFunction` and `UpdateFunctionConfiguration` that set a key need `kms:CreateGrant` and
   `kms:Encrypt` on it, and one that sets variables under the function's key needs `kms:Encrypt`. One that
   takes the function off its key, or onto another, without new variables needs `kms:Decrypt` on the
