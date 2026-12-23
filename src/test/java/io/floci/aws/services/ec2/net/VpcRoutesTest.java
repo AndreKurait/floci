@@ -183,6 +183,22 @@ class VpcRoutesTest {
         assertEquals(List.of(due.get(1)), VpcRoutes.setBy(due, run.output()));
     }
 
+    /** The blackhole of the last run covers the router until this run has set it around the router. */
+    @Test
+    void aRouteThroughARouterInABlackholeIsSet() throws Exception {
+        List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.0.0.8/29", null, null),
+                new VpcRoutes.Entry("10.98.0.0/16", "10.0.0.12", null, true));
+
+        Run run = run(due, "");
+
+        assertEquals(0, run.exit(), run.output());
+        List<String> expected = new ArrayList<>(List.of(
+                "ip -4 route replace 10.98.0.0/16 dev flp0a00000c src 10.0.0.9 proto 252"));
+        expected.addAll(blackholes("10.0.0.8/30", "10.0.0.13/32", "10.0.0.14/31"));
+        assertEquals(expected, run.set());
+        assertEquals(due, VpcRoutes.setBy(due, run.output()));
+    }
+
     @Test
     void aBlackholeSetInPartOnlyFailsTheRunAndIsNotReportedSet() throws Exception {
         List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.0.0.0/24", null, null));
@@ -202,7 +218,8 @@ class VpcRoutesTest {
 
     /**
      * Runs the script for {@code routes} in a namespace at 10.0.0.9 on the network 10.0.0.0/16 with the gateway
-     * 10.0.0.1, which reaches Floci at 10.0.0.6, where setting a route to {@code refused} fails.
+     * 10.0.0.1, which reaches Floci at 10.0.0.6, where setting a route to {@code refused} fails. No address is
+     * looked up in its routes, as where a blackhole covers it.
      */
     private Run run(List<VpcRoutes.Entry> routes, String refused) throws Exception {
         return run(VpcRoutes.script(routes, List.of("floci")), "10.0.0.1", refused);
@@ -220,7 +237,7 @@ class VpcRoutesTest {
                         "-4 route show match 10.0.0.0/8") echo 'default via 10.0.0.1 dev eth0' ;;
                         "-4 route show match 10.0."*) echo 'default via 10.0.0.1 dev eth0'
                             echo '10.0.0.0/16 dev eth0 proto kernel scope link src 10.0.0.9' ;;
-                        "-4 route get "*) echo "$4 dev eth0 src 10.0.0.9 uid 0" ;;
+                        "-4 route get "*) echo 'RTNETLINK answers: Invalid argument' >&2; return 2 ;;
                         "route replace $FLOCI_TEST_REFUSED proto 252") return 2 ;;
                         "route replace "*) printf 'ip -4 %s\n' "$*" >> "$FLOCI_TEST_CALLS" ;;
                     esac
