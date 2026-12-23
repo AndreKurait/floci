@@ -1,5 +1,7 @@
 package io.floci.aws.tools;
 
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -8,7 +10,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -37,6 +38,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AuthorizerNullGuardTest {
 
     private static final Path SOURCES = Path.of("src/main/java");
+
+    /** Each main source file with its text, read once for the class: the checks would otherwise read the tree again. */
+    private static Map<Path, String> mainFiles;
+
+    @BeforeAll
+    static void readSources() throws IOException {
+        mainFiles = new TreeMap<>();
+        try (Stream<Path> walked = Files.walk(SOURCES)) {
+            for (Path file : walked.filter(path -> path.toString().endsWith(".java")).toList()) {
+                mainFiles.put(file, Files.readString(file));
+            }
+        }
+    }
+
+    @AfterAll
+    static void forgetSources() {
+        mainFiles = null;
+    }
 
     /** A type that decides access whatever it is annotated with. */
     private static final Pattern DECIDES =
@@ -84,7 +103,7 @@ class AuthorizerNullGuardTest {
             entry("LambdaTaskAuthorizer.roleSessions", "the role's stored policies decide"));
 
     @Test
-    void noAuthorizerIsComparedWithNull() throws IOException {
+    void noAuthorizerIsComparedWithNull() {
         Map<String, Set<String>> sources = sources(path -> true);
         Set<String> types = decidingTypes();
         assertTrue(types.contains("ServiceCallAuthorizer") && types.contains("LambdaExecutionRoleTrust"),
@@ -133,11 +152,16 @@ class AuthorizerNullGuardTest {
 
     /** Each variable of a deciding type {@code source} asks for the absence of, with the line that asks first. */
     private static Map<String, String> comparedWithNull(String source, Set<String> types) {
+        Map<String, String> compared = new TreeMap<>();
+        // A declaration names one of the types, and stripping comments and literals never makes a name out of two
+        // pieces, so a source that names none of them has nothing to find.
+        if (types.stream().noneMatch(source::contains)) {
+            return compared;
+        }
         String code = withoutCommentsAndStrings(source);
         String type = "(?:" + alternatives(types) + ")";
         Matcher declared = Pattern.compile("\\b" + type + ">?\\s+(\\w+)\\s*[;,)=]").matcher(code);
         Set<String> names = declared.results().map(match -> match.group(1)).collect(Collectors.toSet());
-        Map<String, String> compared = new TreeMap<>();
         if (names.isEmpty()) {
             return compared;
         }
@@ -170,7 +194,7 @@ class AuthorizerNullGuardTest {
                 .collect(Collectors.joining("|"));
     }
 
-    private static Set<String> decidingTypes() throws IOException {
+    private static Set<String> decidingTypes() {
         Set<String> types = new TreeSet<>();
         for (Map.Entry<String, Set<String>> source : sources(path -> !path.toString().contains("/model/")).entrySet()) {
             if (DECIDES.matcher(source.getKey()).matches() || DECIDES_AS_BEAN.matcher(source.getKey()).matches()
@@ -182,16 +206,14 @@ class AuthorizerNullGuardTest {
     }
 
     /** The text of each source by its class; classes of one name in several packages are kept together. */
-    private static Map<String, Set<String>> sources(Predicate<Path> wanted) throws IOException {
-        List<Path> files;
-        try (Stream<Path> walked = Files.walk(SOURCES)) {
-            files = walked.filter(path -> path.toString().endsWith(".java")).filter(wanted).toList();
-        }
+    private static Map<String, Set<String>> sources(Predicate<Path> wanted) {
         Map<String, Set<String>> sources = new TreeMap<>();
-        for (Path file : files) {
-            String name = file.getFileName().toString().replace(".java", "");
-            sources.computeIfAbsent(name, key -> new TreeSet<>()).add(Files.readString(file));
-        }
+        mainFiles.forEach((file, text) -> {
+            if (wanted.test(file)) {
+                String name = file.getFileName().toString().replace(".java", "");
+                sources.computeIfAbsent(name, key -> new TreeSet<>()).add(text);
+            }
+        });
         return sources;
     }
 }

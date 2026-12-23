@@ -1,5 +1,7 @@
 package io.floci.aws.testing;
 
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -7,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -46,8 +49,16 @@ class ParallelLocksInventoryTest {
     private static final String PORT_HOLDING_APIS = SOCKET_APIS + "|" + CHILD_PROCESS_APIS;
     private static final Pattern STARTS_A_CHILD_PROCESS = Pattern.compile(CHILD_PROCESS_APIS);
     private static final Pattern CALLS_A_PORT_HOLDING_API = Pattern.compile(PORT_HOLDING_APIS);
-    private static final Pattern HOLDS_A_PORT = Pattern.compile(
-            PORT_HOLDING_APIS + "|localhost:[0-9]{4}|127\\.0\\.0\\.1:[0-9]{4}|getLocalPort");
+    /**
+     * {@link #PORT_HOLDING_APIS} with its plain-text spellings, which {@link #holdsAPort} checks by substring: a regex
+     * alternation tries every spelling at every position of every source, which took most of the class's time. Keep in
+     * step with {@link #SOCKET_APIS} and {@link #CHILD_PROCESS_APIS}.
+     */
+    private static final List<String> PORT_HOLDING_TEXT = List.of("FreePorts", "new ServerSocket",
+            "ServerSocketChannel", "DatagramSocket", "new Socket(", "createHttpServer", "createNetServer", ".listen(",
+            ".bind(", "new ProcessBuilder", "Runtime.getRuntime().exec", "getLocalPort");
+    private static final Pattern HOLDS_A_PORT_PATTERN = Pattern.compile(
+            "Https?Server\\.create|localhost:[0-9]{4}|127\\.0\\.0\\.1:[0-9]{4}");
     private static final Pattern PORTS_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.PORTS\\b");
     private static final Pattern SHARED_PORTS_LOCK = Pattern.compile(
@@ -70,6 +81,22 @@ class ParallelLocksInventoryTest {
     private static final Pattern EC2_CONTAINER_MANAGER_STATICS_LOCK = Pattern.compile(
             "@ResourceLock\\(\\s*(?:value\\s*=\\s*)?ParallelLocks\\.EC2_CONTAINER_MANAGER_STATICS\\b");
 
+    /** The trees the checks read, read once for the class: each check would otherwise read all of them again. */
+    private static Map<String, String> testSources;
+    private static Map<String, String> mainSources;
+
+    @BeforeAll
+    static void readSources() {
+        testSources = sources(TESTS);
+        mainSources = sources(MAIN);
+    }
+
+    @AfterAll
+    static void forgetSources() {
+        testSources = null;
+        mainSources = null;
+    }
+
     @Test
     void everyPlainFlociDockerStreamConsumerDeclaresItsLock() {
         Set<String> missing = missingLocks(USES_FLOCI_DOCKER_STREAMS, DOCKER_ACTIVE_STREAMS_LOCK);
@@ -79,7 +106,7 @@ class ParallelLocksInventoryTest {
 
     @Test
     void everyPlainClassThatOpensASocketOrStartsAProcessDeclaresThePortsLock() {
-        Map<String, String> sources = sources(TESTS);
+        Map<String, String> sources = testSources;
         Set<String> openers = openers(sources);
         Set<String> missing = new TreeSet<>();
         for (String name : openers) {
@@ -102,7 +129,7 @@ class ParallelLocksInventoryTest {
      */
     @Test
     void everyPlainClassOnTheSharedPortsLockBindsItsListenersToLoopback() {
-        Map<String, String> sources = sources(TESTS);
+        Map<String, String> sources = testSources;
         Set<String> wildcardHelpers = new TreeSet<>();
         sources.forEach((name, source) -> {
             if (!isTestClass(name) && WILDCARD_LISTENER.matcher(source).find()) {
@@ -139,7 +166,7 @@ class ParallelLocksInventoryTest {
     }
 
     private static Set<String> missingLocks(Pattern usage, Pattern lock) {
-        Map<String, String> sources = sources(TESTS);
+        Map<String, String> sources = testSources;
         Set<String> missing = new TreeSet<>();
         sources.forEach((name, source) -> {
             if (isTestClass(name) && usage.matcher(source).find()
@@ -162,14 +189,14 @@ class ParallelLocksInventoryTest {
         Set<String> openers = new TreeSet<>();
         Set<String> helpers = new TreeSet<>();
         sources.forEach((name, source) -> {
-            if (!skipped.contains(name) && HOLDS_A_PORT.matcher(source).find()) {
+            if (!skipped.contains(name) && holdsAPort(source)) {
                 openers.add(name);
                 if (!isTestClass(name) && CALLS_A_PORT_HOLDING_API.matcher(source).find()) {
                     helpers.add(name);
                 }
             }
         });
-        sources(MAIN).forEach((name, source) -> {
+        mainSources.forEach((name, source) -> {
             if (STARTS_A_CHILD_PROCESS.matcher(source).find()) {
                 helpers.add(name);
             }
@@ -177,12 +204,18 @@ class ParallelLocksInventoryTest {
         if (!helpers.isEmpty()) {
             Pattern names = Pattern.compile("\\b(?:" + String.join("|", helpers) + ")\\b");
             sources.forEach((name, source) -> {
-                if (!skipped.contains(name) && names.matcher(source).find()) {
+                // Each name is a whole word, so it is also a substring: the pattern runs only where one occurs.
+                if (!skipped.contains(name) && helpers.stream().anyMatch(source::contains)
+                        && names.matcher(source).find()) {
                     openers.add(name);
                 }
             });
         }
         return openers;
+    }
+
+    private static boolean holdsAPort(String source) {
+        return PORT_HOLDING_TEXT.stream().anyMatch(source::contains) || HOLDS_A_PORT_PATTERN.matcher(source).find();
     }
 
     private static boolean isTestClass(String name) {
