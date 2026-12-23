@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
 import org.mockito.stubbing.OngoingStubbing;
@@ -869,6 +870,155 @@ class Ec2NetworkCfnProvisionerTest {
 
         verify(ec2, never()).allocateAddress(any());
         assertEquals(PUBLIC_IP, r.getPhysicalId());
+    }
+
+    private static Address address(String instanceId, String associationId, String privateIp) {
+        Address addr = new Address();
+        addr.setAllocationId(ALLOC_ID);
+        addr.setPublicIp(PUBLIC_IP);
+        addr.setInstanceId(instanceId);
+        addr.setAssociationId(associationId);
+        addr.setPrivateIpAddress(privateIp);
+        return addr;
+    }
+
+    private StackResource priorEip() {
+        return prior("AWS::EC2::EIP", "Eip", PUBLIC_IP, Map.of("AllocationId", ALLOC_ID, "PublicIp", PUBLIC_IP));
+    }
+
+    @Test
+    void eipPublicIpv4PoolAndNetworkBorderGroupAreAppliedWhenTheAddressIsAllocated() {
+        when(ec2.allocateAddress(REGION, "ipv4pool-ec2-0123456789abcdef0", "us-east-1-wl1"))
+                .thenReturn(address(null, null, null));
+
+        provisioner.provision(resource("AWS::EC2::EIP", "Eip"), mapper.createObjectNode()
+                .put("PublicIpv4Pool", "ipv4pool-ec2-0123456789abcdef0").put("NetworkBorderGroup", "us-east-1-wl1"), ctx());
+
+        verify(ec2).allocateAddress(REGION, "ipv4pool-ec2-0123456789abcdef0", "us-east-1-wl1");
+        verify(ec2, never()).allocateAddress(REGION);
+    }
+
+    @Test
+    void eipBlankPoolAndBorderGroupUseThePlainAllocation() {
+        when(ec2.allocateAddress(REGION)).thenReturn(address(null, null, null));
+
+        provisioner.provision(resource("AWS::EC2::EIP", "Eip"),
+                mapper.createObjectNode().put("PublicIpv4Pool", "").put("NetworkBorderGroup", " "), ctx());
+
+        verify(ec2).allocateAddress(REGION);
+        verify(ec2, never()).allocateAddress(any(), any(), any());
+    }
+
+    @Test
+    void eipInstanceIdAssociatesTheAddressAndTheReleaseFirstDropsThatAssociation() {
+        when(ec2.allocateAddress(REGION)).thenReturn(address(null, null, null));
+        StackResource r = resource("AWS::EC2::EIP", "Eip");
+
+        provisioner.provision(r, mapper.createObjectNode().put("InstanceId", "i-0123456789abcdef0"), ctx());
+
+        verify(ec2).associateAddress(REGION, ALLOC_ID, "i-0123456789abcdef0");
+        assertTrue(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.EIP_ASSOCIATED_ATTR));
+        when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of()))
+                .thenReturn(List.of(address("i-0123456789abcdef0", "eipassoc-1", "10.0.0.5")));
+
+        provisioner.delete(r, REGION);
+
+        InOrder order = Mockito.inOrder(ec2);
+        order.verify(ec2).disassociateAddress(REGION, "eipassoc-1");
+        order.verify(ec2).releaseAddress(REGION, ALLOC_ID);
+    }
+
+    @Test
+    void eipThatFailsToAssociateIsReleasedAgain() {
+        when(ec2.allocateAddress(REGION)).thenReturn(address(null, null, null));
+        when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of())).thenReturn(List.of(address(null, null, null)));
+        doThrow(new AwsException("InvalidInstanceID.NotFound", "no such instance", 400))
+                .when(ec2).associateAddress(REGION, ALLOC_ID, "i-gone");
+        StackResource r = resource("AWS::EC2::EIP", "Eip");
+        ObjectNode props = mapper.createObjectNode().put("InstanceId", "i-gone");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("InvalidInstanceID.NotFound", failure.getErrorCode());
+        verify(ec2).releaseAddress(REGION, ALLOC_ID);
+        verify(ec2, never()).disassociateAddress(any(), any());
+    }
+
+    @Test
+    void eipUpdateMovesTheAssociationAndARollbackPutsTheOldOneBack() {
+        when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of()))
+                .thenReturn(List.of(address("i-old", "eipassoc-1", "10.0.0.5")));
+        StackResource r = priorEip();
+
+        provisioner.provision(r, mapper.createObjectNode().put("InstanceId", "i-new"), ctx(PUBLIC_IP));
+
+        verify(ec2, never()).allocateAddress(any());
+        verify(ec2).associateAddress(REGION, ALLOC_ID, "i-new");
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2).associateAddress(REGION, ALLOC_ID, "i-old", "10.0.0.5");
+        assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+    }
+
+    @Test
+    void eipUpdateThatAddsTheAssociationIsUndoneByDisassociating() {
+        Address addr = address(null, null, null);
+        when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of())).thenReturn(List.of(addr));
+        StackResource r = priorEip();
+
+        provisioner.provision(r, mapper.createObjectNode().put("InstanceId", "i-new"), ctx(PUBLIC_IP));
+
+        verify(ec2).associateAddress(REGION, ALLOC_ID, "i-new");
+        addr.setInstanceId("i-new");
+        addr.setAssociationId("eipassoc-2");
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2).disassociateAddress(REGION, "eipassoc-2");
+        verify(ec2, never()).associateAddress(any(), any(), any(), any());
+    }
+
+    @Test
+    void eipUpdateKeepsTheAllocatedAddressWhateverPoolTheTemplateNamesNow() {
+        when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of())).thenReturn(List.of(address(null, null, null)));
+
+        provisioner.provision(priorEip(), mapper.createObjectNode().put("PublicIpv4Pool", "ipv4pool-ec2-0123456789abcdef0"),
+                ctx(PUBLIC_IP, mapper.createObjectNode().put("PublicIpv4Pool", "ipv4pool-ec2-fedcba9876543210f")));
+
+        verify(ec2, never()).allocateAddress(any());
+        verify(ec2, never()).allocateAddress(any(), any(), any());
+    }
+
+    @Test
+    void eipAlreadyOnTheDeclaredInstanceIsNotAssociatedAgain() {
+        when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of()))
+                .thenReturn(List.of(address("i-same", "eipassoc-1", "10.0.0.5")));
+
+        provisioner.provision(priorEip(), mapper.createObjectNode().put("InstanceId", "i-same"), ctx(PUBLIC_IP));
+
+        verify(ec2, never()).associateAddress(any(), any(), any());
+        verify(ec2, never()).associateAddress(any(), any(), any(), any());
+    }
+
+    @Test
+    void eipUpdateThatDropsTheInstanceIdLeavesTheAssociationAsItIs() {
+        when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of()))
+                .thenReturn(List.of(address("i-old", "eipassoc-1", "10.0.0.5")));
+
+        provisioner.provision(priorEip(), mapper.createObjectNode(),
+                ctx(PUBLIC_IP, mapper.createObjectNode().put("InstanceId", "i-old")));
+
+        verify(ec2, never()).associateAddress(any(), any(), any());
+        verify(ec2, never()).disassociateAddress(any(), any());
+    }
+
+    @Test
+    void anEipFoundByIpIsDisassociatedBeforeItIsReleased() {
+        when(ec2.describeAddresses(REGION, List.of(), Map.of("public-ip", List.of(PUBLIC_IP))))
+                .thenReturn(List.of(address("i-0abc", "eipassoc-3", "10.0.0.7")));
+
+        provisioner.delete("AWS::EC2::EIP", PUBLIC_IP, REGION);
+
+        InOrder order = Mockito.inOrder(ec2);
+        order.verify(ec2).disassociateAddress(REGION, "eipassoc-3");
+        order.verify(ec2).releaseAddress(REGION, ALLOC_ID);
     }
 
     @Test

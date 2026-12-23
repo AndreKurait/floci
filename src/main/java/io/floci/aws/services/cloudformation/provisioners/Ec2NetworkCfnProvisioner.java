@@ -79,6 +79,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     static final String IN_PLACE_PRIOR_ATTR = "__FlociEc2NetworkPrior";
     /** The tag keys the last deployment wrote: the ones an update may remove. */
     static final String TAG_KEYS_ATTR = "__FlociEc2NetworkTagKeys";
+    /**
+     * Set once the stack manages an Elastic IP's association with an instance, so releasing the
+     * address first disassociates it: EC2 refuses to release an associated address outside the
+     * default VPC.
+     */
+    static final String EIP_ASSOCIATED_ATTR = "__FlociEc2EipAssociated";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
@@ -204,6 +210,15 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             before.path("privateIps").forEach(ip -> ips.add(JsonNodes.asText(ip)));
             ec2Service.updateNatGatewaySecondaryAddresses(region, entityId, eips, ips, null);
         }
+        if (prior.has("eipAssociation")) {
+            ObjectNode before = (ObjectNode) prior.get("eipAssociation");
+            String priorInstanceId = text(before, "instanceId");
+            if (priorInstanceId != null) {
+                ec2Service.associateAddress(region, entityId, priorInstanceId, text(before, "privateIpAddress"));
+            } else {
+                disassociateFromInstance(region, entityId);
+            }
+        }
         if (prior.has("mapPublicIpOnLaunch")) {
             ec2Service.modifySubnetAttribute(region, entityId, "mapPublicIpOnLaunch", JsonNodes.asText(prior.get("mapPublicIpOnLaunch")));
         }
@@ -268,8 +283,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         if (EIP.equals(resource.getResourceType()) && resource.getAttributes() != null
                 && resource.getAttributes().get("AllocationId") != null) {
             String allocationId = resource.getAttributes().get("AllocationId");
+            boolean associated = resource.getAttributes().containsKey(EIP_ASSOCIATED_ATTR);
             CfnDeletes.safeDelete("elastic IP", allocationId,
-                    () -> ec2Service.releaseAddress(region, allocationId), "InvalidAllocationID.NotFound");
+                    () -> releaseAddress(region, allocationId, associated), "InvalidAllocationID.NotFound");
             return;
         }
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
@@ -325,7 +341,29 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         ec2Service.describeAddresses(region, List.of(), Map.of("public-ip", List.of(publicIp))).stream()
                 .findFirst()
                 .ifPresent(address -> CfnDeletes.safeDelete("elastic IP", address.getAllocationId(),
-                        () -> ec2Service.releaseAddress(region, address.getAllocationId()), "InvalidAllocationID.NotFound"));
+                        () -> {
+                            dropInstanceAssociation(region, address);
+                            ec2Service.releaseAddress(region, address.getAllocationId());
+                        }, "InvalidAllocationID.NotFound"));
+    }
+
+    /** Releases an address, first dropping the association with an instance that the stack made. */
+    private void releaseAddress(String region, String allocationId, boolean associated) {
+        if (associated) {
+            disassociateFromInstance(region, allocationId);
+        }
+        ec2Service.releaseAddress(region, allocationId);
+    }
+
+    /** Clears an association with an instance and leaves one with anything else (a NAT gateway) alone. */
+    private void disassociateFromInstance(String region, String allocationId) {
+        dropInstanceAssociation(region, allocationId == null ? null : findAddress(allocationId, null, region));
+    }
+
+    private void dropInstanceAssociation(String region, Address address) {
+        if (address != null && address.getInstanceId() != null && address.getAssociationId() != null) {
+            ec2Service.disassociateAddress(region, address.getAssociationId());
+        }
     }
 
     /**
@@ -813,18 +851,64 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * An Elastic IP. {@code NetworkBorderGroup} is create-only, so the engine replaces the address
+     * when it changes. {@code PublicIpv4Pool} is read when the address is allocated; an update
+     * keeps the allocated address, as it does for a dropped pool. {@code InstanceId} is associated
+     * after the address exists; an update that names another instance moves the association, and
+     * one that drops the property leaves the association as it is. Only the keys the stack wrote
+     * are removed from the tags.
+     */
     private void provisionEip(StackResource r, JsonNode props, ProvisionContext ctx) {
         // Nothing about an EIP that Floci emulates is mutable or create-only in a way a template can
         // change, so an address that is still allocated is simply kept.
         Address existing = ctx.isUpdate() ? findAddress(r.getAttributes().get("AllocationId"), ctx.priorPhysicalId(), ctx.region()) : null;
-        Address addr = existing != null ? existing : ec2Service.allocateAddress(ctx.region());
+        String publicIpv4Pool = nonBlank(ctx.resolveOptional(props, "PublicIpv4Pool"));
+        String networkBorderGroup = nonBlank(ctx.resolveOptional(props, "NetworkBorderGroup"));
+        String instanceId = nonBlank(ctx.resolveOptional(props, "InstanceId"));
+        Address addr = existing != null ? existing
+                : publicIpv4Pool == null && networkBorderGroup == null ? ec2Service.allocateAddress(ctx.region())
+                : ec2Service.allocateAddress(ctx.region(), publicIpv4Pool, networkBorderGroup);
         // Ref on AWS::EC2::EIP returns the public IP; AllocationId is exposed via Fn::GetAtt.
         r.setPhysicalId(addr.getPublicIp());
         r.getAttributes().put("AllocationId", addr.getAllocationId());
         r.getAttributes().put("PublicIp", addr.getPublicIp());
         CfnRollback.guarded(r, ctx, existing == null,
-                () -> ec2Service.releaseAddress(ctx.region(), addr.getAllocationId()), () -> undoInPlace(r),
-                () -> applyTags(r, existing != null, addr.getAllocationId(), props, ctx));
+                () -> releaseAddress(ctx.region(), addr.getAllocationId(), r.getAttributes().containsKey(EIP_ASSOCIATED_ATTR)),
+                () -> undoInPlace(r), () -> {
+                    applyTags(r, existing != null, addr.getAllocationId(), props, ctx);
+                    associateWithInstance(r, existing != null, addr, instanceId, ctx);
+                });
+    }
+
+    /**
+     * Associates the address with the declared instance. Nothing changes when the property is absent
+     * or the address already sits on that instance. On a reused address the association it had is
+     * recorded first, so a rollback puts it back.
+     */
+    private void associateWithInstance(StackResource r, boolean reused, Address addr, String instanceId,
+                                       ProvisionContext ctx) {
+        if (instanceId == null) {
+            return;
+        }
+        r.getAttributes().put(EIP_ASSOCIATED_ATTR, "true");
+        if (instanceId.equals(addr.getInstanceId())) {
+            return;
+        }
+        if (reused && ctx.isUpdate()) {
+            ObjectNode prior = inPlacePrior(r, addr.getAllocationId(), ctx);
+            if (!prior.has("eipAssociation")) {
+                ObjectNode before = prior.putObject("eipAssociation");
+                before.put("instanceId", addr.getInstanceId());
+                before.put("privateIpAddress", addr.getPrivateIpAddress());
+                writeInPlacePrior(r, prior);
+            }
+        }
+        ec2Service.associateAddress(ctx.region(), addr.getAllocationId(), instanceId);
+    }
+
+    private static String nonBlank(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     /**
