@@ -15,6 +15,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class GlueJobRunIntegrationTest {
@@ -66,6 +67,7 @@ class GlueJobRunIntegrationTest {
     @Test
     void scriptsAreNotRunUnlessTheRunnerModeIsDocker() {
         assertEquals("immediate", config.services().glue().runnerMode());
-        assertEquals("public.ecr.aws/glue/aws-glue-libs:5", config.services().glue().image());
+        assertTrue(config.services().glue().image()
+                .matches("public\\.ecr\\.aws/glue/aws-glue-libs:5@sha256:[0-9a-f]{64}"));
     }
 }

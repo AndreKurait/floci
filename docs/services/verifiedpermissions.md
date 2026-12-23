@@ -164,7 +164,7 @@ for `aws:ResourceTag`.
 | --- | --- | --- |
 | `FLOCI_SERVICES_VERIFIEDPERMISSIONS_ENABLED` | `true` | Enables Amazon Verified Permissions |
 | `FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_URL` | unset | Uses an externally managed Cedar sidecar URL and skips container management |
-| `FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_IMAGE` | `floci/floci-sidecar-cedar:1.1.0` | Image used for the lazily managed Cedar 4 sidecar; pin an exact version |
+| `FLOCI_SERVICES_VERIFIEDPERMISSIONS_CEDAR_IMAGE` | `floci/floci-sidecar-cedar:1.1.0@sha256:3e7bfb96e5df1215fbbfb3d98be7374d598008e323b63656efc268f904325070` | Image used for the lazily managed Cedar 4 sidecar; pin an exact version |
 
 ## Examples
 

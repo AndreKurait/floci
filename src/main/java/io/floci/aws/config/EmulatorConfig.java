@@ -1561,7 +1561,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** When set, Floci uses this URL and skips Cedar sidecar container management. */
         Optional<String> cedarUrl();
 
-        @WithDefault("floci/floci-sidecar-cedar:1.1.0")
+        @WithDefault("floci/floci-sidecar-cedar:1.1.0@sha256:3e7bfb96e5df1215fbbfb3d98be7374d598008e323b63656efc268f904325070")
         String cedarImage();
     }
 
@@ -3768,7 +3768,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String runnerMode();
 
         /** The image a {@code docker} job run uses: AWS's image for running Glue 5.0 jobs locally. */
-        @WithDefault("public.ecr.aws/glue/aws-glue-libs:5") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        @WithDefault("public.ecr.aws/glue/aws-glue-libs:5@sha256:a54bd25fb72c55a2f28d07656a3cda943a042f345cc25f4c2c170667be864f01") // partition-literal: configurable; ECR Public exists only in the commercial partition
         String image();
 
         Optional<String> dockerNetwork();
@@ -4301,7 +4301,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
     interface CloudFrontServiceConfig {
         /** Image used for a fresh, isolated Node process on each TestFunction call. */
-        @WithDefault("node:22-alpine")
+        @WithDefault("node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400")
         String functionRuntimeImage();
 
         @WithDefault("true")
@@ -4350,7 +4350,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** When set, Floci uses this URL and skips GraphQL sidecar container management. */
         Optional<String> graphqlUrl();
 
-        @WithDefault("floci/floci-sidecar-graphql:0.2.1")
+        @WithDefault("floci/floci-sidecar-graphql:0.2.1@sha256:9c6be4d28efe3bcbaebafdde785bf806a5c6673b186c7fbdad5c60ba12521867")
         String graphqlImage();
 
         /**
@@ -4393,7 +4393,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<String> url();
 
         /** Env: {@code FLOCI_SERVICES_APPSYNC_JS_RUNTIME_IMAGE} */
-        @WithDefault("node:22-alpine")
+        @WithDefault("node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400")
         String image();
 
         /** Env: {@code FLOCI_SERVICES_APPSYNC_JS_RUNTIME_CONTAINER_NAME} */
@@ -4499,7 +4499,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
-        @WithDefault("floci/floci-ui:0.12.0")
+        @WithDefault("floci/floci-ui:0.12.0@sha256:43afa6d3b51a87834afc515d96aebaa7f8ac145698d0c0224351d7a68b7cb43d")
         String image();
 
         @WithDefault("floci-ui")

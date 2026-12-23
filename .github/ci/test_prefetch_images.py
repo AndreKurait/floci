@@ -209,6 +209,11 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         ("src/test/java/io/floci/aws/services/timestreaminfluxdb/TimestreamInfluxDbServiceTest.java",
          "timestream-influxdb", "default-image"),
         ("S3SelectDuckDockerNightlyIntegrationTest", "duck", "default-image"),
+        ("GlueRedshiftEtlDockerNightlyIntegrationTest", "glue", "image"),
+        ("src/test/java/io/floci/aws/services/verifiedpermissions/CedarSidecarManagerTest.java",
+         "verifiedpermissions", "cedar-image"),
+        ("src/test/java/io/floci/aws/services/appsync/GraphqlSidecarManagerTest.java", "appsync", "graphql-image"),
+        ("AppSyncJsResolverDockerNightlyIntegrationTest", "appsync", "image"),
     )
     ecr_shard = "src/test/java/io/floci/aws/services/ecr/EcrServiceTest.java"
     helper_checks = (
@@ -296,7 +301,9 @@ class DigestPinnedImagePrefetchTest(unittest.TestCase):
         text = (ROOT / ".github/workflows/compatibility.yml").read_text()
         self.assertIn('service-image.sh timestream-influxdb default-image', text)
         self.assertIn('service-image.sh duck default-image', text)
-        self.assertNotRegex(text, r"\binfluxdb:2\.7\b|floci-duck:1\.2\.0")
+        self.assertIn('service-image.sh verifiedpermissions cedar-image', text)
+        self.assertIn('service-image.sh appsync graphql-image', text)
+        self.assertNotRegex(text, r"\binfluxdb:2\.7\b|floci-duck:1\.2\.0|floci-sidecar-(cedar|graphql):")
 
 
 if __name__ == "__main__":
