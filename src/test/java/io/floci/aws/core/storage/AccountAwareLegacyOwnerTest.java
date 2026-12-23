@@ -238,6 +238,58 @@ class AccountAwareLegacyOwnerTest {
         verify(spied, never()).keys();
     }
 
+    @Test
+    void theKeyOfAnEntryAnotherAccountOwnsIsTakenForEveryAccountThatLooksForItInAnyAccount() {
+        storage.registerLegacyOwner(Item::account);
+        Item item = new Item(OWNER, "kept");
+        raw.put("key", item);
+
+        request.setAccountId(OTHER);
+
+        assertAll(
+                () -> assertSame(item, storage.findAnyAccount("key").orElseThrow()),
+                () -> assertEquals(OWNER, storage.findAnyAccountEntry("key").orElseThrow().account()),
+                () -> assertTrue(storage.findAnyAccountEntry("free").isEmpty()),
+                () -> assertEquals(Set.of("key"), raw.keys()));
+    }
+
+    @Test
+    void theKeyOfAnEntryInAStoreWithNoOwnerFunctionIsTheDefaultAccountsForEveryAccountThatLooksForItInAnyAccount() {
+        Item item = new Item(OTHER, "kept");
+        raw.put("key", item);
+
+        request.setAccountId(OTHER);
+
+        assertAll(
+                () -> assertSame(item, storage.findAnyAccount("key").orElseThrow()),
+                () -> assertEquals(DEFAULT_ACCOUNT, storage.findAnyAccountEntry("key").orElseThrow().account()),
+                () -> assertEquals(Set.of("key"), raw.keys()));
+    }
+
+    @Test
+    void anAccountsOwnEntryIsFoundInAnyAccountBeforeAnEntryUnderTheBareKey() {
+        storage.registerLegacyOwner(Item::account);
+        Item bare = new Item(OWNER, "bare");
+        Item held = new Item(OWNER, "held");
+        raw.put("key", bare);
+        raw.put(OWNER + "/key", held);
+
+        request.setAccountId(OTHER);
+
+        assertSame(held, storage.findAnyAccountEntry("key").orElseThrow().value());
+    }
+
+    @Test
+    void theScansAcrossAccountsReportAnEntryUnderABareKeyAsItsOwners() {
+        storage.registerLegacyOwner(Item::account);
+        raw.put("key", new Item(OWNER, "kept"));
+
+        assertAll(
+                () -> assertEquals(OWNER, storage.scanAllAccountEntries(key -> true).get(0).accountId()),
+                () -> assertEquals(OWNER, storage.findAllAccountEntries("key").get(0).accountId()),
+                () -> assertEquals(Set.of("key"), raw.keys()));
+    }
+
     private Optional<Item> readAs(String account, String key) {
         request.setAccountId(account);
         return storage.get(key);

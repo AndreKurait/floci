@@ -472,19 +472,20 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     /**
      * Returns entries across every account while preserving the account that owns each logical key.
      * The filter receives the account-relative key. Keys without a 12-digit ASCII account prefix,
-     * including legacy keys that contain slashes, are returned unchanged under the configured
-     * default account. Unlike {@link #get}, this scan does not migrate legacy entries.
+     * including legacy keys that contain slashes, are returned unchanged under the account that owns them
+     * ({@link #registerLegacyOwner}), the configured default account unless the store registers an owner. Unlike
+     * {@link #get}, this scan does not migrate legacy entries.
      */
     public List<AccountEntry<V>> scanAllAccountEntries(Predicate<String> keyFilter) {
         List<AccountEntry<V>> result = new ArrayList<>();
         for (String rawKey : delegate().keys()) {
-            String accountId = ownerOf(rawKey);
-            String logicalKey = hasAccountPrefix(rawKey) ? rawKey.substring(13) : rawKey;
+            boolean scoped = hasAccountPrefix(rawKey);
+            String logicalKey = scoped ? rawKey.substring(13) : rawKey;
             if (!keyFilter.test(logicalKey)) {
                 continue;
             }
             delegate().get(rawKey).ifPresent(value ->
-                    result.add(new AccountEntry<>(accountId, logicalKey, value)));
+                    result.add(new AccountEntry<>(scoped ? ownerOf(rawKey) : legacyOwnerOf(value), logicalKey, value)));
         }
         return result;
     }
@@ -1010,7 +1011,9 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
      * <em>mutation</em> can write the value back to its owner's partition (via
      * {@link #putForAccount}) instead of forking a phantom copy into the caller's partition.
      * The caller's own hit, including un-prefixed data that {@link #get} migrates, is owned by the
-     * current account context; any other hit is owned by the account whose partition holds it.
+     * current account context; any other hit is owned by the account whose partition holds it. An entry still under
+     * a key with no account prefix that the caller does not own is found too, read where it is and reported as its
+     * owner's ({@link #registerLegacyOwner}): the key is taken, so no caller may take it as free.
      */
     public Optional<OwnedEntry<V>> findAnyAccountEntry(String key) {
         String callerAccount = currentScope();
@@ -1031,7 +1034,10 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
                 return Optional.of(new OwnedEntry<>(account, value.get()));
             }
         }
-        return Optional.empty();
+        if (hasAccountPrefix(key)) {
+            return Optional.empty();
+        }
+        return delegate().get(key).map(value -> new OwnedEntry<>(legacyOwnerOf(value), value));
     }
 
     /**
@@ -1044,7 +1050,7 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
         }
         List<AccountEntry<V>> result = new ArrayList<>();
         if (!hasAccountPrefix(key)) {
-            delegate().get(key).ifPresent(value -> result.add(new AccountEntry<>(defaultAccountId, key, value)));
+            delegate().get(key).ifPresent(value -> result.add(new AccountEntry<>(legacyOwnerOf(value), key, value)));
         }
         for (String account : ownerAccounts) {
             String rawKey = account + "/" + key;
