@@ -320,6 +320,10 @@ public class AutoScalingQueryHandler {
                     .start("AutoScalingGroups");
         for (AutoScalingGroup asg : groups) {
             service.withGroupDescriptionLock(asg, () -> {
+                // AWS leaves a group deleted since the page was read out of the answer.
+                if (service.findGroup(asg.getRegion(), asg.getAutoScalingGroupName()) == null) {
+                    return;
+                }
                 xml.start("member");
                 appendAsgXml(xml, asg);
                 xml.end("member");
@@ -386,7 +390,7 @@ public class AutoScalingQueryHandler {
         // DescribeAutoScalingGroups' response, not only reachable via DescribeWarmPool -
         // terraform-aws-autoscaling's warm_pool example reads the group's warm pool state this
         // way. Shared with handleDescribeWarmPool so the two never drift.
-        appendWarmPoolConfigurationXml(xml, service.describeWarmPool(asg.getRegion(), asg.getAutoScalingGroupName()));
+        appendWarmPoolConfigurationXml(xml, service.warmPoolOrNull(asg.getRegion(), asg.getAutoScalingGroupName()));
 
         xml.start("AvailabilityZones");
         for (String az : asg.getAvailabilityZones()) { xml.elem("member", az); }
