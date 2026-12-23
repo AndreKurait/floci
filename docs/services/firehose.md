@@ -130,8 +130,9 @@ destination's role, and its identity policies, permissions boundary and the acco
 Kinesis-source role policy in [Controlling access with Amazon Data
 Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) that a poll performs. That policy
 also lists `kinesis:ListShards`, which Floci does not ask for because a poll never lists the stream's shards. A source
-with no role is refused. A stream of another account is refused too, whatever the role allows: it would also need the stream's resource policy to
-allow the role, and Floci does not evaluate a Kinesis stream's resource policy (see [Kinesis](kinesis.md)). A refused
+with no role is refused. A stream of another account is refused too, whatever the role allows, unless the stream's
+resource policy allows the role as well (see [Kinesis](kinesis.md)); a Deny in that policy refuses a role of any
+account. A refused
 poll reads nothing and does not move the stream position, so the records wait in the stream and the next poll tries
 again. With enforcement off the role is not checked.
 

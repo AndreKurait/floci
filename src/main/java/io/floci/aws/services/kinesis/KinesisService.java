@@ -203,6 +203,15 @@ public class KinesisService implements ResourceProvider {
         return regionResolver.inRegionPartition(arn);
     }
 
+    /**
+     * Whether {@code arn} names an account other than the caller's. A request serves the streams of the caller's own
+     * account only, so a stream of another account that IAM allowed the request on, through its resource policy, is
+     * not the one of the same name in the caller's account.
+     */
+    boolean inAnotherAccount(AwsArnUtils.Arn arn) {
+        return !regionResolver.getAccountId().equals(arn.accountId());
+    }
+
     public KinesisStream createStream(String streamName, int shardCount, String region) {
         return createStream(streamName, shardCount, null, region);
     }
@@ -427,6 +436,20 @@ public class KinesisService implements ResourceProvider {
      */
     public Map<String, String> tagsInArnAccount(String resourceArn, String region) {
         return resourcePolicies.tagsInArnAccount(resourceArn, region);
+    }
+
+    /**
+     * The resource policy set on the stream or consumer in the account its ARN names, as IAM reads it for a request of
+     * any account ({@link KinesisResourcePolicyProvider}); read-only. A resource that does not exist in that account,
+     * or an ARN naming neither a stream nor a consumer, has none.
+     */
+    public Optional<String> storedResourcePolicy(String resourceArn, String region) {
+        try {
+            return Optional.ofNullable(resourcePolicies.policyInArnAccount(resourceArn, region));
+        } catch (AwsException missing) {
+            LOG.debugv("No stored Kinesis resource policy for {0}: {1}", resourceArn, missing.getErrorCode());
+            return Optional.empty();
+        }
     }
 
     public KinesisConsumer registerStreamConsumer(String streamArn, String consumerName, String region) {

@@ -153,23 +153,26 @@ public class KinesisJsonHandler {
     }
 
     private String resolveStreamName(JsonNode request) {
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
+        // Read first, whichever of the two names the stream: an ARN of another account names no stream here.
+        String arnName = streamArn == null ? null : parseStreamNameFromArn(streamArn);
         String streamName = JsonNodes.asText(request.path("StreamName"), null);
         if (streamName != null && !streamName.isBlank()) {
             return streamName;
         }
-
-        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
-        if (streamArn != null) {
-            String name = parseStreamNameFromArn(streamArn);
-            if (name != null) {
-                return name;
-            }
+        if (arnName != null) {
+            return arnName;
         }
 
         throw new AwsException("InvalidArgumentException",
                 "StreamName or valid StreamARN must be provided", 400);
     }
 
+    /**
+     * The name of the stream {@code streamArn} names, or null when it is no stream ARN of this partition. A stream
+     * of another account is not found: a request serves the caller's own streams only, and the stream of that name in
+     * the caller's account is not the one IAM judged the request on.
+     */
     private String parseStreamNameFromArn(String streamArn) {
         if (!AwsArnUtils.isArnFor(streamArn, "kinesis", STREAM)) {
             return null;
@@ -177,6 +180,9 @@ public class KinesisJsonHandler {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
         if (!service.inRegionPartition(arn)) {
             return null;
+        }
+        if (service.inAnotherAccount(arn)) {
+            throw new AwsException("ResourceNotFoundException", "Stream " + streamArn + " not found", 400);
         }
         String after = arn.resourceAfterType();
         int slash = after.indexOf('/');

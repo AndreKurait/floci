@@ -26,7 +26,10 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Configuration storage only: these documents do not authorize Kinesis data-plane requests. */
+/**
+ * The resource policies of streams and registered consumers, set with {@code PutResourcePolicy}. IAM evaluates the
+ * stored document of a stream or consumer for signed requests through {@link KinesisResourcePolicyProvider}.
+ */
 final class KinesisResourcePolicies {
     private static final Pattern RESOURCE = Pattern.compile(
             KinesisResourceType.STREAM.prefix() + "([A-Za-z0-9_.-]{1,128})("
@@ -86,6 +89,17 @@ final class KinesisResourcePolicies {
                 policies.put(resourceArn, "");
             }
             commit(target, stream.withResourcePolicies(policies));
+        }
+    }
+
+    /**
+     * The policy of the stream or consumer in the account its ARN names, whichever account the request is made in:
+     * what IAM reads of a resource a request of another account acts on. A resource that does not exist has none.
+     */
+    String policyInArnAccount(String resourceArn, String region) {
+        Target target = target(resourceArn, region, true);
+        synchronized (locks.apply(target.key())) {
+            return policy(target, resolve(target, false, false));
         }
     }
 
