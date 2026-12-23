@@ -857,6 +857,9 @@
     "UserName",
     "Serial"
   ],
+  "AWS::IAM::Group": [
+    "GroupName"
+  ],
   "AWS::IAM::GroupPolicy": [
     "PolicyName",
     "GroupName"
@@ -890,6 +893,7 @@
     "PolicyName",
     "UserName"
   ],
+  "AWS::IAM::UserToGroupAddition": [],
   "AWS::IoT::Authorizer": [
     "SigningDisabled",
     "AuthorizerName"

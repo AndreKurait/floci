@@ -435,6 +435,22 @@ public class CfnIam {
 
     // Groups
 
+    IamGroup createGroup(String groupName, String path) {
+        access.requireIam("iam:CreateGroup", form("GroupName", groupName, "Path", path));
+        return iam.createGroup(groupName, path);
+    }
+
+    void updateGroup(String groupName, String newPath) {
+        access.requireIam("iam:UpdateGroup", form("GroupName", groupName, "NewPath", newPath));
+        iam.updateGroup(groupName, null, newPath);
+    }
+
+    void deleteGroup(String groupName) {
+        requireHeld(() -> iam.getGroup(groupName));
+        access.requireIam("iam:DeleteGroup", form("GroupName", groupName));
+        iam.deleteGroup(groupName);
+    }
+
     void attachGroupPolicy(String groupName, String policyArn) {
         if (holds(() -> iam.getGroup(groupName), group -> group.getAttachedPolicyArns().contains(policyArn))) {
             return;

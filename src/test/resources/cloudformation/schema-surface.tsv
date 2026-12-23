@@ -168,6 +168,7 @@ AWS::EventsV2::ResourcePolicy	RevisionId	EventBusArn,PolicyDocument
 AWS::EventsV2::Subscriber	BusName,CreationTime,LastModifiedTime,SubscriberArn	BatchConfiguration,Description,EventBusArn,FilterConfiguration,InvokeConfiguration,LogConfiguration,Name,OnFailureConfiguration,PointInTimeConfiguration,ResumePosition,RetryPolicy,StartingPosition,State,Tags,Transformer,Type	iam:PassRole
 AWS::GuardDuty::MalwareProtectionPlan	Arn,CreatedAt,MalwareProtectionPlanId,Status,StatusReasons	Actions,ProtectedResource,Role,Tags	iam:PassRole
 AWS::IAM::AccessKey	Id,SecretAccessKey	Serial,Status,UserName
+AWS::IAM::Group	Arn	GroupName,ManagedPolicyArns,Path,Policies
 AWS::IAM::GroupPolicy		GroupName,PolicyDocument,PolicyName
 AWS::IAM::InstanceProfile	Arn	InstanceProfileName,Path,Roles	iam:PassRole
 AWS::IAM::ManagedPolicy	AttachmentCount,CreateDate,DefaultVersionId,IsAttachable,PermissionsBoundaryUsageCount,PolicyArn,PolicyId,UpdateDate	Description,Groups,ManagedPolicyName,Path,PolicyDocument,Roles,Users
@@ -177,6 +178,7 @@ AWS::IAM::RolePolicy		PolicyDocument,PolicyName,RoleName
 AWS::IAM::ServiceLinkedRole	RoleName	AWSServiceName,CustomSuffix,Description
 AWS::IAM::User	Arn	Groups,LoginProfile,ManagedPolicyArns,Path,PermissionsBoundary,Policies,Tags,UserName
 AWS::IAM::UserPolicy		PolicyDocument,PolicyName,UserName
+AWS::IAM::UserToGroupAddition	Id	GroupName,Users
 AWS::IoT::Authorizer	Arn	AuthorizerFunctionArn,AuthorizerName,EnableCachingForHttp,SigningDisabled,Status,Tags,TokenKeyName,TokenSigningPublicKeys
 AWS::IoT::DomainConfiguration	Arn,DomainType,ServerCertificates	ApplicationProtocol,AuthenticationType,AuthorizerConfig,ClientCertificateConfig,DomainConfigurationName,DomainConfigurationStatus,DomainName,ServerCertificateArns,ServerCertificateConfig,ServiceType,Tags,TlsConfig,ValidationCertificateArn
 AWS::IoT::Policy	Arn,Id	PolicyDocument,PolicyName,Tags

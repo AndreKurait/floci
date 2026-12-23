@@ -169,6 +169,7 @@ AWS::EventsV2::ResourcePolicy	engine
 AWS::EventsV2::Subscriber	provisioner
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
 AWS::IAM::AccessKey	engine
+AWS::IAM::Group	engine
 AWS::IAM::GroupPolicy	engine
 AWS::IAM::InstanceProfile	provisioner
 AWS::IAM::ManagedPolicy	engine
@@ -178,6 +179,7 @@ AWS::IAM::RolePolicy	engine
 AWS::IAM::ServiceLinkedRole	engine
 AWS::IAM::User	unchecked:not read yet
 AWS::IAM::UserPolicy	engine
+AWS::IAM::UserToGroupAddition	engine
 AWS::IoT::Authorizer	provisioner
 AWS::IoT::DomainConfiguration	inline:Provision disables and deletes the previous domain configuration.
 AWS::IoT::Policy	provisioner

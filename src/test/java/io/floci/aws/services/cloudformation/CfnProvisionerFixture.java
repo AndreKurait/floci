@@ -108,6 +108,7 @@ import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyC
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamInlinePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamInstanceProfileCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamManagedPolicyCfnProvisioner;
@@ -115,6 +116,7 @@ import io.floci.aws.services.cloudformation.provisioners.IamPolicyCfnProvisioner
 import io.floci.aws.services.cloudformation.provisioners.IamRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamServiceLinkedRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IamUserToGroupAdditionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotAuthorizerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotDomainConfigurationCfnProvisioner;
@@ -605,6 +607,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new IamAccessKeyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamInstanceProfileCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamGroupCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
+                discovered.add(new IamUserToGroupAdditionCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamInlinePolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
             }
