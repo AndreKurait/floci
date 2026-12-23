@@ -12820,6 +12820,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
+        // A route that targeted an endpoint stays in its table as a blackhole, as one does for a deleted gateway.
+        Set<String> deletedIds = deleted.stream().map(VpcEndpoint::getVpcEndpointId).collect(Collectors.toSet());
+        if (!deletedIds.isEmpty()) {
+            blackholeRoutes(region, route -> deletedIds.contains(route.getGatewayId()));
+        }
         notifyPacketTopologyChanged(deleted.stream().filter(Ec2Service::routesPackets).map(VpcEndpoint::getVpcId)
                 .toList());
         return new VpcEndpointDeletion(deleted, notFound);
@@ -21116,16 +21121,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code unmodeledTargets}, the targets the request names that a route here can't hold (a VPC
-     * endpoint, a carrier or local gateway, a core network), counted as AWS counts them rather than dropped first.
+     * As above; with {@code otherTargets}, the targets the request names beyond these (a VPC endpoint, a carrier or
+     * local gateway, a core network), counted as AWS counts them, whether or not the route stores them.
      */
-    private static void requireOneTarget(long unmodeledTargets, String gatewayId, String natGatewayId,
+    public static void requireOneTarget(long otherTargets, String gatewayId, String natGatewayId,
                                  String egressOnlyInternetGatewayId, String vpcPeeringConnectionId, String instanceId,
                                  String networkInterfaceId, String transitGatewayId) {
         // A blank TransitGatewayId is a target AWS counts, and refuses as malformed only when it is the only one. Next
-        // to a target a route can't hold, a blank modeled one counts too, so the request isn't stored with that blank.
-        boolean byPresence = unmodeledTargets > 0;
-        long oneTargetOnly = unmodeledTargets + countTargets(byPresence, egressOnlyInternetGatewayId,
+        // to one of the other targets, a blank modeled one counts too, so the request isn't stored with that blank.
+        boolean byPresence = otherTargets > 0;
+        long oneTargetOnly = otherTargets + countTargets(byPresence, egressOnlyInternetGatewayId,
                 vpcPeeringConnectionId, instanceId, networkInterfaceId) + (transitGatewayId != null ? 1 : 0);
         long others = countTargets(byPresence, gatewayId, natGatewayId);
         if (oneTargetOnly > 0 && oneTargetOnly + others > 1) {
@@ -21148,6 +21153,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** The ids given, blank ones included when {@code byPresence}. */
     private static long countTargets(boolean byPresence, String... ids) {
         return Stream.of(ids).filter(id -> byPresence ? id != null : isSet(id)).count();
+    }
+
+    /** The other route targets a route here holds, by the member that names them. */
+    private static final Set<String> STORED_ROUTE_TARGETS = Set.of(
+            "CarrierGatewayId", "CoreNetworkArn", "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
+
+    /** The first of {@code otherTargets} a route here can't hold, or null. */
+    private static String unsupportedRouteTarget(Map<String, String> otherTargets) {
+        return otherTargets.keySet().stream().filter(name -> !STORED_ROUTE_TARGETS.contains(name)).findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * The other targets of a route, as AWS takes them: none blank, and a VPC endpoint one that exists. A carrier or
+     * local gateway, a core network and an Oracle Database network aren't modeled, so they're stored as named.
+     */
+    private void requireNamedRouteTargets(String region, Map<String, String> otherTargets) {
+        otherTargets.forEach((name, id) -> {
+            if (id.isBlank()) {
+                throw new AwsException("InvalidParameterValue", "Value () for parameter "
+                        + Character.toLowerCase(name.charAt(0)) + name.substring(1) + " is invalid.", 400);
+            }
+        });
+        String endpointId = otherTargets.get("VpcEndpointId");
+        if (endpointId != null && vpcEndpoints.get(key(region, endpointId)).isEmpty()) {
+            throw vpcEndpointNotFound(XmlBuilder.cleaned(endpointId));
+        }
+    }
+
+    /**
+     * Sets the targets AWS reports as members of their own; a VPC endpoint is the route's gateway, as the describe
+     * call reports a Gateway Load Balancer endpoint route.
+     */
+    private static void setNamedRouteTargets(Route route, Map<String, String> otherTargets) {
+        route.setCarrierGatewayId(otherTargets.get("CarrierGatewayId"));
+        route.setLocalGatewayId(otherTargets.get("LocalGatewayId"));
+        route.setCoreNetworkArn(otherTargets.get("CoreNetworkArn"));
+        route.setOdbNetworkArn(otherTargets.get("OdbNetworkArn"));
     }
 
     /**
@@ -21263,27 +21306,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             String instanceId, String networkInterfaceId, String transitGatewayId) {
         createRoute(region, routeTableId, destinationCidrBlock, destinationIpv6CidrBlock, destinationPrefixListId,
                 gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
-                networkInterfaceId, transitGatewayId, List.of());
+                networkInterfaceId, transitGatewayId, Map.of());
     }
 
     /**
-     * As above; with {@code unmodeledTargets}, the names of the targets the request gives that a route here can't hold
-     * (VpcEndpointId, CarrierGatewayId, ...): not stored, but counted, so one with another target is refused as AWS
-     * refuses it.
+     * As above; with {@code otherTargets}, the other targets the request gives, by member name (VpcEndpointId,
+     * CarrierGatewayId, LocalGatewayId, CoreNetworkArn, OdbNetworkArn), counted with the rest so one next to another
+     * target is refused as AWS refuses it, and stored: a VPC endpoint that exists as the route's gateway, as the
+     * describe call reports a Gateway Load Balancer endpoint, the others as members of their own, not looked up.
      */
     public void createRoute(String region, String routeTableId, String destinationCidrBlock,
                             String destinationIpv6CidrBlock, String destinationPrefixListId,
                             String gatewayId, String natGatewayId,
                             String egressOnlyInternetGatewayId, String vpcPeeringConnectionId,
                             String instanceId, String networkInterfaceId, String transitGatewayId,
-                            List<String> unmodeledTargets) {
+                            Map<String, String> otherTargets) {
         requireExactlyOneDestination("CreateRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
-        requireOneTarget(unmodeledTargets.size(), gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
+        requireOneTarget(otherTargets.size(), gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
                 networkInterfaceId, transitGatewayId);
-        if (!unmodeledTargets.isEmpty()) {
-            throw new AwsException("UnsupportedOperation",
-                    "CreateRoute with " + unmodeledTargets.getFirst() + " is not supported.", 400);
+        String unsupported = unsupportedRouteTarget(otherTargets);
+        if (unsupported != null) {
+            throw new AwsException("UnsupportedOperation", "CreateRoute with " + unsupported + " is not supported.", 400);
         }
         requireTransitGatewayIdForm(transitGatewayId);
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
@@ -21291,7 +21335,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         mutateVpcRouteTable(region, routeTableId, transitGatewayId != null, () -> {
             RouteTable current = getRequiredRouteTable(region, routeTableId);
             List<Route> next = new ArrayList<>(current.getRoutes());
-            Route route = new Route(canonicalDestinationCidrBlock, gatewayId, ORIGIN_CREATE_ROUTE);
+            Route route = new Route(canonicalDestinationCidrBlock,
+                    otherTargets.getOrDefault("VpcEndpointId", gatewayId), ORIGIN_CREATE_ROUTE);
+            setNamedRouteTargets(route, otherTargets);
             route.setDestinationIpv6CidrBlock(destinationIpv6CidrBlock);
             route.setDestinationPrefixListId(destinationPrefixListId);
             route.setNatGatewayId(natGatewayId);
@@ -21322,6 +21368,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 getRequiredNatGateway(region, natGatewayId);
             }
             requireAttachedTransitGateway(region, current, transitGatewayId);
+            requireNamedRouteTargets(region, otherTargets);
             next.add(route);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
@@ -21363,26 +21410,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                              boolean dryRun) {
         replaceRoute(region, routeTableId, destinationCidrBlock, destinationIpv6CidrBlock, destinationPrefixListId,
                 gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId,
-                List.of(), false, dryRun);
+                Map.of(), false, dryRun);
     }
 
     /**
-     * As above; with {@code unmodeledTargets}, the names of the targets the request gives that a route here can't hold,
-     * counted with the others and, named alone, refused as unsupported, a dry run included; and with
-     * {@code localTarget}, the route reset to the {@code local} gateway the table's built-in route carries.
+     * As above; with {@code otherTargets}, the other targets the request gives, by member name, counted with the rest
+     * and stored as CreateRoute stores them, and with {@code localTarget}, the route reset to the {@code local} gateway
+     * the table's built-in route carries. A target a route can't hold here (an egress-only gateway), named alone, is
+     * refused as unsupported, a dry run included.
      */
     public void replaceRoute(String region, String routeTableId, String destinationCidrBlock,
                              String destinationIpv6CidrBlock, String destinationPrefixListId,
                              String gatewayId, String natGatewayId, String vpcPeeringConnectionId,
                              String instanceId, String networkInterfaceId, String transitGatewayId,
-                             List<String> unmodeledTargets, boolean localTarget, boolean dryRun) {
+                             Map<String, String> otherTargets, boolean localTarget, boolean dryRun) {
         requireExactlyOneDestination("ReplaceRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
-        // AWS takes exactly one target. Rejecting both-or-neither also keeps the targets this
-        // emulator cannot model (VPC endpoint, ...) from silently clearing
-        // the route and reporting success.
-        int targets = unmodeledTargets.size() + (localTarget ? 1 : 0) + replaceRouteTargets(
-                localTarget || !unmodeledTargets.isEmpty(), gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
+        // AWS takes exactly one target. Rejecting both-or-neither also keeps a target this emulator cannot hold from
+        // silently clearing the route and reporting success.
+        int targets = otherTargets.size() + (localTarget ? 1 : 0) + replaceRouteTargets(
+                localTarget || !otherTargets.isEmpty(), gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
                 networkInterfaceId, transitGatewayId);
         // A dry run is answered before the targets are counted, as AWS answers it (measured in us-east-1).
         if (targets != 1 && !dryRun) {
@@ -21391,11 +21438,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // A target a route can't hold here, named alone, keeps the UnsupportedOperation it returned before this
         // action existed, a dry run included, rather than being accepted and quietly clearing the route it was meant
         // to repoint.
-        if (targets == 1 && !unmodeledTargets.isEmpty()) {
-            throw new AwsException("UnsupportedOperation",
-                    "ReplaceRoute with " + unmodeledTargets.getFirst() + " is not supported.", 400);
+        String unsupported = unsupportedRouteTarget(otherTargets);
+        if (targets == 1 && unsupported != null) {
+            throw new AwsException("UnsupportedOperation", "ReplaceRoute with " + unsupported + " is not supported.", 400);
         }
-        String target = localTarget ? "local" : gatewayId;
+        String target = localTarget ? "local" : otherTargets.getOrDefault("VpcEndpointId", gatewayId);
         boolean hasGateway = isSet(target);
         boolean hasNatGateway = isSet(natGatewayId);
         boolean hasPeeringConnection = isSet(vpcPeeringConnectionId);
@@ -21431,10 +21478,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             requireTransitGatewayIdForm(transitGatewayId);
             requireAttachedTransitGateway(region, current, transitGatewayId);
+            requireNamedRouteTargets(region, otherTargets);
 
             // The target the request does not name is cleared rather than carried over from the
             // route being replaced.
             Route replacement = new Route(canonicalDestinationCidrBlock, hasGateway ? target : null, existing.getOrigin());
+            setNamedRouteTargets(replacement, otherTargets);
             replacement.setDestinationIpv6CidrBlock(destinationIpv6CidrBlock);
             replacement.setDestinationPrefixListId(destinationPrefixListId);
             replacement.setNatGatewayId(hasNatGateway ? natGatewayId : null);

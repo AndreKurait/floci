@@ -479,6 +479,69 @@ class Ec2NetworkCfnProvisionerTest {
                 "eni-0123456789abcdef0", null);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"CarrierGatewayId", "CoreNetworkArn", "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId"})
+    void routePassesTheOtherTargetsItIsGiven(String member) {
+        StackResource r = resource("AWS::EC2::Route", "Other");
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationCidrBlock", "10.23.0.0/16").put(member, "target-0123456789abcdef0");
+
+        provisioner.provision(r, props, ctx());
+
+        verify(ec2).createRoute(REGION, RTB_ID, "10.23.0.0/16", null, null, null, null, null, null, null, null, null,
+                Map.of(member, "target-0123456789abcdef0"));
+        assertEquals(RTB_ID + "|10.23.0.0/16", r.getPhysicalId());
+    }
+
+    @Test
+    void aRouteRepointedFromACarrierGatewayGetsItBackOnRollback() {
+        stubTableOf(route("10.24.0.0/16", route -> route.setCarrierGatewayId("cagw-0123456789abcdef0")));
+        StackResource r = prior("AWS::EC2::Route", "Other", RTB_ID + "|10.24.0.0/16", Map.of("CidrBlock", "10.24.0.0/16"));
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationCidrBlock", "10.24.0.0/16").put("LocalGatewayId", "lgw-0123456789abcdef0");
+
+        provisioner.provision(r, props, ctx(RTB_ID + "|10.24.0.0/16"));
+
+        verify(ec2).replaceRoute(REGION, RTB_ID, "10.24.0.0/16", null, null, null, null, null, null, null, null,
+                Map.of("LocalGatewayId", "lgw-0123456789abcdef0"), false, false);
+        verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+        assertTrue(provisioner.rollbackUpdate(r), "the prior target is restored from the snapshot");
+        verify(ec2).replaceRoute(REGION, RTB_ID, "10.24.0.0/16", null, null, null, null, null, null, null, null,
+                Map.of("CarrierGatewayId", "cagw-0123456789abcdef0"), false, false);
+    }
+
+    @Test
+    void aRouteRepointedFromAVpcEndpointGetsItBackAsItsGatewayOnRollback() {
+        stubTableOf(route("10.25.0.0/16", route -> route.setGatewayId("vpce-0123456789abcdef0")));
+        StackResource r = prior("AWS::EC2::Route", "Other", RTB_ID + "|10.25.0.0/16", Map.of("CidrBlock", "10.25.0.0/16"));
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationCidrBlock", "10.25.0.0/16").put("CoreNetworkArn", "arn:aws:networkmanager::123456789012:core-network/core-network-0123");
+
+        provisioner.provision(r, props, ctx(RTB_ID + "|10.25.0.0/16"));
+
+        assertTrue(provisioner.rollbackUpdate(r), "the prior target is restored from the snapshot");
+        verify(ec2).replaceRoute(REGION, RTB_ID, "10.25.0.0/16", null, null, "vpce-0123456789abcdef0", null, null, null,
+                null, null, false);
+    }
+
+    @Test
+    void anEgressOnlyTargetNextToAnotherTargetKindIsRefusedBeforeTheRouteIsDeleted() {
+        Route route = new Route();
+        route.setDestinationIpv6CidrBlock("::/0");
+        route.setGatewayId(IGW_ID);
+        stubTableOf(route);
+        StackResource r = prior("AWS::EC2::Route", "Ipv6Default", RTB_ID + "|::/0", Map.of("CidrBlock", "::/0"));
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID).put("DestinationIpv6CidrBlock", "::/0")
+                .put("EgressOnlyInternetGatewayId", "eigw-0123456789abcdef0").put("VpcEndpointId", "vpce-0123456789abcdef0");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, ctx(RTB_ID + "|::/0")));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        verify(ec2, never()).deleteRoute(any(), any(), any(), any(), any());
+    }
+
     @Test
     void natGatewayIsCreatedPublicWithNoTags() {
         NatGateway nat = natGateway(NAT_ID, "eni-0123456789abcdef0", "10.0.1.10");

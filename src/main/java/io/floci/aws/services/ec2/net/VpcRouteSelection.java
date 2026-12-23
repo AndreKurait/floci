@@ -198,7 +198,9 @@ public final class VpcRouteSelection {
         return List.of(String.valueOf(route.getState()), String.valueOf(route.getGatewayId()),
                 String.valueOf(route.getNatGatewayId()), String.valueOf(route.getInstanceId()),
                 String.valueOf(route.getNetworkInterfaceId()), String.valueOf(route.getVpcPeeringConnectionId()),
-                String.valueOf(route.getEgressOnlyInternetGatewayId()), String.valueOf(route.getTransitGatewayId()));
+                String.valueOf(route.getEgressOnlyInternetGatewayId()), String.valueOf(route.getTransitGatewayId()),
+                String.valueOf(route.getCarrierGatewayId()), String.valueOf(route.getLocalGatewayId()),
+                String.valueOf(route.getCoreNetworkArn()), String.valueOf(route.getOdbNetworkArn()));
     }
 
     public static Cidr4 cidr(String value) {

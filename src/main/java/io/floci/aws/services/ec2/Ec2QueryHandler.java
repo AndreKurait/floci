@@ -154,10 +154,11 @@ public class Ec2QueryHandler {
             "EnaSrdSpecification", "ConnectionTrackingSpecification", "AssociatePublicIpAddress", "AssociatedSubnetId",
             "Attachment.DefaultEnaQueueCount", "Attachment.EnaQueueCount");
     /**
-     * Route targets AWS accepts that ReplaceRoute can't set here, counted towards a route's one target by CreateRoute
-     * (which stores the egress-only gateway, so leaves it out) and ReplaceRoute.
+     * The route targets beyond the ones CreateRoute and ReplaceRoute take as members of their own here, counted towards
+     * a route's one target. CreateRoute holds the egress-only gateway, so leaves it out; ReplaceRoute has no egress-only
+     * target to set.
      */
-    private static final List<String> UNSUPPORTED_ROUTE_TARGETS = List.of(
+    private static final List<String> OTHER_ROUTE_TARGETS = List.of(
             "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId",
             "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
 
@@ -5575,13 +5576,11 @@ public class Ec2QueryHandler {
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
         String transitGatewayId = p.getFirst("TransitGatewayId");
-        // The egress-only gateway is a target CreateRoute holds; the others a route can't hold here are only counted,
-        // a blank one too, as AWS counts a blank TransitGatewayId.
-        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
-                .filter(target -> !"EgressOnlyInternetGatewayId".equals(target) && p.getFirst(target) != null)
-                .toList();
+        // The egress-only gateway is a target CreateRoute holds; the others are named with their ids, a blank one too,
+        // as AWS counts a blank TransitGatewayId.
+        Map<String, String> otherTargets = otherRouteTargets(p, "EgressOnlyInternetGatewayId");
         service.createRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, eigwId, pcxId,
-                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets);
+                instanceId, networkInterfaceId, transitGatewayId, otherTargets);
         return booleanResponse("CreateRoute");
     }
 
@@ -5596,12 +5595,23 @@ public class Ec2QueryHandler {
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
         String transitGatewayId = p.getFirst("TransitGatewayId");
-        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
-                .filter(target -> p.getFirst(target) != null).toList();
+        Map<String, String> otherTargets = otherRouteTargets(p, null);
         service.replaceRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, pcxId,
-                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets,
+                instanceId, networkInterfaceId, transitGatewayId, otherTargets,
                 Boolean.parseBoolean(p.getFirst("LocalTarget")), dryRun(p));
         return booleanResponse("ReplaceRoute");
+    }
+
+    /** The targets of {@link #OTHER_ROUTE_TARGETS} the request names, except {@code held}, with the ids it gives. */
+    private static Map<String, String> otherRouteTargets(MultivaluedMap<String, String> p, String held) {
+        Map<String, String> named = new LinkedHashMap<>();
+        for (String target : OTHER_ROUTE_TARGETS) {
+            String value = p.getFirst(target);
+            if (value != null && !target.equals(held)) {
+                named.put(target, value);
+            }
+        }
+        return named;
     }
 
     private Response handleDeleteRoute(MultivaluedMap<String, String> p, String region) {
@@ -7380,6 +7390,10 @@ public class Ec2QueryHandler {
                     .elem("egressOnlyInternetGatewayId", r.getEgressOnlyInternetGatewayId())
                     .elem("vpcPeeringConnectionId", r.getVpcPeeringConnectionId())
                     .elem("transitGatewayId", r.getTransitGatewayId())
+                    .elem("carrierGatewayId", r.getCarrierGatewayId())
+                    .elem("localGatewayId", r.getLocalGatewayId())
+                    .elem("coreNetworkArn", r.getCoreNetworkArn())
+                    .elem("odbNetworkArn", r.getOdbNetworkArn())
                     .elem("state", r.getState())
                     .elem("origin", r.getOrigin())
                     .end("item");

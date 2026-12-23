@@ -45,11 +45,6 @@ AWS::EC2::Instance	Volumes	accepted and ignored
 AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored
 AWS::EC2::NatGateway	VpcId	accepted and ignored
-AWS::EC2::Route	CarrierGatewayId	accepted and ignored
-AWS::EC2::Route	CoreNetworkArn	accepted and ignored
-AWS::EC2::Route	LocalGatewayId	accepted and ignored
-AWS::EC2::Route	OdbNetworkArn	accepted and ignored
-AWS::EC2::Route	VpcEndpointId	accepted and ignored
 AWS::EC2::Subnet	Ipv4IpamPoolId	accepted and ignored
 AWS::EC2::Subnet	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::Subnet	Ipv6IpamPoolId	accepted and ignored

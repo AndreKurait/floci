@@ -173,9 +173,15 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
     }
 
     @Test
-    void anUnsupportedVpcEndpointTargetCannotCreateATargetlessRoute() {
-        assertRefused("UnsupportedOperation", "CreateRoute with VpcEndpointId is not supported.",
+    void aVpcEndpointTargetThatDoesNotExistCannotCreateATargetlessRoute() {
+        assertRefused("InvalidVpcEndpointId.NotFound", "The vpcEndpoint ID 'vpce-0123456789abcdef0' does not exist",
                 request -> request.vpcEndpointId("vpce-0123456789abcdef0"));
+    }
+
+    @Test
+    void aBlankVpcEndpointTargetAloneIsRefusedAsInvalid() {
+        assertRefused("InvalidParameterValue", "Value () for parameter vpcEndpointId is invalid.",
+                request -> request.vpcEndpointId(""));
     }
 
     @Test
@@ -236,8 +242,8 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
             assertEquals(COMBINED + ", or must have localTarget set to true", error.awsErrorDetails().errorMessage());
         }
         assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
-        assertEquals("UnsupportedOperation", dryRunAlone.awsErrorDetails().errorCode());
-        assertEquals("UnsupportedOperation", alone.awsErrorDetails().errorCode());
+        assertEquals("DryRunOperation", dryRunAlone.awsErrorDetails().errorCode());
+        assertEquals("InvalidVpcEndpointId.NotFound", alone.awsErrorDetails().errorCode());
         assertEquals(internetGateway, route(DESTINATION).gatewayId());
     }
 

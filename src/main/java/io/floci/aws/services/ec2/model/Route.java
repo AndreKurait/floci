@@ -19,6 +19,10 @@ public class Route {
     private String egressOnlyInternetGatewayId;
     private String vpcPeeringConnectionId;
     private String transitGatewayId;
+    private String carrierGatewayId;
+    private String localGatewayId;
+    private String coreNetworkArn;
+    private String odbNetworkArn;
     private String state = "active";
     private String origin;
 
@@ -43,6 +47,10 @@ public class Route {
         copy.egressOnlyInternetGatewayId = egressOnlyInternetGatewayId;
         copy.vpcPeeringConnectionId = vpcPeeringConnectionId;
         copy.transitGatewayId = transitGatewayId;
+        copy.carrierGatewayId = carrierGatewayId;
+        copy.localGatewayId = localGatewayId;
+        copy.coreNetworkArn = coreNetworkArn;
+        copy.odbNetworkArn = odbNetworkArn;
         copy.origin = origin;
         copy.state = newState;
         return copy;
@@ -103,6 +111,18 @@ public class Route {
 
     public String getTransitGatewayId() { return transitGatewayId; }
     public void setTransitGatewayId(String transitGatewayId) { this.transitGatewayId = transitGatewayId; }
+
+    public String getCarrierGatewayId() { return carrierGatewayId; }
+    public void setCarrierGatewayId(String carrierGatewayId) { this.carrierGatewayId = carrierGatewayId; }
+
+    public String getLocalGatewayId() { return localGatewayId; }
+    public void setLocalGatewayId(String localGatewayId) { this.localGatewayId = localGatewayId; }
+
+    public String getCoreNetworkArn() { return coreNetworkArn; }
+    public void setCoreNetworkArn(String coreNetworkArn) { this.coreNetworkArn = coreNetworkArn; }
+
+    public String getOdbNetworkArn() { return odbNetworkArn; }
+    public void setOdbNetworkArn(String odbNetworkArn) { this.odbNetworkArn = odbNetworkArn; }
 
     public String getState() { return state; }
     public void setState(String state) { this.state = state; }

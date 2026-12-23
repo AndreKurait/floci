@@ -69,6 +69,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String PREFIX_LIST = "AWS::EC2::PrefixList";
     private static final String SUBNET_ROUTE_TABLE_ASSOCIATION = "AWS::EC2::SubnetRouteTableAssociation";
     private static final String ROUTE_ID_SEPARATOR = "|";
+    /** The route targets beyond the ones CreateRoute takes as arguments of their own. */
+    private static final List<String> ROUTE_OTHER_TARGETS = List.of(
+            "CarrierGatewayId", "CoreNetworkArn", "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
     private static final Logger LOG = Logger.getLogger(Ec2NetworkCfnProvisioner.class);
     /**
      * What an in-place update changed on a reused entity, recorded before the change so a stack
@@ -253,16 +256,35 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 ec2Service.createRoute(region, routeTableId, cidr, ipv6, prefixList, null, null, egressOnly, null,
                         null, null, null);
             } else {
-                ec2Service.replaceRoute(region, routeTableId, cidr, ipv6, prefixList,
-                        text(target, "gatewayId"), text(target, "natGatewayId"), text(target, "vpcPeeringConnectionId"),
-                        text(target, "instanceId"), text(target, "networkInterfaceId"), text(target, "transitGatewayId"),
-                        false);
+                Map<String, String> otherTargets = new LinkedHashMap<>();
+                putIfSet(otherTargets, "CarrierGatewayId", text(target, "carrierGatewayId"));
+                putIfSet(otherTargets, "CoreNetworkArn", text(target, "coreNetworkArn"));
+                putIfSet(otherTargets, "LocalGatewayId", text(target, "localGatewayId"));
+                putIfSet(otherTargets, "OdbNetworkArn", text(target, "odbNetworkArn"));
+                if (otherTargets.isEmpty()) {
+                    ec2Service.replaceRoute(region, routeTableId, cidr, ipv6, prefixList,
+                            text(target, "gatewayId"), text(target, "natGatewayId"),
+                            text(target, "vpcPeeringConnectionId"), text(target, "instanceId"),
+                            text(target, "networkInterfaceId"), text(target, "transitGatewayId"), false);
+                } else {
+                    ec2Service.replaceRoute(region, routeTableId, cidr, ipv6, prefixList,
+                            text(target, "gatewayId"), text(target, "natGatewayId"),
+                            text(target, "vpcPeeringConnectionId"), text(target, "instanceId"),
+                            text(target, "networkInterfaceId"), text(target, "transitGatewayId"), otherTargets, false,
+                            false);
+                }
             }
         }
     }
 
     private static String text(ObjectNode node, String field) {
         return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
+    }
+
+    private static void putIfSet(Map<String, String> targets, String member, String id) {
+        if (id != null) {
+            targets.put(member, id);
+        }
     }
 
     /** The snapshot for this resource, created on first use so the fields of several changes accumulate. */
@@ -746,6 +768,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String instanceId = ctx.resolveOptional(props, "InstanceId");
         String networkInterfaceId = ctx.resolveOptional(props, "NetworkInterfaceId");
         String transitGatewayId = ctx.resolveOptional(props, "TransitGatewayId");
+        Map<String, String> otherTargets = new LinkedHashMap<>();
+        for (String member : ROUTE_OTHER_TARGETS) {
+            putIfSet(otherTargets, member, ctx.resolveOptional(props, member));
+        }
         require(ROUTE, "RouteTableId", routeTableId);
         long destinations = Stream.of(destinationCidr, destinationIpv6Cidr, destinationPrefixListId)
                 .filter(value -> value != null && !value.isBlank()).count();
@@ -765,9 +791,15 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 : destinationIpv6Cidr != null ? destinationIpv6Cidr : destinationPrefixListId;
         String physicalId = routeTableId + ROUTE_ID_SEPARATOR + destination;
         Supplier<Void> create = () -> {
-            ec2Service.createRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
-                    destinationPrefixListId, gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                    vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
+            if (otherTargets.isEmpty()) {
+                ec2Service.createRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
+                        destinationPrefixListId, gatewayId, natGatewayId, egressOnlyInternetGatewayId,
+                        vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
+            } else {
+                ec2Service.createRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
+                        destinationPrefixListId, gatewayId, natGatewayId, egressOnlyInternetGatewayId,
+                        vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId, otherTargets);
+            }
             return null;
         };
         // The table and destination are createOnly: the same pair changes the target in place,
@@ -788,19 +820,28 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             target.put("instanceId", current.getInstanceId());
             target.put("networkInterfaceId", current.getNetworkInterfaceId());
             target.put("transitGatewayId", current.getTransitGatewayId());
+            target.put("carrierGatewayId", current.getCarrierGatewayId());
+            target.put("coreNetworkArn", current.getCoreNetworkArn());
+            target.put("localGatewayId", current.getLocalGatewayId());
+            target.put("odbNetworkArn", current.getOdbNetworkArn());
             writeInPlacePrior(r, prior);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 if (egressOnlyInternetGatewayId != null) {
                     // ReplaceRoute has no egress-only target; re-creating the route is the same outcome. The targets
                     // are checked first, as CreateRoute checks them, so a refused combination leaves the route.
-                    Ec2Service.requireOneTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                            vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
+                    Ec2Service.requireOneTarget(otherTargets.size(), gatewayId, natGatewayId,
+                            egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId, networkInterfaceId,
+                            transitGatewayId);
                     ec2Service.deleteRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr, destinationPrefixListId);
                     create.get();
-                } else {
+                } else if (otherTargets.isEmpty()) {
                     ec2Service.replaceRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
                             destinationPrefixListId, gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
                             networkInterfaceId, transitGatewayId, false);
+                } else {
+                    ec2Service.replaceRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
+                            destinationPrefixListId, gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
+                            networkInterfaceId, transitGatewayId, otherTargets, false, false);
                 }
             });
         } else {

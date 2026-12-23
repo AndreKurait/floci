@@ -127,10 +127,10 @@ class Ec2TransitGatewayRouteWriteRaceTest {
     private void writeRoute(boolean replace) {
         if (replace) {
             service.replaceRoute(REGION, TABLE, DESTINATION, null, null, null, null, null,
-                    null, null, GATEWAY, List.of(), false, false);
+                    null, null, GATEWAY, Map.of(), false, false);
         } else {
             service.createRoute(REGION, TABLE, DESTINATION, null, null, null, null, null,
-                    null, null, null, GATEWAY, List.of());
+                    null, null, null, GATEWAY, Map.of());
         }
     }
 

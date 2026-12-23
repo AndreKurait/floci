@@ -840,6 +840,77 @@ class CloudFormationEc2NetworkingIntegrationTest {
         }
     }
 
+    private static final String OTHER_TARGETS_STACK = "ec2-networking-other-route-targets-it";
+
+    private static String otherTargetsTemplate(String vpcId, String endpointId, String farTarget) {
+        return """
+        {
+          "Resources": {
+            "Rt": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "%s"}},
+            "ToEndpoint": {"Type": "AWS::EC2::Route",
+                           "Properties": {"RouteTableId": {"Ref": "Rt"}, "DestinationCidrBlock": "10.47.0.0/16",
+                                          "VpcEndpointId": "%s"}},
+            "ToFar": {"Type": "AWS::EC2::Route",
+                      "Properties": {"RouteTableId": {"Ref": "Rt"}, "DestinationCidrBlock": "10.48.0.0/16",
+                                     %s}}
+          },
+          "Outputs": {"RtId": {"Value": {"Ref": "Rt"}}}
+        }
+        """.formatted(vpcId, endpointId, farTarget);
+    }
+
+    @Test
+    void aRouteKeepsItsVpcEndpointAndCarrierGatewayTargetsChangesThemInPlaceAndFollowsTheEndpointOut() {
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.46.0.0/16")), "<vpcId>", "</vpcId>");
+        String endpointId = between(ec2("CreateVpcEndpoint", Map.of("VpcId", vpcId,
+                "ServiceName", "com.amazonaws.us-east-1.s3")), "<vpcEndpointId>", "</vpcEndpointId>");
+        try {
+            cloudFormation(OTHER_TARGETS_STACK, "CreateStack",
+                    otherTargetsTemplate(vpcId, endpointId, "\"CarrierGatewayId\": \"cagw-0123456789abcdef0\""));
+
+            String rtId = XmlParser.extractPairs(describeStacks(OTHER_TARGETS_STACK, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue").get("RtId");
+            String routes = ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId));
+            String toEndpoint = between(routes, "<destinationCidrBlock>10.47.0.0/16</destinationCidrBlock>", "</item>");
+            String toFar = between(routes, "<destinationCidrBlock>10.48.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals(endpointId, between(toEndpoint, "<gatewayId>", "</gatewayId>"));
+            assertEquals("active", between(toEndpoint, "<state>", "</state>"));
+            assertEquals("cagw-0123456789abcdef0", between(toFar, "<carrierGatewayId>", "</carrierGatewayId>"));
+
+            cloudFormation(OTHER_TARGETS_STACK, "UpdateStack",
+                    otherTargetsTemplate(vpcId, endpointId, "\"LocalGatewayId\": \"lgw-0123456789abcdef0\""));
+            describeStacks(OTHER_TARGETS_STACK, "UPDATE_COMPLETE");
+            String updated = between(ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId)),
+                    "<destinationCidrBlock>10.48.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals("lgw-0123456789abcdef0", between(updated, "<localGatewayId>", "</localGatewayId>"));
+            assertFalse(updated.contains("<carrierGatewayId>"), "the carrier gateway is cleared: " + updated);
+
+            ec2("DeleteVpcEndpoints", Map.of("VpcEndpointId.1", endpointId));
+            String gone = between(ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId)),
+                    "<destinationCidrBlock>10.47.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals("blackhole", between(gone, "<state>", "</state>"));
+        } finally {
+            cloudFormation(OTHER_TARGETS_STACK, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(OTHER_TARGETS_STACK);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
+    @Test
+    void aRouteToAVpcEndpointThatDoesNotExistFailsTheStack() {
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.49.0.0/16")), "<vpcId>", "</vpcId>");
+        try {
+            cloudFormation("ec2-networking-missing-endpoint-it", "CreateStack",
+                    otherTargetsTemplate(vpcId, "vpce-0123456789abcdef0", "\"CarrierGatewayId\": \"cagw-0123456789abcdef0\""));
+
+            describeStacks("ec2-networking-missing-endpoint-it", "ROLLBACK_COMPLETE");
+        } finally {
+            cloudFormation("ec2-networking-missing-endpoint-it", "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted("ec2-networking-missing-endpoint-it");
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
     @Test
     void aPrefixListIsARealListThatARouteCanTargetAndUpdatesInPlace() {
         String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.43.0.0/16")), "<vpcId>", "</vpcId>");

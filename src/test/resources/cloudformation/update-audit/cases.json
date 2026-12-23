@@ -332,6 +332,13 @@
     "a": {"GatewayId": "@{Igw}"},
     "b": {"NatGatewayId": "@{Nat}"}
   },
+  "RouteOtherTargets": {
+    "type": "AWS::EC2::Route",
+    "fixed": {"RouteTableId": {"Ref": "T"}, "DestinationCidrBlock": "0.0.0.0/0"},
+    "extra": {"T": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "@{Vpc}"}}},
+    "a": {"CarrierGatewayId": "cagw-0123456789abcdef0"},
+    "b": {"LocalGatewayId": "lgw-0123456789abcdef0"}
+  },
   "InstanceProfile": {
     "type": "AWS::IAM::InstanceProfile",
     "a": {"Roles": ["@{RoleA}"]},
