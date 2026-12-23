@@ -152,9 +152,8 @@ class SamRestApiAuthTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "{\"Authorizers\":{}}", "{\"Authorizers\":{\"custom\":{\"FunctionArn\":\"example\"}}}",
-            "{\"UsagePlan\":{}}",
-            "{\"AddDefaultAuthorizerToCorsPreflight\":false}",
+            "{\"Authorizers\":\"AWS_IAM\"}", "{\"Authorizers\":{\"custom\":{}}}",
+            "{\"UsagePlan\":{}}", "{\"AddDefaultAuthorizerToCorsPreflight\":\"false\"}",
             "{\"DefaultAuthorizer\":\"CUSTOM\"}", "{\"DefaultAuthorizer\":null}",
             "{\"ApiKeyRequired\":\"true\"}", "\"AWS_IAM\""
     })

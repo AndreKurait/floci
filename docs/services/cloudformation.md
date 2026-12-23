@@ -2140,14 +2140,16 @@ into the `DefinitionBody`, and take precedence over it. Any other definition has
 
 - `RequestParameters`, `ResponseTransferMode` and `TimeoutInMillis` of the event apply to its operation.
 - The event's [`Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-apifunctionauth.html)
-  takes the `Authorizer` `AWS_IAM`, or `NONE` to leave the default of the API out, `ApiKeyRequired` and
-  `ResourcePolicy`. For an operation of the `DefinitionBody` it needs `OverrideApiAuth: true`.
+  takes the `Authorizer` `AWS_IAM`, one of the API's `Authorizers`, or `NONE` to leave the default of the API out,
+  `AuthorizationScopes` in place of those of the authorizer, `ApiKeyRequired` and `ResourcePolicy`. For an operation of
+  the `DefinitionBody` it needs `OverrideApiAuth: true`.
 - With `AWS_IAM` the function is called with the caller's credentials, or with those of the `InvokeRole` of the event or
   the API.
 
 ## Explicit SAM REST API authentication
 
-`AWS::Serverless::Api.Auth` supports `DefaultAuthorizer: AWS_IAM` and the boolean
+[`AWS::Serverless::Api.Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-apiauth.html)
+supports `Authorizers`, `DefaultAuthorizer` and the boolean
 `ApiKeyRequired` with an inline Swagger 2.0 or OpenAPI 3.0 `DefinitionBody`. The transform
 adds the corresponding security schemes and operation requirements. API Gateway imports
 these as `authorizationType: AWS_IAM` and `apiKeyRequired: true`: invocation requires both
@@ -2158,6 +2160,9 @@ to OpenAPI 3, SAM replaces the entire `components.securitySchemes` map with its
 schemes absent from that map are dropped, including schemes without an authorizer. Other
 components are preserved. Swagger 2 keeps its custom schemes. Defaults are selected by the SAM names
 `AWS_IAM` and `api_key`; an existing scheme with another name does not suppress either default.
+An operation that names `AWS_IAM` or one of the `Authorizers` itself does not get the `DefaultAuthorizer` too.
+When a dropped scheme is the only authorizer of an operation, the template is rejected, also when the operation still
+needs an API key, and so is one where a nested `Fn::If` or an intrinsic function in `security` hides that.
 As in SAM, the defaults are added to each operation's own `security`, inside each branch of
 an `Fn::If` written around a path or an operation, skipping an `AWS::NoValue` branch. A
 nested `Fn::If` around an operation is left as written, without the defaults, as SAM leaves
@@ -2173,6 +2178,17 @@ operation that has none of its own, which API Gateway does not. As in SAM, any n
 whose `paths` entries, and the branches of an `Fn::If` around one, are objects, so a body or
 a `paths` map written as an `Fn::If` is rejected.
 
+`Auth.Authorizers` takes
+[Amazon Cognito](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-cognitoauthorizer.html),
+[Lambda `TOKEN`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-lambdatokenauthorizer.html)
+and
+[Lambda `REQUEST`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-lambdarequestauthorizer.html)
+authorizers. Each becomes a security scheme and, on import, an authorizer of the API. API Gateway is permitted to call
+the function of a Lambda authorizer unless `DisableFunctionDefaultPermissions` is `true`. A property that the
+authorizer's type does not have fails the template. As in SAM, `ReauthorizeEvery` has no effect on a Cognito
+authorizer. `AddDefaultAuthorizerToCorsPreflight: false` and `AddApiKeyRequiredToCorsPreflight: false` leave `OPTIONS`
+operations without the default authorizer and API key.
+
 `Auth.ResourcePolicy` supports `AwsAccountWhitelist`, `AwsAccountBlacklist`, and
 `CustomStatements`. Account lists become `Allow` or `Deny` statements in
 `x-amazon-apigateway-policy`, scoped to the declared stage, paths, and methods.
@@ -2182,8 +2198,8 @@ statements are preserved, including explicit denials; custom statements are appe
 without duplicates. The existing API Gateway resource-policy evaluator enforces the
 result, alongside any selected IAM or API-key requirements.
 
-Other resource-policy selectors, including IP and VPC lists, other `Auth` properties,
-custom default authorizers, and external definitions are rejected. A resource-policy
+Other resource-policy selectors, including IP and VPC lists, `Auth.UsagePlan`
+and external definitions are rejected. A resource-policy
 merge also rejects a whole `DefinitionBody` or inline policy supplied as an intrinsic
 function, because generated sibling statements would otherwise be discarded during
 CloudFormation resolution. Intrinsics inside account lists and statements are preserved.

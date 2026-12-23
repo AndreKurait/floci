@@ -212,7 +212,8 @@ class SamTransformProcessor {
                 }
                 case "AWS::Serverless::Api" -> {
                     String stageId = expandServerlessApi(logicalId, resDef, restApiEvents, restApiRoutes,
-                            mergeGlobals(globals, "Api", properties), expandedResources, apiStageDependencies);
+                            mergeGlobals(globals, "Api", properties), expandedResources, parameters,
+                            apiStageDependencies);
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     // The deployment expandServerlessApi generated, as its stage names it.
                     generatedReferences.put(logicalId + ".Deployment", JsonNodes.asText(
@@ -2416,6 +2417,7 @@ class SamTransformProcessor {
 
     private String expandServerlessApi(String logicalId, JsonNode source, SamRestApiEvents events,
                                        List<SamRestApiEvents.Route> routes, JsonNode properties, ObjectNode resources,
+                                       UnaryOperator<JsonNode> parameters,
                                        Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
@@ -2441,10 +2443,13 @@ class SamTransformProcessor {
         applyDefinitionSource(logicalId, properties, apiProps);
         JsonNode stageName = properties.path("StageName");
         JsonNode policyStage = stageName.isMissingNode() ? StringNode.valueOf("Prod") : stageName;
-        SamRestApiAuth auth = new SamRestApiAuth(objectMapper);
+        SamRestApiAuth auth = new SamRestApiAuth(objectMapper, properties.path("Auth"), parameters);
         events.apply(logicalId, properties, apiProps,
                 routes.stream().filter(route -> logicalId.equals(route.apiId())).toList(), auth, policyStage);
-        auth.apply(properties.path("Auth"), apiProps.path("Body"), policyStage);
+        auth.apply(apiProps.path("Body"), policyStage);
+        auth.functionsToPermit().forEach((authorizer, functionArn) -> passThrough(source, addInvokePermission(
+                logicalId + sanitize(authorizer) + "AuthorizerPermission", functionArn, logicalId,
+                ExecuteApiResourceType.AUTHORIZER.resource("*"), resources)));
         applyRestApiSettings(logicalId, properties, apiProps);
 
         apiDef.set("Properties", apiProps);

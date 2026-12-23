@@ -154,12 +154,12 @@ final class SamRestApiEvents {
                     + route.path() + "\".");
         }
         ObjectNode operation = existing.isObject() ? (ObjectNode) existing.deepCopy() : mapper.createObjectNode();
-        ObjectNode integration = integration(route, eventAuth, api.path("Auth"));
+        ObjectNode integration = integration(route, eventAuth, api.path("Auth"), auth);
         operation.set("x-amazon-apigateway-integration", integration);
         operation.putObject("responses");
         addParameters(route.event(), operation, integration);
         if (SamTransformProcessor.isTruthy(eventAuth)) {
-            auth.guard(route.event(), eventAuth, api.path("Auth"), document, operation);
+            auth.guard(route.event(), eventAuth, document, operation);
         }
         pathItem.set(route.operationName(), route.condition() == null ? operation
                 : conditions.onlyIf(route.condition(), operation, existing));
@@ -183,18 +183,19 @@ final class SamRestApiEvents {
                     + route.method() + " " + route.path() + " to override the Auth of.");
         }
         boolean opens = "NONE".equals(JsonNodes.asText(eventAuth.path("Authorizer"), null))
+                || eventAuth.hasNonNull("AuthorizationScopes")
                 || eventAuth.hasNonNull("ApiKeyRequired")
                 && !SamTransformProcessor.isTruthy(eventAuth.path("ApiKeyRequired"));
         if (opens && route.condition() != null
                 && auth.isConditional(document.path("paths").path(route.path()), route.operationName())) {
-            throw route.event().invalid("A function with a Condition cannot leave out a default of an operation that "
-                    + "is written as Fn::If.");
+            throw route.event().invalid("A function with a Condition cannot leave out a default or change the scopes "
+                    + "of an operation that is written as Fn::If.");
         }
         for (ObjectNode operation : operations) {
             ObjectNode original = operation.deepCopy();
-            auth.guard(route.event(), eventAuth, api.path("Auth"), document, operation);
+            auth.guard(route.event(), eventAuth, document, operation);
             if (opens && route.condition() != null) {
-                // Without the function, nothing asked for the operation to be open.
+                // Without the function, nothing asked for less than the operation has.
                 JsonNode choice = conditions.onlyIf(route.condition(), operation.deepCopy(), original);
                 operation.removeAll();
                 operation.set("Fn::If", choice.path("Fn::If"));
@@ -205,7 +206,7 @@ final class SamRestApiEvents {
         }
     }
 
-    private ObjectNode integration(Route route, JsonNode eventAuth, JsonNode apiAuth) {
+    private ObjectNode integration(Route route, JsonNode eventAuth, JsonNode apiAuth, SamRestApiAuth auth) {
         JsonNode event = route.event().properties();
         String transferMode = JsonNodes.asText(parameters.apply(event.path("ResponseTransferMode")), "");
         ObjectNode integration = mapper.createObjectNode().put("type", "aws_proxy").put("httpMethod", "POST");
@@ -213,7 +214,7 @@ final class SamRestApiEvents {
         if (STREAM.equals(transferMode)) {
             integration.put("responseTransferMode", "STREAM");
         }
-        JsonNode credentials = credentials(eventAuth, apiAuth);
+        JsonNode credentials = credentials(eventAuth, apiAuth, auth.defaultAuthorizer());
         if (!credentials.isMissingNode()) {
             integration.set("credentials", credentials);
         }
@@ -238,10 +239,10 @@ final class SamRestApiEvents {
      * With {@code AWS_IAM}, the function is called with the credentials of the caller, or of the {@code InvokeRole} of
      * the event or the API. {@code NONE} leaves it to the function's own policy.
      */
-    private JsonNode credentials(JsonNode eventAuth, JsonNode apiAuth) {
+    private JsonNode credentials(JsonNode eventAuth, JsonNode apiAuth, String defaultAuthorizer) {
         boolean iam = "AWS_IAM".equals(JsonNodes.asText(eventAuth.path("Authorizer"), null))
                 || !SamTransformProcessor.isTruthy(eventAuth)
-                && "AWS_IAM".equals(JsonNodes.asText(apiAuth.path("DefaultAuthorizer"), null));
+                && "AWS_IAM".equals(defaultAuthorizer);
         if (!iam) {
             return mapper.missingNode();
         }
