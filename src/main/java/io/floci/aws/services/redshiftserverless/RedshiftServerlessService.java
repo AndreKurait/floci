@@ -634,7 +634,9 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         if (workgroupOf(namespaceName, region).isPresent()) {
             throw ServerlessSupport.conflict("The namespace " + namespaceName + " still has a workgroup. Delete the workgroup first.");
         }
-        requireAdminSecrets().requireCallerMayGiveUp(current, caller);
+        if (current.getAdminPasswordSecretArn() != null) {
+            requireAdminSecrets().requireCallerMayGiveUp(current, caller);
+        }
         String key = storageKey(region, namespaceName);
         try {
             namespaces.delete(key);
