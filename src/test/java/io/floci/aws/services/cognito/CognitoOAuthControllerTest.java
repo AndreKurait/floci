@@ -11,6 +11,11 @@ import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.testing.ParallelLocks;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpConnection;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpVersion;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -43,6 +48,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,6 +67,7 @@ class CognitoOAuthControllerTest {
     private static final String POOL_ID = "us-east-1_pool";
     private static final String CLIENT_ID = "cognito-client";
     private static final String CALLBACK_URI = "https://application.example.test/callback";
+    private static final String LOGOUT_URI = "https://application.example.test/signed-out";
     private static final String RFC_7636_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     private static final String RFC_7636_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
     /** Three dot-separated parts, as an access or ID token has. */
@@ -78,7 +85,7 @@ class CognitoOAuthControllerTest {
         stateStore = new CognitoFederationStateStore(CLOCK);
         CognitoManagedLoginService managedLoginService = new CognitoManagedLoginService(cognitoService, stateStore, CLOCK);
         controller = new CognitoOAuthController(cognitoService, objectMapper, federationService, stateStore,
-                managedLoginService);
+                managedLoginService, mock(CurrentVertxRequest.class));
         client = client();
         when(cognitoService.describeUserPoolClient(CLIENT_ID)).thenReturn(client);
     }
@@ -247,7 +254,7 @@ class CognitoOAuthControllerTest {
                 .thenReturn(objectMapper.readTree("{\"sub\":\"provider-subject\"}"));
         CognitoOAuthController federating = new CognitoOAuthController(cognitoService, objectMapper,
                 new CognitoFederationService(cognitoService, stateStore, oidcClient, CLOCK), stateStore,
-                new CognitoManagedLoginService(cognitoService, stateStore, CLOCK));
+                new CognitoManagedLoginService(cognitoService, stateStore, CLOCK), mock(CurrentVertxRequest.class));
 
         String toProvider = federating.authorize(requestContext(null), CLIENT_ID, CALLBACK_URI, "code", null, null,
                 "ExampleOidc", "s1", null, null, null, null).getHeaderString("Location");
@@ -257,6 +264,29 @@ class CognitoOAuthControllerTest {
         assertTrue(toProvider.startsWith("https://provider.example.test/authorize?"), toProvider);
         assertEquals("", queryParameter(toProvider, "scope"));
         assertEquals(List.of("openid", "email"), storedCode(toCallback).scopes());
+    }
+
+    @Test
+    void logoutMarksTheCookieSecureForAnHttp2RequestOnATlsConnectionThatNamesHttp() {
+        Response response = logout(controllerOver(http2Request(false, true)), requestContext(null, "http"));
+
+        assertTrue(response.getHeaderString(HttpHeaders.SET_COOKIE).contains("; Secure"));
+    }
+
+    @Test
+    void logoutLeavesTheCookieWithoutSecureForAnHttp2RequestOnAPlainConnectionThatNamesHttps() {
+        Response response = logout(controllerOver(http2Request(true, false)), requestContext(null, "https"));
+
+        assertFalse(response.getHeaderString(HttpHeaders.SET_COOKIE).contains("Secure"));
+    }
+
+    @Test
+    void logoutGoesByTheSchemeOfTheRequestUriWhereThereIsNoConnectionToAsk() {
+        Response secure = logout(controller, requestContext(null, "https"));
+        Response plain = logout(controller, requestContext(null, "http"));
+
+        assertTrue(secure.getHeaderString(HttpHeaders.SET_COOKIE).contains("; Secure"));
+        assertFalse(plain.getHeaderString(HttpHeaders.SET_COOKIE).contains("Secure"));
     }
 
     @Test
@@ -1031,6 +1061,39 @@ class CognitoOAuthControllerTest {
 
     private static ContainerRequestContext requestContext(String poolId) {
         return requestContext(poolId, new MultivaluedHashMap<>());
+    }
+
+    /** A request context whose URI has the given scheme. */
+    private static ContainerRequestContext requestContext(String poolId, String scheme) {
+        ContainerRequestContext result = requestContext(poolId);
+        when(result.getUriInfo().getRequestUri()).thenReturn(URI.create(scheme + "://localhost:4566/"));
+        return result;
+    }
+
+    private Response logout(CognitoOAuthController signingOut, ContainerRequestContext requestContext) {
+        client.setLogoutURLs(List.of(LOGOUT_URI));
+        return signingOut.logout(requestContext, CLIENT_ID, LOGOUT_URI, null, null, null, null, null, null, null, null);
+    }
+
+    /** The controller as the request on {@code wire} reaches it. */
+    private CognitoOAuthController controllerOver(HttpServerRequest wire) {
+        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        RoutingContext routing = mock(RoutingContext.class);
+        when(routing.request()).thenReturn(wire);
+        when(current.getCurrent()).thenReturn(routing);
+        return new CognitoOAuthController(cognitoService, objectMapper, federationService, stateStore,
+                new CognitoManagedLoginService(cognitoService, stateStore, CLOCK), current);
+    }
+
+    /** An HTTP/2 request that names the scheme it does, whatever its connection is. */
+    private static HttpServerRequest http2Request(boolean namesHttps, boolean overTls) {
+        HttpServerRequest wire = mock(HttpServerRequest.class);
+        HttpConnection connection = mock(HttpConnection.class);
+        when(wire.version()).thenReturn(HttpVersion.HTTP_2);
+        when(wire.isSSL()).thenReturn(namesHttps);
+        when(wire.connection()).thenReturn(connection);
+        when(connection.isSsl()).thenReturn(overTls);
+        return wire;
     }
 
     /** A request context whose query string carries the given parameters, as a GET-shaped OAuth call would. */
