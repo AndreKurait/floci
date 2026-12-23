@@ -14,6 +14,7 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -65,13 +66,14 @@ public class CloudMapService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(CloudMapService.class);
     private static final String SERVICE = "servicediscovery";
-    private static final String NAMESPACE_RESOURCE = "namespace/";
-    private static final String SERVICE_RESOURCE = "service/";
+    private static final String NAMESPACE_RESOURCE = CloudMapResourceType.NAMESPACE.prefix();
+    private static final String SERVICE_RESOURCE = CloudMapResourceType.SERVICE.prefix();
     private static final String ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
     /** Route 53 answers a service discovery query with at most eight records. */
     private static final int MAX_DNS_ANSWERS = 8;
     /** FailureThreshold is no longer supported: AWS always sets it to 1. */
     private static final String HEALTH_CHECK_CUSTOM_CONFIG = "{\"FailureThreshold\":1}";
+    private static final int SERVICE_ATTRIBUTES_LIMIT = 30;
 
     private final SecureRandom random = new SecureRandom();
 
@@ -128,7 +130,14 @@ public class CloudMapService implements StoredResourceArns {
 
     public Operation createPublicDnsNamespace(String name, String creatorRequestId,
                                               String description, Map<String, String> tags, String region) {
+        return createPublicDnsNamespace(name, creatorRequestId, description, tags, region, null);
+    }
+
+    /** As above, with the SOA time to live of the namespace's {@code Properties}, or null for the default. */
+    public Operation createPublicDnsNamespace(String name, String creatorRequestId, String description,
+                                              Map<String, String> tags, String region, Integer soaTtl) {
         Namespace ns = newNamespace(name, "DNS_PUBLIC", description, creatorRequestId, tags, region);
+        applySoaTtl(ns, soaTtl);
         ns.setHostedZoneId(createZone(ns, null));
         namespaceStore.put(ns.getId(), ns);
         return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
@@ -136,10 +145,18 @@ public class CloudMapService implements StoredResourceArns {
 
     public Operation createPrivateDnsNamespace(String name, String vpc, String creatorRequestId,
                                                String description, Map<String, String> tags, String region) {
+        return createPrivateDnsNamespace(name, vpc, creatorRequestId, description, tags, region, null);
+    }
+
+    /** As above, with the SOA time to live of the namespace's {@code Properties}, or null for the default. */
+    public Operation createPrivateDnsNamespace(String name, String vpc, String creatorRequestId,
+                                               String description, Map<String, String> tags, String region,
+                                               Integer soaTtl) {
         if (vpc == null || vpc.isBlank()) {
             throw new AwsException("InvalidInput", "Vpc is required for a private DNS namespace.", 400);
         }
         Namespace ns = newNamespace(name, "DNS_PRIVATE", description, creatorRequestId, tags, region);
+        applySoaTtl(ns, soaTtl);
         ns.setVpc(vpc);
         ns.setHostedZoneId(createZone(ns, new VpcAssociation(vpc, region)));
         namespaceStore.put(ns.getId(), ns);
@@ -197,6 +214,10 @@ public class CloudMapService implements StoredResourceArns {
         return result;
     }
 
+    public PaginatedResult<Namespace> listNamespaces(String region, Integer maxResults, String nextToken) {
+        return listNamespaces(region, List.of(), maxResults, nextToken);
+    }
+
     public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
                                                      Integer maxResults, String nextToken) {
         for (NamespaceFilter filter : filters) {
@@ -245,16 +266,35 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     public void updateNamespace(String id, String description) {
-        updateNamespace(requireNamespace(id), description);
+        updateNamespace(requireNamespace(id), description, null);
     }
 
     public void updateNamespace(String id, String description, String region) {
-        updateNamespace(requireNamespace(id, region), description);
+        updateNamespace(requireNamespace(id, region), description, null);
     }
 
-    private void updateNamespace(Namespace ns, String description) {
+    /** Sets the description and, when given, the SOA time to live of a DNS namespace. */
+    public void updateNamespace(String id, String description, Integer soaTtl, String region) {
+        updateNamespace(requireNamespace(id, region), description, soaTtl);
+    }
+
+    private void updateNamespace(Namespace ns, String description, Integer soaTtl) {
+        if (soaTtl != null && !isDnsNamespace(ns)) {
+            throw new AwsException("InvalidInput", "Only a DNS namespace has an SOA time to live.", 400);
+        }
+        applySoaTtl(ns, soaTtl);
         ns.setDescription(description);
         namespaceStore.put(ns.getId(), ns);
+    }
+
+    private static void applySoaTtl(Namespace ns, Integer soaTtl) {
+        if (soaTtl == null) {
+            return;
+        }
+        if (soaTtl < 0) {
+            throw new AwsException("InvalidInput", "The SOA TTL must be at least 0.", 400);
+        }
+        ns.setSoaTtl(soaTtl);
     }
 
     public Operation deleteNamespace(String id, String region) {
@@ -410,6 +450,39 @@ public class CloudMapService implements StoredResourceArns {
 
     public void deleteService(String id) {
         deleteService(requireService(id));
+    }
+
+    /**
+     * Adds the attributes to the service, replacing the value of a key it already has, as
+     * UpdateServiceAttributes does. A service holds at most {@value #SERVICE_ATTRIBUTES_LIMIT}.
+     */
+    public synchronized Service updateServiceAttributes(String id, Map<String, String> attributes, String region) {
+        Service service = requireService(id, region);
+        if (attributes == null || attributes.isEmpty()) {
+            throw new AwsException("InvalidInput", "Attributes are required.", 400);
+        }
+        Map<String, String> merged = new LinkedHashMap<>(service.getAttributes());
+        merged.putAll(attributes);
+        if (merged.size() > SERVICE_ATTRIBUTES_LIMIT) {
+            throw new AwsException("ServiceAttributesLimitExceededException",
+                    "A service can have at most " + SERVICE_ATTRIBUTES_LIMIT + " attributes.", 400);
+        }
+        service.setAttributes(merged);
+        serviceStore.put(id, service);
+        return service;
+    }
+
+    /** Removes the attributes of the keys from the service; a key it does not have is ignored. */
+    public synchronized Service deleteServiceAttributes(String id, List<String> keys, String region) {
+        Service service = requireService(id, region);
+        if (keys == null || keys.isEmpty()) {
+            throw new AwsException("InvalidInput", "Attributes are required.", 400);
+        }
+        Map<String, String> remaining = new LinkedHashMap<>(service.getAttributes());
+        keys.forEach(remaining::remove);
+        service.setAttributes(remaining);
+        serviceStore.put(id, service);
+        return service;
     }
 
     /** Deletes the service of the id as DeleteService does in the Region: only one created there. */
@@ -611,6 +684,27 @@ public class CloudMapService implements StoredResourceArns {
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type) {
         return resolveDnsNameIfOwned(queryName, type, dnsNamespacesByLongestName());
+    }
+
+    public Optional<DnsAnswer> resolvePublicDnsNameIfOwned(String queryName, int type, ClientVpc origin) {
+        if (route53Service.isCoveredByPrivateZone(queryName, origin)) {
+            return Optional.empty();
+        }
+        String recordType = switch (type) {
+            case 1 -> "A";
+            case 28 -> "AAAA";
+            case 33 -> "SRV";
+            default -> null;
+        };
+        Optional<String> zone = route53Service.publicDnsRegistrationZoneId(queryName, recordType);
+        if (zone.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Namespace> namespaces = dnsNamespacesByLongestName().stream()
+                .filter(namespace -> "DNS_PUBLIC".equals(namespace.getType())
+                        && zone.orElseThrow().equals(namespace.getHostedZoneId()))
+                .toList();
+        return resolveDnsNameIfOwned(queryName, type, namespaces);
     }
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type, ClientVpc origin) {
@@ -1015,15 +1109,13 @@ public class CloudMapService implements StoredResourceArns {
 
     private void addTags(Object resource, Map<String, String> tags) {
         if (resource instanceof Namespace ns) {
-            Map<String, String> merged = new LinkedHashMap<>(ns.getTags());
-            merged.putAll(tags);
-            ns.setTags(merged);
-            namespaceStore.put(ns.getId(), ns);
+            Map<String, String> previous = ns.getTags();
+            ns.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(namespaceStore, ns.getId(), ns, previous, ns::setTags);
         } else if (resource instanceof Service s) {
-            Map<String, String> merged = new LinkedHashMap<>(s.getTags());
-            merged.putAll(tags);
-            s.setTags(merged);
-            serviceStore.put(s.getId(), s);
+            Map<String, String> previous = s.getTags();
+            s.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(serviceStore, s.getId(), s, previous, s::setTags);
         }
     }
 
@@ -1039,15 +1131,13 @@ public class CloudMapService implements StoredResourceArns {
 
     private void removeTags(Object resource, List<String> tagKeys) {
         if (resource instanceof Namespace ns) {
-            Map<String, String> remaining = new LinkedHashMap<>(ns.getTags());
-            tagKeys.forEach(remaining::remove);
-            ns.setTags(remaining);
-            namespaceStore.put(ns.getId(), ns);
+            Map<String, String> previous = ns.getTags();
+            ns.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(namespaceStore, ns.getId(), ns, previous, ns::setTags);
         } else if (resource instanceof Service s) {
-            Map<String, String> remaining = new LinkedHashMap<>(s.getTags());
-            tagKeys.forEach(remaining::remove);
-            s.setTags(remaining);
-            serviceStore.put(s.getId(), s);
+            Map<String, String> previous = s.getTags();
+            s.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(serviceStore, s.getId(), s, previous, s::setTags);
         }
     }
 
@@ -1081,7 +1171,7 @@ public class CloudMapService implements StoredResourceArns {
      */
     @Override
     public Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account, String region) {
-        if (!"namespace".equals(type)) {
+        if (!CloudMapResourceType.NAMESPACE.stem().equals(type)) {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readAllInAccount(namespaceStore, account, key -> true).stream()
@@ -1091,9 +1181,9 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the namespace or the service whose ARN is {@code arn}, in the request's account, where the tag
-     * handlers read: an ARN of another account names none. Each is read in place by the id its ARN ends in, one stored
-     * before storage was account-aware included. That is the id the handlers find it by, so an ARN naming another
+     * The tags of the namespace or the service whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too.
+     * Each is read in place by the id its ARN ends in, one stored before storage was account-aware included. That is the id the handlers find it by, so an ARN naming another
      * Region than the resource's reads its tags too, although a request sent there finds no resource. A tag without
      * a value reads as an empty one. Tag calls give the resource a new map, so the read is of one whole set.
      */
@@ -1103,8 +1193,8 @@ public class CloudMapService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!parsed.accountId().equals(account)) {
+        String account = parsed.accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         String resource = parsed.resource();

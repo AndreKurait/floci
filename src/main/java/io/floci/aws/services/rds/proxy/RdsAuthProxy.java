@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
 import io.floci.aws.core.common.ProxyAcceptLoop;
+import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendGate;
@@ -10,12 +11,16 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.Semaphore;
 import java.util.function.BooleanSupplier;
@@ -45,7 +50,7 @@ public class RdsAuthProxy {
     private final String dbName;
     private final DatabaseEngine engine;
     private final RdsSigV4Validator sigV4;
-    private final RdsProxyBinding binding;
+    private volatile RdsProxyBinding binding;
     private final MySqlProtocolHandler.IamUserChecker iamUserChecker;
     private final RdsProxyTlsCertificates tlsCertificates;
     private final MasterPasswordCheck passwordValidator;
@@ -59,8 +64,11 @@ public class RdsAuthProxy {
     private final RdsMysqlIamLogins mysqlIamLogins;
 
     private volatile boolean running;
-    private ServerSocket serverSocket;
-    private Thread acceptThread;
+    /** One listening socket per address, each with its own accept loop. */
+    private List<ServerSocket> serverSockets = List.of();
+    private List<Thread> acceptThreads = List.of();
+    /** Which accepted connections go on; every one unless a start says otherwise. */
+    private volatile ConnectionAdmission admission = ConnectionAdmission.ALL;
     Duration acceptRetirementTimeout = ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT;
 
     public RdsAuthProxy(String instanceId, String backendHost, int backendPort,
@@ -244,11 +252,51 @@ public class RdsAuthProxy {
         this.mysqlIamLogins = mysqlIamLogins;
     }
 
+    /** Starts on loopback, for a proxy started outside its manager, as in tests. */
     public void start(int proxyPort) throws IOException {
-        serverSocket = listenSocket(proxyPort, ListenBacklog.ACCEPT);
+        start(proxyPort, InetAddress.getLoopbackAddress());
+    }
+
+    /** Starts on the given local address; null means loopback. */
+    public void start(int proxyPort, InetAddress bindAddress) throws IOException {
+        start(proxyPort, Collections.singletonList(bindAddress));
+    }
+
+    /**
+     * {@link #start(int, List)}, admitting only the connections {@code admission} admits: on the Docker bridge side,
+     * those from a Docker network or this host.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses, ConnectionAdmission admission)
+            throws IOException {
+        this.admission = admission;
+        start(proxyPort, bindAddresses);
+    }
+
+    /**
+     * Starts on each of the given local addresses, one socket and accept loop apiece; a null element is
+     * loopback. A bind that fails closes the sockets already bound.
+     */
+    public void start(int proxyPort, List<InetAddress> bindAddresses) throws IOException {
+        List<ServerSocket> bound = new ArrayList<>();
+        try {
+            for (InetAddress bindAddress : bindAddresses) {
+                bound.add(listenSocket(proxyPort, ListenBacklog.ACCEPT,
+                        bindAddress == null ? InetAddress.getLoopbackAddress() : bindAddress));
+            }
+        } catch (IOException | RuntimeException e) {
+            bound.forEach(RdsAuthProxy::closeQuietly);
+            throw e;
+        }
+        serverSockets = List.copyOf(bound);
         running = true;
-        acceptThread = Thread.ofVirtual().name("rds-proxy-accept-" + instanceId).unstarted(this::acceptLoop);
-        acceptThread.start();
+        List<Thread> threads = new ArrayList<>();
+        for (ServerSocket socket : serverSockets) {
+            Thread thread = Thread.ofVirtual().name("rds-proxy-accept-" + instanceId)
+                    .unstarted(() -> acceptLoop(socket));
+            threads.add(thread);
+        }
+        acceptThreads = List.copyOf(threads);
+        acceptThreads.forEach(Thread::start);
         LOG.infov("RDS proxy started for instance {0} on port {1} → {2}:{3}",
                 instanceId, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -257,8 +305,8 @@ public class RdsAuthProxy {
      * Binds the listening socket. A seam so a test can pin the accept backlog: a bound
      * {@code ServerSocket} does not report the backlog it was created with.
      */
-    ServerSocket listenSocket(int proxyPort, int backlog) throws IOException {
-        return ListenBacklog.acceptSocket(proxyPort, backlog);
+    ServerSocket listenSocket(int proxyPort, int backlog, InetAddress bindAddress) throws IOException {
+        return ListenBacklog.acceptSocket(proxyPort, backlog, bindAddress);
     }
 
     /**
@@ -309,21 +357,34 @@ public class RdsAuthProxy {
         this.iamEnabled = enabled;
     }
 
-    public void stop() {
-        running = false;
-        try {
-            if (serverSocket != null) {
-                serverSocket.close();
-            }
-        } catch (IOException e) {
-            LOG.warnv(e, "Error closing RDS proxy server socket for instance {0}", instanceId);
-            throw new RuntimeException(
-                    "Failed to stop RDS proxy for instance " + instanceId, e);
+    /** From the next connection on, tokens have to name {@code port}, the one the endpoint reports now. */
+    void updatePublishedPort(int port) {
+        RdsProxyBinding current = binding;
+        if (current != null) {
+            binding = current.withPublishedPort(port);
         }
-        ProxyAcceptLoop.awaitExit(acceptThread, acceptRetirementTimeout, "RDS proxy", "instance " + instanceId);
     }
 
-    private void acceptLoop() {
+    public void stop() {
+        running = false;
+        IOException closeFailure = null;
+        for (ServerSocket serverSocket : serverSockets) {
+            try {
+                serverSocket.close();
+            } catch (IOException e) {
+                LOG.warnv(e, "Error closing RDS proxy server socket for instance {0}", instanceId);
+                closeFailure = e;
+            }
+        }
+        if (closeFailure != null) {
+            throw new RuntimeException("Failed to stop RDS proxy for instance " + instanceId, closeFailure);
+        }
+        for (Thread accepting : acceptThreads) {
+            ProxyAcceptLoop.awaitExit(accepting, acceptRetirementTimeout, "RDS proxy", "instance " + instanceId);
+        }
+    }
+
+    private void acceptLoop(ServerSocket serverSocket) {
         while (running) {
             try {
                 Socket client = serverSocket.accept();
@@ -331,14 +392,21 @@ public class RdsAuthProxy {
                     closeQuietly(client);
                     break;
                 }
-                if (!connectionPermits.tryAcquire()) {
-                    LOG.warnv("Refusing RDS connection for instance {0}: connection limit reached",
-                            instanceId);
-                    closeQuietly(client);
-                    continue;
-                }
+                // On this connection's thread: a read of Docker's networks must not hold up accept, and a
+                // connection is admitted before it takes one of the proxy's connection permits.
                 Thread.ofVirtual().name("rds-proxy-conn-" + instanceId)
                         .start(() -> {
+                            if (!admission.admits(client.getLocalAddress(), client.getLocalPort(),
+                                    client.getInetAddress())) {
+                                closeQuietly(client);
+                                return;
+                            }
+                            if (!connectionPermits.tryAcquire()) {
+                                LOG.warnv("Refusing RDS connection for instance {0}: connection limit reached",
+                                        instanceId);
+                                closeQuietly(client);
+                                return;
+                            }
                             try {
                                 handleConnection(client);
                             } finally {
@@ -430,6 +498,14 @@ public class RdsAuthProxy {
             if (lease != null) {
                 lease.close();
             }
+        }
+    }
+
+    private static void closeQuietly(ServerSocket s) {
+        try {
+            s.close();
+        } catch (IOException ignored) {
+            // the socket is being discarded after a failed start; nothing else holds it
         }
     }
 

@@ -17,6 +17,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -72,7 +73,43 @@ class RedshiftProxyManagerTest {
         try {
             start(manager, KEY, port);
             assertTrue(registry(manager).containsKey(KEY));
+            // Built outside CDI, the listener is on loopback, never every address as it was.
+            ServerSocket socket = listeningSocket(registry(manager).get(KEY));
+            assertTrue(socket.getInetAddress().isLoopbackAddress(), socket::toString);
             assertPortUnavailable(port);
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
+    void explicitBindAddressRestrictsTheActualListener() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().redshift().proxyBindAddress()).thenReturn(Optional.of("127.0.0.1"));
+        RedshiftProxyManager manager = new RedshiftProxyManager(
+                mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                mock(S3Service.class), mock(IamService.class), config);
+        try {
+            start(manager, KEY, 0);
+            ServerSocket socket = listeningSocket(registry(manager).get(KEY));
+            assertEquals(InetAddress.getByName("127.0.0.1"), socket.getInetAddress());
+            assertTrue(socket.isBound());
+            assertFalse(socket.getInetAddress().isAnyLocalAddress());
+        } finally {
+            manager.stopAll();
+        }
+    }
+
+    @Test
+    void unbindableExplicitAddressDoesNotRegisterAProxy() throws Exception {
+        EmulatorConfig config = testConfig();
+        when(config.services().redshift().proxyBindAddress()).thenReturn(Optional.of("203.0.113.254"));
+        RedshiftProxyManager manager = new RedshiftProxyManager(
+                mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
+                mock(S3Service.class), mock(IamService.class), config);
+        try {
+            assertThrows(RuntimeException.class, () -> start(manager, KEY, 0));
+            assertFalse(registry(manager).containsKey(KEY));
         } finally {
             manager.stopAll();
         }
@@ -355,5 +392,11 @@ class RedshiftProxyManagerTest {
 
     private static List<String> iamRoleArns(RedshiftAuthProxy proxy) {
         return proxy.roleConfiguration().iamRoleArns();
+    }
+
+    private static ServerSocket listeningSocket(RedshiftAuthProxy proxy) throws Exception {
+        Field listener = RedshiftAuthProxy.class.getDeclaredField("serverSockets");
+        listener.setAccessible(true);
+        return ((List<?>) listener.get(proxy)).stream().map(ServerSocket.class::cast).findFirst().orElseThrow();
     }
 }
