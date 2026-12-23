@@ -2338,7 +2338,8 @@ public class AutoScalingService implements PassedRoleLookup {
                                   String roleArn, String notificationMetadata,
                                   Integer heartbeatTimeout, String defaultResult) {
         // AWS publishes a test notification to the target before it stores the hook, so a target or role that
-        // fails stores nothing. It is sent outside the group's lock, which delivery to SNS or SQS must not hold.
+        // fails stores nothing. It is sent outside the group's lock, which delivery to SNS or SQS must not hold,
+        // so only a hook with a target to send to is stored in a second step.
         String groupArn = null;
         String testedTarget = null;
         String testedRole = null;
@@ -2351,27 +2352,37 @@ public class AutoScalingService implements PassedRoleLookup {
                 testedRole = roleArn != null ? roleArn : current.getRoleArn();
                 groupArn = requireGroup(region, asgName).getAutoScalingGroupArn();
             }
+            if (!AutoScalingLifecycleNotifier.delivers(testedTarget)) {
+                storeLifecycleHook(region, asgName, hookName, current, transition, notificationTargetArn, roleArn,
+                        notificationMetadata, heartbeatTimeout, defaultResult);
+                return;
+            }
         }
-        if (AutoScalingLifecycleNotifier.delivers(testedTarget)) {
-            lifecycleNotifier.testNotification(groupArn, asgName, testedTarget, testedRole);
-        }
+        lifecycleNotifier.testNotification(groupArn, asgName, testedTarget, testedRole);
         synchronized (lockFor(asgKey(region, asgName))) {
             LifecycleHook hook = validatedLifecycleHook(region, asgName, hookName, transition,
                     heartbeatTimeout, defaultResult);
-            hook.setLifecycleHookName(hookName);
-            hook.setAutoScalingGroupName(asgName);
-            if (transition != null) { hook.setLifecycleTransition(transition); }
-            // An empty string removes the target, as the PutLifecycleHook reference describes.
-            if (notificationTargetArn != null) {
-                hook.setNotificationTargetArn(notificationTargetArn.isEmpty() ? null : notificationTargetArn);
-            }
-            if (roleArn != null) { hook.setRoleArn(roleArn); }
-            if (notificationMetadata != null) { hook.setNotificationMetadata(notificationMetadata); }
-            if (heartbeatTimeout != null) { hook.setHeartbeatTimeout(heartbeatTimeout); }
-            if (defaultResult != null) { hook.setDefaultResult(defaultResult); }
-            hook.setGlobalTimeout(Math.min(172800, hook.getHeartbeatTimeout() * 100));
-            hooks.put(hookKey(region, asgName, hookName), hook);
+            storeLifecycleHook(region, asgName, hookName, hook, transition, notificationTargetArn, roleArn,
+                    notificationMetadata, heartbeatTimeout, defaultResult);
         }
+    }
+
+    private void storeLifecycleHook(String region, String asgName, String hookName, LifecycleHook hook,
+                                    String transition, String notificationTargetArn, String roleArn,
+                                    String notificationMetadata, Integer heartbeatTimeout, String defaultResult) {
+        hook.setLifecycleHookName(hookName);
+        hook.setAutoScalingGroupName(asgName);
+        if (transition != null) { hook.setLifecycleTransition(transition); }
+        // An empty string removes the target, as the PutLifecycleHook reference describes.
+        if (notificationTargetArn != null) {
+            hook.setNotificationTargetArn(notificationTargetArn.isEmpty() ? null : notificationTargetArn);
+        }
+        if (roleArn != null) { hook.setRoleArn(roleArn); }
+        if (notificationMetadata != null) { hook.setNotificationMetadata(notificationMetadata); }
+        if (heartbeatTimeout != null) { hook.setHeartbeatTimeout(heartbeatTimeout); }
+        if (defaultResult != null) { hook.setDefaultResult(defaultResult); }
+        hook.setGlobalTimeout(Math.min(172800, hook.getHeartbeatTimeout() * 100));
+        hooks.put(hookKey(region, asgName, hookName), hook);
     }
 
     /** The stored hook {@code hookName} names, or a new one, once the group exists and the request is valid. */
