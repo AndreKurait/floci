@@ -318,7 +318,8 @@ public class RedshiftAuthProxy {
                 // connection is admitted before it takes one of the proxy's connection permits.
                 Thread.ofVirtual().name("redshift-proxy-conn-" + clusterKey)
                         .start(() -> {
-                            if (!admission.admits(client.getLocalAddress(), client.getInetAddress())) {
+                            if (!admission.admits(client.getLocalAddress(), client.getLocalPort(),
+                                    client.getInetAddress())) {
                                 closeQuietly(client);
                                 return;
                             }

@@ -153,7 +153,7 @@ public class NeptuneGremlinProxy {
                 Socket client = serverSocket.accept();
                 Thread.ofVirtual().name("neptune-proxy-conn-" + clusterId).start(() -> {
                     // On this connection's thread: a read of Docker's networks must not hold up accept.
-                    if (admission.admits(client.getLocalAddress(), client.getInetAddress())) {
+                    if (admission.admits(client.getLocalAddress(), client.getLocalPort(), client.getInetAddress())) {
                         relay(client);
                     } else {
                         closeQuietly(client);

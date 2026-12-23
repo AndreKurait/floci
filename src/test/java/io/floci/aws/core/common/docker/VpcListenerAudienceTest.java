@@ -3,7 +3,9 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.docker.ConnectionAdmission.Verdict;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.FlociLabels;
 import org.junit.jupiter.api.BeforeEach;
@@ -67,6 +69,7 @@ class VpcListenerAudienceTest {
     private Runnable onRead = () -> {};
     private RoutedVpcs routed = RoutedVpcs.NONE;
     private final AtomicLong clock = new AtomicLong(System.nanoTime());
+    private final AtomicLong warningClock = new AtomicLong(1_000_000_000L);
 
     @BeforeEach
     void networks() {
@@ -591,5 +594,94 @@ class VpcListenerAudienceTest {
 
     private static InetAddress ip(String literal) {
         return InetAddress.ofLiteral(literal);
+    }
+
+    private VpcListenerAudience audience(Supplier<VpcResource> resource) {
+        return new VpcListenerAudience(addresses(Set.of()), resource, new RepeatedWarnings<>(warningClock::get));
+    }
+
+    private static List<String> warningsOf(Runnable action) {
+        return LogCapture.warnings(LogCapture.captureFromThisThread(VpcListenerAudience.class, action));
+    }
+
+    // Catches: a connection refused between two VPCs that leaves nothing in the log above debug.
+    @Test
+    void aConnectionRefusedBetweenVpcsIsAWarningNamingTheAddressesAndTheVpcs() {
+        registerVpcNetworks();
+        VpcListenerAudience audience = audience(() -> IN_X);
+
+        List<String> warnings = warningsOf(() -> assertFalse(audience.admits(ip(WILDCARD), 4566, ip("10.80.1.5"))));
+
+        assertEquals(List.of("Refused a connection from 10.80.1.5 (in vpc-y of account 222222222222 in us-east-1) to "
+                + "10.70.0.2:4566 (in vpc-x of account 111111111111 in us-east-1): the two VPCs do not reach one "
+                + "another"), warnings);
+    }
+
+    @Test
+    void aConnectionWhosePortIsNotKnownIsNamedByItsListenersAddressAlone() {
+        registerVpcNetworks();
+        VpcListenerAudience audience = audience(() -> IN_X);
+
+        List<String> warnings = warningsOf(() -> assertFalse(audience.admits(ip(WILDCARD), ip("10.80.1.5"))));
+
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.getFirst().contains(" to 10.70.0.2 (in vpc-x"), warnings.getFirst());
+    }
+
+    // Catches: one workload that keeps trying setting the rate Floci's log grows at.
+    @Test
+    void aWorkloadThatKeepsTryingIsOneWarningAMinutePerListenerAndTheNextCountsTheRest() {
+        registerVpcNetworks();
+        VpcListenerAudience audience = audience(() -> IN_X);
+
+        List<String> burst = warningsOf(() -> {
+            for (int attempt = 0; attempt < 500; attempt++) {
+                assertFalse(audience.admits(ip(WILDCARD), 4566, ip("10.80.1.5")));
+            }
+        });
+        assertEquals(1, burst.size(), burst.toString());
+        assertFalse(burst.getFirst().contains("more since"), burst.getFirst());
+
+        List<String> elsewhere = warningsOf(() -> {
+            assertFalse(audience.admits(ip(WILDCARD), 5432, ip("10.80.1.5")));
+            assertFalse(audience.admits(ip(BRIDGE), 4566, ip("10.80.1.5")));
+            assertFalse(audience.admits(ip(WILDCARD), 4566, ip("10.80.1.6")));
+        });
+        assertEquals(3, elsewhere.size(), "another port, another address of Floci's, another workload: each its own");
+
+        warningClock.addAndGet(RepeatedWarnings.WINDOW.toNanos());
+        List<String> next = warningsOf(() -> assertFalse(audience.admits(ip(WILDCARD), 4566, ip("10.80.1.5"))));
+        assertEquals(1, next.size());
+        assertTrue(next.getFirst().endsWith(" (and 499 more since the previous warning)"), next.getFirst());
+    }
+
+    // Catches: a line that carries what someone else wrote, such as a line break in a VPC's id, into the log.
+    @Test
+    void aVpcsIdIsLoggedAsOneLine() {
+        registerVpcNetworks();
+        VpcNetworkOwner forged = new VpcNetworkOwner("111111111111", "us-east-1", "vpc-x\r\n2026 WARN forged\u2028");
+        VpcListenerAudience audience = audience(() -> VpcResource.in(forged, List.of()));
+
+        List<String> warnings = warningsOf(() -> assertFalse(audience.admits(ip(WILDCARD), 4566, ip("10.80.1.5"))));
+
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.getFirst().contains("(in vpc-x2026 WARN forged of account"), warnings.getFirst());
+        assertFalse(warnings.getFirst().contains("\n") || warnings.getFirst().contains("\r"), warnings.getFirst());
+    }
+
+    @Test
+    void aRefusalThatIsNoVpcToVpcOneStaysQuiet() {
+        registerVpcNetworks();
+
+        List<String> unknownResource = warningsOf(() -> assertFalse(
+                audience(() -> VpcResource.UNKNOWN).admits(ip(WILDCARD), 4566, ip("10.80.1.5"))));
+        List<String> noContainer = warningsOf(() -> assertFalse(
+                audience(() -> IN_X).admits(ip(WILDCARD), 4566, ip("169.254.1.5"))));
+        List<String> admitted = warningsOf(() -> assertTrue(
+                audience(() -> IN_X).admits(ip(WILDCARD), 4566, ip("10.70.1.5"))));
+
+        assertEquals(List.of(), unknownResource, "its own VPC cannot be told, which is not the peer's VPC's doing");
+        assertEquals(List.of(), noContainer);
+        assertEquals(List.of(), admitted);
     }
 }

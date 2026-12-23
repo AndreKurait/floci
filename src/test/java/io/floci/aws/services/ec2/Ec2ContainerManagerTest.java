@@ -73,6 +73,7 @@ import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import io.smallrye.config.EnvConfigSource;
@@ -3509,6 +3510,39 @@ class Ec2ContainerManagerTest {
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
         verify(harness.containerBuilder).newContainer(rebuilt);
+    }
+
+    // Catches: an operator who cannot tell from the log which image an instance runs, or which AMI named it.
+    @Test
+    void launchLogsTheInstanceItsAmiAndTheImageItStartsFrom() throws Exception {
+        LaunchHarness harness = launchHarness();
+        when(harness.containerBuilder.resolveImage("floci/ami-al2023:worker"))
+                .thenReturn("registry.example/floci/ami-al2023:worker");
+        when(harness.lifecycleManager.resolveImageForLaunch("registry.example/floci/ami-al2023:worker",
+                ImagePullPolicy.PREFER_CACHED, null)).thenReturn(new LaunchImage("sha256:" + "c".repeat(64), null));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse withIp = inspectResponse("172.18.0.12");
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(withIp);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        Instance instance = instance("i-logged");
+        instance.setImageId("ami-al2023");
+        AtomicReference<String> line = new AtomicReference<>();
+
+        LogCapture.awaitRecord(Ec2ContainerManager.class, Duration.ofSeconds(5), record -> {
+            String text = LogCapture.formatted(record);
+            if (text.startsWith("EC2 instance i-logged (AMI")) {
+                line.set(record.getLevel().getName() + " " + text);
+                return true;
+            }
+            return false;
+        }, () -> {
+            harness.manager.launch(instance, ResolvedAmiImage.minimal("floci/ami-al2023:worker"), null, "us-east-1");
+            return null;
+        });
+
+        assertEquals("INFO EC2 instance i-logged (AMI ami-al2023) starts from Docker image "
+                + "registry.example/floci/ami-al2023:worker", line.get());
     }
 
     @Test

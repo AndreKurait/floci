@@ -23,6 +23,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SweepWorker;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
@@ -1344,9 +1345,12 @@ public class Ec2ContainerManager {
                 // Created from the image the AMI's tag names locally at this launch, pulled only when missing, as ECS
                 // and EMR launch theirs: a worker image rebuilt under the same tag is what the next instance runs,
                 // and a pull that moves the tag meanwhile can't change what this one does.
+                String imageReference = containerBuilder.resolveImage(image.dockerImage());
+                LOG.infov("EC2 instance {0} (AMI {1}) starts from Docker image {2}", instanceId,
+                        SigV4RequestValidator.sanitizeForLog(instance.getImageId()),
+                        SigV4RequestValidator.sanitizeForLog(imageReference));
                 ResolvedAmiImage launchImage = image.withDockerImage(lifecycleManager.resolveImageForLaunch(
-                        containerBuilder.resolveImage(image.dockerImage()), ImagePullPolicy.PREFER_CACHED,
-                        image.dockerPlatform()).imageId());
+                        imageReference, ImagePullPolicy.PREFER_CACHED, image.dockerPlatform()).imageId());
                 SecurityGroupFirewallManager.Namespace guestNamespace = namespace;
                 String guestResolver = helperResolver;
                 ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,

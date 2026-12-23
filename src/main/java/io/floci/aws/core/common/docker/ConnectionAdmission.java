@@ -60,6 +60,14 @@ public interface ConnectionAdmission {
     boolean admits(InetAddress local, InetAddress peer);
 
     /**
+     * {@link #admits(InetAddress, InetAddress)} for a connection to {@code localPort} of {@code local}, so an admission
+     * that logs a refusal can say which listener refused it. One that tells nothing by the port needs no override.
+     */
+    default boolean admits(InetAddress local, int localPort, InetAddress peer) {
+        return admits(local, peer);
+    }
+
+    /**
      * For {@link Verdict#AWAIT}: completes once the verdict can have changed, true to ask {@link #verdict} again, false
      * to refuse the connection now, as when too many already wait. An admission that never says AWAIT refuses.
      */
@@ -96,6 +104,11 @@ public interface ConnectionAdmission {
             @Override
             public boolean admits(InetAddress local, InetAddress peer) {
                 return first.admits(local, peer) && second.admits(local, peer);
+            }
+
+            @Override
+            public boolean admits(InetAddress local, int localPort, InetAddress peer) {
+                return first.admits(local, localPort, peer) && second.admits(local, localPort, peer);
             }
 
             @Override
@@ -223,7 +236,8 @@ public interface ConnectionAdmission {
             decide.accept(connection, false);
             return;
         }
-        judge(vertx, vertx.getOrCreateContext(), admission, local, peer, connection, decide, pause, resume, false);
+        judge(vertx, vertx.getOrCreateContext(), admission, local, localAddress.port(), peer, connection, decide, pause,
+                resume, false);
     }
 
     /**
@@ -231,8 +245,8 @@ public interface ConnectionAdmission {
      * paused with no thread held, after the event an {@link Verdict#AWAIT} waits for, asked again on {@code context}.
      */
     private static <T> void judge(Vertx vertx, Context context, ConnectionAdmission admission, InetAddress local,
-                                  InetAddress peer, T connection, BiConsumer<T, Boolean> decide, Runnable pause,
-                                  Runnable resume, boolean paused) {
+                                  int localPort, InetAddress peer, T connection, BiConsumer<T, Boolean> decide,
+                                  Runnable pause, Runnable resume, boolean paused) {
         switch (admission.verdict(local, peer)) {
             case ADMIT -> {
                 if (paused) {
@@ -258,7 +272,8 @@ public interface ConnectionAdmission {
                 }
                 event.whenComplete((again, failure) -> context.runOnContext(ignored -> {
                     if (failure == null && Boolean.TRUE.equals(again)) {
-                        judge(vertx, context, admission, local, peer, connection, decide, pause, resume, true);
+                        judge(vertx, context, admission, local, localPort, peer, connection, decide, pause, resume,
+                                true);
                     } else {
                         Log.LOG.debugv("Refused a connection to {0} from {1}: what it waited for did not come",
                                 local.getHostAddress(), peer.getHostAddress());
@@ -279,7 +294,7 @@ public interface ConnectionAdmission {
                     if (!paused) {
                         pause.run();
                     }
-                    vertx.<Boolean>executeBlocking(() -> admission.admits(local, peer), false).onComplete(result -> {
+                    vertx.<Boolean>executeBlocking(() -> admission.admits(local, localPort, peer), false).onComplete(result -> {
                         Log.WAITING.decrementAndGet();
                         boolean go = result.succeeded() && Boolean.TRUE.equals(result.result());
                         if (!go) {

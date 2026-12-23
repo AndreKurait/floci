@@ -1,10 +1,14 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.aws.core.common.RepeatedWarnings;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import org.jboss.logging.Logger;
 
 import java.net.InetAddress;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Who a listener of a resource in a VPC admits, as AWS routes a VPC: the workloads in its VPC, and in a VPC
@@ -22,17 +26,35 @@ import java.util.function.Supplier;
  * a workload in a VPC all the same, which {@link WorkloadVpcs} tells from the container that holds its address. A peer
  * that takes a read of Docker to place is refused when the read fails, or cannot tell; so is one whose address networks
  * of two VPCs hold.
+ *
+ * <p>A peer refused because its VPC does not reach the resource's is logged at warning, once per peer, listener
+ * address and port in each {@link RepeatedWarnings#WINDOW}: a workload that keeps trying cannot fill the log, and the
+ * next warning counts the attempts between. The line names the addresses and VPCs, and nothing the peer sent.
  */
 final class VpcListenerAudience implements ConnectionAdmission {
 
     private static final Logger LOG = Logger.getLogger(VpcListenerAudience.class);
 
+    /** The port of a connection whose listener is not known, as {@link #admits(InetAddress, InetAddress)} asks. */
+    private static final int NO_PORT = -1;
+
+    /** What tells one refused workload from another: who it is, and which listener of Floci's it dialled. */
+    record Refusal(InetAddress peer, InetAddress local, int localPort) {
+    }
+
     private final HostListenerAddresses addresses;
     private final Supplier<VpcResource> resource;
+    private final RepeatedWarnings<Refusal> refusals;
 
     VpcListenerAudience(HostListenerAddresses addresses, Supplier<VpcResource> resource) {
+        this(addresses, resource, new RepeatedWarnings<>());
+    }
+
+    VpcListenerAudience(HostListenerAddresses addresses, Supplier<VpcResource> resource,
+                        RepeatedWarnings<Refusal> refusals) {
         this.addresses = addresses;
         this.resource = resource;
+        this.refusals = refusals;
     }
 
     /**
@@ -53,6 +75,11 @@ final class VpcListenerAudience implements ConnectionAdmission {
 
     @Override
     public boolean admits(InetAddress local, InetAddress peer) {
+        return admits(local, NO_PORT, peer);
+    }
+
+    @Override
+    public boolean admits(InetAddress local, int localPort, InetAddress peer) {
         Verdict known = verdict(local, peer);
         if (known != Verdict.READ_DOCKER) {
             return known == Verdict.ADMIT;
@@ -80,7 +107,8 @@ final class VpcListenerAudience implements ConnectionAdmission {
         }
         if (!holders.isEmpty()) {
             VpcNetworkOwner peerVpc = holders.iterator().next();
-            return reaches(peer, peerVpc, current) || gateway(literal) || refused(peer, peerVpc, current);
+            return reaches(peer, peerVpc, current) || gateway(literal)
+                    || refused(new Refusal(peer, local, localPort), peerVpc, current);
         }
         if (gateway(literal)) {
             return true;
@@ -89,7 +117,7 @@ final class VpcListenerAudience implements ConnectionAdmission {
             addresses.rememberOutsideDocker(peer);
             return true;
         }
-        return admitsWorkload(peer, current);
+        return admitsWorkload(new Refusal(peer, local, localPort), current);
     }
 
     /** Whether {@code literal} is a Docker network's gateway, by a read of the last few seconds or another one. */
@@ -99,7 +127,8 @@ final class VpcListenerAudience implements ConnectionAdmission {
     }
 
     /** Whether the workload at {@code peer}, an address on a network of no VPC, is in no VPC or in one that reaches. */
-    private boolean admitsWorkload(InetAddress peer, VpcResource current) {
+    private boolean admitsWorkload(Refusal connection, VpcResource current) {
+        InetAddress peer = connection.peer();
         WorkloadVpcs.Workload workload = addresses.readWorkload(peer).orElse(null);
         if (workload == null) {
             return refused(peer, "no running container could be found at its address");
@@ -112,7 +141,7 @@ final class VpcListenerAudience implements ConnectionAdmission {
         if (peerVpc == null) {
             return refused(peer, "the VPC of the container at its address cannot be told: " + workload.vpcs());
         }
-        return reaches(workload.networks().get(peerVpc), peerVpc, current) || refused(peer, peerVpc, current);
+        return reaches(workload.networks().get(peerVpc), peerVpc, current) || refused(connection, peerVpc, current);
     }
 
     /** Whether a peer at {@code address} in {@code peerVpc}, null when not known, reaches the resource. */
@@ -144,8 +173,33 @@ final class VpcListenerAudience implements ConnectionAdmission {
         }
     }
 
-    private static boolean refused(InetAddress peer, VpcNetworkOwner peerVpc, VpcResource current) {
+    /** A peer in a VPC that does not reach the resource: the one refusal that is logged at warning, with a limit. */
+    private boolean refused(Refusal connection, VpcNetworkOwner peerVpc, VpcResource current) {
+        InetAddress peer = connection.peer();
+        // A resource whose VPC could not be told is refused for that, which is no business of the peer's VPC.
+        RepeatedWarnings.Decision decision = current.places().isEmpty() ? null : refusals.record(connection);
+        if (decision != null && decision.warn()) {
+            LOG.warnv("Refused a connection from {0} (in {1}) to {2} (in {3}): the two VPCs do not reach one "
+                            + "another{4}", peer.getHostAddress(), describe(peerVpc),
+                    endpoint(connection.local(), connection.localPort()), describe(current.places()), decision.more());
+            return false;
+        }
         return refused(peer, "it is in " + peerVpc + ", which does not reach " + current.places());
+    }
+
+    private static String endpoint(InetAddress address, int port) {
+        String host = address.getHostAddress();
+        String literal = host.indexOf(':') >= 0 ? "[" + host + "]" : host;
+        return port < 0 ? literal : literal + ":" + port;
+    }
+
+    private static String describe(List<VpcResource.Place> places) {
+        return places.stream().map(place -> describe(place.vpc())).collect(Collectors.joining(", "));
+    }
+
+    private static String describe(VpcNetworkOwner vpc) {
+        String vpcId = vpc.vpcId() == null ? "a VPC" : vpc.vpcId();
+        return SigV4RequestValidator.sanitizeForLog(vpcId + " of account " + vpc.accountId() + " in " + vpc.region());
     }
 
     private static boolean refused(InetAddress peer, String why) {

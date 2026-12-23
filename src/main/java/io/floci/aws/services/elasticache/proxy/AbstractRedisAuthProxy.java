@@ -313,7 +313,7 @@ public abstract class AbstractRedisAuthProxy {
                 }
                 Thread.ofVirtual().name(threadPrefix + "-proxy-conn-" + resourceId).start(() -> {
                     // On this connection's thread: a read of Docker's networks must not hold up accept.
-                    if (admission.admits(client.getLocalAddress(), client.getInetAddress())) {
+                    if (admission.admits(client.getLocalAddress(), client.getLocalPort(), client.getInetAddress())) {
                         handleConnection(client);
                     } else {
                         handshakingClients.remove(client);

@@ -214,7 +214,8 @@ public class DsqlEndpoint {
                 Thread.ofVirtual().name("dsql-endpoint-connection").start(() -> {
                     try {
                         // On this connection's thread: a read of Docker's networks must not hold up accept.
-                        if (!listenerAddresses.admits(client.getLocalAddress(), client.getInetAddress())) {
+                        if (!listenerAddresses.admits(client.getLocalAddress(), client.getLocalPort(),
+                                client.getInetAddress())) {
                             return;
                         }
                         new DsqlSession(client, this).serve();

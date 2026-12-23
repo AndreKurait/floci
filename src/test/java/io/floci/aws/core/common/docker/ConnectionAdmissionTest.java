@@ -32,8 +32,10 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -308,5 +310,51 @@ class ConnectionAdmissionTest {
         assertEquals(before, ConnectionAdmission.Log.WAITING.get());
         verify(socket).close();
         assertEquals(0, handled.get());
+    }
+
+    /** An admission that keeps the port it is asked about, and admits the connection. */
+    private static ConnectionAdmission keepingThePort(AtomicReference<Integer> asked) {
+        return new ConnectionAdmission() {
+            @Override
+            public Verdict verdict(InetAddress local, InetAddress peer) {
+                return Verdict.READ_DOCKER;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, InetAddress peer) {
+                return false;
+            }
+
+            @Override
+            public boolean admits(InetAddress local, int localPort, InetAddress peer) {
+                asked.set(localPort);
+                return true;
+            }
+        };
+    }
+
+    // Catches: a refusal that cannot name the listener it refused at, because the admission is never told its port.
+    @Test
+    void aReadOfDockerIsAskedThePortTheConnectionArrivedAt() throws Exception {
+        AtomicReference<Integer> asked = new AtomicReference<>();
+        int port = echoServer(keepingThePort(asked));
+
+        assertEquals("ping", echo(port));
+        assertEquals(port, asked.get());
+    }
+
+    @Test
+    void bothAdmissionsAreAskedThePortAndBothHaveToAdmit() throws Exception {
+        AtomicReference<Integer> first = new AtomicReference<>();
+        AtomicReference<Integer> second = new AtomicReference<>();
+        ConnectionAdmission both = ConnectionAdmission.both(keepingThePort(first), keepingThePort(second));
+        InetAddress local = InetAddress.getByName("172.17.0.1");
+        InetAddress peer = InetAddress.getByName("10.8.0.9");
+
+        assertTrue(both.admits(local, 4566, peer));
+        assertEquals(4566, first.get());
+        assertEquals(4566, second.get());
+        assertFalse(ConnectionAdmission.both(keepingThePort(first), admission(ConnectionAdmission.Verdict.READ_DOCKER,
+                false, new AtomicInteger())).admits(local, 4566, peer));
     }
 }
