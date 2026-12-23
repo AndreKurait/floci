@@ -2371,10 +2371,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      *  recorded when it was DLQ'd). Delivers a copy whose per-receive state starts
      *  a fresh life; {@code msg} itself is left untouched so that, if delivery
      *  fails, the caller can restore it to the source exactly as it was.
+     *  The copy is encrypted under the key its new queue has now, or under none when that queue
+     *  has none, whatever key the source queue's message was encrypted under: the move asks KMS
+     *  for a data key of the destination's key to write it.
      *  Returns true when the message was placed. */
     private boolean deliverMovedMessage(Message msg, String destUrl, String region) {
         Message moved = msg.copyForRedrive(timing.clock().instant());
         if (destUrl != null) {
+            moved.setKmsKey(queueKey(destUrl, region).map(QueueKey::keyArn).orElse(null));
             String destKey = regionKey(region, destUrl);
             getOrCreateQueue(destKey).addAll(List.of(moved));
             notifyReceivers(destKey);
@@ -2385,6 +2389,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             // The in-memory messagesByQueue map is keyed by the full URL (which carries
             // the account), so addAll on the right storage key lands the message in
             // the queue any future receive will see.
+            moved.setKmsKey(queueKey(msg.getOriginalSourceQueueUrl(), region).map(QueueKey::keyArn).orElse(null));
             String originKey = regionKey(region, msg.getOriginalSourceQueueUrl());
             getOrCreateQueue(originKey).addAll(List.of(moved));
             notifyReceivers(originKey);
