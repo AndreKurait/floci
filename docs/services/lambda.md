@@ -987,6 +987,9 @@ says, so a caller allowed to create or update functions but not to read a layer 
 that layer. A request giving no `Layers` is not checked as it. Another account's layer version is
 checked on its own ARN alone, against its owner's policy, never as a same-named layer of the
 caller's, as Lambda never substitutes one.
+The layers of an `AWS::Lambda::Function` in a CloudFormation stack are checked in the same way, against
+the stack's service role, or the caller of the stack operation without one. An update that leaves the
+function's layers as they are needs no permission for them.
 
 **Layer archives in S3 under IAM enforcement:** `PublishLayerVersion` with `S3Bucket` and `S3Key` reads
 the object as the caller, who needs `s3:GetObject` on it, and `s3:GetObjectVersion` too when the request
