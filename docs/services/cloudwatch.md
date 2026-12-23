@@ -813,8 +813,9 @@ five operations on the same metrics and alarms, with these request members: `Put
 (`AlarmNames`). `ListMetrics` and `DescribeAlarms` page as they do through the SDK prefix.
 The console target accepts scalar values, statistic sets, and `Values` with optional `Counts`
 for `PutMetricData`. Weighted samples use the same validation and storage as the standard
-protocol; an invalid datum rejects the entire request. Unsupported datum fields, including
-nonempty `Timestamps` and `OffsetTimestamps`, remain rejected.
+protocol; an invalid datum rejects the entire request. A datum may also have a `StorageResolution`
+of 1 or 60 and a `Namespace` that repeats the request's. Unsupported datum fields, including
+another `Namespace` and nonempty `Timestamps` and `OffsetTimestamps`, remain rejected.
 Unknown legacy operation names return HTTP 404 `UnknownOperationException` before
 body parsing. Recognized operations outside the supported set return HTTP 400
 `UnsupportedOperation`, including the console's `GetMetricData` with `Defaults` and
