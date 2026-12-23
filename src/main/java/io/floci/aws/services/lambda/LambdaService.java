@@ -620,10 +620,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // and a cross-partition ARN return the same AccessDeniedException, so Floci returns that for
     // both rather than inventing a distinction the API does not make.
     //
-    // Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one,
-    // and it does not yet resolve another account's layer its owner granted with
-    // AddLayerVersionPermission. Refusing is the faithful default: it is the answer AWS gives to
-    // every foreign ARN except a public or granted layer. floci.services.lambda
+    // Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one.
+    // It does hold a layer another account of this Floci published and granted to the caller with
+    // AddLayerVersionPermission, and that resolves when the layer's policy allows the caller. Refusing
+    // is the faithful default for every other foreign ARN: it is the answer AWS gives to every
+    // foreign ARN except a public or granted layer. floci.services.lambda
     // .accept-external-layer-arns records a same-partition foreign ARN unresolved instead, which
     // is what a stack attaching Powertools or the AppConfig extension needs. Cross-partition
     // stays refused even then, because partitions are isolated and no policy can reach across
@@ -635,6 +636,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 continue;
             }
             if (layerService.isForeignLayerArn(arn)) {
+                if (layerService.isSharedWithCaller(arn)) {
+                    LOG.debugv("Layer {0} is shared with the caller by its policy; recorded on the function", arn);
+                    continue;
+                }
                 if (!layerService.isForeignPartitionLayerArn(arn) && AwsManagedLayers.find(arn).isPresent()) {
                     // A layer AWS publishes for every account: it resolves for any caller, as on the live service.
                     LOG.debugv("Layer {0} is an AWS-managed layer; recorded on the function", arn);

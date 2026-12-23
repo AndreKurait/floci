@@ -84,6 +84,17 @@ public class LambdaLayerService implements AccountPurgeable {
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
     private final LambdaPackageAccess packageAccess;
+    /** Decides which layers of other accounts are shared with a caller; null shares none. */
+    private final LambdaSharedLayers sharedLayers;
+
+    public LambdaLayerService(LambdaLayerStore layerStore,
+                              ZipExtractor zipExtractor,
+                              EmulatorConfig config,
+                              RegionResolver regionResolver,
+                              S3Service s3Service,
+                              LambdaPackageAccess packageAccess) {
+        this(layerStore, zipExtractor, config, regionResolver, s3Service, packageAccess, null);
+    }
 
     @Inject
     public LambdaLayerService(LambdaLayerStore layerStore,
@@ -91,13 +102,15 @@ public class LambdaLayerService implements AccountPurgeable {
                               EmulatorConfig config,
                               RegionResolver regionResolver,
                               S3Service s3Service,
-                              LambdaPackageAccess packageAccess) {
+                              LambdaPackageAccess packageAccess,
+                              LambdaSharedLayers sharedLayers) {
         this.layerStore = layerStore;
         this.zipExtractor = zipExtractor;
         this.config = config;
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
         this.packageAccess = packageAccess;
+        this.sharedLayers = sharedLayers;
     }
 
     /** The caller's stored layer version a layer version ARN selects; empty for another ARN or no such version. */
@@ -220,7 +233,8 @@ public class LambdaLayerService implements AccountPurgeable {
     }
 
     /**
-     * Returns information about a specific layer version.
+     * Returns information about a specific layer version: the caller's own, or, named by its ARN, one of another
+     * account its policy shares with the caller ({@link LambdaSharedLayers}).
      */
     public LambdaLayerVersion getLayerVersion(String region, String layerName, long versionNumber) {
         if (AwsArnUtils.looksLikeArn(layerName)) {
@@ -229,6 +243,21 @@ public class LambdaLayerService implements AccountPurgeable {
         return layerStore.get(region, layerName, versionNumber)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Layer version " + versionNumber + " for layer " + layerName + " not found.", 404));
+    }
+
+    /**
+     * The caller's own layer version, found as {@link #getLayerVersion} finds it but never one shared by another
+     * account: what changes or reads a layer version's policy, which only the account that owns it may do.
+     */
+    public LambdaLayerVersion getOwnLayerVersion(String region, String layerName, long versionNumber) {
+        if (AwsArnUtils.looksLikeArn(layerName)) {
+            LambdaLayerVersion own = findOwnLayerVersionByArn(layerName + ":" + versionNumber);
+            if (own == null) {
+                throw new AwsException("ResourceNotFoundException", "The resource you requested does not exist.", 404);
+            }
+            return own;
+        }
+        return getLayerVersion(region, layerName, versionNumber);
     }
 
     /**
@@ -340,7 +369,7 @@ public class LambdaLayerService implements AccountPurgeable {
      */
     public void deleteLayerVersion(String region, String layerName, long versionNumber) {
         LambdaLayerVersion lv = AwsArnUtils.looksLikeArn(layerName)
-                ? findLayerVersionByArn(layerName + ":" + versionNumber)
+                ? findOwnLayerVersionByArn(layerName + ":" + versionNumber)
                 : layerStore.get(region, layerName, versionNumber).orElse(null);
         if (lv == null) {
             // AWS returns 204 even if the layer version doesn't exist
@@ -389,6 +418,14 @@ public class LambdaLayerService implements AccountPurgeable {
     }
 
     private LambdaLayerVersion findLayerVersionByArn(String layerVersionArn) {
+        LambdaLayerVersion own = findOwnLayerVersionByArn(layerVersionArn);
+        if (own != null || sharedLayers == null) {
+            return own;
+        }
+        return sharedLayers.sharedWithCaller(layerVersionArn).orElse(null);
+    }
+
+    private LambdaLayerVersion findOwnLayerVersionByArn(String layerVersionArn) {
         if (layerVersionArn == null || layerVersionArn.isEmpty()) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("arn"));
@@ -407,8 +444,7 @@ public class LambdaLayerService implements AccountPurgeable {
                     "Invalid layer version " + layerVersionArn, 400);
         }
         // A foreign account is a miss rather than a substitution: resolveLayerByArn scopes the
-        // lookup to the caller's own account. This is where cross-account sharing would hook in
-        // if layer permissions were ever implemented.
+        // lookup to the caller's own account.
         return resolveLayerByArn(layerVersionArn);
     }
 
@@ -444,8 +480,9 @@ public class LambdaLayerService implements AccountPurgeable {
 
     /**
      * Resolves initialization input against the stored function's scope. Provisioned workers
-     * run outside a request; the ambient account must not select another account's layer.
-     * Cross-account sharing remains unsupported.
+     * run outside a request; the ambient account must not select another account's layer. A layer of another
+     * account resolves only when its policy shares it with the root of {@code accountId}
+     * ({@link LambdaSharedLayers#sharedWithAccount}).
      */
     public LambdaLayerVersion resolveLayerByArnForAccount(
             String layerVersionArn, String accountId, String functionRegion) {
@@ -453,9 +490,12 @@ public class LambdaLayerService implements AccountPurgeable {
         if (arn == null || accountId == null || accountId.isBlank()
                 || functionRegion == null || functionRegion.isBlank()
                 || !"lambda".equals(arn.service())
-                || AwsArnUtils.isForeignPartition(arn, regionResolver.partitionForRegion(functionRegion))
-                || AwsArnUtils.isForeignAccount(arn, accountId)) {
+                || AwsArnUtils.isForeignPartition(arn, regionResolver.partitionForRegion(functionRegion))) {
             return null;
+        }
+        if (AwsArnUtils.isForeignAccount(arn, accountId)) {
+            return sharedLayers == null ? null
+                    : sharedLayers.sharedWithAccount(layerVersionArn, accountId, functionRegion).orElse(null);
         }
         String[] resourceParts = arn.resource().split(":");
         if (resourceParts.length != 3) {
@@ -477,8 +517,8 @@ public class LambdaLayerService implements AccountPurgeable {
      * than the caller's, so Floci cannot decide whether it exists. On the live service such a
      * layer resolves through its resource policy, measured against ap-southeast-1: an ARN in
      * another account whose name and version match a layer of the caller's own is
-     * {@code AccessDeniedException}, never a substitution. Floci does not yet resolve another
-     * account's layer its owner granted with AddLayerVersionPermission, so it treats every foreign
+     * {@code AccessDeniedException}, never a substitution. Floci resolves such a layer only when its
+     * owner shared it with the caller ({@link #isSharedWithCaller}), and treats every other foreign
      * ARN as unknowable rather than resolving it inside the caller's own partition.
      */
     public boolean isForeignLayerArn(String layerVersionArn) {
@@ -487,6 +527,17 @@ public class LambdaLayerService implements AccountPurgeable {
             return false;
         }
         return isForeignLayerArn(arn);
+    }
+
+    /**
+     * Whether the layer version ARN names a layer of another account of the caller's partition whose
+     * resource-based policy, added by its owner with AddLayerVersionPermission, allows the caller of the
+     * current request {@code lambda:GetLayerVersion}: the layer a function may use and GetLayerVersion
+     * returns. A layer with no policy, one that names other principals or a condition the caller does
+     * not meet, and one that does not exist, are not shared.
+     */
+    public boolean isSharedWithCaller(String layerVersionArn) {
+        return sharedLayers != null && sharedLayers.sharedWithCaller(layerVersionArn).isPresent();
     }
 
     /**

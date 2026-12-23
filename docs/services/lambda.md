@@ -907,9 +907,10 @@ An ARN naming another account or another partition is answered on the live servi
 resource policy: an AWS-managed public layer resolves, and everything else is
 `AccessDeniedException`. Measured on `CreateFunction` in ap-southeast-1, a foreign-account ARN and
 a cross-partition ARN return the same `AccessDeniedException`, so Floci returns that for both.
-Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one, and it does
-not yet resolve another account's layer its owner granted (see Layer permissions below); refusing is
-the faithful default, being the answer AWS gives to every foreign ARN except a public or granted one.
+Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one. It does resolve
+a layer another account of this Floci published and granted to the caller (see Layer permissions below);
+refusing is the faithful default for every other foreign ARN, being the answer AWS gives to every
+foreign ARN except a public or granted one.
 
 Set `floci.services.lambda.accept-external-layer-arns: true`
 (`FLOCI_SERVICES_LAMBDA_ACCEPT_EXTERNAL_LAYER_ARNS`) to record a same-partition foreign ARN on the
@@ -938,8 +939,18 @@ version ... does not have any resource policy."). The policy goes with the versi
 Under IAM enforcement it is the version's resource policy, owned by the account in its ARN, so a caller
 in another account is refused `lambda:GetLayerVersion` on it until the owner grants that account, as
 AWS's "the owner of that account must grant your account permission in a resource-based policy" says.
-Reading another account's layer version once granted is not served yet: `GetLayerVersionByArn` still
-resolves a layer only in the caller's own account.
+A layer version of another account of this Floci whose policy allows the caller `lambda:GetLayerVersion`
+(its account root or `*`, or `*` with an `aws:PrincipalOrgID` condition the caller's organization meets)
+is read as the owner's layer: `GetLayerVersion` with the ARN as `LayerName`, `GetLayerVersionByArn`,
+`CreateFunction` and `UpdateFunctionConfiguration` resolve it, and a function in the granted account
+mounts it at `/opt` when the policy allows that account's root. A policy naming only a user or a role of
+the account shares the layer with that caller's requests but does not mount it when the function starts,
+which has no caller to ask. A layer with no policy, one naming other accounts, one whose condition the
+caller does not meet, and one that does not exist stay refused or missing exactly as before, and a
+layer shared with a caller is only read: `DeleteLayerVersion`, `AddLayerVersionPermission`,
+`GetLayerVersionPolicy` and `RemoveLayerVersionPermission` act on the caller's own layer versions alone.
+With IAM enforcement on, the caller's own policies are asked for `lambda:GetLayerVersion` as well, so a
+grant in the layer's policy alone does not let a caller whose own policies do not allow it use the layer.
 
 **Layers under IAM enforcement:** `CreateFunction` and `UpdateFunctionConfiguration` are also
 checked as `lambda:GetLayerVersion` on each layer version their `Layers` give, as the developer
@@ -1035,7 +1046,7 @@ and regions do not borrow that allocation.
 Layer initialization uses the stored function's account and partition, including background
 workers without a request context. An unresolved configured layer or missing layer directory
 fails provisioned initialization; it is never silently omitted from a `READY` environment.
-Cross-account layer sharing remains unsupported.
+A layer of another account resolves there only when its policy allows the root of the function's account.
 
 With IAM enforcement enabled, these operations authorize the function owner and qualifier
 against the caller's identity policy and the owner's function policy. A cross-account grant

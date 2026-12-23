@@ -184,7 +184,7 @@ public class LambdaLayerPolicyService {
     /** The caller's layer version the name or ARN and the number select, refused as AWS refuses a missing one. */
     private LambdaLayerVersion version(String region, String layerName, long versionNumber) {
         try {
-            return layerService.getLayerVersion(region, layerName, versionNumber);
+            return layerService.getOwnLayerVersion(region, layerName, versionNumber);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
