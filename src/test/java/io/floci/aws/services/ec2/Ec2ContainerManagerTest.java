@@ -2671,6 +2671,10 @@ class Ec2ContainerManagerTest {
         harness.manager.reboot(instance);
         awaitUntil(() -> exitWatches.size() == 2, Duration.ofSeconds(5));
         liveness.set(ContainerLiveness.NOT_RUNNING);
+        // The reboot has still work to do once it watches again. Until its end the container counts as running, and an
+        // exit as the reboot's own.
+        awaitUntil(() -> harness.manager.probeContainer(TEST_CONTAINER_ID) == ContainerLiveness.NOT_RUNNING,
+                Duration.ofSeconds(5));
         exitWatches.getLast().onNext(exitStatus(130));
 
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
