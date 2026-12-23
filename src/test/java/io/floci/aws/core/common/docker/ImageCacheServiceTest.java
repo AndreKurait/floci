@@ -922,6 +922,11 @@ class ImageCacheServiceTest {
                     if (image == null) {
                         throw new NotFoundException("manifest unknown: " + reference);
                     }
+                    if (reference.contains("@") && local.containsKey(reference)) {
+                        // The registry has another platform's image for it by now.
+                        throw new DockerClientException("Could not pull image: cannot overwrite digest "
+                                + reference.substring(reference.indexOf('@') + 1));
+                    }
                     store(reference, image);
                     String digest = registryDigests.get(reference);
                     if (digest != null) {
@@ -1039,6 +1044,56 @@ class ImageCacheServiceTest {
         assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64"));
         assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
         assertEquals(1, daemon.pulls.get());
+    }
+
+    @Test
+    void theSecondPlatformOfAPinnedImageComesByItsTag() throws Exception {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.registry.put(PINNED_IMAGE, image("sha256:amd64", "registry@" + PINNED_DIGEST));
+        daemon.registry.put("registry:2", image("sha256:arm64").withArch("arm64"));
+        daemon.registryDigests.put("registry:2", PINNED_DIGEST);
+        ImageCacheService service = newService(daemon.client);
+        assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
+
+        List<LogRecord> records = LogCapture.capture(ImageCacheService.class,
+                () -> assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64")));
+
+        assertEquals(3, daemon.pulls.get(), "by the digest for each platform, then by the tag");
+        assertEquals(List.of("linux/amd64", "linux/arm64", "linux/arm64"), daemon.pullPlatforms);
+        assertTrue(records.stream().noneMatch(record -> record.getMessage().contains("another version")));
+        assertEquals("sha256:arm64", newService(daemon.client).ensureImageExists(PINNED_IMAGE, "linux/arm64"),
+                "also after a restart, when Docker has both");
+        assertEquals("sha256:amd64", service.ensureImageExists(PINNED_IMAGE, "linux/amd64"));
+    }
+
+    @Test
+    void aTagThatHasMovedOnIsNamedWhenItGivesTheSecondPlatform() throws Exception {
+        FakeDaemon daemon = new FakeDaemon();
+        daemon.registry.put(PINNED_IMAGE, image("sha256:amd64", "registry@" + PINNED_DIGEST));
+        daemon.registry.put("registry:2", image("sha256:arm64").withArch("arm64"));
+        daemon.registryDigests.put("registry:2", "sha256:" + "b".repeat(64));
+        ImageCacheService service = newService(daemon.client);
+        service.ensureImageExists(PINNED_IMAGE, "linux/amd64");
+
+        List<LogRecord> records = LogCapture.capture(ImageCacheService.class,
+                () -> assertEquals("sha256:arm64", service.ensureImageExists(PINNED_IMAGE, "linux/arm64")));
+
+        assertEquals(1, records.stream().filter(record -> record.getMessage().contains("another version")).count());
+    }
+
+    @Test
+    void theSecondPlatformOfAnImageWithoutATagIsNotToBeHad() {
+        FakeDaemon daemon = new FakeDaemon();
+        String untagged = "registry@" + PINNED_DIGEST;
+        daemon.registry.put(untagged, image("sha256:amd64", untagged));
+        ImageCacheService service = newService(daemon.client);
+        service.ensureImageExists(untagged, "linux/amd64");
+
+        DockerClientException failure = assertThrows(DockerClientException.class,
+                () -> service.ensureImageExists(untagged, "linux/arm64"));
+
+        assertTrue(failure.getMessage().contains("cannot overwrite digest"), failure.getMessage());
+        assertEquals(2, daemon.pulls.get(), "a repetition would fail the same way");
     }
 
     @Test
