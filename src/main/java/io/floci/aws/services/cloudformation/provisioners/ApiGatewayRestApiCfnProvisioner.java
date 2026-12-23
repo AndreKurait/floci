@@ -657,9 +657,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * request made directly needs it: a CreateRestApi with a {@code policy}, an UpdateRestApi patching
      * {@code /policy}, and an ImportRestApi or PutRestApi whose OpenAPI document holds
      * {@code x-amazon-apigateway-policy}. It is decided for the stack's service role or the caller of the operation
-     * ({@link CfnResourceAccess}), before anything changes. A property an update leaves as it was is not asked for,
-     * as CloudFormation makes no call for it. The writes that undo a failed update put back the policy the API had,
-     * which the update changed only after this check.
+     * ({@link CfnResourceAccess}), before anything changes. An update asks for it when it adds, changes or drops the
+     * Policy or changes the Body or BodyS3Location, and also when the policy it ends with is not the one the API has:
+     * the update writes the declared Policy and applies the OpenAPI document again whatever changed, so a Ref that
+     * resolves to another value, a document in S3 with new content, or a policy changed on the API since all give it
+     * another policy. The policy it ends with is the declared Policy, else the one of the document. The writes that
+     * undo a failed update put back the policy the API had, which the update changed only after this check.
      *
      * @throws AwsException {@code AccessDenied} when the policy may not be given
      */
@@ -671,7 +674,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         PropertyChanges changes = ctx.changes(REST_API, props);
         boolean created = existing == null;
         String region = ctx.region();
-        if ((policy != null || dropsPolicy) && (created || dropsPolicy || changed(changes, "Policy"))) {
+        String stored = created ? null : existing.getPolicy();
+        if (policy != null ? created || changed(changes, "Policy") || !samePolicy(stored, policy) : dropsPolicy) {
             if (created) {
                 access.requireAction(UPDATE_POLICY_ACTION, "apigateway:CreateRestApi",
                         objectMapper.createObjectNode().put("name", name).put("policy", policy), region);
@@ -682,8 +686,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 access.requireAction(UPDATE_POLICY_ACTION, "apigateway:UpdateRestApi", request, region);
             }
         }
-        if (openApiDocument == null || !openApiDocument.hasNonNull(POLICY_EXTENSION)
-                || !(created || changed(changes, "Body") || changed(changes, "BodyS3Location"))) {
+        // The declared Policy is applied after the document, so it is the one the API ends with and was asked for above.
+        String documentPolicy = openApiDocument == null || !openApiDocument.hasNonNull(POLICY_EXTENSION) ? null
+                : policyText(openApiDocument.get(POLICY_EXTENSION));
+        if (policy != null || documentPolicy == null || !(created || changed(changes, "Body")
+                || changed(changes, "BodyS3Location") || !samePolicy(stored, documentPolicy))) {
             return;
         }
         ObjectNode imported = objectMapper.createObjectNode();
@@ -693,6 +700,27 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         imported.set(POLICY_EXTENSION, openApiDocument.get(POLICY_EXTENSION));
         access.requireAction(UPDATE_POLICY_ACTION, created ? "apigateway:ImportRestApi" : "apigateway:PutRestApi",
                 imported, region);
+    }
+
+    /** The text of a policy a document holds, as an object or as its string form. */
+    private static String policyText(JsonNode policy) {
+        return policy.isString() ? JsonNodes.asText(policy) : policy.toString();
+    }
+
+    /** Whether {@code stored}, the policy of an API (none when null or blank), and {@code ending} are the same JSON. */
+    private boolean samePolicy(String stored, String ending) {
+        if (stored == null || stored.isBlank()) {
+            return ending == null || ending.isBlank();
+        }
+        if (ending == null || ending.isBlank()) {
+            return false;
+        }
+        try {
+            return objectMapper.readTree(stored).equals(objectMapper.readTree(ending));
+        } catch (JacksonException e) {
+            LOG.debugv(e, "A REST API policy is no JSON document");
+            return stored.equals(ending);
+        }
     }
 
     /** Whether the update added, changed or dropped the property {@code name}. */

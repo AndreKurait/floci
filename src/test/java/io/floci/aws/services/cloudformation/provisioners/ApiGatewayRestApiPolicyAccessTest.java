@@ -69,6 +69,7 @@ class ApiGatewayRestApiPolicyAccessTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private ApiGatewayService gateway;
+    private CfnS3Documents documents;
     private ApiGatewayRestApiCfnProvisioner unchecked;
 
     @BeforeEach
@@ -76,6 +77,7 @@ class ApiGatewayRestApiPolicyAccessTest {
         gateway = new ApiGatewayService(new InMemoryStorageFactory(ACCOUNT),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(TlsCertificateManager.class),
                 new RegionResolver(REGION, ACCOUNT), mock(ApiGatewayV2Service.class));
+        documents = mock(CfnS3Documents.class);
         unchecked = provisioner(CfnResourceAccesses.unchecked());
     }
 
@@ -267,6 +269,63 @@ class ApiGatewayRestApiPolicyAccessTest {
         assertEquals("v2", gateway.getRestApi(REGION, r.getPhysicalId()).getDescription());
     }
 
+    @Test
+    void anUpdatePutsBackAPolicyChangedOnTheApiOnlyWithThePermission() throws Exception {
+        StackResource r = created(DECLARED);
+        gateway.updateRestApi(REGION, r.getPhysicalId(), List.of(Map.of("op", "replace", "path", "/policy",
+                "value", mapper.readTree(OTHER_POLICY).toString())));
+        String changed = gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).orElseThrow();
+        String update = "{\"Name\": \"shop\", \"Description\": \"v2\", \"Policy\": " + POLICY + "}";
+
+        AwsException refused = assertThrows(AwsException.class, () -> enforcing(DENY_POLICY_UPDATES).provision(r,
+                props(update), context(r.getPhysicalId(), props(DECLARED))));
+
+        assertRefused(refused);
+        assertEquals(changed, gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).orElseThrow());
+        enforcing(ALLOW_ALL).provision(r, props(update), context(r.getPhysicalId(), props(DECLARED)));
+        assertEquals(mapper.readTree(POLICY), mapper.readTree(
+                gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).orElseThrow()));
+    }
+
+    @Test
+    void anUpdateThatAppliesADocumentPolicyTheApiNoLongerHasNeedsThePermission() throws Exception {
+        String properties = "{\"Name\": \"shop\", \"Body\": " + DOCUMENT_WITH_POLICY + "}";
+        StackResource r = created(properties);
+        gateway.updateRestApi(REGION, r.getPhysicalId(),
+                List.of(Map.of("op", "replace", "path", "/policy", "value", "")));
+        String update = "{\"Name\": \"shop\", \"Description\": \"v2\", \"Body\": " + DOCUMENT_WITH_POLICY + "}";
+
+        AwsException refused = assertThrows(AwsException.class, () -> enforcing(DENY_POLICY_UPDATES).provision(r,
+                props(update), context(r.getPhysicalId(), props(properties))));
+
+        assertRefused(refused);
+        assertTrue(gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).isEmpty());
+    }
+
+    @Test
+    void anUpdateWhoseDocumentInS3HasNewContentNeedsThePermission() throws Exception {
+        String properties = "{\"Name\": \"shop\", \"BodyS3Location\": {\"Bucket\": \"docs\", \"Key\": \"api.json\"}}";
+        when(documents.read(any(), any())).thenReturn(DOCUMENT, DOCUMENT_WITH_POLICY);
+        StackResource r = created(properties);
+
+        AwsException refused = assertThrows(AwsException.class, () -> enforcing(DENY_POLICY_UPDATES).provision(r,
+                props(properties), context(r.getPhysicalId(), props(properties))));
+
+        assertRefused(refused);
+        assertTrue(gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).isEmpty());
+    }
+
+    @Test
+    void anUpdateWhoseDocumentInS3IsTheSameNeedsNoSuchCheck() throws Exception {
+        String properties = "{\"Name\": \"shop\", \"BodyS3Location\": {\"Bucket\": \"docs\", \"Key\": \"api.json\"}}";
+        when(documents.read(any(), any())).thenReturn(DOCUMENT_WITH_POLICY);
+        StackResource r = created(properties);
+
+        enforcing(DENY_POLICY_UPDATES).provision(r, props(properties), context(r.getPhysicalId(), props(properties)));
+
+        assertTrue(gateway.findRestApiPolicy(ACCOUNT, REGION, r.getPhysicalId()).isPresent());
+    }
+
     private static void assertRefused(AwsException refused) {
         assertEquals("AccessDenied", refused.getErrorCode());
         assertTrue(refused.getMessage().contains(UPDATE_POLICY), refused.getMessage());
@@ -277,7 +336,7 @@ class ApiGatewayRestApiPolicyAccessTest {
     }
 
     private ApiGatewayRestApiCfnProvisioner provisioner(CfnResourceAccess access) {
-        return new ApiGatewayRestApiCfnProvisioner(gateway, mock(CfnS3Documents.class), mapper, access);
+        return new ApiGatewayRestApiCfnProvisioner(gateway, documents, mapper, access);
     }
 
     /** A stack's API as its first template made it, with no check in the way. */
