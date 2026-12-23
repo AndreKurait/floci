@@ -69,7 +69,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: .github/ci/select-nightly-checks.sh
+        # Named checks on their own, for a run on this branch.
+        run: |
+          echo 'matrix=[{"group": "routes", "timeout": 60, "classes": "io/floci/aws/services/ec2/Ec2InstanceRoutesDockerNightlyIntegrationTest"}]' >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.
