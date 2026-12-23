@@ -487,6 +487,16 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                                r"daemon\."),
               ("UpdateDaemon", r"The Amazon Resource Name \(ARN\) of the daemon task definition to use for the "
                                r"updated daemon\."))),
+        # The instance profile of an ECS Managed Instances capacity provider, whose role the user guide has the caller
+        # allowed to pass: "you must grant your user permission to pass the role to Amazon ECS".
+        *({"type": shape, "member": "ec2InstanceProfileArn", "reads": "namesInstanceProfile",
+           "page": ECS + f"API_{shape}.html", "entry": f"ECS-Type-{shape}-ec2InstanceProfileArn", "says": says,
+           "guide": {"page": ECS_GUIDE + "managed-instances-instance-profile.html",
+                     "says": r"you must grant your user permission to pass the role to Amazon ECS\."}}
+          for shape, says in (
+              ("InstanceLaunchTemplate", r"The Amazon Resource Name \(ARN\) of the instance profile that Amazon ECS "
+                                         r"applies to Amazon ECS Managed Instances\."),
+              ("InstanceLaunchTemplateUpdate", r"The updated Amazon Resource Name \(ARN\) of the instance profile\."))),
     ),
     "es": (
         {"type": "SAMLOptionsInput", "member": "MasterBackendRole", "reads": "passesNone",

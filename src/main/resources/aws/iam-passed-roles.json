@@ -1166,7 +1166,8 @@
       {"member": "customRoleArn", "passedTo": "ecr"}
     ]},
     "ecs:CreateCapacityProvider": {"passedTo": ["ecs"], "roles": [
-      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"}
+      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"},
+      {"member": "managedInstancesProvider.instanceLaunchTemplate.ec2InstanceProfileArn", "passedTo": "ecs", "instanceProfile": true}
     ]},
     "ecs:CreateDaemon": {"passedTo": ["ecs-tasks"], "roles": [
       {"member": "daemonTaskDefinitionArn", "passedTo": "ecs-tasks", "taskDefinition": "daemon-task-definition"}
@@ -1212,7 +1213,8 @@
       {"member": "volumeConfigurations[].managedEBSVolume.roleArn", "passedTo": "ecs"}
     ]},
     "ecs:UpdateCapacityProvider": {"passedTo": ["ecs"], "roles": [
-      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"}
+      {"member": "managedInstancesProvider.infrastructureRoleArn", "passedTo": "ecs"},
+      {"member": "managedInstancesProvider.instanceLaunchTemplate.ec2InstanceProfileArn", "passedTo": "ecs", "instanceProfile": true}
     ]},
     "ecs:UpdateDaemon": {"passedTo": ["ecs-tasks"], "roles": [
       {"member": "daemonTaskDefinitionArn", "passedTo": "ecs-tasks", "taskDefinition": "daemon-task-definition"}

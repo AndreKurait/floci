@@ -13,6 +13,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
@@ -76,7 +77,8 @@ class CfnRoleRequestsTest {
             AWS::BedrockAgentCore::Runtime | {"RoleArn":"@a"} | a>bedrock-agentcore
             AWS::CloudFormation::StackSet | {"AdministrationRoleARN":"@a"} | a>cloudformation
             AWS::CloudTrail::Trail | {"CloudWatchLogsRoleArn":"@a"} | a>cloudtrail
-            AWS::CodeBuild::Project | {"ServiceRole":"@a","BuildBatchConfig":{"ServiceRole":"@b"}} | a>codebuild b>codebuild
+            AWS::CodeBuild::Project | {"ServiceRole":"@a","BuildBatchConfig":{"ServiceRole":"@b"},"ResourceAccessRole":"@c"} | \
+            a>codebuild b>codebuild c>codebuild
             AWS::CodeDeploy::DeploymentGroup | {"ServiceRoleArn":"@a"} | a>codedeploy
             AWS::CodePipeline::Pipeline | {"RoleArn":"@a","Stages":[{"OnSuccess":{"Conditions":[{"Rules":[{"RoleArn":"@b"}]}]}}]} | a>codepipeline b>codepipeline
             AWS::Cognito::UserPool | {"SmsConfiguration":{"SnsCallerArn":"@a"}} | a
@@ -84,7 +86,8 @@ class CfnRoleRequestsTest {
             AWS::Cognito::UserPoolGroup | {"RoleArn":"@a"} | a
             AWS::EC2::FlowLog | {"DeliverLogsPermissionArn":"@a"} | a>vpc-flow-logs
             AWS::EC2::LaunchTemplate | {"LaunchTemplateData":{"IamInstanceProfile":{"Arn":"%1$s"}}} | launched>ec2
-            AWS::ECS::CapacityProvider | {"ManagedInstancesProvider":{"InfrastructureRoleArn":"@a"}} | a>ecs
+            AWS::ECS::CapacityProvider | {"ManagedInstancesProvider":{"InfrastructureRoleArn":"@a","InstanceLaunchTemplate":{"Ec2InstanceProfileArn":"%1$s"}}} | \
+            a>ecs launched>ecs
             AWS::ECS::Service | {"TaskDefinition":"web:1","Role":"@a","LoadBalancers":[{"AdvancedConfiguration":{"RoleArn":"@b"}}],"VolumeConfigurations":[{"ManagedEBSVolume":{"RoleArn":"@c"}}]} | a>ecs b>ecs c>ecs task>ecs-tasks
             AWS::ECS::TaskDefinition | {"TaskRoleArn":"@a","ExecutionRoleArn":"@b"} | a>ecs-tasks b>ecs-tasks
             AWS::EFS::FileSystem | {"ReplicationConfiguration":{"Destinations":[{"RoleArn":"@a"}]}} | a>elasticfilesystem
@@ -134,18 +137,20 @@ class CfnRoleRequestsTest {
     }
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private IamService iam;
+    private List<PassedRoleLookup> lookups;
     private CfnResourceAccess access;
 
     @BeforeEach
     void holdTheRoles() {
-        IamService iam = mock(IamService.class);
+        iam = mock(IamService.class);
         for (String name : List.of("a", "b", "c", "d", "launched")) {
             when(iam.findRole(ACCOUNT, name)).thenReturn(Optional.of(new IamRole("AROA", name, "/", ROLES + name, "{}")));
         }
         InstanceProfile profile = new InstanceProfile("AIPA", "profile", "/", PROFILE);
         profile.getRoleNames().add("launched");
         when(iam.findInstanceProfile(ACCOUNT, "profile")).thenReturn(Optional.of(profile));
-        access = CfnResourceAccesses.enforcing("{}", iam, List.of(new PassedRoleLookup() {
+        lookups = List.of(new PassedRoleLookup() {
             @Override
             public List<String> taskDefinitionRoles(String kind, String reference, String region) {
                 return List.of(ROLES + "task");
@@ -156,7 +161,8 @@ class CfnRoleRequestsTest {
                                                                   String version, String region) {
                 return Optional.of("profile");
             }
-        }));
+        });
+        access = CfnResourceAccesses.enforcing("{}", iam, lookups);
     }
 
     @Test
@@ -229,6 +235,9 @@ class CfnRoleRequestsTest {
             "AWS::CodeBuild::Project | {\"serviceRole\":\"@a\"}",
             "AWS::CodeBuild::Project | {\"ServiceRole\":\"@a\",\"serviceRole\":\"@b\"}",
             "AWS::CodeBuild::Project | {\"BuildBatchConfig\":{\"ServiceRole\":\"@a\",\"serviceRole\":\"@b\"}}",
+            "AWS::CodeBuild::Project | {\"resourceAccessRole\":\"@a\"}",
+            "AWS::CodeBuild::Project | {\"ResourceAccessRole\":[\"@a\"]}",
+            "AWS::ECS::CapacityProvider | {\"ManagedInstancesProvider\":{\"InstanceLaunchTemplate\":{\"Ec2InstanceProfileArn\":[\"@a\"]}}}",
             "AWS::ECS::TaskDefinition | {\"taskRoleArn\":\"@a\"}",
             "AWS::StepFunctions::StateMachine | {\"RoleArn\":{\"Fn::Split\":[\"|\",\"@a\"]}}",
             "AWS::StepFunctions::StateMachine | {\"RoleArn\":[\"@a\"]}",
@@ -248,6 +257,34 @@ class CfnRoleRequestsTest {
         AwsException refused = assertThrows(AwsException.class, () -> passed(row[0], row[1], UnaryOperator.identity()));
 
         assertEquals("AccessDenied", refused.getErrorCode());
+    }
+
+    /**
+     * The role of the builds of a project and the role in the instance profile of ECS managed instances are passed to
+     * the service as the other roles of their types are: the deployer who may pass the others and not this one is
+     * refused, and the one who may pass it too is not.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "AWS::CodeBuild::Project | {\"ServiceRole\":\"@a\",\"ResourceAccessRole\":\"@c\"} | a | c",
+            "AWS::ECS::CapacityProvider | {\"ManagedInstancesProvider\":{\"InfrastructureRoleArn\":\"@a\","
+                    + "\"InstanceLaunchTemplate\":{\"Ec2InstanceProfileArn\":\"#profile\"}}} | a | launched"})
+    void aRoleOfAFieldIsPassedOnlyByWhoMayPassIt(String type, String properties, String others, String role) {
+        List<RoleRequest> requests = requests(type, properties);
+
+        AwsException refused = assertThrows(AwsException.class, () -> require(requests, others));
+        assertEquals("AccessDenied", refused.getErrorCode());
+        require(requests, others + "," + role);
+    }
+
+    /** What a request passes that the deployer may not pass is refused whichever of the requests it is in. */
+    @Test
+    void aFieldTheDeployerMayNotPassIsRefusedWhateverHeMayPassOfTheOthers() {
+        List<RoleRequest> requests = requests("AWS::CodeBuild::Project",
+                "{\"ServiceRole\":\"@a\",\"BuildBatchConfig\":{\"ServiceRole\":\"@b\"},\"ResourceAccessRole\":\"@c\"}");
+
+        assertThrows(AwsException.class, () -> require(requests, "a,b"));
+        require(requests, "a,b,c");
     }
 
     @Test
@@ -276,6 +313,26 @@ class CfnRoleRequestsTest {
         return CfnRoleRequests.of(type, mapper.readTree(properties.replace("@", ROLES)), engine).stream()
                 .flatMap(request -> access.passedRoles(request.operation(), request.body(), REGION).stream())
                 .map(CfnRoleRequestsTest::shown).sorted().collect(Collectors.joining(" "));
+    }
+
+    private List<RoleRequest> requests(String type, String properties) {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "stack", mapper,
+                UnaryOperator.identity());
+        return CfnRoleRequests.of(type, mapper.readTree(properties.replace("@", ROLES).replace("#profile", PROFILE)),
+                engine);
+    }
+
+    /** Asks for the roles of {@code requests} as a deployer who may pass the roles named in {@code mayPass} alone. */
+    private void require(List<RoleRequest> requests, String mayPass) {
+        String resources = Stream.of(mayPass.split(",")).map(name -> "\"" + ROLES + name + "\"")
+                .collect(Collectors.joining(","));
+        CfnResourceAccess deployer = CfnResourceAccesses.enforcing(
+                "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":[" + resources + "]}]}",
+                iam, lookups);
+        for (RoleRequest request : requests) {
+            deployer.requirePassedRoles(request.operation(), request.body(), REGION,
+                    deployer.passedRoles(request.operation(), request.body(), REGION));
+        }
     }
 
     private static String shown(Check check) {
