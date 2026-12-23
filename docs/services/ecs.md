@@ -1141,7 +1141,8 @@ their own, and their host volumes are directories of the Docker host, see [Host 
 
 - **Network mode `host`:** the containers run in the network namespace of the instance. They listen on its addresses,
   its security groups apply, and a target group of type `instance` reaches them like any process of the instance. The
-  instance's metadata answers at `169.254.169.254`, and the credentials of the task role at `169.254.170.2`. Two tasks
+  instance's metadata answers at `169.254.169.254`, and the credentials of the task role at `169.254.170.2`, which leads
+  to where the instance reaches Floci (a name is looked up by Floci, not with the instance's hosts file). Two tasks
   cannot listen on one port, so a task is placed on an instance where its ports are free. If there is none, it starts all
   the same and cannot listen, where AWS would not place it. The containers use the resolver and hosts file of the
   instance, so `extraHosts` has no effect. While security groups are enforced, a privileged container is refused, see
