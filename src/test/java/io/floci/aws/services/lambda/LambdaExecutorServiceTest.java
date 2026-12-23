@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -948,6 +949,41 @@ class LambdaExecutorServiceTest {
 
         assertSame(exited, executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
         verify(warmPool, times(1)).acquire(fn);
+    }
+
+    @Test
+    void theFutureOfAnEventEndsWithItsLastAttempt() {
+        LambdaExecutorService retryExecutor = retryingExecutor(null, eventInvokeConfig(2, 21600), RETRY_DELAY);
+        InvokeResult failure = failedAttempt("req-future");
+        List<Instant> enqueuedAt = failEveryAttempt(mock(RuntimeApiServer.class), failure);
+
+        CompletableFuture<InvokeResult> ended = retryExecutor.invokeEvent(fn, "{}".getBytes(), null);
+        time.advance(RETRY_DELAY.multipliedBy(3).minus(TICK));
+        assertEquals(2, enqueuedAt.size());
+        assertFalse(ended.isDone(), "one more attempt follows");
+        time.advance(TICK);
+
+        assertEquals(3, enqueuedAt.size());
+        assertSame(failure, ended.getNow(null));
+    }
+
+    @Test
+    void theFutureOfAnEventEndsWhenItsFunctionIsDeleted() {
+        LambdaService lambdaService = eventInvokeConfig(2, 21600);
+        LambdaExecutorService retryExecutor = retryingExecutor(null, lambdaService, RETRY_DELAY);
+        InvokeResult failure = failedAttempt("req-future-deleted");
+        failEveryAttempt(mock(RuntimeApiServer.class), failure);
+
+        CompletableFuture<InvokeResult> waiting = retryExecutor.invokeEvent(fn, "{}".getBytes(), null);
+        time.runDue();
+        retryExecutor.dropPending(fn);
+        time.advance(RETRY_DELAY);
+        assertSame(failure, waiting.getNow(null));
+
+        when(lambdaService.isLive(fn)).thenReturn(false);
+        InvokeResult gone = retryExecutor.invokeEvent(fn, "{}".getBytes(), null).getNow(null);
+        assertEquals("Unhandled", gone.getFunctionError());
+        assertTrue(new String(gone.getPayload()).contains("Function not found"));
     }
 
     @Test

@@ -4,7 +4,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -23,6 +22,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -71,7 +71,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
 
     @BeforeEach
     void stubHandler() {
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
                     String requestType = event.get("RequestType").asString();
@@ -83,7 +83,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
                         deleteReceived.countDown();
                     }
                     respond(event);
-                    return new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "req-1"));
                 });
     }
 

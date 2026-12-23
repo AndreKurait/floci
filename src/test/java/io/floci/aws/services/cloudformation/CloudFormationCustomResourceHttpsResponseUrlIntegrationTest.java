@@ -4,7 +4,6 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.SelfSignedTlsProfile;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.InjectMock;
@@ -25,6 +24,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -90,10 +90,10 @@ class CloudFormationCustomResourceHttpsResponseUrlIntegrationTest {
     void handlerRunsInNode() {
         originalPort = RestAssured.port;
         RestAssured.port = FLOCI_PORT;
-        when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
+        when(lambdaService.invokeEvent(any(), eq(SERVICE_TOKEN), any()))
                 .thenAnswer(inv -> {
                     runHandler((byte[]) inv.getArgument(2));
-                    return new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "req-1");
+                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "req-1"));
                 });
     }
 

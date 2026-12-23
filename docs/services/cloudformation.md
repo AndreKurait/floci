@@ -1773,7 +1773,13 @@ CreationPolicy and `SignalResource` signaling are not implemented by this path.
 Lambda. floci supports two shapes:
 
 - **Direct custom resources** — floci invokes the handler Lambda with the CloudFormation custom-resource
-  event and waits for it to `PUT` its `SUCCESS`/`FAILED` result to the response URL. Inline `ZipFile`
+  event and waits for it to `PUT` its `SUCCESS`/`FAILED` result to the response URL. The invocation is
+  asynchronous, as CloudFormation's is: a failed attempt is
+  [repeated](lambda.md#asynchronous-invocation-retries-and-dead-letter-queues) after one minute and
+  again after two, and the result counts whenever it arrives, also when the function fails after it.
+  Once the last attempt has failed without a result, the resource fails with the function's error,
+  where CloudFormation waits out the `ServiceTimeout`. A handler that always fails therefore takes
+  three minutes; `FLOCI_SERVICES_LAMBDA_ASYNC_RETRY_DELAY_SECONDS=0` repeats without a wait. Inline `ZipFile`
   handlers get the `cfn-response` / `cfnresponse` module bundled in (see the Lambda row in
   [Supported Resource Types](#supported-resource-types)), so Solutions-style handlers work unmodified.
   The event's `StackId` is the id of the stack that contains the resource, the value
@@ -1788,7 +1794,7 @@ Lambda. floci supports two shapes:
 `ServiceTimeout` (1 to 3600 seconds) is how long a resource waits for its handler's answer on the response URL.
 A resource that sets it waits that long, so a handler that returns first and answers later succeeds, and one that
 never answers fails with a message naming the request id. A value outside the range fails the resource before
-anything is sent. A resource that sets none keeps the short wait after the invoke (10 seconds, or the Provider
+anything is sent. A resource that sets none keeps a short wait after its handler returned (10 seconds, or the Provider
 framework's 3 minutes), so a handler that never answers still fails in seconds. A `ServiceToken` that is an SNS
 topic ARN has the request published to the topic, and the resource waits, 3600 seconds unless `ServiceTimeout`
 says otherwise, for whatever consumes it to answer on the response URL.

@@ -1838,6 +1838,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return result;
     }
 
+    /**
+     * Invokes a function asynchronously, with the retries such an invocation gets, for a caller that waits for how it ends:
+     * the future gets the result of the last attempt. A durable function's execution has retries of its own, so it is waited
+     * for here.
+     */
+    public CompletableFuture<InvokeResult> invokeEvent(String region, String functionName, byte[] payload) {
+        InvokeTarget target = resolveInvokeTarget(region, functionName, null);
+        if (target.function().isDurable()) {
+            return CompletableFuture.completedFuture(
+                    invoke(region, functionName, payload, InvocationType.RequestResponse));
+        }
+        reportCustomResourceLiveness(payload);
+        return executorService.invokeEvent(target.function(), payload, target.qualifier());
+    }
+
     /** The function an Invoke runs, and the qualifier it was invoked through. */
     record InvokeTarget(LambdaFunction function, String qualifier) {
     }

@@ -10,7 +10,6 @@ import io.floci.aws.services.cloudformation.CustomResourceResponseStore;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
@@ -34,11 +34,10 @@ import java.util.function.Consumer;
  * of the former CloudFormation monolith.
  *
  * <p>A custom resource is backed by a Lambda named by its {@code ServiceToken}. CloudFormation
- * invokes that Lambda with a request event and the Lambda PUTs its result to the event's
- * {@code ResponseURL} (it does NOT return it). Floci points {@code ResponseURL} at
- * {@code CfnResponseController} and, because the invoke is synchronous, reads the captured response
- * as soon as the handler returns. Pattern 1 only: single-Lambda synchronous handlers (e.g. CDK
- * BucketDeployment). The async Provider framework (onEvent/isComplete polling) is not emulated.
+ * invokes that Lambda asynchronously with a request event, so a failed attempt is repeated as for any
+ * asynchronous invocation, and the Lambda PUTs its result to the event's {@code ResponseURL} (it does
+ * NOT return it). Floci points {@code ResponseURL} at {@code CfnResponseController} and takes the
+ * response when it arrives.
  *
  * <p>The {@code Custom::*} prefix is not enumerable, so it is not listed in {@link #resourceTypes()};
  * {@link CloudFormationResourceRegistry#forType} routes any unmatched {@code Custom::} type here.
@@ -57,10 +56,10 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     private static final int MIN_SERVICE_TIMEOUT_SECONDS = 1;
     private static final int MAX_SERVICE_TIMEOUT_SECONDS = 3600;
     /**
-     * How long to wait for a Lambda handler's ResponseURL callback after the synchronous invoke returns, when the
-     * resource sets no {@code ServiceTimeout}. The invoke already blocks until the handler finishes, so this only
-     * covers a PUT that lands fractionally after it returns, and a handler that never answers fails in seconds
-     * rather than after CloudFormation's hour. A resource that sets {@code ServiceTimeout} gets that wait instead.
+     * How long to wait for a Lambda handler's ResponseURL callback after its invocation ended, when the resource sets
+     * no {@code ServiceTimeout}. It only covers a PUT that lands fractionally later, so a handler that never answers
+     * fails in seconds rather than after CloudFormation's hour. A resource that sets {@code ServiceTimeout} gets that
+     * wait instead, counted from the request.
      */
     private static final Duration CR_RESPONSE_TIMEOUT = Duration.ofSeconds(10);
     /** Prefix of every attribute Floci keeps for itself; the others are the handler's {@code Data}. */
@@ -464,9 +463,16 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                         serviceTimeout == null ? Duration.ofSeconds(MAX_SERVICE_TIMEOUT_SECONDS) : serviceTimeout);
             }
 
-            byte[] payload = objectMapper.writeValueAsBytes(event);
-            InvokeResult result = lambdaService.invoke(region, serviceToken, payload,
-                    InvocationType.RequestResponse);
+            long sent = System.nanoTime();
+            CompletableFuture<InvokeResult> invocation = lambdaService.invokeEvent(region, serviceToken,
+                    objectMapper.writeValueAsBytes(event));
+            JsonNode response = customResourceResponseStore.awaitDuring(token, invocation,
+                    serviceTimeout == null ? Duration.ofSeconds(MAX_SERVICE_TIMEOUT_SECONDS) : serviceTimeout);
+            if (response != null) {
+                return response;
+            }
+            InvokeResult result = invocation.join();
+            // CloudFormation would wait out the ServiceTimeout here. No attempt follows, so nothing can answer any more.
             if (result.getFunctionError() != null) {
                 String body = result.getPayload() != null
                         ? new String(result.getPayload(), StandardCharsets.UTF_8) : "";
@@ -478,7 +484,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             // ServiceTimeout waits that long, as on CloudFormation.
             return serviceTimeout == null
                     ? customResourceResponseStore.await(token, CR_RESPONSE_TIMEOUT, serviceToken, region)
-                    : customResourceResponseStore.await(token, serviceTimeout);
+                    : customResourceResponseStore.await(token, serviceTimeout.minusNanos(System.nanoTime() - sent));
         } catch (AwsException e) {
             throw e;
         } catch (TimeoutException e) {
@@ -489,9 +495,15 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
                             + (serviceTimeout == null ? "" : " within its ServiceTimeout of "
                                     + serviceTimeout.toSeconds() + " seconds")
                             + ". Please check your logs for requestId [" + requestId + "].", 504);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AwsException("CustomResourceFailed",
+                    "Interrupted while waiting for custom resource " + logicalId, 500);
         } catch (Exception e) {
             throw new AwsException("CustomResourceFailed",
                     "Failed to invoke custom resource " + logicalId + ": " + e.getMessage(), 500);
+        } finally {
+            customResourceResponseStore.discard(token);
         }
     }
 
