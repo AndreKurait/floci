@@ -630,7 +630,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // is what a stack attaching Powertools or the AppConfig extension needs. Cross-partition
     // stays refused even then, because partitions are isolated and no policy can reach across
     // one, and because GetLayerVersionByArn already calls such an ARN invalid.
-    private void validateLayersResolvable(List<String> layerArns) {
+    //
+    // A version its owner took back or deleted but keeps for the functions of the caller's account is refused
+    // here whatever that flag says: those functions run with it, nothing new attaches it, and recorded
+    // unresolved it would be mounted into the new function at launch like into the ones that had it.
+    void validateLayersResolvable(List<String> layerArns) {
         if (layerArns == null || layerService == null) return;
         for (String arn : layerArns) {
             if (layerService.resolveLayerByArn(arn) != null) {
@@ -647,6 +651,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     continue;
                 }
                 boolean acceptable = !layerService.isForeignPartitionLayerArn(arn)
+                        && !layerService.isKeptForCaller(arn)
                         && config != null
                         && config.services().lambda().acceptExternalLayerArns();
                 if (!acceptable) {
