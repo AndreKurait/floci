@@ -5954,6 +5954,27 @@ def test_each_statement_is_checked_as_the_action_of_its_verb_on_its_table_or_ind
         r.statement_resources("dynamodb:ExecuteStatement", unknown, TABLES_ACTIONS, TABLES_FORMATS, models)
 
 
+def test_a_request_naming_an_index_is_checked_on_it_and_not_on_its_table():
+    policy = {"resources": ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"]}
+    table = {"type": "table", "fill": {"TableName": "TableName"}}
+    index = {"type": "index", "fill": {"IndexName": "IndexName", "TableName": "TableName"},
+             "arnOf": {"TableName": "table"}, "unless": {"IndexName": [None]}}
+    stream = {"types": ["stream"], "arn": "StreamArn"}
+    assert r.with_index_alone([index, table, stream], policy, TABLES_FORMATS) == [
+        index, dict(table, when={"IndexName": [None]}), stream]
+    # A request that cannot name an index is checked on its table as before.
+    assert r.with_index_alone([table], policy, TABLES_FORMATS) == [table]
+
+
+@pytest.mark.parametrize("documentation", [
+    "<p>The name of the table to describe. You can also provide the Amazon Resource Name (ARN) of the table in this "
+    "parameter.</p>",
+    "<p>The name or Amazon Resource Name (ARN) of the table containing the vector index.</p>",
+])
+def test_a_member_documented_as_taking_the_tables_arn_too_may_give_it(documentation):
+    assert r._documented_name_or_arn(documentation) == "table"
+
+
 def test_a_map_keyed_by_the_shape_a_types_name_has_names_that_type_by_its_keys():
     models = {"dynamodb": dynamodb_model()}
     assert r.with_map_keys([], ["table"], TABLES_FORMATS, models, "BatchGetItem") == [

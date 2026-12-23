@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Vendor what the Amazon DynamoDB developer guide says its PartiQL statements and transaction items need permission
-for into tools/aws/sources/dynamodb-permissions.json, a source of the IAM tables.
+"""Vendor what the Amazon DynamoDB developer guide says its PartiQL statements, transaction items and index reads need
+permission for into tools/aws/sources/dynamodb-permissions.json, a source of the IAM tables.
 
 The Service Reference authorizes ExecuteStatement, BatchExecuteStatement and ExecuteTransaction by the four PartiQL
 actions and TransactWriteItems by ConditionCheckItem, DeleteItem, PutItem and UpdateItem, but not which statement or
@@ -19,9 +19,19 @@ item takes which; botocore does not say it either. The developer guide does:
 
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html
 
+The Service Reference lists an index and its table for Query, but not that a request naming an index is checked on the
+index alone. The policy the guide gives for such a query does, naming no table:
+
+    The following permissions policy allows queries on a secondary index (TopScoreDateTimeIndex) ...
+      "Action": ["dynamodb:Query"],
+      "Resource": ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"]
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html
+
 This script copies the PartiQL page's list of required permissions and the transactions page's paragraph on the
-permissions of each kind of item, sentence by sentence, each with the names the page sets as code, as they stand.
-Nothing in the output is written by hand, and the generator reads it against botocore's requests.
+permissions of each kind of item, sentence by sentence, each with the names the page sets as code, and the actions and
+resources of the index policy, as they stand. Nothing in the output is written by hand, and the generator reads it
+against botocore's requests.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_dynamodb_permissions.py           # rewrite the vendored file from the pages
@@ -41,12 +51,15 @@ import http_fetch
 
 PARTIQL_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html"
 TRANSACTIONS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html"
+CONDITIONS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 
 PARTIQL_LEAD = "The following permissions are required:"
 # The transactions page's paragraph on what each kind of item needs, by the words it starts with.
 TRANSACTIONS_LEAD = "Permissions for"
+# The words the conditions page introduces its policy for an index with.
+INDEX_LEAD = "The following permissions policy allows queries on a secondary index"
 CODE_RE = re.compile(r'<code class="code">(.*?)</code>', re.S)
 
 
@@ -82,18 +95,33 @@ def read_transactions(page: str) -> dict:
     raise ValueError(f"{TRANSACTIONS_PAGE} gives no paragraph starting '{TRANSACTIONS_LEAD}': its layout changed")
 
 
-def build(partiql_page: str, transactions_page: str) -> dict:
+def read_index(page: str) -> dict:
+    """The actions and resources of the conditions page's policy that allows queries on a secondary index."""
+    found = re.search(r"<p>\s*" + re.escape(INDEX_LEAD) + r"\b.*?<pre[^>]*>(.*?)</pre>", page, re.S)
+    if found is None:
+        raise ValueError(f"{CONDITIONS_PAGE} gives no policy after '{INDEX_LEAD}': its layout changed")
+    statements = json.loads(text(found.group(1)))["Statement"]
+    if len(statements) != 1:
+        raise ValueError(f"{CONDITIONS_PAGE}'s policy for an index has {len(statements)} statements, not one: its "
+                         f"layout changed")
+    return {"page": CONDITIONS_PAGE, "lead": INDEX_LEAD, "actions": statements[0]["Action"],
+            "resources": statements[0]["Resource"]}
+
+
+def build(partiql_page: str, transactions_page: str, conditions_page: str) -> dict:
     return {
         "_source": {
-            "pages": [PARTIQL_PAGE, TRANSACTIONS_PAGE],
+            "pages": [PARTIQL_PAGE, TRANSACTIONS_PAGE, CONDITIONS_PAGE],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The PartiQL page's list of required permissions and the transactions page's paragraph on the "
                     "permissions of each kind of item, sentence by sentence, each with the names the page sets as "
-                    "code, copied as they stand.",
+                    "code, and the actions and resources of the conditions page's policy for queries on an index, "
+                    "copied as they stand.",
         },
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
+        "index": read_index(conditions_page),
     }
 
 
@@ -101,14 +129,14 @@ def fetch_url(url: str) -> str:
     return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
-def fetch_all(fetch=fetch_url) -> tuple[str, str]:
-    """The PartiQL page and the transactions page."""
-    return fetch(PARTIQL_PAGE), fetch(TRANSACTIONS_PAGE)
+def fetch_all(fetch=fetch_url) -> tuple[str, str, str]:
+    """The PartiQL page, the transactions page and the conditions page."""
+    return fetch(PARTIQL_PAGE), fetch(TRANSACTIONS_PAGE), fetch(CONDITIONS_PAGE)
 
 
-def stale(vendored: dict, partiql_page: str, transactions_page: str) -> bool:
+def stale(vendored: dict, partiql_page: str, transactions_page: str, conditions_page: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    built = build(partiql_page, transactions_page)
+    built = build(partiql_page, transactions_page, conditions_page)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 
@@ -124,16 +152,16 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     if args.verify:
         vendored = json.loads(OUTPUT.read_text(encoding="utf-8"))
         if stale(vendored, *pages):
-            print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what {PARTIQL_PAGE} and "
-                  f"{TRANSACTIONS_PAGE} do: run tools/aws/fetch_dynamodb_permissions.py and then make "
+            print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what {PARTIQL_PAGE}, {TRANSACTIONS_PAGE} "
+                  f"and {CONDITIONS_PAGE} do: run tools/aws/fetch_dynamodb_permissions.py and then make "
                   f"iam-request-resources-sync", file=sys.stderr)
             return 1
-        print(f"{OUTPUT.relative_to(REPO_ROOT)} matches {PARTIQL_PAGE} and {TRANSACTIONS_PAGE}")
+        print(f"{OUTPUT.relative_to(REPO_ROOT)} matches {PARTIQL_PAGE}, {TRANSACTIONS_PAGE} and {CONDITIONS_PAGE}")
         return 0
     built = build(*pages)
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['partiql']['items'])} PartiQL permissions, "
-          f"{len(built['transactions']['sentences'])} transaction sentences)")
+          f"{len(built['transactions']['sentences'])} transaction sentences, {len(built['index']['resources'])} index)")
     return 0
 
 
