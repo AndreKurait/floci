@@ -14,6 +14,10 @@ import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
+import io.floci.aws.services.eks.model.KubeApiServerConfig;
+import io.floci.aws.services.eks.model.KubeApiServerConfig.ServiceNodePortRange;
+import io.floci.aws.services.eks.model.KubeControllerManagerConfig;
+import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.Logging;
 import io.floci.aws.services.eks.model.Nodegroup;
@@ -278,6 +282,53 @@ class EksCfnProvisionerTest {
         verify(eks).restoreZonalShift("prod", new ZonalShiftConfig(true));
         // The live cluster had no tier stored, so none is what goes back.
         verify(eks).restoreControlPlaneScaling("prod", null);
+    }
+
+    @Test
+    void theControlPlaneSettingsFollowTheTemplateAndARollback() throws Exception {
+        // Catches: a setting the template names that is not sent, a dropped one that is reset, and a rollback that
+        // leaves the update's values.
+        Cluster live = new Cluster();
+        live.setName("prod");
+        live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        when(eks.createCluster(any(CreateClusterRequest.class), any())).thenReturn(live);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        String role = "{\"Name\": \"prod\", \"RoleArn\": \"arn:aws:iam::000000000000:role/eks\"";
+        JsonNode before = props(role + ", \"KubeApiServerConfig\": {\"EventTtl\": \"10m\", "
+                + "\"ServiceNodePortRange\": {\"MinPort\": \"20000\"}}, \"KubeSchedulerConfig\": "
+                + "{\"NodeResourcesFit\": {\"ScoringStrategy\": {\"Type\": \"MostAllocated\", \"Resources\": "
+                + "[{\"Name\": \"nvidia.com/gpu\", \"Weight\": 10}]}}}, \"KubeControllerManagerConfig\": "
+                + "{\"PodGcControllerConfig\": {\"TerminatedPodGcThreshold\": 10000}, "
+                + "\"HorizontalPodAutoscalerControllerConfig\": {\"HorizontalPodAutoscalerSyncPeriod\": \"10s\"}}}");
+        provisioner.provision(r, before, ctx());
+        ArgumentCaptor<CreateClusterRequest> create = ArgumentCaptor.forClass(CreateClusterRequest.class);
+        verify(eks).createCluster(create.capture(), any());
+        KubeSchedulerConfig packing = KubeSchedulerConfig.scoring("MostAllocated",
+                List.of(new KubeSchedulerConfig.ResourceWeight("nvidia.com/gpu", 10)));
+        KubeControllerManagerConfig faster = KubeControllerManagerConfig.settings("10s", 10000);
+        assertEquals(new KubeApiServerConfig("10m", new ServiceNodePortRange(20000, null)),
+                create.getValue().getKubeApiServerConfig());
+        assertEquals(packing, create.getValue().getKubeSchedulerConfig());
+        assertEquals(faster, create.getValue().getKubeControllerManagerConfig());
+
+        KubeApiServerConfig stored = new KubeApiServerConfig("10m", new ServiceNodePortRange(20000, 32767));
+        live.setKubeApiServerConfig(stored);
+        live.setKubeSchedulerConfig(packing);
+        when(eks.describeCluster("prod")).thenReturn(live);
+        JsonNode dropped = props(role + "}");
+        provisioner.provision(r, dropped, update(before, dropped));
+        verify(eks, never()).updateClusterConfig(any(), any());
+
+        JsonNode after = props(role + ", \"KubeApiServerConfig\": {\"EventTtl\": \"30m\"}, "
+                + "\"KubeSchedulerConfig\": {\"NodeResourcesFit\": {\"ScoringStrategy\": "
+                + "{\"Type\": \"MostAllocated\"}}}}");
+        provisioner.provision(r, after, update(before, after));
+        // The strategy the template still names is the cluster's own, so only the API server's setting is sent.
+        verify(eks).updateClusterConfig("prod", new UpdateClusterConfigRequest(null, null, null, null, null, null,
+                null, null, null, null, null, null, new KubeApiServerConfig("30m", null), null, null));
+        assertTrue(provisioner.rollbackUpdate(r));
+        // The live cluster had no controller manager setting stored, so none is what goes back.
+        verify(eks).restoreControlPlaneComponents("prod", stored, packing, null);
     }
 
     @Test

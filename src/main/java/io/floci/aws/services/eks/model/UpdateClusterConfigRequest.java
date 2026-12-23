@@ -22,7 +22,10 @@ public record UpdateClusterConfigRequest(
         Boolean deletionProtection,
         ZonalShiftConfig zonalShiftConfig,
         RemoteNetworkConfig remoteNetworkConfig,
-        ControlPlaneScalingConfig controlPlaneScalingConfig
+        ControlPlaneScalingConfig controlPlaneScalingConfig,
+        KubeApiServerConfig kubeApiServerConfig,
+        KubeSchedulerConfig kubeSchedulerConfig,
+        KubeControllerManagerConfig kubeControllerManagerConfig
 ) {
 
     /** As above, with no EKS Auto Mode change. */
@@ -41,18 +44,33 @@ public record UpdateClusterConfigRequest(
                 storageConfig, kubernetesNetworkConfig, null, null, null, null);
     }
 
+    /** As above, with none of the Kubernetes control plane settings. */
+    public UpdateClusterConfigRequest(ResourcesVpcConfig resourcesVpcConfig, Logging logging,
+                                      AccessConfig accessConfig, UpgradePolicy upgradePolicy,
+                                      String clientRequestToken, ComputeConfig computeConfig,
+                                      StorageConfig storageConfig, KubernetesNetworkConfig kubernetesNetworkConfig,
+                                      Boolean deletionProtection, ZonalShiftConfig zonalShiftConfig,
+                                      RemoteNetworkConfig remoteNetworkConfig,
+                                      ControlPlaneScalingConfig controlPlaneScalingConfig) {
+        this(resourcesVpcConfig, logging, accessConfig, upgradePolicy, clientRequestToken, computeConfig,
+                storageConfig, kubernetesNetworkConfig, deletionProtection, zonalShiftConfig, remoteNetworkConfig,
+                controlPlaneScalingConfig, null, null, null);
+    }
+
     /** This request with another {@code resourcesVpcConfig}. */
     public UpdateClusterConfigRequest withResourcesVpcConfig(ResourcesVpcConfig vpc) {
         return new UpdateClusterConfigRequest(vpc, logging, accessConfig, upgradePolicy, clientRequestToken,
                 computeConfig, storageConfig, kubernetesNetworkConfig, deletionProtection, zonalShiftConfig,
-                remoteNetworkConfig, controlPlaneScalingConfig);
+                remoteNetworkConfig, controlPlaneScalingConfig, kubeApiServerConfig, kubeSchedulerConfig,
+                kubeControllerManagerConfig);
     }
 
     /** Whether the request names no member but its token. */
     public boolean namesNoSetting() {
         return resourcesVpcConfig == null && logging == null && accessConfig == null && upgradePolicy == null
                 && !changesAutoMode() && deletionProtection == null && zonalShiftConfig == null
-                && remoteNetworkConfig == null && controlPlaneScalingConfig == null;
+                && remoteNetworkConfig == null && controlPlaneScalingConfig == null && kubeApiServerConfig == null
+                && kubeSchedulerConfig == null && kubeControllerManagerConfig == null;
     }
 
     /** Whether the request names any of the EKS Auto Mode members. */

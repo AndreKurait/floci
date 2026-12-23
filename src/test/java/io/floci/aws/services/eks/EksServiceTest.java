@@ -51,6 +51,10 @@ import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.EncryptionConfig;
 import io.floci.aws.services.eks.model.FargateProfile;
 import io.floci.aws.services.eks.model.FargateProfileStatus;
+import io.floci.aws.services.eks.model.KubeApiServerConfig;
+import io.floci.aws.services.eks.model.KubeApiServerConfig.ServiceNodePortRange;
+import io.floci.aws.services.eks.model.KubeControllerManagerConfig;
+import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
@@ -2386,6 +2390,100 @@ class EksServiceTest {
                 hybridUpdate(null, null, new ControlPlaneScalingConfig("tier-3xl"))), "tier-3xl");
         assertRefused(() -> service.updateClusterConfig("hybrid",
                 hybridUpdate(null, networks("172.16.4.0/24", null), null)), "overlaps with 172.16.0.0/16");
+    }
+
+    @Test
+    void controlPlaneSettingsAreKeptFromCreateAndUpdateAndAlwaysReportedWhole() {
+        // Catches: a setting CreateCluster or UpdateClusterConfig drops, an update that records nothing, and a
+        // cluster that set none and reports none.
+        EksAddonService addons = mock(EksAddonService.class);
+        EksService service = serviceRecordingUpdates(addons);
+        CreateClusterRequest create = hybrid("tuned", "API", null);
+        create.setKubeApiServerConfig(new KubeApiServerConfig("10m", null));
+        service.createCluster(create);
+        Cluster created = service.describeCluster("tuned");
+        KubeApiServerConfig shorter = new KubeApiServerConfig("10m", new ServiceNodePortRange(30000, 32767));
+        assertEquals(shorter, created.getKubeApiServerConfig());
+        assertNull(created.getKubeSchedulerConfig());
+        Cluster reported = EksService.withReportedDefaults(created);
+        assertEquals(shorter, reported.getKubeApiServerConfig());
+        assertEquals(KubeSchedulerConfig.scoring("LeastAllocated", null), reported.getKubeSchedulerConfig());
+        assertEquals(KubeControllerManagerConfig.settings("15s", 12500), reported.getKubeControllerManagerConfig());
+
+        KubeSchedulerConfig packing = KubeSchedulerConfig.scoring("MostAllocated", null);
+        KubeControllerManagerConfig faster = KubeControllerManagerConfig.settings("10s", null);
+        service.updateClusterConfig("tuned", componentUpdate(null, null, packing, faster));
+        Cluster updated = service.describeCluster("tuned");
+        assertEquals(shorter, updated.getKubeApiServerConfig());
+        assertEquals(packing, updated.getKubeSchedulerConfig());
+        assertEquals(KubeControllerManagerConfig.settings("10s", 12500), updated.getKubeControllerManagerConfig());
+        verify(addons).recordUpdate(any(), eq("ControlPlaneComponentConfigUpdate"), eq(List.of(
+                new UpdateParam("KubeSchedulerConfig",
+                        "{\"nodeResourcesFit\":{\"scoringStrategy\":{\"type\":\"MostAllocated\"}}}"),
+                new UpdateParam("KubeControllerManagerConfig", "{\"horizontalPodAutoscalerControllerConfig\":"
+                        + "{\"horizontalPodAutoscalerSyncPeriod\":\"10s\"},\"podGcControllerConfig\":{}}"))),
+                any(), any());
+
+        assertRefused(() -> service.updateClusterConfig("tuned", hybridUpdate(null, null,
+                new ControlPlaneScalingConfig("standard"))), "back to their defaults");
+        assertRefused(() -> service.updateClusterConfig("tuned",
+                componentUpdate(null, new KubeApiServerConfig(null, null), null, null)), "supports");
+        assertRefused(() -> service.updateClusterConfig("tuned",
+                componentUpdate(null, new KubeApiServerConfig("2h", null), null, null)), "eventTtl");
+        assertEquals(shorter, service.describeCluster("tuned").getKubeApiServerConfig());
+        // In one update the way back to the standard tier and to the defaults go together.
+        service.updateClusterConfig("tuned", componentUpdate(new ControlPlaneScalingConfig("standard"), null, null,
+                KubeControllerManagerConfig.settings("15s", null)));
+        assertEquals(new ControlPlaneScalingConfig("standard"),
+                service.describeCluster("tuned").getControlPlaneScalingConfig());
+
+        service.restoreControlPlaneComponents("tuned", null, packing, faster);
+        Cluster restored = service.describeCluster("tuned");
+        assertNull(restored.getKubeApiServerConfig());
+        assertEquals(packing, restored.getKubeSchedulerConfig());
+        assertEquals(faster, restored.getKubeControllerManagerConfig());
+    }
+
+    @Test
+    void aControlPlaneSettingReplacesTheRunningNodeOnlyWhenTheNodeRunsAnother() {
+        // Catches: a setting that is only stored while the node keeps running without it, and a needless restart.
+        AccountAwareStorageBackend<Cluster> clusterStore =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        Cluster running = new Cluster();
+        running.setName("tuned");
+        running.setArn("arn:aws:eks:us-east-1:000000000000:cluster/tuned");
+        running.setStatus(ClusterStatus.ACTIVE);
+        running.setContainerId("k3s-tuned");
+        clusterStore.putForAccount("000000000000", EksService.clusterKey("us-east-1", "tuned"), running);
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        when(clusterManager.runsControlPlaneComponents(any())).thenReturn(false, true, false);
+        when(clusterManager.replaceNodeForControlPlaneComponents(any())).thenReturn(true);
+        EksAddonService addons = mock(EksAddonService.class);
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any())).thenReturn(new Update("u", "Successful",
+                "ControlPlaneComponentConfigUpdate", List.of(), 0, List.of()));
+        EksService service = track(new EksService(fixedStorageFactory(clusterStore), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), clusterManager, null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), addons));
+
+        service.updateClusterConfig("tuned", componentUpdate(null, new KubeApiServerConfig("10m", null), null, null));
+        verify(clusterManager, times(1)).replaceNodeForControlPlaneComponents(running);
+        assertTrue(running.isFinalizePending());
+
+        service.updateClusterConfig("tuned", componentUpdate(null, new KubeApiServerConfig("10m", null), null, null));
+        verify(clusterManager, times(1)).replaceNodeForControlPlaneComponents(any());
+
+        service.restoreControlPlaneComponents("tuned", null, null, null);
+        verify(clusterManager, times(2)).replaceNodeForControlPlaneComponents(running);
+    }
+
+    private static UpdateClusterConfigRequest componentUpdate(ControlPlaneScalingConfig scaling,
+                                                              KubeApiServerConfig apiServer,
+                                                              KubeSchedulerConfig scheduler,
+                                                              KubeControllerManagerConfig controllerManager) {
+        return new UpdateClusterConfigRequest(null, null, null, null, null, null, null, null, null, null, null,
+                scaling, apiServer, scheduler, controllerManager);
     }
 
     @Test

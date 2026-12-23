@@ -62,6 +62,9 @@ import io.floci.aws.services.eks.model.FargateProfile;
 import io.floci.aws.services.eks.model.FargateProfileStatus;
 import io.floci.aws.services.eks.model.IdentityProviderConfigRequest;
 import io.floci.aws.services.eks.model.IdentityProviderConfigRequest.IdentityProviderConfig;
+import io.floci.aws.services.eks.model.KubeApiServerConfig;
+import io.floci.aws.services.eks.model.KubeControllerManagerConfig;
+import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
@@ -1171,6 +1174,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     + cluster.getVersion() + "\" is only supported under extended support. Please change the "
                     + "supportType to extended support to create the cluster.", 400);
         }
+        String tier = ControlPlaneScalingConfig.tierOf(cluster.getControlPlaneScalingConfig());
+        EksControlPlaneComponents components = EksControlPlaneComponents.requested(request.getKubeApiServerConfig(),
+                request.getKubeSchedulerConfig(), request.getKubeControllerManagerConfig());
+        components.requireValid(cluster, tier, tier);
+        components.applyTo(cluster);
 
         cluster.setRoleArn(request.getRoleArn());
 
@@ -1607,7 +1615,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (request == null || request.namesNoSetting()) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
                     + "logging, accessConfig, upgradePolicy, deletionProtection, zonalShiftConfig, "
-                    + "remoteNetworkConfig, controlPlaneScalingConfig and the EKS Auto Mode configuration only", 400);
+                    + "remoteNetworkConfig, controlPlaneScalingConfig, kubeApiServerConfig, kubeSchedulerConfig, "
+                    + "kubeControllerManagerConfig and the EKS Auto Mode configuration only", 400);
         }
         String token = request.clientRequestToken();
         if (token != null && !token.isBlank()) {
@@ -1696,6 +1705,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         ZonalShiftConfig zonalShift = named(request.zonalShiftConfig());
         ControlPlaneScalingConfig scaling = requireTier(request.controlPlaneScalingConfig());
+        EksControlPlaneComponents components = EksControlPlaneComponents.requested(request.kubeApiServerConfig(),
+                request.kubeSchedulerConfig(), request.kubeControllerManagerConfig());
+        String tier = ControlPlaneScalingConfig.tierOf(cluster.getControlPlaneScalingConfig());
+        components.requireValid(cluster, tier, scaling == null ? tier : scaling.tier());
         // Both lists empty is the request that removes the configuration; neither list names nothing to change.
         RemoteNetworkConfig requestedNetworks = request.remoteNetworkConfig();
         boolean networksRequested = requestedNetworks != null && (requestedNetworks.remoteNodeNetworks() != null
@@ -1766,6 +1779,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                                 new UpdateParam("PreviousTier", previousTier)), null,
                         updates.isEmpty() ? request : null));
             }
+            if (!components.isEmpty()) {
+                components.applyTo(current);
+                List<UpdateParam> params = new ArrayList<>();
+                if (components.apiServer() != null) {
+                    params.add(new UpdateParam("KubeApiServerConfig", json(components.apiServer())));
+                }
+                if (components.scheduler() != null) {
+                    params.add(new UpdateParam("KubeSchedulerConfig", json(components.scheduler())));
+                }
+                if (components.controllerManager() != null) {
+                    params.add(new UpdateParam("KubeControllerManagerConfig", json(components.controllerManager())));
+                }
+                updates.add(addons.recordUpdate(current, EksControlPlaneComponents.UPDATE_TYPE, params, null,
+                        updates.isEmpty() ? request : null));
+            }
             if (endpointRequested && currentVpc != null) {
                 currentVpc.setEndpointPublicAccess(finalPublicAccess);
                 currentVpc.setEndpointPrivateAccess(finalPrivateAccess);
@@ -1809,7 +1837,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (updates.isEmpty()) {
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
                     + "deletionProtection, zonalShiftConfig.enabled, remoteNetworkConfig, "
-                    + "controlPlaneScalingConfig.tier, logging, accessConfig.authenticationMode, "
+                    + "controlPlaneScalingConfig.tier, the settings of kubeApiServerConfig, kubeSchedulerConfig and "
+                    + "kubeControllerManagerConfig, logging, accessConfig.authenticationMode, "
                     + "upgradePolicy.supportType and the EKS Auto Mode configuration only", 400);
         }
         if (endpointRequested && !config.services().eks().mock() && clusterManager != null) {
@@ -1827,6 +1856,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         if (nextAutoMode != null && ElasticLoadBalancing.loadBalancingOn(nextAutoMode.loadBalancing()) != loadBalancingWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
             replaceNodeForServiceLb(requireClusterInRequestRegion(name));
+        }
+        if (!components.isEmpty()) {
+            replaceNodeForComponents(name);
         }
         if (nextAutoMode != null && !config.services().eks().mock() && clusterManager != null) {
             // The node pools the update names, or none once compute is off, as Auto Mode keeps them. A node replaced
@@ -1868,6 +1900,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 && Objects.equals(existing.zonalShiftConfig(), request.zonalShiftConfig())
                 && Objects.equals(existing.remoteNetworkConfig(), request.remoteNetworkConfig())
                 && Objects.equals(existing.controlPlaneScalingConfig(), request.controlPlaneScalingConfig())
+                && Objects.equals(existing.kubeApiServerConfig(), request.kubeApiServerConfig())
+                && Objects.equals(existing.kubeSchedulerConfig(), request.kubeSchedulerConfig())
+                && Objects.equals(existing.kubeControllerManagerConfig(), request.kubeControllerManagerConfig())
                 && Objects.equals(existing.logging(), request.logging())
                 && Objects.equals(existing.accessConfig(), request.accessConfig())
                 && Objects.equals(existing.upgradePolicy(), request.upgradePolicy())
@@ -2222,7 +2257,22 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * Writes a setting that is only stored back as it was: unlike UpdateClusterConfig it needs no active cluster and
+     * Puts back the Kubernetes control plane settings an update changed, each null for a cluster that never set it, and
+     * replaces the node that runs others.
+     */
+    public synchronized void restoreControlPlaneComponents(String name, KubeApiServerConfig apiServer,
+                                                           KubeSchedulerConfig scheduler,
+                                                           KubeControllerManagerConfig controllerManager) {
+        restoreSetting(name, current -> {
+            current.setKubeApiServerConfig(apiServer);
+            current.setKubeSchedulerConfig(scheduler);
+            current.setKubeControllerManagerConfig(controllerManager);
+        });
+        replaceNodeForComponents(name);
+    }
+
+    /**
+     * Writes a stored setting back as it was: unlike UpdateClusterConfig it needs no active cluster and
      * records no update.
      */
     private synchronized void restoreSetting(String name, Consumer<Cluster> setting) {
@@ -2340,10 +2390,19 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public static Cluster withReportedDefaults(Cluster cluster) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
         boolean noMode = vpc != null && vpc.getControlPlaneEgressMode() == null;
-        if (cluster.getLogging() != null && !noMode) {
+        boolean noComponents = EksControlPlaneComponents.supportedBy(cluster)
+                && (cluster.getKubeApiServerConfig() == null || cluster.getKubeSchedulerConfig() == null
+                || cluster.getKubeControllerManagerConfig() == null);
+        if (cluster.getLogging() != null && !noMode && !noComponents) {
             return cluster;
         }
         Cluster shown = cluster.copy();
+        if (noComponents) {
+            EksControlPlaneComponents components = EksControlPlaneComponents.of(cluster);
+            shown.setKubeApiServerConfig(components.apiServer());
+            shown.setKubeSchedulerConfig(components.scheduler());
+            shown.setKubeControllerManagerConfig(components.controllerManager());
+        }
         if (shown.getLogging() == null) {
             shown.setLogging(defaultLogging());
         }
@@ -3148,16 +3207,35 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * node, as it does one replaced for capacity. A replacement that fails keeps the old node, logged.
      */
     private void replaceNodeForServiceLb(Cluster cluster) {
+        replaceNode(cluster, clusterManager::replaceNodeForServiceLb, "load balancing");
+    }
+
+    /**
+     * The settings of the Kubernetes control plane are server arguments of k3s, so a node that runs others is replaced
+     * on its data volume, as EKS rolls its control plane. No-op without a running node, and for one that runs them.
+     */
+    private void replaceNodeForComponents(String name) {
+        if (config.services().eks().mock() || clusterManager == null) {
+            return;
+        }
+        Cluster cluster = requireClusterInRequestRegion(name);
+        if (cluster.getContainerId() != null && !clusterManager.runsControlPlaneComponents(cluster)) {
+            replaceNode(cluster, clusterManager::replaceNodeForControlPlaneComponents, "control plane settings");
+        }
+    }
+
+    /** Has {@code replace} replace the cluster's node for a change of {@code setting}, which the old node lacks. */
+    private void replaceNode(Cluster cluster, Predicate<Cluster> replace, String setting) {
         try {
-            if (!clusterManager.replaceNodeForServiceLb(cluster)) {
-                LOG.warnv("EKS cluster {0} keeps its node, which still runs ServiceLB as before, until it is replaced",
-                        cluster.getName());
+            if (!replace.test(cluster)) {
+                LOG.warnv("EKS cluster {0} keeps its node, which still runs its {1} as before, until it is replaced",
+                        cluster.getName(), setting);
             }
             // Set only now, as for a capacity change: before the swap the poller would verify the old container.
             cluster.setFinalizePending(true);
         } catch (RuntimeException e) {
             cluster.setStatus(ClusterStatus.FAILED);
-            LOG.errorv("EKS cluster {0} could not recover after its load balancing changed: {1}", cluster.getName(),
+            LOG.errorv("EKS cluster {0} could not recover after its {1} changed: {2}", cluster.getName(), setting,
                     e.getMessage());
         }
         storage.put(clusterKey(cluster), cluster);

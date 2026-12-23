@@ -199,6 +199,8 @@ public class EksClusterManager
             "--disable-network-policy", "--kube-controller-manager-arg=allocate-node-cidrs=false");
     /** Whether the node runs k3s's ServiceLB, which an EKS Auto Mode node with load balancing on runs without. */
     static final String SERVICE_LB_LABEL = "io.floci.eks.service-lb";
+    /** The Kubernetes control plane settings the node was started with, absent for Kubernetes' defaults. */
+    static final String COMPONENTS_LABEL = "io.floci.eks.control-plane-components";
     /** On a node whose API server dials kubelets directly ({@code --egress-selector-mode=disabled}): {@code disabled}. */
     static final String EGRESS_SELECTOR_LABEL = "io.floci.eks.egress-selector";
     /** On a control plane started with {@code agentless-control-plane}: {@code true}. Absent on a privileged node. */
@@ -230,6 +232,9 @@ public class EksClusterManager
     // The resolv.conf k3s hands its pods (--resolv-conf), extracted at /etc as registries.yaml is.
     static final String POD_RESOLV_CONF_TAR_ENTRY = "rancher/k3s/floci-resolv.conf";
     static final String POD_RESOLV_CONF_PATH = "/etc/" + POD_RESOLV_CONF_TAR_ENTRY;
+    static final String SCHEDULER_CONFIG_TAR_ENTRY = "floci-kube-scheduler.yaml";
+    /** Where the node reads the scheduler's configuration, as no server flag sets its scoring strategy. */
+    static final String SCHEDULER_CONFIG_PATH = "/etc/" + SCHEDULER_CONFIG_TAR_ENTRY;
     // k3s applies every manifest in its server manifests directory at startup, and again whenever
     // one changes on disk, so dropping the file in before the container starts is enough to get the
     // MutatingWebhookConfiguration registered. The directory sits under the cluster's named data
@@ -1306,6 +1311,7 @@ public class EksClusterManager
         SigningKeyFiles signingKeyFiles = null;
         String auditPolicyLocalFile = null;
         String podResolvConf = null;
+        String schedulerConfig = null;
         String registries = null;
         ContainerSpec spec;
         String containerId;
@@ -1397,6 +1403,10 @@ public class EksClusterManager
                 labels.put(REGISTRY_MIRROR_LABEL, registryMirrorLabel(registries));
             }
             labels.put(SERVICE_LB_LABEL, String.valueOf(serviceLb));
+            EksControlPlaneComponents components = EksControlPlaneComponents.of(cluster);
+            if (!components.label().isEmpty()) {
+                labels.put(COMPONENTS_LABEL, components.label());
+            }
             labels.put(EGRESS_SELECTOR_LABEL, "disabled");
             if (agentless) {
                 labels.put(AGENTLESS_CONTROL_PLANE_LABEL, "true");
@@ -1487,6 +1497,10 @@ public class EksClusterManager
                     serverArgs.add("--kube-apiserver-arg=audit-log-maxsize=" + AUDIT_LOG_MAXSIZE);
                 }
             }
+
+            // Before the caller's own arguments, as the last of two that set the same flag applies.
+            serverArgs.addAll(components.serverArgs());
+            schedulerConfig = components.schedulerConfig().orElse(null);
 
             List<String> callerArgs = resolveCallerArgs(cluster);
             podResolvConf = podResolvConf(callerArgs);
@@ -1592,6 +1606,12 @@ public class EksClusterManager
                 // Part of the start: k3s would hand its pods a resolver file that is not there, and no pod could start.
                 RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, "/etc",
                         POD_RESOLV_CONF_TAR_ENTRY, podResolvConf.getBytes(StandardCharsets.UTF_8), 0644,
+                        RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
+            }
+            if (schedulerConfig != null) {
+                // Part of the start too: a scheduler told to read a file that is not there ends k3s.
+                RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, "/etc",
+                        SCHEDULER_CONFIG_TAR_ENTRY, schedulerConfig.getBytes(StandardCharsets.UTF_8), 0644,
                         RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
             }
             info = lifecycleManager.startCreated(containerId, spec);
@@ -1720,7 +1740,7 @@ public class EksClusterManager
         boolean signerStale = irsaSigningApplies() && keysPrepared && (existingLabels == null
                 || !SA_TOKEN_SIGNER_OIDC.equals(existingLabels.get(SA_TOKEN_SIGNER_LABEL)));
         if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || controlPlaneModeChanged
-                || signerStale
+                || signerStale || !startedWithComponents(cluster, existingLabels)
                 || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
                 || registryMirrorChanged(cluster, existingLabels) || privateEndpointUnnamed(cluster, existingLabels)) {
@@ -2418,6 +2438,29 @@ public class EksClusterManager
         if (cluster.getContainerId() == null || runsWithoutServiceLb(cluster) != serviceLb(cluster)) {
             return true;
         }
+        return replaceClusterContainer(cluster, null);
+    }
+
+    /**
+     * Whether the cluster's running node was started with its Kubernetes control plane settings. False when it can't be
+     * looked up, so the replacement is tried and reports what it finds.
+     */
+    boolean runsControlPlaneComponents(Cluster cluster) {
+        return cluster.getDockerName() != null && lifecycleManager.findByName(cluster.getDockerName())
+                .map(container -> startedWithComponents(cluster, container.getLabels()))
+                .orElse(false);
+    }
+
+    private static boolean startedWithComponents(Cluster cluster, Map<String, String> labels) {
+        String started = labels == null ? null : labels.get(COMPONENTS_LABEL);
+        return EksControlPlaneComponents.of(cluster).label().equals(started == null ? "" : started);
+    }
+
+    /**
+     * Replaces the cluster's node on its data volume, so it starts with the cluster's Kubernetes control plane
+     * settings. Answers false when that failed and the old node was restored.
+     */
+    boolean replaceNodeForControlPlaneComponents(Cluster cluster) {
         return replaceClusterContainer(cluster, null);
     }
 

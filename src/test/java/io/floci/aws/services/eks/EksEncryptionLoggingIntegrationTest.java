@@ -9,6 +9,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -260,6 +262,32 @@ class EksEncryptionLoggingIntegrationTest {
         }
     }
 
+    @Test
+    void updateConfigTakesSeveralControlPlaneSettingsAsOneUpdate() {
+        String name = createClusterFrom("it-update-components", "");
+        try {
+            given().contentType(JSON)
+                    .body("{\"kubeApiServerConfig\":{\"eventTtl\":\"10m\"},\"kubeSchedulerConfig\":"
+                            + "{\"nodeResourcesFit\":{\"scoringStrategy\":{\"type\":\"MostAllocated\"}}}}")
+                    .when().post("/clusters/" + name + "/update-config")
+                    .then().statusCode(200)
+                    .body("update.type", equalTo("ControlPlaneComponentConfigUpdate"))
+                    .body("update.params.type", equalTo(List.of("KubeApiServerConfig", "KubeSchedulerConfig")));
+            given().when().get("/clusters/" + name)
+                    .then().statusCode(200)
+                    .body("cluster.kubeApiServerConfig", equalTo(Map.of("eventTtl", "10m",
+                            "serviceNodePortRange", Map.of("minPort", 30000, "maxPort", 32767))))
+                    .body("cluster.kubeSchedulerConfig", equalTo(Map.of("nodeResourcesFit",
+                            Map.of("scoringStrategy", Map.of("type", "MostAllocated")))))
+                    .body("cluster.kubeControllerManagerConfig", equalTo(Map.of(
+                            "horizontalPodAutoscalerControllerConfig",
+                            Map.of("horizontalPodAutoscalerSyncPeriod", "15s"),
+                            "podGcControllerConfig", Map.of("terminatedPodGcThreshold", 12500))));
+        } finally {
+            deleteCluster(name);
+        }
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', nullValues = "null", value = {
             // two update families in one request
@@ -282,6 +310,10 @@ class EksEncryptionLoggingIntegrationTest {
             "{\"kubernetesNetworkConfig\":{\"ipFamily\":\"ipv6\"}}|400|InvalidParameterException|null",
             "{\"deletionProtection\":true,\"logging\":{\"clusterLogging\":[{\"types\":[\"audit\"],\"enabled\":true}]}}"
                     + "|400|InvalidParameterException|Only one type of update can be allowed.",
+            // the Kubernetes control plane settings make one update together, not one with another family
+            "{\"kubeApiServerConfig\":{\"eventTtl\":\"10m\"},\"controlPlaneScalingConfig\":{\"tier\":\"tier-xl\"}}"
+                    + "|400|InvalidParameterException|Only one type of update can be allowed.",
+            "{\"kubeApiServerConfig\":{\"eventTtl\":\"5m\"}}|400|InvalidParameterException|null",
             // accessConfig: unknown mode, and a move from API_AND_CONFIG_MAP back to CONFIG_MAP
             "{\"accessConfig\":{\"authenticationMode\":\"BOGUS\"}}|400|InvalidParameterException|null",
             "{\"accessConfig\":{\"authenticationMode\":\"CONFIG_MAP\"}}|400|InvalidParameterException|null"

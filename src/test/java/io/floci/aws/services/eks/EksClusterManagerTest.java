@@ -73,6 +73,8 @@ import io.floci.aws.services.eks.model.ClusterOidcKey;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
+import io.floci.aws.services.eks.model.KubeApiServerConfig;
+import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
@@ -1275,6 +1277,29 @@ class EksClusterManagerTest {
             manager.restoreCluster(cluster);
 
             assertEquals("cid-new", cluster.getContainerId());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+        }
+
+        /** A node started with other control plane settings is replaced on its volume; one that has them is kept. */
+        @ParameterizedTest
+        @CsvSource(value = {"NULL,true", "--kube-apiserver-arg=event-ttl=20m,true",
+                "--kube-apiserver-arg=event-ttl=10m,false"}, nullValues = "NULL")
+        void aSurvivorWithOtherControlPlaneSettingsIsReplaced(String started, boolean replaced) {
+            Container survivor = containerFromJson("{\"Id\":\"cid-old\",\"Labels\":{\"io.floci.service\":\"eks\","
+                    + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
+                    + (started == null ? "" : ",\"io.floci.eks.control-plane-components\":\"" + started + "\"")
+                    + "}}");
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivor));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
+            stubFreshStart("cid-new", 6440);
+            Cluster cluster = cluster();
+            cluster.setKubeApiServerConfig(KubeApiServerConfig.DEFAULT.with(new KubeApiServerConfig("10m", null)));
+
+            manager.restoreCluster(cluster);
+
+            assertEquals(replaced ? "cid-new" : "cid-old", cluster.getContainerId());
+            assertEquals(!replaced, manager.runsControlPlaneComponents(cluster));
             verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
@@ -7747,6 +7772,39 @@ class EksClusterManagerTest {
             assertTrue(cmd.contains("--kube-apiserver-arg=audit-log-maxsize=100"));
 
             verify(dockerClient, atLeastOnce()).copyArchiveToContainerCmd("container-id-123456789012345678901234567890");
+            verify(copyCmd).withRemotePath("/etc");
+        }
+
+        // Catches: control plane settings k3s is not started with, a scheduler told to read a file that was not
+        // copied, and settings placed after the caller's own arguments, which they would then override.
+        @Test
+        void aClusterWithControlPlaneSettingsStartsWithThemAndItsSchedulerFile(@TempDir Path tempDir) {
+            when(eks.dataPath()).thenReturn(tempDir.toString());
+            DockerClient dockerClient = Mockito.mock(DockerClient.class);
+            CopyArchiveToContainerCmd copyCmd = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
+            when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+            when(dockerClient.copyArchiveToContainerCmd(anyString())).thenReturn(copyCmd);
+            Cluster cluster = new Cluster();
+            cluster.setName("tuned-cluster");
+            cluster.setKubeApiServerConfig(KubeApiServerConfig.DEFAULT.with(new KubeApiServerConfig("10m", null)));
+            cluster.setKubeSchedulerConfig(KubeSchedulerConfig.scoring("MostAllocated", null));
+            cluster.setClusterArgs(List.of("--kube-apiserver-arg=event-ttl=5m"));
+
+            manager.startCluster(cluster);
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> cmdCaptor = ArgumentCaptor.forClass(List.class);
+            verify(builder).withCmd(cmdCaptor.capture());
+            List<String> cmd = cmdCaptor.getValue();
+            assertTrue(cmd.contains("--kube-scheduler-arg=config=/etc/floci-kube-scheduler.yaml"), cmd.toString());
+            int own = cmd.indexOf("--kube-apiserver-arg=event-ttl=10m");
+            assertTrue(own >= 0 && own < cmd.indexOf("--kube-apiserver-arg=event-ttl=5m"), cmd.toString());
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+            verify(builder).withLabels(labels.capture());
+            assertEquals("--kube-apiserver-arg=event-ttl=10m "
+                            + "--kube-scheduler-arg=config=/etc/floci-kube-scheduler.yaml MostAllocated",
+                    labels.getValue().get(EksClusterManager.COMPONENTS_LABEL));
             verify(copyCmd).withRemotePath("/etc");
         }
 

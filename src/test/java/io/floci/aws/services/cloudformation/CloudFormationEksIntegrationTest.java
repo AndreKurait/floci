@@ -559,6 +559,53 @@ class CloudFormationEksIntegrationTest {
         }
     }
 
+    @Test
+    void aClustersControlPlaneSettingsFollowTheTemplateAndAStackRollback() {
+        // Catches: settings a template declares that DescribeCluster does not return after the create, the update
+        // or its rollback, and a move back to the standard tier that is refused with the defaults beside it.
+        String stack = "cfn-eks-kube-" + Long.toString(System.nanoTime(), 36);
+        String first = "\"ControlPlaneScalingConfig\": {\"Tier\": \"tier-xl\"}, "
+                + "\"KubeApiServerConfig\": {\"EventTtl\": \"10m\", \"ServiceNodePortRange\": "
+                + "{\"MinPort\": 20000, \"MaxPort\": 21000}}, " + controllerManager("10s", 10000);
+        String second = "\"ControlPlaneScalingConfig\": {\"Tier\": \"standard\"}, \"KubeSchedulerConfig\": "
+                + "{\"NodeResourcesFit\": {\"ScoringStrategy\": {\"Type\": \"MostAllocated\"}}}, "
+                + controllerManager("15s", 12500);
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(client, stack, clusterStack(first, false), "CREATE_COMPLETE");
+            String cluster = "/clusters/" + physicalId(client, stack, "Subject");
+            assertComponents(given().get(cluster).jsonPath(), "tier-xl", "LeastAllocated", "10s", 10000);
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(second, true), "UPDATE_ROLLBACK_COMPLETE");
+            assertComponents(given().get(cluster).jsonPath(), "tier-xl", "LeastAllocated", "10s", 10000);
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(second, false), "UPDATE_COMPLETE");
+            assertComponents(given().get(cluster).jsonPath(), "standard", "MostAllocated", "15s", 12500);
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+        }
+    }
+
+    private static String controllerManager(String syncPeriod, int threshold) {
+        return "\"KubeControllerManagerConfig\": {\"HorizontalPodAutoscalerControllerConfig\": "
+                + "{\"HorizontalPodAutoscalerSyncPeriod\": \"" + syncPeriod + "\"}, "
+                + "\"PodGcControllerConfig\": {\"TerminatedPodGcThreshold\": " + threshold + "}}";
+    }
+
+    /** The API server's settings are those of the first template throughout, as the second one drops them. */
+    private static void assertComponents(JsonPath cluster, String tier, String strategy, String syncPeriod,
+                                         int threshold) {
+        assertEquals(tier, cluster.getString("cluster.controlPlaneScalingConfig.tier"));
+        assertEquals(Map.of("eventTtl", "10m", "serviceNodePortRange", Map.of("minPort", 20000, "maxPort", 21000)),
+                cluster.get("cluster.kubeApiServerConfig"));
+        assertEquals(Map.of("nodeResourcesFit", Map.of("scoringStrategy", Map.of("type", strategy))),
+                cluster.get("cluster.kubeSchedulerConfig"));
+        assertEquals(Map.of("horizontalPodAutoscalerControllerConfig",
+                        Map.of("horizontalPodAutoscalerSyncPeriod", syncPeriod),
+                        "podGcControllerConfig", Map.of("terminatedPodGcThreshold", threshold)),
+                cluster.get("cluster.kubeControllerManagerConfig"));
+    }
+
     private static void assertHybrid(JsonPath cluster, boolean zonalShift, Map<String, Object> networks, String tier) {
         assertEquals(zonalShift, cluster.getBoolean("cluster.zonalShiftConfig.enabled"));
         assertEquals(networks, cluster.get("cluster.remoteNetworkConfig"));

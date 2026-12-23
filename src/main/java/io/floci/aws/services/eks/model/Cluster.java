@@ -219,6 +219,18 @@ public class Cluster {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private ControlPlaneScalingConfig controlPlaneScalingConfig;
 
+    @JsonProperty("kubeApiServerConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private KubeApiServerConfig kubeApiServerConfig;
+
+    @JsonProperty("kubeSchedulerConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private KubeSchedulerConfig kubeSchedulerConfig;
+
+    @JsonProperty("kubeControllerManagerConfig")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private KubeControllerManagerConfig kubeControllerManagerConfig;
+
     public ZonalShiftConfig getZonalShiftConfig() { return zonalShiftConfig; }
     public void setZonalShiftConfig(ZonalShiftConfig zonalShiftConfig) { this.zonalShiftConfig = zonalShiftConfig; }
 
@@ -230,6 +242,21 @@ public class Cluster {
     public ControlPlaneScalingConfig getControlPlaneScalingConfig() { return controlPlaneScalingConfig; }
     public void setControlPlaneScalingConfig(ControlPlaneScalingConfig controlPlaneScalingConfig) {
         this.controlPlaneScalingConfig = controlPlaneScalingConfig;
+    }
+
+    public KubeApiServerConfig getKubeApiServerConfig() { return kubeApiServerConfig; }
+    public void setKubeApiServerConfig(KubeApiServerConfig kubeApiServerConfig) {
+        this.kubeApiServerConfig = kubeApiServerConfig;
+    }
+
+    public KubeSchedulerConfig getKubeSchedulerConfig() { return kubeSchedulerConfig; }
+    public void setKubeSchedulerConfig(KubeSchedulerConfig kubeSchedulerConfig) {
+        this.kubeSchedulerConfig = kubeSchedulerConfig;
+    }
+
+    public KubeControllerManagerConfig getKubeControllerManagerConfig() { return kubeControllerManagerConfig; }
+    public void setKubeControllerManagerConfig(KubeControllerManagerConfig kubeControllerManagerConfig) {
+        this.kubeControllerManagerConfig = kubeControllerManagerConfig;
     }
 
     public boolean isDeletionProtection() { return deletionProtection; }
@@ -429,6 +456,9 @@ public class Cluster {
         c.zonalShiftConfig = this.zonalShiftConfig;
         c.remoteNetworkConfig = this.remoteNetworkConfig;
         c.controlPlaneScalingConfig = this.controlPlaneScalingConfig;
+        c.kubeApiServerConfig = this.kubeApiServerConfig;
+        c.kubeSchedulerConfig = this.kubeSchedulerConfig;
+        c.kubeControllerManagerConfig = this.kubeControllerManagerConfig;
         return c;
     }
 }

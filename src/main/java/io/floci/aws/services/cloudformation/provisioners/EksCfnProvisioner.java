@@ -15,6 +15,9 @@ import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
+import io.floci.aws.services.eks.model.KubeApiServerConfig;
+import io.floci.aws.services.eks.model.KubeControllerManagerConfig;
+import io.floci.aws.services.eks.model.KubeSchedulerConfig;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Logging;
@@ -76,7 +79,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     private static final Set<String> CLUSTER_APPLIED =
             Set.of("ResourcesVpcConfig", "Logging", "AccessConfig", "UpgradePolicy", "ComputeConfig", "StorageConfig",
                     "KubernetesNetworkConfig", "DeletionProtection", "ZonalShiftConfig", "RemoteNetworkConfig",
-                    "ControlPlaneScalingConfig", "Version", "Force", "RollbackConfig");
+                    "ControlPlaneScalingConfig", "KubeApiServerConfig", "KubeSchedulerConfig",
+                    "KubeControllerManagerConfig", "Version", "Force", "RollbackConfig");
     private static final String NODEGROUP_SNAPSHOT_ATTR = CfnRollback.EKS_NODEGROUP_UPDATE_SNAPSHOT_ATTR;
     /** The nodegroup properties updateNodegroupInPlace applies through EksService.updateNodeGroup, besides Tags. */
     private static final Set<String> NODEGROUP_APPLIED =
@@ -164,6 +168,10 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setRemoteNetworkConfig(createSetting(props, "RemoteNetworkConfig", ctx, new TypeReference<>() { }));
         request.setControlPlaneScalingConfig(
                 createSetting(props, "ControlPlaneScalingConfig", ctx, new TypeReference<>() { }));
+        request.setKubeApiServerConfig(createSetting(props, "KubeApiServerConfig", ctx, new TypeReference<>() { }));
+        request.setKubeSchedulerConfig(createSetting(props, "KubeSchedulerConfig", ctx, new TypeReference<>() { }));
+        request.setKubeControllerManagerConfig(
+                createSetting(props, "KubeControllerManagerConfig", ctx, new TypeReference<>() { }));
         Cluster created = eksService.createCluster(request, operationCaller.caller(ctx.region()));
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
@@ -444,9 +452,10 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * default itself.
      * A dropped AuthenticationMode asks for nothing, as a mode cannot be moved back, and neither does a dropped
      * DeletionProtection, ZonalShiftConfig or ControlPlaneScalingConfig: CloudFormation's reference names no value
-     * they return to. It says RemoteNetworkConfig can be removed, so a dropped one is. A subnet or security
-     * group list is named only when it differs from the live cluster's, a dropped list counting as an empty
-     * one, so an unchanged list does not turn an endpoint change into a second type of update.
+     * they return to. Neither does a dropped Kubernetes control plane setting: EKS's user guide says one left out of
+     * an update keeps its value. RemoteNetworkConfig can be removed, says the reference, so a dropped one is.
+     * A subnet or security group list is named only when it differs from the live cluster's, a dropped list counting
+     * as an empty one, so an unchanged list does not turn an endpoint change into a second type of update.
      */
     private UpdateClusterConfigRequest configRequest(JsonNode props, ProvisionContext ctx, PropertyChanges changes,
                                                      Cluster live) {
@@ -542,10 +551,30 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             scaling = desired == null || desired.tier() == null || desired.tier().equals(
                     ControlPlaneScalingConfig.tierOf(live.getControlPlaneScalingConfig())) ? null : desired;
         }
+        KubeApiServerConfig apiServer = null;
+        if (changed(changes, "KubeApiServerConfig", ctx)) {
+            KubeApiServerConfig desired = createSetting(props, "KubeApiServerConfig", ctx, new TypeReference<>() { });
+            KubeApiServerConfig now = KubeApiServerConfig.of(live.getKubeApiServerConfig());
+            apiServer = now.with(desired).equals(now) ? null : desired;
+        }
+        KubeSchedulerConfig scheduler = null;
+        if (changed(changes, "KubeSchedulerConfig", ctx)) {
+            KubeSchedulerConfig desired = createSetting(props, "KubeSchedulerConfig", ctx, new TypeReference<>() { });
+            KubeSchedulerConfig now = KubeSchedulerConfig.of(live.getKubeSchedulerConfig());
+            scheduler = now.with(desired).equals(now) ? null : desired;
+        }
+        KubeControllerManagerConfig controllerManager = null;
+        if (changed(changes, "KubeControllerManagerConfig", ctx)) {
+            KubeControllerManagerConfig desired =
+                    createSetting(props, "KubeControllerManagerConfig", ctx, new TypeReference<>() { });
+            KubeControllerManagerConfig now = KubeControllerManagerConfig.of(live.getKubeControllerManagerConfig());
+            controllerManager = now.with(desired).equals(now) ? null : desired;
+        }
         AutoModeChange autoMode = autoModeChange(props, ctx, changes, live);
         UpdateClusterConfigRequest request = new UpdateClusterConfigRequest(vpc, logging, access, upgradePolicy, null,
                 autoMode == null ? null : autoMode.compute(), autoMode == null ? null : autoMode.storage(),
-                autoMode == null ? null : autoMode.network(), protection, zonalShift, remoteNetworks, scaling);
+                autoMode == null ? null : autoMode.network(), protection, zonalShift, remoteNetworks, scaling,
+                apiServer, scheduler, controllerManager);
         return request.namesNoSetting() ? null : request;
     }
 
@@ -671,6 +700,13 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (request.controlPlaneScalingConfig() != null) {
             snapshot.set("controlPlaneScalingConfig", MAPPER.valueToTree(live.getControlPlaneScalingConfig()));
         }
+        if (request.kubeApiServerConfig() != null || request.kubeSchedulerConfig() != null
+                || request.kubeControllerManagerConfig() != null) {
+            ObjectNode components = snapshot.putObject("controlPlaneComponents");
+            components.set("apiServer", MAPPER.valueToTree(live.getKubeApiServerConfig()));
+            components.set("scheduler", MAPPER.valueToTree(live.getKubeSchedulerConfig()));
+            components.set("controllerManager", MAPPER.valueToTree(live.getKubeControllerManagerConfig()));
+        }
         if (request.changesAutoMode()) {
             ObjectNode autoMode = snapshot.putObject("autoMode");
             autoMode.set("compute", MAPPER.valueToTree(live.getComputeConfig()));
@@ -722,6 +758,13 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         if (name != null && snapshot.has("controlPlaneScalingConfig")) {
             eksService.restoreControlPlaneScaling(name,
                     MAPPER.convertValue(snapshot.get("controlPlaneScalingConfig"), ControlPlaneScalingConfig.class));
+        }
+        JsonNode components = snapshot.get("controlPlaneComponents");
+        if (name != null && components != null) {
+            eksService.restoreControlPlaneComponents(name,
+                    MAPPER.convertValue(components.get("apiServer"), KubeApiServerConfig.class),
+                    MAPPER.convertValue(components.get("scheduler"), KubeSchedulerConfig.class),
+                    MAPPER.convertValue(components.get("controllerManager"), KubeControllerManagerConfig.class));
         }
         JsonNode autoMode = snapshot.get("autoMode");
         if (name != null && autoMode != null) {

@@ -58,13 +58,10 @@ AWS::EC2::VPCEndpointServicePermissions	TransitGatewayAttachmentAllowedPrincipal
 AWS::ECS::CapacityProvider	ClusterName	accepted and ignored
 AWS::ECS::CapacityProvider	ManagedInstancesProvider	accepted and ignored
 AWS::EFS::FileSystem	BypassPolicyLockoutSafetyCheck	Floci's EFS service applies a file system policy without a lockout check, so there is nothing to bypass
-AWS::EKS::Cluster	ActiveCertificateAuthorityId	accepted and ignored
-AWS::EKS::Cluster	BootstrapSelfManagedAddons	accepted and ignored
-AWS::EKS::Cluster	CertificateAuthority	accepted and ignored
-AWS::EKS::Cluster	KubeApiServerConfig	accepted and ignored
-AWS::EKS::Cluster	KubeControllerManagerConfig	accepted and ignored
-AWS::EKS::Cluster	KubeSchedulerConfig	accepted and ignored
-AWS::EKS::Cluster	OutpostConfig	accepted and ignored
+AWS::EKS::Cluster	ActiveCertificateAuthorityId	accepted and ignored: a Floci cluster keeps its one certificate authority, so there is none to rotate to
+AWS::EKS::Cluster	BootstrapSelfManagedAddons	accepted and ignored: the k3s node brings its own pod network, DNS and kube-proxy, and an EKS add-on installs none to take their place
+AWS::EKS::Cluster	CertificateAuthority	accepted and ignored: every member of it is read-only
+AWS::EKS::Cluster	OutpostConfig	accepted and ignored: Floci has no local clusters on Outposts
 AWS::ElastiCache::CacheCluster	SnapshotArns	accepted and ignored, a warning is logged
 AWS::ElastiCache::CacheCluster	SnapshotName	accepted and ignored, a warning is logged
 AWS::ElastiCache::ReplicationGroup	Durability	accepted and ignored
