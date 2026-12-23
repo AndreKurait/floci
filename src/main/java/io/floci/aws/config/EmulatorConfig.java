@@ -3663,8 +3663,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /**
          * Physical ids for single resources of a stack, for templates in which another stack's resources are named
          * by literal ids: {@code ACCOUNT/REGION/STACK/LOGICAL_ID=ID} entries, for {@code AWS::EC2::VPC},
-         * {@code AWS::EC2::Subnet} and {@code AWS::EC2::SecurityGroup}. A resource that replaces such a one in an
-         * update gets a generated id.
+         * {@code AWS::EC2::Subnet}, {@code AWS::EC2::SecurityGroup} and {@code AWS::EC2::PrefixList}. A resource
+         * that replaces such a one in an update gets a generated id.
          * Env: FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS
          */
         Optional<List<String>> physicalIds();
