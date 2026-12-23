@@ -142,6 +142,7 @@ class CloudFormationUpdateAuditTest {
         List<String> report = new ArrayList<>();
         try (CloudFormationClient client = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             cloudFormation = client;
+            // Its repository also starts the image registry, which lists what earlier tests left in it, before a case.
             Stack common = CfnStackWaits.createStack(client, "update-audit-common",
                     Files.readString(RESOURCES.resolve("common-stack.json")), "CREATE_COMPLETE");
             String cases = Files.readString(RESOURCES.resolve("cases.json"));
