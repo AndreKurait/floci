@@ -650,6 +650,7 @@ public class AppConfigService implements Resettable {
             throw new AwsException("BadRequestException", "RetrievalRoleArn must be a string.", 400);
         }
         profile.setRetrievalRoleArn((String) role);
+        profile.setKmsKeyIdentifier(profileText(request, "KmsKeyIdentifier", 1, 2048, true));
         AppConfigS3Source.validateProfile(profile);
         profile.setValidators(AppConfigValidators.parse(request.get("Validators"), profile.getType()));
         profile.setTags(tags);
@@ -737,8 +738,8 @@ public class AppConfigService implements Resettable {
         if (request.containsKey("Validators")) {
             profile.setValidators(AppConfigValidators.parse(request.get("Validators"), profile.getType()));
         }
-        if (request.get("KmsKeyIdentifier") != null) {
-            throw new AwsException("BadRequestException", "KmsKeyIdentifier is not currently supported.", 400);
+        if (request.containsKey("KmsKeyIdentifier")) {
+            profile.setKmsKeyIdentifier(profileText(request, "KmsKeyIdentifier", 1, 2048, true));
         }
         AppConfigS3Source.validateProfile(profile);
         profileStore.put(profile.getId(), profile);

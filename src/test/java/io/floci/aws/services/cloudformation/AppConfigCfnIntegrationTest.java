@@ -13,6 +13,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Stack;
 
 import java.net.URI;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -143,6 +145,41 @@ class AppConfigCfnIntegrationTest {
         } finally {
             cfn("DeleteStack").post("/");
         }
+    }
+
+    @Test
+    void aProfilesKmsKeyIdentifierIsKeptChangedAndClearedWithTheTemplate() {
+        String stack = "appconfig-profile-kms-key-stack";
+        try (CloudFormationClient client = CloudFormationClient.builder().endpointOverride(endpoint)
+                .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create("test", "test"))).build()) {
+            try {
+                Stack created = CfnStackWaits.createStack(client, stack, profileTemplate("\"alias/first\""),
+                        "CREATE_COMPLETE");
+                String profilePath = "/applications/" + CfnStackWaits.output(created, "AppId")
+                        + "/configurationprofiles/" + CfnStackWaits.output(created, "ProfileId");
+                appconfig().get(profilePath).then().statusCode(200).body("KmsKeyIdentifier", equalTo("alias/first"));
+                CfnStackWaits.updateStack(client, stack, profileTemplate("\"alias/second\""), "UPDATE_COMPLETE");
+                appconfig().get(profilePath).then().statusCode(200).body("KmsKeyIdentifier", equalTo("alias/second"));
+                CfnStackWaits.updateStack(client, stack, profileTemplate(null), "UPDATE_COMPLETE");
+                appconfig().get(profilePath).then().statusCode(200).body("KmsKeyIdentifier", nullValue());
+            } finally {
+                CfnStackWaits.deleteStack(client, stack);
+            }
+        }
+    }
+
+    private static String profileTemplate(String kmsKeyIdentifier) {
+        String key = kmsKeyIdentifier == null ? "" : ",\"KmsKeyIdentifier\":" + kmsKeyIdentifier;
+        return """
+                {"Resources":{
+                  "Application":{"Type":"AWS::AppConfig::Application","Properties":{"Name":"cfn-profile-kms-key"}},
+                  "Profile":{"Type":"AWS::AppConfig::ConfigurationProfile","Properties":{
+                    "ApplicationId":{"Ref":"Application"},"Name":"settings","LocationUri":"hosted"%s}}},
+                 "Outputs":{
+                  "AppId":{"Value":{"Fn::GetAtt":["Application","ApplicationId"]}},
+                  "ProfileId":{"Value":{"Fn::GetAtt":["Profile","ConfigurationProfileId"]}}}}
+                """.formatted(key);
     }
 
     private static RequestSpecification cfn(String action) {

@@ -51,7 +51,7 @@ class AppConfigCfnProvisionerForkRegressionTest {
     }
 
     @Test
-    void unsupportedEncryptionAndMissingRequiredValuesRefuseBeforeCreation() {
+    void missingRequiredValuesRefuseBeforeCreation() {
         AppConfigService service = mock(AppConfigService.class);
         AppConfigCfnProvisioner provisioner = new AppConfigCfnProvisioner(service);
         StackResource resource = new StackResource();

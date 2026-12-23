@@ -154,7 +154,8 @@ validates the retrieved hosted or S3 version before creating a deployment or cha
 a schema update does not change already deployed bytes. CloudFormation updates replace mutable fields,
 clear validators omitted from the template, and restore the prior schema on rollback. Stored validators
 survive restart. External schema references and other inline schema drafts are refused.
-`UpdateConfigurationProfile` rejects `KmsKeyIdentifier`.
+`CreateConfigurationProfile` and `UpdateConfigurationProfile` store a `KmsKeyIdentifier` and return it. Floci looks up no
+key and checks no key permission, hosted content is not encrypted with it, and the response carries no `KmsKeyArn`.
 
 Clearing `Description` with an empty string returns `Description: ""` in the update response.
 The following `GetConfigurationProfile` response omits `Description`; other fields retain their values.
@@ -391,7 +392,7 @@ environments, configuration profiles and custom deployment strategies. `TagResou
 removes the named keys, and `ListTagsForResource` reads the remaining map. Tags persist with their resource and
 use the same account, region and parent-application identity. CloudFormation replaces the complete tag set on an
 in-place update and restores it on rollback. A configuration profile's `KmsKeyIdentifier`
-and `DeletionProtectionCheck` are accepted and not stored. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
+is stored as written and `DeletionProtectionCheck` is accepted and not stored. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
 `AWS::AppConfig::Extension` and `ExtensionAssociation` are not provisioned.
 
 A stack created before Floci provisioned these types holds stubs for them, and an update creates the real resource in

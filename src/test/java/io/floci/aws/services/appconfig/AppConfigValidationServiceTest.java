@@ -12,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -166,10 +167,43 @@ class AppConfigValidationServiceTest {
                 Map.of("Name", ""), Map.of("Name", "n".repeat(129)),
                 Map.of("Name", "changed", "Description", "d".repeat(1025)),
                 Map.of("Name", "changed", "RetrievalRoleArn", 17),
-                Map.of("Name", "changed", "KmsKeyIdentifier", "unsupported-key"))) {
+                Map.of("Name", "changed", "KmsKeyIdentifier", ""),
+                Map.of("Name", "changed", "KmsKeyIdentifier", 17),
+                Map.of("Name", "changed", "KmsKeyIdentifier", "k".repeat(2049)))) {
             assertBadRequest(() -> service.updateConfigurationProfile(app, profile, change));
             assertEquals("settings", service.getConfigurationProfile(app, profile).getName());
         }
+    }
+
+    @Test
+    void aProfileKeepsTheKmsKeyIdentifierItIsGivenAndReturnsIt() {
+        String id = service.createConfigurationProfile(app, Map.of("Name", "encrypted", "LocationUri", "hosted",
+                "KmsKeyIdentifier", "alias/appconfig")).getId();
+        assertEquals("alias/appconfig", service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+
+        service.updateConfigurationProfile(app, id, Map.of("Description", "described"));
+        assertEquals("alias/appconfig", service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+        service.updateConfigurationProfile(app, id, Map.of("KmsKeyIdentifier", "1234abcd-12ab-34cd-56ef-1234567890ab"));
+        assertEquals("1234abcd-12ab-34cd-56ef-1234567890ab",
+                service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+        Map<String, Object> cleared = new HashMap<>();
+        cleared.put("KmsKeyIdentifier", null);
+        service.updateConfigurationProfile(app, id, cleared);
+        assertNull(service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+    }
+
+    @Test
+    void aProfileWithoutAKmsKeyIdentifierHasNone() {
+        assertNull(service.getConfigurationProfile(app, profile).getKmsKeyIdentifier());
+    }
+
+    @Test
+    void aMalformedKmsKeyIdentifierRefusesTheProfileBeforeItIsStored() {
+        assertBadRequest(() -> service.createConfigurationProfile(app, Map.of("Name", "bad", "LocationUri", "hosted",
+                "KmsKeyIdentifier", "")));
+        assertBadRequest(() -> service.createConfigurationProfile(app, Map.of("Name", "bad", "LocationUri", "hosted",
+                "KmsKeyIdentifier", 17)));
+        assertTrue(service.listConfigurationProfiles(app).stream().noneMatch(found -> "bad".equals(found.getName())));
     }
 
     private String version(String content) {

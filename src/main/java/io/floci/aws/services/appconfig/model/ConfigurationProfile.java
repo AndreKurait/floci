@@ -27,6 +27,8 @@ public class ConfigurationProfile {
     private String retrievalRoleArn;
     @JsonProperty("Validators")
     private List<Validator> validators;
+    @JsonProperty("KmsKeyIdentifier")
+    private String kmsKeyIdentifier;
 
     private Map<String, String> tags = new HashMap<>();
 
@@ -52,6 +54,9 @@ public class ConfigurationProfile {
 
     public String getRetrievalRoleArn() { return retrievalRoleArn; }
     public void setRetrievalRoleArn(String retrievalRoleArn) { this.retrievalRoleArn = retrievalRoleArn; }
+
+    public String getKmsKeyIdentifier() { return kmsKeyIdentifier; }
+    public void setKmsKeyIdentifier(String kmsKeyIdentifier) { this.kmsKeyIdentifier = kmsKeyIdentifier; }
 
     public List<Validator> getValidators() { return validators; }
     public void setValidators(List<Validator> validators) {

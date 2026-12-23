@@ -40,9 +40,9 @@ import java.util.Set;
  * one changed is judged on the resolved template values the entity was made from, as CloudFormation
  * compares them.
  *
- * <p>A profile's {@code KmsKeyIdentifier}, and the
- * {@code DeletionProtectionCheck} of an environment or profile, which Floci's create operations do
- * not keep either.
+ * <p>A profile's {@code KmsKeyIdentifier} is kept as written and returned by the profile's API; no key is
+ * looked up or used, and hosted content is not encrypted with it. The
+ * {@code DeletionProtectionCheck} of an environment or profile is not kept by Floci's create operations.
  */
 @ApplicationScoped
 public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
@@ -180,6 +180,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         String type = text(props, "Type", ctx);
         String description = optionalText(PROFILE, props, "Description", DESCRIPTION_MAX_LENGTH, ctx);
         String retrievalRoleArn = optionalText(PROFILE, props, "RetrievalRoleArn", 2048, ctx);
+        String kmsKeyIdentifier = optionalText(PROFILE, props, "KmsKeyIdentifier", 2048, ctx);
         Object validators = jsonValue(resolved(props, "Validators", ctx));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         allowed(PROFILE, "DeletionProtectionCheck", text(props, "DeletionProtectionCheck", ctx),
@@ -200,6 +201,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                 update.put("Name", name);
                 update.put("Description", description);
                 update.put("RetrievalRoleArn", retrievalRoleArn);
+                update.put("KmsKeyIdentifier", kmsKeyIdentifier);
                 update.put("Validators", validators);
                 service.updateConfigurationProfile(current.getApplicationId(), current.getId(), update);
                 service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), current.getApplicationId(), current.getId(), tags);
@@ -212,6 +214,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         request.put("LocationUri", locationUri);
         request.put("Type", type);
         request.put("RetrievalRoleArn", retrievalRoleArn);
+        request.put("KmsKeyIdentifier", kmsKeyIdentifier);
         request.put("Validators", validators);
         request.put("Tags", tags);
         if (updating && madeFrom(r, createOnly)) {

@@ -460,7 +460,7 @@
     "type": "AWS::AppConfig::ConfigurationProfile",
     "fixed": {"ApplicationId": "@{Configurations}", "LocationUri": "hosted"},
     "a": {"Name": "one{S}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"Name": "two{S}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Validators": [{"Type": "JSON_SCHEMA", "Content": "{\"type\":\"object\"}"}]}
+    "b": {"Name": "two{S}", "Description": "changed", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "Validators": [{"Type": "JSON_SCHEMA", "Content": "{\"type\":\"object\"}"}], "KmsKeyIdentifier": "alias/audit"}
   },
   "DeploymentGroup": {
     "type": "AWS::CodeDeploy::DeploymentGroup",

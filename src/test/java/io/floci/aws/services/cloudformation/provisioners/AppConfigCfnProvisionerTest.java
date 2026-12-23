@@ -304,6 +304,36 @@ class AppConfigCfnProvisionerTest {
     }
 
     @Test
+    void aProfilesKmsKeyIdentifierIsStoredChangedClearedAndRolledBack() {
+        String app = create(APPLICATION, props("Name", "encrypted")).getPhysicalId();
+        Map<String, Object> properties = props("ApplicationId", app, "Name", "settings",
+                "LocationUri", "hosted", "KmsKeyIdentifier", "alias/first");
+        StackResource resource = create(PROFILE, properties);
+        String id = resource.getPhysicalId();
+        assertEquals("alias/first", service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+        properties.put("KmsKeyIdentifier", "alias/second");
+        update(resource, properties);
+        assertEquals(id, resource.getPhysicalId());
+        assertEquals("alias/second", service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+        provisioner.rollbackUpdate(resource);
+        assertEquals("alias/first", service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+        properties.remove("KmsKeyIdentifier");
+        update(resource, properties);
+        assertEquals(id, resource.getPhysicalId());
+        assertNull(service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+        provisioner.rollbackUpdate(resource);
+        assertEquals("alias/first", service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+    }
+
+    @Test
+    void anOverlongKmsKeyIdentifierRefusesTheProfileBeforeItIsCreated() {
+        String app = create(APPLICATION, props("Name", "long-key")).getPhysicalId();
+        assertThrows(AwsException.class, () -> create(PROFILE, props("ApplicationId", app, "Name", "settings",
+                "LocationUri", "hosted", "KmsKeyIdentifier", "k".repeat(2049))));
+        assertTrue(service.listConfigurationProfiles(app).isEmpty());
+    }
+
+    @Test
     void profileCreationStoresMalformedSchemaUntilContentValidation() {
         String app = create(APPLICATION, props("Name", "deferred-validation")).getPhysicalId();
         for (String declaration : List.of("{", "{\"type\":\"not-a-json-type\"}")) {
