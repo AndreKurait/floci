@@ -168,8 +168,10 @@ floci:
 Supported subjects contain `Country`, `State`, `Locality`, `Organization`,
 `OrganizationalUnit`, `CommonName` or `SerialNumber`. Name limits count Unicode
 scalar values. Each supplied name must be nonempty and valid for its X.509 name
-type. Usage mode is `GENERAL_PURPOSE`. Revocation configuration can omit CRL and
-OCSP settings or explicitly disable them. `KeyStorageSecurityStandard` accepts
+type. Usage mode is `GENERAL_PURPOSE`. A `ServiceAffiliation`, and the
+`SERVICE_AFFILIATED` mode it goes with, are refused, also in a stack: on AWS only the
+affiliated service issues from such an authority, and Floci has no service that does.
+Revocation configuration can omit CRL and OCSP settings or explicitly disable them. `KeyStorageSecurityStandard` accepts
 `FIPS_140_2_LEVEL_2_OR_HIGHER`, `FIPS_140_2_LEVEL_3_OR_HIGHER` (the default) and
 `CCPC_LEVEL_1_OR_HIGHER`; the value is recorded and described, and the key is kept
 in local storage whatever it says.

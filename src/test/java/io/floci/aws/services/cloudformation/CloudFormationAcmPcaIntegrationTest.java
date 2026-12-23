@@ -119,8 +119,10 @@ class CloudFormationAcmPcaIntegrationTest {
         }
     }
 
-    @Test
-    void csrExtensionUpdateRejectsUnsupportedReplacementWithoutChangingTheAuthority() {
+    @ParameterizedTest
+    @ValueSource(strings = {"\"CsrExtensions\": {}",
+            "\"ServiceAffiliation\": {\"ServiceAffiliationCode\": \"IAM_WORKLOAD_IDENTITY\"}"})
+    void anUpdateThatNeedsAnUnsupportedAuthorityLeavesThePriorOne(String property) {
         String account = Long.toString(840_000_000_000L + Integer.toUnsignedLong(UUID.randomUUID().hashCode()));
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), account, Region.US_EAST_1);
              AcmPcaClient pca = AwsTestClients.create(AcmPcaClient.builder(), account, Region.US_EAST_1)) {
@@ -132,7 +134,7 @@ class CloudFormationAcmPcaIntegrationTest {
                 String arn = before.get("Arn");
                 String changed = template("Pending CA", "{\"Key\": \"team\", \"Value\": \"updated\"}")
                         .replace("\"UsageMode\": \"GENERAL_PURPOSE\",",
-                                "\"UsageMode\": \"GENERAL_PURPOSE\", \"CsrExtensions\": {},");
+                                "\"UsageMode\": \"GENERAL_PURPOSE\", " + property + ",");
                 cfn.updateStack(request -> request.stackName(stack).templateBody(changed));
                 Stack rejected = CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE");
                 assertEquals(before, outputs(rejected));
@@ -141,7 +143,7 @@ class CloudFormationAcmPcaIntegrationTest {
                 assertTrue(cfn.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
                         .anyMatch(event -> "Authority".equals(event.logicalResourceId())
                                 && event.resourceStatusReason() != null
-                                && event.resourceStatusReason().contains("CsrExtensions")));
+                                && event.resourceStatusReason().contains(property.split("\"")[1] + " is not supported")));
             } finally {
                 cfn.deleteStack(request -> request.stackName(stack));
                 CfnStackWaits.awaitStatus(cfn, stackId, "DELETE_COMPLETE");

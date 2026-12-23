@@ -80,6 +80,9 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
         }
         putOptional(create, "KeyStorageSecurityStandard", ctx.resolveOptional(props, "KeyStorageSecurityStandard"));
         putOptional(create, "UsageMode", ctx.resolveOptional(props, "UsageMode"));
+        if (props.has("ServiceAffiliation")) {
+            create.set("ServiceAffiliation", ctx.engine().resolveNodeOmittingNoValue(props.get("ServiceAffiliation")));
+        }
         JsonNode revocation = props.has("RevocationConfiguration")
                 ? ctx.engine().resolveNodeOmittingNoValue(props.get("RevocationConfiguration")) : null;
         if (revocation != null) {
