@@ -141,6 +141,24 @@ class RedshiftServerlessSnapshotCopyEngineTest {
         assertFalse(Files.exists(copiedFile));
     }
 
+    // Catches: a sweep that runs before the closed account's records are gone writing its data to disk again.
+    @Test
+    void aClosedAccountsSnapshotsAreDeletedWithTheirCopiesAndNotCopiedAgain() throws IOException {
+        seed(ACCOUNT_ID, SOURCE, "nightly", TAKEN, "-- data");
+        seed(OTHER_ACCOUNT_ID, SOURCE, "nightly", TAKEN, "-- other");
+        service.copySnapshots(NOW, List.of(rule(ACCOUNT_ID, null, null)));
+        Path copiedFile = copiedDump(ACCOUNT_ID, "nightly");
+
+        service.purgeAccount(ACCOUNT_ID);
+        seed(ACCOUNT_ID, SOURCE, "later", TAKEN, null);
+        service.copySnapshots(NOW, List.of(rule(ACCOUNT_ID, null, null), rule(OTHER_ACCOUNT_ID, null, null)));
+
+        assertFalse(Files.exists(dumpOf(ACCOUNT_ID, SOURCE, "nightly")));
+        assertFalse(Files.exists(copiedFile));
+        assertTrue(snapshots.getForAccount(ACCOUNT_ID, DESTINATION + "::later").isEmpty());
+        assertEquals("-- other", Files.readString(copiedDump(OTHER_ACCOUNT_ID, "nightly")));
+    }
+
     @Test
     void copiesAMetadataOnlySnapshotWithoutADump() throws IOException {
         seed(ACCOUNT_ID, SOURCE, "bare", TAKEN, null);

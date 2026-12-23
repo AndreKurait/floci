@@ -47,6 +47,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -967,9 +968,12 @@ class RedshiftContainerManagerTest {
                 .when(lifecycleManager).removeIfExistsStrict("cont-owned", true);
         assertThrows(IllegalStateException.class, () -> manager.stop(ACCOUNT_ID, "owned"));
         assertEquals(Optional.of(handle), manager.getContainer(ACCOUNT_ID, "owned"));
+        assertEquals(Set.of("owned"), manager.clusterIdentifiers(ACCOUNT_ID));
+        assertEquals(Set.of(), manager.clusterIdentifiers("222222222222"));
         doNothing().when(lifecycleManager).removeIfExistsStrict("cont-owned", true);
         manager.stop(ACCOUNT_ID, "owned");
         assertTrue(manager.getContainer(ACCOUNT_ID, "owned").isEmpty());
+        assertEquals(Set.of(), manager.clusterIdentifiers(ACCOUNT_ID));
     }
 
     @Test

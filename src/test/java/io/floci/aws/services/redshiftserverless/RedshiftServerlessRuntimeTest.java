@@ -15,6 +15,7 @@ import org.mockito.InOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -188,6 +189,21 @@ class RedshiftServerlessRuntimeTest {
         order.verify(proxies).stopProxy(RELAY_KEY);
         order.verify(containers).stop(ACCOUNT, BACKEND_ID);
         assertTrue(broker.resolve(ACCOUNT, BACKEND_ID, "IAM:alice").isEmpty());
+    }
+
+    // Catches: a purge that stops the account's provisioned clusters, or gives up on the rest after one failure.
+    @Test
+    void stopAllStopsTheAccountsWorkgroupBackendsAndNotItsClusters() {
+        when(containers.clusterIdentifiers(ACCOUNT))
+                .thenReturn(new LinkedHashSet<>(List.of("serverless_us-east-1_stuck", "warehouse", BACKEND_ID)));
+        RuntimeException daemonDown = new RuntimeException("daemon down");
+        doThrow(daemonDown).when(containers).stop(ACCOUNT, "serverless_us-east-1_stuck");
+
+        assertSame(daemonDown, assertThrows(RuntimeException.class, () -> runtime.stopAll(ACCOUNT)));
+
+        verify(proxies).stopProxy(RELAY_KEY);
+        verify(containers).stop(ACCOUNT, BACKEND_ID);
+        verify(containers, never()).stop(ACCOUNT, "warehouse");
     }
 
     @Test

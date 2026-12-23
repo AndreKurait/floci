@@ -48,6 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -68,6 +69,7 @@ import static org.mockito.Mockito.when;
 class RedshiftServerlessServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "123456789012";
+    private static final String OTHER_ACCOUNT_ID = "222222222222";
 
     private RedshiftServerlessService service;
     private AccountAwareStorageBackend<Namespace> store;
@@ -1285,6 +1287,122 @@ class RedshiftServerlessServiceTest {
         verify(publisher).unregister(ACCOUNT_ID, "serverless_us-east-1_clear-err-wg");
         verify(endpoints, never()).release(created.getEndpoint());
         assertTrue(service.listWorkgroups(REGION, null, null).items().isEmpty());
+    }
+
+    // Catches: the closed account's database still running or its dumps still on disk, or another account's gone.
+    @Test
+    void purgingAnAccountRemovesItsWorkgroupsAndDumpsAndNothingOfAnotherAccount() throws Exception {
+        RedshiftAuditLogPublisher publisher = mock(RedshiftAuditLogPublisher.class);
+        service.auditPublisher = instanceOf(publisher);
+        Workgroup closed = workgroupWithDump("purge");
+        Path closedDump = Path.of(service.getSnapshot("purge-snap", REGION).getSqlDump());
+        Workgroup other = new Workgroup(closed);
+        workgroupStore.putForAccount(OTHER_ACCOUNT_ID, REGION + "::purge-wg", other);
+        Path otherDump = dumpDir.resolve("redshift-serverless-dumps").resolve(OTHER_ACCOUNT_ID).resolve(REGION)
+                .resolve("purge-snap.sql");
+        Files.createDirectories(otherDump.getParent());
+        Files.writeString(otherDump, "-- other");
+
+        service.purgeAccount("333333333333");
+        verify(runtime, never()).stop(any(), any(), any());
+        verify(endpoints, never()).release(any());
+        assertTrue(Files.exists(closedDump));
+
+        service.purgeAccount(ACCOUNT_ID);
+
+        verify(runtime).stop(ACCOUNT_ID, REGION, "purge-wg");
+        verify(runtime).stopAll(ACCOUNT_ID);
+        verify(publisher).unregister(ACCOUNT_ID, "serverless_us-east-1_purge-wg");
+        verify(endpoints).release(closed.getEndpoint());
+        assertFalse(Files.exists(dumpDir.resolve("redshift-serverless-dumps").resolve(ACCOUNT_ID)));
+        assertTrue(service.findWorkgroup("purge-wg", REGION).isEmpty());
+        verify(runtime, never()).stop(eq(OTHER_ACCOUNT_ID), any(), any());
+        assertSame(other, workgroupStore.getForAccount(OTHER_ACCOUNT_ID, REGION + "::purge-wg").orElseThrow());
+        assertEquals("-- other", Files.readString(otherDump));
+
+        // The sweep runs a purge again while anything of the account fails; the port may be another's by then.
+        service.purgeAccount(ACCOUNT_ID);
+        verify(endpoints, times(1)).release(any());
+    }
+
+    // Catches: an account reported as cleaned up while its database runs on, or its port handed out while still bound.
+    @Test
+    void aWorkgroupThatCannotBeStoppedFailsThePurgeAndIsStoppedByTheNext() throws Exception {
+        Workgroup stuck = workgroupWithDump("stuck");
+        Path dump = Path.of(service.getSnapshot("stuck-snap", REGION).getSqlDump());
+        IllegalStateException daemonDown = new IllegalStateException("daemon down");
+        doThrow(daemonDown).doNothing().when(runtime).stop(ACCOUNT_ID, REGION, "stuck-wg");
+
+        assertSame(daemonDown, assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT_ID)));
+        verify(endpoints, never()).release(any());
+        assertTrue(service.findWorkgroup("stuck-wg", REGION).isPresent());
+        assertFalse(Files.exists(dump), "one failure must not keep the rest");
+
+        service.purgeAccount(ACCOUNT_ID);
+        verify(endpoints).release(stuck.getEndpoint());
+        assertTrue(service.findWorkgroup("stuck-wg", REGION).isEmpty());
+    }
+
+    // Catches: a create that was under way when the account closed leaving a container nobody removes.
+    @Test
+    void aPurgeWaitsForACreateAndRefusesTheNextUntilAReset() throws Exception {
+        create("late-ns");
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+                .thenAnswer(invocation -> {
+                    starting.countDown();
+                    assertTrue(started.await(10, TimeUnit.SECONDS));
+                    return new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432);
+                });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Workgroup> creating = executor.submit(() -> createWorkgroup("late-wg", "late-ns"));
+            assertTrue(starting.await(5, TimeUnit.SECONDS));
+            Future<?> purge = executor.submit(() -> service.purgeAccount(ACCOUNT_ID));
+            assertThrows(TimeoutException.class, () -> purge.get(200, TimeUnit.MILLISECONDS));
+            started.countDown();
+            creating.get(5, TimeUnit.SECONDS);
+            purge.get(5, TimeUnit.SECONDS);
+        } finally {
+            started.countDown();
+            executor.shutdownNow();
+        }
+        verify(runtime).stop(ACCOUNT_ID, REGION, "late-wg");
+        assertTrue(service.findWorkgroup("late-wg", REGION).isEmpty());
+
+        clearInvocations(runtime);
+        assertThrows(IllegalStateException.class, () -> createWorkgroup("late-wg", "late-ns"));
+        verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        assertTrue(service.findWorkgroup("late-wg", REGION).isEmpty());
+
+        service.clear();
+        create("late-ns");
+        assertEquals("127.0.0.1", createWorkgroup("late-wg", "late-ns").getRuntimeHost());
+    }
+
+    // Catches: a purge that takes every account's dumps for one whose id names no directory of its own.
+    @Test
+    void aPurgeOfWhatIsNoAccountIdDeletesNoDump() throws Exception {
+        workgroupWithDump("safe");
+        Path dump = Path.of(service.getSnapshot("safe-snap", REGION).getSqlDump());
+
+        for (String id : List.of("", ".", "..", "../redshift-serverless-dumps", ACCOUNT_ID + "/" + REGION)) {
+            assertThrows(IllegalArgumentException.class, () -> service.purgeAccount(id));
+        }
+
+        assertTrue(Files.exists(dump));
+    }
+
+    private Workgroup workgroupWithDump(String name) {
+        create(name + "-ns");
+        Workgroup workgroup = createWorkgroup(name + "-wg", name + "-ns");
+        doAnswer(invocation -> {
+            Files.writeString(invocation.getArgument(5, Path.class), "-- dump");
+            return null;
+        }).when(runtime).takeSnapshot(any(), any(), any(), any(), any(), any());
+        service.createSnapshot(name + "-snap", name + "-ns", null, null, REGION);
+        return workgroup;
     }
 
     @SuppressWarnings("unchecked")

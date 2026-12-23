@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshiftserverless;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
@@ -37,6 +38,7 @@ public class RedshiftServerlessRuntime {
     private static final String PASSWORD_ALPHABET =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final int GENERATED_PASSWORD_LENGTH = 32;
+    private static final String BACKEND_PREFIX = "serverless_";
     private static final Pattern HAS_UPPERCASE = Pattern.compile("[A-Z]");
     private static final Pattern HAS_LOWERCASE = Pattern.compile("[a-z]");
     private static final Pattern HAS_DIGIT = Pattern.compile("[0-9]");
@@ -74,7 +76,7 @@ public class RedshiftServerlessRuntime {
     }
 
     public static String backendId(String region, String workgroupName) {
-        return "serverless_" + region + "_" + workgroupName;
+        return BACKEND_PREFIX + region + "_" + workgroupName;
     }
 
     /**
@@ -166,7 +168,19 @@ public class RedshiftServerlessRuntime {
      * port must stay reserved and the workgroup must stay on record, so the caller can retry.
      */
     public void stop(String accountId, String region, String workgroupName) {
-        String backendId = backendId(region, workgroupName);
+        stopBackend(accountId, backendId(region, workgroupName));
+    }
+
+    /**
+     * Stops every workgroup backend the account still has, including one a failed create could not remove, for which
+     * no workgroup is on record. The account's provisioned clusters are left alone.
+     */
+    public void stopAll(String accountId) {
+        AccountPurgeable.purgeEach(containerManager.clusterIdentifiers(accountId).stream()
+                .filter(id -> id.startsWith(BACKEND_PREFIX)).toList(), id -> stopBackend(accountId, id));
+    }
+
+    private void stopBackend(String accountId, String backendId) {
         proxyManager.stopProxy(relayKey(accountId, backendId));
         containerManager.stop(accountId, backendId);
         proxyManager.forgetSpectrumRuntime(relayKey(accountId, backendId));

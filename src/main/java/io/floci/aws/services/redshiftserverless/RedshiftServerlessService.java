@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -40,6 +41,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -64,7 +66,8 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
-public class RedshiftServerlessService implements Resettable, StoredResourceArns, ManagedSecretRotator {
+public class RedshiftServerlessService implements Resettable, AccountPurgeable, StoredResourceArns,
+        ManagedSecretRotator {
     private static final Logger LOG = Logger.getLogger(RedshiftServerlessService.class);
 
     public static final String DEFAULT_DB_NAME = "dev";
@@ -133,6 +136,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     private final EmulatorConfig config;
     private final RedshiftServerlessAdminSecrets adminSecrets;
     private final Map<String, String> rotationReservations = new ConcurrentHashMap<>();
+    /** The accounts closed since the last reset, for which nothing is started or copied any more. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     /** Looked up lazily: the endpoint service is built on this one. */
     @Inject
     Instance<RedshiftServerlessEndpointAccessService> endpointAccess;
@@ -216,6 +221,10 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      */
     private void startRuntime(String accountId, String region, Workgroup workgroup, Namespace namespace,
                               boolean adopt) {
+        if (purgedAccounts.contains(accountId)) {
+            throw new IllegalStateException("Workgroup " + workgroup.getWorkgroupName()
+                    + " was not started because its account was closed.");
+        }
         String masterUsername = workgroup.getMasterUsername() != null
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
         RedshiftServerlessRuntime.Backend backend = runtime.start(accountId, region, workgroup.getWorkgroupName(),
@@ -748,12 +757,12 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     }
 
     private Path dumpDir(String accountId, String region) {
-        return Paths.get(config.storage().persistentPath())
-                .resolve("redshift-serverless-dumps")
-                .resolve(accountId)
-                .resolve(region)
-                .toAbsolutePath()
-                .normalize();
+        return dumpRoot().resolve(accountId).resolve(region).normalize();
+    }
+
+    private Path dumpRoot() {
+        return Paths.get(config.storage().persistentPath()).resolve("redshift-serverless-dumps")
+                .toAbsolutePath().normalize();
     }
 
     private Path dumpFileOf(String snapshotName, String region) {
@@ -902,7 +911,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         for (CopyRule rule : rules) {
             boolean sameNamespace = findNamespaceForAccount(rule.accountId(), rule.namespaceName(), rule.sourceRegion())
                     .map(namespace -> Objects.equals(namespace.getNamespaceId(), rule.namespaceId())).orElse(false);
-            if (!sameNamespace) {
+            if (!sameNamespace || purgedAccounts.contains(rule.accountId())) {
                 continue;
             }
             for (RedshiftServerlessSnapshot snapshot : snapshots.scanForAccount(rule.accountId(),
@@ -1878,16 +1887,55 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         namespaces.clear();
         workgroups.clear();
         snapshots.clear();
-        deleteDumpTree();
+        // Reset empties the stores before it calls this, so no snapshot is left to name a dump.
+        Path root = dumpRoot();
+        try {
+            deleteTree(root);
+        } catch (IOException e) {
+            LOG.warnv(e, "Could not delete the snapshot dump directory {0} while clearing state", root);
+        }
+        purgedAccounts.clear();
     }
 
     /**
-     * Reset empties the stores before it calls {@link #clear()}, so no snapshot is left to name a
-     * dump. Every dump lives under this one directory, copies included.
+     * Deletes the account's workgroups with their containers, proxies and ports, and the dumps of its snapshots. The
+     * monitor lets a create, a restore or a copy in progress end first. A workgroup whose runtime could not be stopped
+     * stays on record with its port and fails the purge, which then runs again.
      */
-    private void deleteDumpTree() {
-        Path root = Paths.get(config.storage().persistentPath()).resolve("redshift-serverless-dumps")
-                .toAbsolutePath().normalize();
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        List<Runnable> owned = new ArrayList<>();
+        workgroups.scanAllAccountEntries(key -> true).stream()
+                .filter(entry -> accountId.equals(entry.accountId()))
+                .forEach(entry -> owned.add(() -> purge(entry)));
+        owned.add(() -> runtime.stopAll(accountId));
+        owned.add(() -> deleteDumps(accountId));
+        AccountPurgeable.purgeEach(owned, Runnable::run);
+    }
+
+    private void purge(AccountAwareStorageBackend.AccountEntry<Workgroup> entry) {
+        stopRuntime(entry.accountId(), regionOf(entry.key()), entry.value().getWorkgroupName());
+        // Off the record before its port is free, so that a purge that runs again frees no port that is taken anew.
+        workgroups.deleteForAccount(entry.accountId(), entry.key());
+        endpoints.release(entry.value().getEndpoint());
+    }
+
+    /** Every dump of the account lies under this one directory, copies in other Regions included. */
+    private void deleteDumps(String accountId) {
+        Path root = dumpRoot();
+        Path directory = root.resolve(accountId).normalize();
+        if (!root.equals(directory.getParent())) {
+            throw new IllegalArgumentException("Not the dump directory of an account: " + directory);
+        }
+        try {
+            deleteTree(directory);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not delete the snapshot dump directory " + directory, e);
+        }
+    }
+
+    private static void deleteTree(Path root) throws IOException {
         if (!Files.isDirectory(root)) {
             return;
         }
@@ -1895,8 +1943,6 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
                 Files.deleteIfExists(path);
             }
-        } catch (IOException e) {
-            LOG.warnv(e, "Could not delete the snapshot dump directory {0} while clearing state", root);
         }
     }
 

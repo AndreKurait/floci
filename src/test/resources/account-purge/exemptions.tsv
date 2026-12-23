@@ -92,7 +92,6 @@ services.redshiftserverless.RedshiftServerlessEndpointAccessService	storage only
 services.redshiftserverless.RedshiftServerlessResourcePolicyService	storage only
 services.redshiftserverless.RedshiftServerlessScheduledActionScheduler	no account state: a sweep over stored records
 services.redshiftserverless.RedshiftServerlessScheduledActionService	storage only
-services.redshiftserverless.RedshiftServerlessService	to do: workgroup containers and snapshot files
 services.redshiftserverless.RedshiftServerlessSnapshotCopyScheduler	no account state: a sweep over stored records
 services.redshiftserverless.RedshiftServerlessSnapshotCopyService	storage only
 services.redshiftserverless.RedshiftServerlessSnapshotExpirationScheduler	no account state: a sweep over stored records

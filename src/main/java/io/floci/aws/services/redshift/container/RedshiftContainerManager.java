@@ -28,8 +28,11 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class RedshiftContainerManager {
@@ -322,6 +325,15 @@ public class RedshiftContainerManager {
 
     public Optional<RedshiftContainerHandle> getContainer(String accountId, String clusterIdentifier) {
         return Optional.ofNullable(containers.get(containerKey(accountId, clusterIdentifier)));
+    }
+
+    /** The account's clusters whose container is held here, including one that could not be removed. */
+    public Set<String> clusterIdentifiers(String accountId) {
+        String prefix = containerKey(accountId, "");
+        return Stream.concat(containers.keySet().stream(), adoptedContainers.keySet().stream())
+                .filter(key -> key.startsWith(prefix))
+                .map(key -> key.substring(prefix.length()))
+                .collect(Collectors.toSet());
     }
 
     /** Distinguishes clusters that share an identifier across accounts, e.g. for the in-memory map key and Docker container name. */
