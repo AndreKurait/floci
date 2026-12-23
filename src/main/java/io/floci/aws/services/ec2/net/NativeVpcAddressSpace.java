@@ -205,11 +205,17 @@ final class NativeVpcAddressSpace {
      * no endpoint it is asked for the disconnect all the same: it handles one after a connect still under way, which
      * an attach it didn't answer can have left.
      *
-     * @throws AttachedDeviceUnconfirmedException when Docker doesn't answer that disconnect either
+     * @throws AttachedDeviceUnconfirmedException when Docker doesn't answer that disconnect either, or doesn't tell the
+     *     endpoints
      */
     static void detachAdditional(DockerClient docker, String helper, String network, String macAddress,
                                  String address) {
-        InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
+        InspectContainerResponse inspection;
+        try {
+            inspection = docker.inspectContainerCmd(helper).exec();
+        } catch (RuntimeException unknown) {
+            throw answered(unknown) ? unknown : new AttachedDeviceUnconfirmedException(network, unknown);
+        }
         Map<String, ContainerNetwork> networks = inspection.getNetworkSettings() == null
                 ? null : inspection.getNetworkSettings().getNetworks();
         if (networks == null || !networks.containsKey(network)) {
