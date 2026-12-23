@@ -204,10 +204,15 @@ AWS::Glue::Classifier	own
 AWS::Glue::Connection	own
 AWS::Glue::Crawler	own
 AWS::Glue::CustomEntityType	own
+AWS::Glue::DataCatalogEncryptionSettings	own
 AWS::Glue::DataQualityRuleset	own
+AWS::Glue::Database	own
 AWS::Glue::Job	own
+AWS::Glue::Partition	own
 AWS::Glue::SecurityConfiguration	own
+AWS::Glue::Table	own
 AWS::Glue::Trigger	own
+AWS::Glue::UserDefinedFunction	own
 AWS::Glue::Workflow	own
 AWS::GuardDuty::MalwareProtectionPlan	own
 AWS::IAM::AccessKey	none:the update keeps a property the template drops

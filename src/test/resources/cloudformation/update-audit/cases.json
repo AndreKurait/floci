@@ -940,6 +940,33 @@
     "a": {"Description": "one", "DefaultRunProperties": {"one": "1"}, "MaxConcurrentRuns": 1, "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
     "b": {"Description": "two", "DefaultRunProperties": {"two": "2"}, "MaxConcurrentRuns": 2, "Tags": {"kept": "1", "changed": "new", "added": "y"}}
   },
+  "GluePartition": {
+    "type": "AWS::Glue::Partition",
+    "extra": {"D": {"Type": "AWS::Glue::Database", "Properties": {"CatalogId": "000000000000", "DatabaseInput": {"Name": "d{S}"}}}, "T": {"Type": "AWS::Glue::Table", "Properties": {"CatalogId": "000000000000", "DatabaseName": {"Ref": "D"}, "TableInput": {"Name": "t", "PartitionKeys": [{"Name": "day", "Type": "string"}]}}}},
+    "fixed": {"CatalogId": "000000000000", "DatabaseName": {"Ref": "D"}, "TableName": {"Ref": "T"}},
+    "a": {"PartitionInput": {"Values": ["1"], "Parameters": {"one": "1"}, "StorageDescriptor": {"Location": "s3://audit/one", "Columns": [{"Name": "id", "Type": "int"}], "SerdeInfo": {"SerializationLibrary": "org.openx.data.jsonserde.JsonSerDe"}}}},
+    "b": {"PartitionInput": {"Values": ["1"], "StorageDescriptor": {"Location": "s3://audit/two", "Columns": [{"Name": "id", "Type": "bigint"}], "SerdeInfo": {"SerializationLibrary": "org.openx.data.jsonserde.JsonSerDe"}}}}
+  },
+  "GlueTable": {
+    "type": "AWS::Glue::Table",
+    "extra": {"D": {"Type": "AWS::Glue::Database", "Properties": {"CatalogId": "000000000000", "DatabaseInput": {"Name": "d{S}"}}}},
+    "fixed": {"CatalogId": "000000000000", "DatabaseName": {"Ref": "D"}},
+    "a": {"TableInput": {"Name": "t", "Description": "one", "TableType": "EXTERNAL_TABLE", "Parameters": {"classification": "json"}, "PartitionKeys": [{"Name": "day", "Type": "string"}], "StorageDescriptor": {"Location": "s3://audit/one", "Columns": [{"Name": "id", "Type": "int"}, {"Name": "name", "Type": "string"}], "SerdeInfo": {"SerializationLibrary": "org.openx.data.jsonserde.JsonSerDe"}}}},
+    "b": {"TableInput": {"Name": "t", "Owner": "two", "Retention": 3, "StorageDescriptor": {"Location": "s3://audit/two", "Columns": [{"Name": "id", "Type": "bigint"}], "SerdeInfo": {"SerializationLibrary": "org.openx.data.jsonserde.JsonSerDe"}}}}
+  },
+  "GlueDatabase": {
+    "type": "AWS::Glue::Database",
+    "fixed": {"CatalogId": "000000000000"},
+    "a": {"DatabaseInput": {"Name": "d{S}", "Description": "one", "LocationUri": "s3://audit/one", "Parameters": {"one": "1"}}},
+    "b": {"DatabaseInput": {"Name": "d{S}", "Parameters": {"two": "2"}}}
+  },
+  "GlueUserDefinedFunction": {
+    "type": "AWS::Glue::UserDefinedFunction",
+    "extra": {"D": {"Type": "AWS::Glue::Database", "Properties": {"CatalogId": "000000000000", "DatabaseInput": {"Name": "d{S}"}}}},
+    "fixed": {"DatabaseName": {"Ref": "D"}, "FunctionName": "f"},
+    "a": {"ClassName": "com.example.One", "OwnerName": "one", "OwnerType": "USER", "ResourceUris": [{"ResourceType": "JAR", "Uri": "s3://audit/one.jar"}]},
+    "b": {"ClassName": "com.example.Two", "OwnerName": "two", "OwnerType": "ROLE"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

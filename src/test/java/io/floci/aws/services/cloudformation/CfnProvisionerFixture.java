@@ -125,7 +125,9 @@ import io.floci.aws.services.cloudformation.provisioners.EventsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlueCatalogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueDefinitionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.GlueTableCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GuardDutyMalwareProtectionPlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamAccessKeyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamGroupCfnProvisioner;
@@ -642,6 +644,8 @@ final class CfnProvisionerFixture {
             if (firehoseService != null) {
                 discovered.add(new FirehoseCfnProvisioner(firehoseService));
             }
+            discovered.add(new GlueCatalogCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
+            discovered.add(new GlueTableCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             discovered.add(new GlueDefinitionCfnProvisioner(mock(GlueService.class), mock(GlueJsonHandler.class)));
             if (logsService != null) {
                 discovered.add(new LogsCfnProvisioner(logsService, mock(LogGroupKeyAuthorizer.class)));

@@ -109,7 +109,9 @@ class CfnRoleRequestsTest {
             AWS::EventsV2::Subscriber | {"InvokeConfiguration":{"RoleArn":"@a"}} | a>events
             AWS::Glue::Connection | {"ConnectionInput":{"ConnectionProperties":{"ROLE_ARN":"@a"}}} | a>glue
             AWS::Glue::Crawler | {"Role":"@a"} | a>glue
+            AWS::Glue::DataCatalogEncryptionSettings | {"DataCatalogEncryptionSettings":{"EncryptionAtRest":{"CatalogEncryptionServiceRole":"@a"}}} | a>glue
             AWS::Glue::Job | {"Role":"@a"} | a>glue
+            AWS::Glue::Table | {"TableInput":{"ViewDefinition":{"Definer":"@a"}}} | a>glue
             AWS::GuardDuty::MalwareProtectionPlan | {"Role":"@a"} | a>malware-protection-plan.guardduty
             AWS::IoT::TopicRule | {"TopicRulePayload":{"Actions":[{"S3":{"RoleArn":"@a"}},{"DynamoDBv2":{"RoleArn":"@b"}}],"ErrorAction":{"Sqs":{"RoleArn":"@c"}}}} | a>iot b>iot c>iot
             AWS::KinesisFirehose::DeliveryStream | {"ExtendedS3DestinationConfiguration":{"RoleARN":"@a"},"KinesisStreamSourceConfiguration":{"RoleARN":"@b"}} | a>firehose b>firehose

@@ -91,6 +91,9 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	Ipv4IpamPoolId	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
+AWS::Glue::Table	OpenTableFormatInput	accepted and ignored: Floci creates no Iceberg metadata from it
+AWS::Glue::UserDefinedFunction	ArtifactLocation	accepted and ignored: Floci has no Lake Formation governance of functions
+AWS::Glue::UserDefinedFunction	GovernanceMode	accepted and ignored: Floci has no Lake Formation governance of functions
 AWS::IAM::SAMLProvider	AddPrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
 AWS::IAM::SAMLProvider	ContextProvider	Floci's SAML providers have no trusted identity propagation
 AWS::IAM::SAMLProvider	IdentityCenterInstanceArn	Floci's SAML providers have no trusted identity propagation

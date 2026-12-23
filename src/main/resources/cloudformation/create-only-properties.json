@@ -1002,19 +1002,43 @@
   "AWS::Glue::CustomEntityType": [
     "Name"
   ],
+  "AWS::Glue::DataCatalogEncryptionSettings": [
+    "CatalogId"
+  ],
   "AWS::Glue::DataQualityRuleset": [
     "Name"
+  ],
+  "AWS::Glue::Database": [
+    "DatabaseName"
   ],
   "AWS::Glue::Job": [
     "Name"
   ],
+  "AWS::Glue::Partition": [
+    "CatalogId",
+    "DatabaseName",
+    "PartitionInput/Values",
+    "TableName"
+  ],
   "AWS::Glue::SecurityConfiguration": [
     "Name"
+  ],
+  "AWS::Glue::Table": [
+    "CatalogId",
+    "DatabaseName",
+    "Name",
+    "TableInput/Name"
   ],
   "AWS::Glue::Trigger": [
     "Name",
     "Type",
     "WorkflowName"
+  ],
+  "AWS::Glue::UserDefinedFunction": [
+    "DatabaseName",
+    "FunctionName",
+    "FunctionType",
+    "GovernanceMode"
   ],
   "AWS::Glue::Workflow": [
     "Name"

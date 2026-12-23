@@ -203,10 +203,15 @@ AWS::Glue::Classifier	Name	CsvClassifier,GrokClassifier,JsonClassifier,XMLClassi
 AWS::Glue::Connection	Name	CatalogId,ConnectionInput,Tags
 AWS::Glue::Crawler		Classifiers,Configuration,CrawlerSecurityConfiguration,DatabaseName,Description,LakeFormationConfiguration,Name,RecrawlPolicy,Role,Schedule,SchemaChangePolicy,TablePrefix,Tags,Targets	iam:PassRole
 AWS::Glue::CustomEntityType		ContextWords,Name,RegexString,Tags
+AWS::Glue::DataCatalogEncryptionSettings		CatalogId,DataCatalogEncryptionSettings	iam:PassRole
 AWS::Glue::DataQualityRuleset		ClientToken,Description,Name,Ruleset,Tags,TargetTable
+AWS::Glue::Database		CatalogId,DatabaseInput,DatabaseName
 AWS::Glue::Job		AllocatedCapacity,Command,Connections,DefaultArguments,Description,ExecutionClass,ExecutionProperty,GlueVersion,JobMode,JobRunQueuingEnabled,LogUri,MaintenanceWindow,MaxCapacity,MaxRetries,Name,NonOverridableArguments,NotificationProperty,NumberOfWorkers,Role,SecurityConfiguration,Tags,Timeout,WorkerType	iam:PassRole
+AWS::Glue::Partition	IdentifierPartitionInputValues	CatalogId,DatabaseName,PartitionInput,TableName
 AWS::Glue::SecurityConfiguration		EncryptionConfiguration,Name
+AWS::Glue::Table		CatalogId,DatabaseName,Name,OpenTableFormatInput,TableInput	iam:PassRole
 AWS::Glue::Trigger		Actions,Description,EventBatchingCondition,Name,Predicate,Schedule,StartOnCreation,Tags,Type,WorkflowName
+AWS::Glue::UserDefinedFunction	Arn	ArtifactLocation,ClassName,DatabaseName,FunctionName,FunctionType,GovernanceMode,OwnerName,OwnerType,ResourceUris
 AWS::Glue::Workflow		DefaultRunProperties,Description,MaxConcurrentRuns,Name,Tags
 AWS::GuardDuty::MalwareProtectionPlan	Arn,CreatedAt,MalwareProtectionPlanId,Status,StatusReasons	Actions,ProtectedResource,Role,Tags	iam:PassRole
 AWS::IAM::AccessKey	Id,SecretAccessKey	Serial,Status,UserName

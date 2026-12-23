@@ -204,10 +204,15 @@ AWS::Glue::Classifier	engine
 AWS::Glue::Connection	engine
 AWS::Glue::Crawler	engine
 AWS::Glue::CustomEntityType	engine
+AWS::Glue::DataCatalogEncryptionSettings	engine
 AWS::Glue::DataQualityRuleset	engine
+AWS::Glue::Database	engine
 AWS::Glue::Job	engine
+AWS::Glue::Partition	engine
 AWS::Glue::SecurityConfiguration	engine
+AWS::Glue::Table	engine
 AWS::Glue::Trigger	engine
+AWS::Glue::UserDefinedFunction	engine
 AWS::Glue::Workflow	engine
 AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
 AWS::IAM::AccessKey	engine

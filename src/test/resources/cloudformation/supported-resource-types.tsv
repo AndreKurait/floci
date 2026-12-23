@@ -204,10 +204,15 @@ AWS::Glue::Classifier	GlueDefinitionCfnProvisioner
 AWS::Glue::Connection	GlueDefinitionCfnProvisioner
 AWS::Glue::Crawler	GlueDefinitionCfnProvisioner
 AWS::Glue::CustomEntityType	GlueDefinitionCfnProvisioner
+AWS::Glue::DataCatalogEncryptionSettings	GlueCatalogCfnProvisioner
 AWS::Glue::DataQualityRuleset	GlueDefinitionCfnProvisioner
+AWS::Glue::Database	GlueCatalogCfnProvisioner
 AWS::Glue::Job	GlueDefinitionCfnProvisioner
+AWS::Glue::Partition	GlueTableCfnProvisioner
 AWS::Glue::SecurityConfiguration	GlueDefinitionCfnProvisioner
+AWS::Glue::Table	GlueTableCfnProvisioner
 AWS::Glue::Trigger	GlueDefinitionCfnProvisioner
+AWS::Glue::UserDefinedFunction	GlueCatalogCfnProvisioner
 AWS::Glue::Workflow	GlueDefinitionCfnProvisioner
 AWS::GuardDuty::MalwareProtectionPlan	GuardDutyMalwareProtectionPlanCfnProvisioner
 AWS::IAM::AccessKey	IamAccessKeyCfnProvisioner

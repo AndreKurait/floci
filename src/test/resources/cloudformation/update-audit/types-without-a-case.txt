@@ -109,6 +109,7 @@ AWS::Events::Connection
 AWS::EventsV2::EventBus
 AWS::EventsV2::ResourcePolicy
 AWS::EventsV2::Subscriber
+AWS::Glue::DataCatalogEncryptionSettings
 AWS::GuardDuty::MalwareProtectionPlan
 AWS::IAM::AccessKey
 AWS::IAM::ServerCertificate
