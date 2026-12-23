@@ -154,7 +154,7 @@ class SamRestApiAuthTest {
     @ValueSource(strings = {
             "{\"Authorizers\":{}}", "{\"Authorizers\":{\"custom\":{\"FunctionArn\":\"example\"}}}",
             "{\"UsagePlan\":{}}",
-            "{\"InvokeRole\":\"CALLER_CREDENTIALS\"}", "{\"AddDefaultAuthorizerToCorsPreflight\":false}",
+            "{\"AddDefaultAuthorizerToCorsPreflight\":false}",
             "{\"DefaultAuthorizer\":\"CUSTOM\"}", "{\"DefaultAuthorizer\":null}",
             "{\"ApiKeyRequired\":\"true\"}", "\"AWS_IAM\""
     })

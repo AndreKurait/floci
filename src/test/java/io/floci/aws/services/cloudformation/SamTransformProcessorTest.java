@@ -2356,7 +2356,7 @@ class SamTransformProcessorTest {
     }
 
     @Test
-    void expandSamTemplate_explicitServerlessApiAuthFailsInsteadOfBeingDropped() throws Exception {
+    void expandSamTemplate_explicitServerlessApiAuthNeedsADefinitionInTheTemplate() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2365,6 +2365,7 @@ class SamTransformProcessorTest {
                   "Type": "AWS::Serverless::Api",
                   "Properties": {
                     "StageName": "Prod",
+                    "DefinitionUri": "s3://bucket/api.yaml",
                     "Auth": {"DefaultAuthorizer": "AWS_IAM"}
                   }
                 }
@@ -2374,7 +2375,7 @@ class SamTransformProcessorTest {
 
         AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
         assertEquals("ValidationError", error.getErrorCode());
-        assertTrue(error.getMessage().contains("Auth"));
+        assertTrue(error.getMessage().contains("Auth requires an inline DefinitionBody"));
     }
 
     @Test

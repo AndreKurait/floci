@@ -2133,6 +2133,18 @@ apply as follows:
 - `Tags` go to the stage, and with `PropagateTags: true` to the API as well.
 - The deployment and the stage have the `Condition`, `DeletionPolicy` and `UpdateReplacePolicy` of the API.
 
+An [`Api` event](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-api.html)
+that names the API in `RestApiId` gives API Gateway the permission to call the function for its method and path. The
+operation comes from the events for an API without a definition. With `MergeDefinitions: true` the events are merged
+into the `DefinitionBody`, and take precedence over it. Any other definition has to contain the operation itself.
+
+- `RequestParameters`, `ResponseTransferMode` and `TimeoutInMillis` of the event apply to its operation.
+- The event's [`Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-apifunctionauth.html)
+  takes the `Authorizer` `AWS_IAM`, or `NONE` to leave the default of the API out, `ApiKeyRequired` and
+  `ResourcePolicy`. For an operation of the `DefinitionBody` it needs `OverrideApiAuth: true`.
+- With `AWS_IAM` the function is called with the caller's credentials, or with those of the `InvokeRole` of the event or
+  the API.
+
 ## Explicit SAM REST API authentication
 
 `AWS::Serverless::Api.Auth` supports `DefaultAuthorizer: AWS_IAM` and the boolean

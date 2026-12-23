@@ -17,6 +17,8 @@ import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** An {@code AWS::Serverless::Api} deployed as a stack, read back and called through API Gateway. */
 @QuarkusTest
@@ -93,6 +95,60 @@ class SamRestApiIntegrationTest {
         Map<String, String> stageTags = get("/restapis/" + apiId + "/stages/live").getMap("tags");
         assertEquals("" + number, stageTags.get("number"));
         assertFalse(stageTags.containsKey("stateMachine:createdBy"));
+    }
+
+    @Test
+    void theEventsOfAFunctionAreRoutedWithTheirAuth() {
+        deploy("CreateStack", eventsTemplate("/closed", "{ApiKeyRequired: true}"), "CREATE_COMPLETE");
+        String apiId = physicalId("Api");
+        assertMethod(apiId, "/closed", "NONE", true);
+        assertMethod(apiId, "/signed", "AWS_IAM", false);
+        assertEquals("arn:aws:iam::*:user/*", method(apiId, "/signed").getString("methodIntegration.credentials"));
+        for (String path : List.of("/closed", "/signed")) {
+            given().get("/execute-api/" + apiId + "/live" + path).then().statusCode(403);
+        }
+        String policy = get("/2015-03-31/functions/" + physicalId("Fn") + "/policy").getString("Policy");
+        assertTrue(policy.contains(":" + apiId + "/*/GET/closed"), policy);
+
+        deploy("UpdateStack", eventsTemplate("/moved", "{Authorizer: AWS_IAM}"), "UPDATE_COMPLETE");
+        assertEquals(apiId, physicalId("Api"));
+        assertMethod(apiId, "/moved", "AWS_IAM", false);
+        assertNull(resourceId(apiId, "/closed"));
+        policy = get("/2015-03-31/functions/" + physicalId("Fn") + "/policy").getString("Policy");
+        assertFalse(policy.contains("/GET/closed"), policy);
+    }
+
+    private static String eventsTemplate(String path, String auth) {
+        return """
+                AWSTemplateFormatVersion: '2010-09-09'
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Api: {Type: AWS::Serverless::Api, Properties: {StageName: live}}
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      Runtime: python3.12
+                      Handler: index.handler
+                      InlineCode: 'def handler(e, c): return {}'
+                      Events:
+                        First: {Type: Api, Properties: {RestApiId: !Ref Api, Path: %s, Method: GET, Auth: %s}}
+                        Signed: {Type: Api, Properties: {RestApiId: !Ref Api, Path: /signed, Method: GET,
+                          Auth: {Authorizer: AWS_IAM}}}
+                """.formatted(path, auth);
+    }
+
+    private static void assertMethod(String apiId, String path, String authorizationType, boolean apiKeyRequired) {
+        JsonPath method = method(apiId, path);
+        assertEquals(authorizationType, method.getString("authorizationType"));
+        assertEquals(apiKeyRequired, method.getBoolean("apiKeyRequired"));
+    }
+
+    private static JsonPath method(String apiId, String path) {
+        return get("/restapis/" + apiId + "/resources/" + resourceId(apiId, path) + "/methods/GET");
+    }
+
+    private static String resourceId(String apiId, String path) {
+        return get("/restapis/" + apiId + "/resources").getString("item.find { it.path == '" + path + "' }.id");
     }
 
     @Test
