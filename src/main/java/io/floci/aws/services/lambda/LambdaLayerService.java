@@ -691,6 +691,16 @@ public class LambdaLayerService implements AccountPurgeable {
     }
 
     /**
+     * Whether the layer version ARN names a layer version of another account that its owner keeps for the functions of
+     * the caller's account ({@link LambdaSharedLayers#keptForAccount}): a function there has it although the owner took
+     * the permission back or deleted the version, so a function that is created or updated now must not get it too.
+     */
+    public boolean isKeptForCaller(String layerVersionArn) {
+        return sharedLayers != null && sharedLayers.keptForAccount(layerVersionArn, regionResolver.getAccountId(),
+                regionResolver.getRegion()).isPresent();
+    }
+
+    /**
      * True when the ARN is a well-formed layer version ARN outside the request's partition.
      * Partitions are isolated, so such a layer is unreachable rather than merely unreadable, and
      * {@link #getLayerVersionByArn} already rejects it outright. Attaching one to a function has
