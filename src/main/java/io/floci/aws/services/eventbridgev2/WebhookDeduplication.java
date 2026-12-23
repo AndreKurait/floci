@@ -1,5 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.AwsArnUtils;
+
 import java.time.Clock;
 
 /**
@@ -24,6 +26,11 @@ final class WebhookDeduplication {
 
     void forget(String sourceArn) {
         window.forget(sourceArn);
+    }
+
+    /** Forgets the sources of the account. */
+    void purgeAccount(String accountId) {
+        window.forgetScopes(arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null)));
     }
 
     void forgetExpired() {

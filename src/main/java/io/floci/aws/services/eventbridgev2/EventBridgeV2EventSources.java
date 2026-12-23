@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -57,7 +58,7 @@ import java.util.function.Function;
  * given the lookup.
  */
 @ApplicationScoped
-public class EventBridgeV2EventSources implements Resettable {
+public class EventBridgeV2EventSources implements Resettable, AccountPurgeable {
     private static final String OWNING_SERVICE = "events-webhook";
     private static final String EVENTS_PRINCIPAL = ServicePrincipals.of("events");
     private static final String CREATE_FAILED = "CREATE_FAILED";
@@ -689,6 +690,11 @@ public class EventBridgeV2EventSources implements Resettable {
     public void clear() {
         sources.clear();
         deduplication.clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        deduplication.purgeAccount(accountId);
     }
 
     /** Refuses an event bus key that does not exist or that the caller may not use. */

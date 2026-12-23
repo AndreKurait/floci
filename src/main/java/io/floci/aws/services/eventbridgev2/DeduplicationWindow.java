@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Predicate;
 
 /**
  * The keys each scope saw in the last five minutes, counted from the first time and not extended by a repeat.
@@ -68,6 +69,11 @@ final class DeduplicationWindow<K, V> {
 
     void forget(String scope) {
         seenByScope.remove(scope);
+    }
+
+    /** Forgets every scope the condition names. */
+    void forgetScopes(Predicate<String> named) {
+        seenByScope.keySet().removeIf(named);
     }
 
     /** Drops the keys past the window in every scope. The scopes stay, as a concurrent record may hold one. */
