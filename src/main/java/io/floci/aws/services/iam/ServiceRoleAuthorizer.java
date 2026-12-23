@@ -17,6 +17,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -120,7 +121,7 @@ public class ServiceRoleAuthorizer {
             caller = caller.withScpLevels(scpLevels);
         }
         for (Permission permission : permissions) {
-            if (evaluate(caller, role.get().getArn(), accountId, permission) != Decision.ALLOW) {
+            if (evaluate(caller, role.get(), accountId, permission) != Decision.ALLOW) {
                 return Optional.of("The role " + roleArn + " is not authorized to perform "
                         + permission.action() + " on " + permission.resourceArn() + ".");
             }
@@ -133,13 +134,21 @@ public class ServiceRoleAuthorizer {
      * same call made directly, its tags and record. A resource whose keys cannot be read is denied: a check that
      * cannot be decided does not allow the call.
      */
-    private Decision evaluate(CallerContext caller, String roleArn, String accountId, Permission permission) {
+    private Decision evaluate(CallerContext caller, IamRole role, String accountId, Permission permission) {
+        String roleArn = role.getArn();
         AwsArnUtils.Arn resource = AwsArnUtils.isArn(permission.resourceArn())
                 ? AwsArnUtils.parse(permission.resourceArn()) : null;
         String region = resource != null ? resource.region() : null;
         String resourceAccount = resource != null ? resource.accountId() : accountId;
-        Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
-                Map.of(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN), List.of(roleArn)),
+        // The role's own principal keys: its ARN, and the tags it carries as aws:PrincipalTag/<key>, which a Deny on
+        // those tags in a policy must see.
+        Map<String, List<String>> principalKeys = new HashMap<>();
+        IamGlobalConditionKeys.put(principalKeys, ValueSource.PRINCIPAL_ARN, List.of(roleArn));
+        String principalTag = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.PRINCIPAL_TAG);
+        if (role.getTags() != null) {
+            role.getTags().forEach((key, value) -> principalKeys.put(principalTag + key, List.of(value)));
+        }
+        Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(principalKeys,
                 permission.resourceArn(), region, accountId, resourceAccount, permission.action());
         Map<String, List<String>> withResource;
         try {

@@ -96,6 +96,19 @@ class ServiceRoleAuthorizerTest {
     }
 
     @Test
+    void aDenyOnTheServiceRolesOwnTagsRefusesTheCall() {
+        IamRole tagged = role(TRUST, ALLOW, "{\"Statement\":{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalTag/team\":\"blue\"}}}}");
+        tagged.setTags(Map.of("team", "blue"));
+
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isPresent());
+        tagged.setTags(Map.of("team", "red"));
+        assertTrue(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
+    }
+
+    @Test
     void enforcementOffAllowsEverything() {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
 
