@@ -21,6 +21,7 @@ import io.floci.aws.services.iot.model.IotPolicy;
 import io.floci.aws.services.iot.model.IotShadow;
 import io.floci.aws.services.iot.model.IotTopicRule;
 import io.floci.aws.services.iot.model.Thing;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -97,6 +98,7 @@ class IotServiceTest {
     private static final String QUEUE_URL = "http://localhost:4566/000000000000/metrics";
     private static final String RULE_ROLE_ARN = "arn:aws:iam::000000000000:role/rule";
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:metrics";
+    private static final String STREAM_ARN = "arn:aws:kinesis:us-east-1:000000000000:stream/metrics";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:handler";
     private static final String ERROR_FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:errors";
     private static final String SHADOW_QUEUE_URL = "http://localhost:4566/000000000000/shadow-events";
@@ -122,6 +124,8 @@ class IotServiceTest {
     private final SnsService sns = mock(SnsService.class);
     private final SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
     private final SnsKeyAuthorizer topicKeys = mock(SnsKeyAuthorizer.class);
+    private final KinesisKeyAuthorizer streamKeys = mock(KinesisKeyAuthorizer.class);
+    private final KinesisService kinesis = mock(KinesisService.class);
     private final LambdaService lambda = mock(LambdaService.class);
     private final DynamoDbItemAccess dynamoDb = mock(DynamoDbItemAccess.class);
     private final FirehoseService firehose = mock(FirehoseService.class);
@@ -161,13 +165,14 @@ class IotServiceTest {
                 sqs,
                 sns,
                 mock(S3Service.class),
-                mock(KinesisService.class),
+                kinesis,
                 new DynamoDbFacade(dynamoDb, mock(DynamoDbTableAccess.class), new RegionResolver(REGION, ACCOUNT)),
                 lambda,
                 firehose,
                 logs,
                 inlineMock(FlociCertificateAuthority.class),
-                new IamPolicyEvaluator(mapper), null, () -> queueKeys, () -> topicKeys);
+                new IamPolicyEvaluator(mapper), null, () -> queueKeys, () -> topicKeys,
+                () -> streamKeys);
     }
 
     /**
@@ -420,6 +425,56 @@ class IotServiceTest {
         assertDoesNotThrow(() -> publish("{\"v\":1}"));
 
         verify(sns, never()).publish(anyString(), any(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void kinesisAction_isCheckedOnTheStreamsKeyAsTheRoleItNamesBeforeTheRecordIsPut() throws Exception {
+        createRule("metricsRule", kinesisRule(null));
+
+        publish("{\"v\":1}");
+
+        verify(streamKeys).require(Caller.role(RULE_ROLE_ARN), "PutRecord", STREAM_ARN);
+        verify(kinesis).putRecordForAccount(eq(ACCOUNT), eq("metrics"),
+                eq("{\"v\":1}".getBytes(StandardCharsets.UTF_8)), eq("floci-iot"), eq(REGION));
+    }
+
+    @Test
+    void kinesisAction_aRoleThatMayNotUseTheStreamsKey_putsNothingAndTheErrorActionHearsOfIt() throws Exception {
+        createRule("metricsRule", kinesisRule(lambdaErrorAction()));
+        doThrow(new AwsException("KMSAccessDeniedException", "the rule role may not use the key", 400))
+                .when(streamKeys).require(any(), eq("PutRecord"), eq(STREAM_ARN));
+
+        assertDoesNotThrow(() -> publish("{\"v\":1}"));
+
+        verify(kinesis, never()).putRecordForAccount(anyString(), anyString(), any(), anyString(), anyString());
+        JsonNode failure = capturedInvocationPayload(ERROR_FUNCTION_ARN).get("failures").get(0);
+        assertEquals("KinesisAction", failure.get("failedAction").asString());
+        assertEquals("metrics", failure.get("failedResource").asString());
+        assertTrue(failure.get("errorMessage").asString().contains("may not use the key"), failure.toString());
+    }
+
+    @Test
+    void kinesisAction_aRuleThatNamesNoRole_isCheckedAsNoCaller() throws Exception {
+        createRule("metricsRule", """
+            {
+              "sql": "SELECT * FROM 'devices/+/metrics'",
+              "actions": [{"kinesis": {"streamName": "metrics"}}]
+            }
+            """);
+
+        assertDoesNotThrow(() -> publish("{\"v\":1}"));
+
+        verify(streamKeys).require(Caller.role(null), "PutRecord", STREAM_ARN);
+    }
+
+    private static String kinesisRule(String errorActionJson) {
+        String errorAction = errorActionJson == null ? "" : ", \"errorAction\": " + errorActionJson;
+        return """
+            {
+              "sql": "SELECT * FROM 'devices/+/metrics'",
+              "actions": [{"kinesis": {"streamName": "metrics", "roleArn": "%s"}}]%s
+            }
+            """.formatted(RULE_ROLE_ARN, errorAction);
     }
 
     private static String snsRule() {

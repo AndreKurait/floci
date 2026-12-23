@@ -2684,7 +2684,8 @@ class IotMqttBrokerServiceTest {
                 new DynamoDbFacade(items, mock(DynamoDbTableAccess.class), new RegionResolver("us-east-1", "000000000000")),
                 mock(LambdaService.class), mock(FirehoseService.class), mock(CloudWatchLogsService.class), ca,
                 new IamPolicyEvaluator(mapper), null,
-                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
+                AllowingAuthorizers::allowStreamKeys);
         when(iotService.get()).thenReturn(service);
         service.createTopicRule("toTable", mapper.readTree("""
                 {"sql": "SELECT * FROM 'devices/+/metrics'",

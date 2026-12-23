@@ -2,6 +2,7 @@ package io.floci.aws.testing;
 
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.mockito.Answers;
 import org.mockito.Mockito;
@@ -40,5 +41,10 @@ public final class AllowingAuthorizers {
     /** Lets every caller, role and service use a queue's key. */
     public static SqsKeyAuthorizer allowQueueKeys() {
         return allowing(SqsKeyAuthorizer.class);
+    }
+
+    /** Lets every caller and role use a stream's key. */
+    public static KinesisKeyAuthorizer allowStreamKeys() {
+        return allowing(KinesisKeyAuthorizer.class);
     }
 }

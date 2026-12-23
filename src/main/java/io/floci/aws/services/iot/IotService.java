@@ -40,6 +40,8 @@ import io.floci.aws.services.iot.rules.RuleSqlContext;
 import io.floci.aws.services.iot.rules.RuleSqlEvaluator;
 import io.floci.aws.services.iot.rules.RuleSqlParseException;
 import io.floci.aws.services.iot.rules.RuleSqlParser;
+import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -172,9 +174,13 @@ public class IotService {
     /** Resolved lazily: fleet indexing reads this service, and dynamic thing groups are its queries. */
     private final Provider<IotFleetIndexingService> fleetIndexing;
 
-    /** The KMS key checks of a rule action's send: an {@code sqs} or {@code sns} action sends as the role it names. */
+    /**
+     * The KMS key checks of a rule action's send: an {@code sqs}, {@code sns} or {@code kinesis} action sends as the
+     * role it names.
+     */
     private final Provider<SqsKeyAuthorizer> queueKeys;
     private final Provider<SnsKeyAuthorizer> topicKeys;
+    private final Provider<KinesisKeyAuthorizer> streamKeys;
 
     @Inject
     public IotService(StorageFactory storageFactory,
@@ -195,7 +201,8 @@ public class IotService {
                         IamPolicyEvaluator policyEvaluator,
                         Provider<IotFleetIndexingService> fleetIndexing,
                         Provider<SqsKeyAuthorizer> queueKeys,
-                        Provider<SnsKeyAuthorizer> topicKeys) {
+                        Provider<SnsKeyAuthorizer> topicKeys,
+                        Provider<KinesisKeyAuthorizer> streamKeys) {
         this(storageFactory.create("iot", "iot-things.json", new TypeReference<Map<String, Thing>>() {}),
                 storageFactory.create("iot", "iot-certificates.json", new TypeReference<Map<String, IotCertificate>>() {}),
                 storageFactory.create("iot", "iot-policies.json", new TypeReference<Map<String, IotPolicy>>() {}),
@@ -211,7 +218,7 @@ public class IotService {
                 storageFactory.create("iot", "iot-thing-group-memberships.json", new TypeReference<Map<String, Set<String>>>() {}),
                 config, regionResolver, objectMapper, publishEventRecorder, mqttBrokerService, sqsService, snsService,
                 s3Service, kinesisService, dynamoDb, lambdaService, firehoseService, cloudWatchLogsService, certificateAuthority,
-                policyEvaluator, fleetIndexing, queueKeys, topicKeys);
+                policyEvaluator, fleetIndexing, queueKeys, topicKeys, streamKeys);
     }
 
     IotService(StorageBackend<String, Thing> thingStore,
@@ -244,7 +251,8 @@ public class IotService {
                   IamPolicyEvaluator policyEvaluator,
                   Provider<IotFleetIndexingService> fleetIndexing,
                   Provider<SqsKeyAuthorizer> queueKeys,
-                  Provider<SnsKeyAuthorizer> topicKeys) {
+                  Provider<SnsKeyAuthorizer> topicKeys,
+                  Provider<KinesisKeyAuthorizer> streamKeys) {
         this.thingStore = thingStore;
         this.certificateStore = certificateStore;
         this.policyStore = policyStore;
@@ -277,6 +285,7 @@ public class IotService {
         this.fleetIndexing = fleetIndexing;
         this.queueKeys = Objects.requireNonNull(queueKeys);
         this.topicKeys = Objects.requireNonNull(topicKeys);
+        this.streamKeys = Objects.requireNonNull(streamKeys);
     }
 
     public String describeEndpoint(String endpointType) {
@@ -2304,7 +2313,12 @@ public class IotService {
                 String streamName = JsonNodes.asText(action.path("streamName"), null);
                 String partitionKey = JsonNodes.asText(action.path("partitionKey"), "floci-iot");
                 if (streamName != null && !streamName.isBlank()) {
-                    kinesisService.putRecord(streamName, payload, partitionKey, region);
+                    // An MQTT publish evaluates rules with no request account, so the write names the rule's owner.
+                    String account = AwsArnUtils.accountOrDefault(rule.getRuleArn(), config.defaultAccountId());
+                    streamKeys.get().require(Caller.role(JsonNodes.asText(action.path("roleArn"), null)), "PutRecord",
+                            regionResolver.buildArn("kinesis", region, account,
+                                    KinesisResourceType.STREAM.prefix() + streamName));
+                    kinesisService.putRecordForAccount(account, streamName, payload, partitionKey, region);
                 }
             }
             case "dynamoDBv2" -> {

@@ -462,7 +462,8 @@ class IotJobDeletionServiceTest {
                 mock(SnsService.class), mock(S3Service.class), mock(KinesisService.class),
                 mock(DynamoDbFacade.class), mock(LambdaService.class), mock(FirehoseService.class),
                 mock(CloudWatchLogsService.class), null, new IamPolicyEvaluator(MAPPER), null,
-                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
+                AllowingAuthorizers::allowStreamKeys);
         return new Fixture(service, things, jobs, executions);
     }
 

@@ -566,18 +566,19 @@ Supported rule behavior:
 - `republish` action republishes to another MQTT topic through `IotMqttBrokerService`.
 - `sqs` action sends to an SQS queue through Floci's SQS service boundary.
 - `sns` action publishes to an SNS topic through Floci's SNS service boundary.
-- With IAM enforcement on, an `sqs` or `sns` action to a queue or topic encrypted with a customer managed KMS key is
-  checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as for the
-  [SQS](sqs.md#the-queues-kms-key) and [SNS](sns.md#the-topics-kms-key) send. The AWS IoT `sqs` and `sns` rule action
-  pages (`sqs-rule-action.html`, `sns-rule-action.html`) say that for a queue or topic encrypted with a customer
-  managed key "the service must have permission to use the AWS KMS key on the caller's behalf", and point to the key
-  management section of the SQS and SNS guides, which name the actions. They do not say whose permission that is, so
-  taking it to be the role the action names, which the pages have make the send, is inferred. An action the
-  role may not make fails like any other failed action, and the rule's `errorAction` receives it. The role's own
-  `sqs:SendMessage` or `sns:Publish` is not checked.
+- With IAM enforcement on, an `sqs`, `sns` or `kinesis` action to a queue, topic or stream encrypted with a customer
+  managed KMS key is checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as
+  for the [SQS](sqs.md#the-queues-kms-key), [SNS](sns.md#the-topics-kms-key) and
+  [Kinesis](kinesis.md#the-streams-kms-key) send. The AWS IoT `sqs`, `sns` and `kinesis` rule action pages
+  (`sqs-rule-action.html`, `sns-rule-action.html`, `kinesis-rule-action.html`) say that for a queue, topic or stream
+  encrypted with a customer managed key "the service must have permission to use the AWS KMS key on the caller's
+  behalf", and point to the key management section of the SQS, SNS and Kinesis guides, which name the actions. They do
+  not say whose permission that is, so taking it to be the role the action names, which the pages have make the send,
+  is inferred. An action the role may not make fails like any other failed action, and the rule's `errorAction`
+  receives it. The role's own `sqs:SendMessage`, `sns:Publish` or `kinesis:PutRecord` is not checked.
 - `s3` action writes to the configured bucket/key through Floci's S3 service boundary.
 - `dynamoDBv2` action writes JSON object fields as DynamoDB attribute values through Floci's DynamoDB service boundary, as the account that owns the rule.
-- `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary.
+- `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary, as the account that owns the rule.
 - `lambda` action invokes the configured function ARN through Floci's Lambda service boundary.
 - `firehose` action puts the document into a Kinesis Data Firehose delivery stream through Floci's Firehose service boundary, with `separator` appended to each record; the separator must be `\n`, `\t`, `\r\n` or `,`, as the API model requires, or the rule is rejected with `InvalidRequestException`. With `batchMode`, a JSON array document becomes one record per element.
 - `cloudwatchLogs` action writes the document as a log event through Floci's CloudWatch Logs service boundary, into a log stream named after the rule that is created in `logGroupName` on first use. The log group must exist. With `batchMode`, a JSON array document becomes one event per element, and each element supplies its own `timestamp` (epoch milliseconds) and `message`, as the AWS message format for batched device logs requires; an element without them is logged as its JSON text at publish time.

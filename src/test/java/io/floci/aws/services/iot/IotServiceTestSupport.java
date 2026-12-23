@@ -88,6 +88,7 @@ final class IotServiceTestSupport {
                 mock(CloudWatchLogsService.class),
                 certificateAuthority,
                 new IamPolicyEvaluator(objectMapper), () -> fleetIndexing,
-                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
+                AllowingAuthorizers::allowStreamKeys);
     }
 }

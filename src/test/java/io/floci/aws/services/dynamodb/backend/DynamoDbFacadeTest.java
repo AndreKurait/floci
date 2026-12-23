@@ -216,6 +216,7 @@ class DynamoDbFacadeTest {
                 mock(S3Service.class), mock(KinesisService.class), facade, mock(LambdaService.class),
                 mock(FirehoseService.class), mock(CloudWatchLogsService.class),
                 inlineMock(FlociCertificateAuthority.class), new IamPolicyEvaluator(mapper), null,
-                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class));
+                AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
+                AllowingAuthorizers::allowStreamKeys);
     }
 }
