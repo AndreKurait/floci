@@ -46,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -441,6 +442,56 @@ class SageMakerTrainingRunnerTest {
                 eq("/aws/sagemaker/TrainingJobs"), eq("purged/algo-1"), eq("us-east-1"), anyString());
         assertEquals("Failed", job.trainingJobStatus);
         fixture.runner.stopManagedContainers();
+    }
+
+    // Catches: a stop that comes while the container is being created finding none to stop, and the job training on to
+    // its end.
+    @Test
+    void aStopThatComesWhileTheContainerIsBeingCreatedEndsTheRunWithoutStartingIt() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        TrainingJobResource job = fixture.job(ACCOUNT);
+        CountDownLatch created = new CountDownLatch(1);
+        when(fixture.lifecycle.create(any())).thenAnswer(invocation -> {
+            fixture.runner.stop(job);
+            created.countDown();
+            return "container-id";
+        });
+        new DockerArchiveUploadFixture(fixture.docker, "container-id");
+        InspectContainerResponse running = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(running.getState().getRunning()).thenReturn(true);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(running);
+        when(fixture.docker.inspectContainerCmd("container-id")).thenReturn(inspect);
+        try {
+            fixture.runner.runAsync(job, fixture.service);
+            assertTrue(created.await(5, TimeUnit.SECONDS));
+
+            fixture.awaitEnd(ACCOUNT);
+
+            verify(fixture.lifecycle).stopAndRemove("container-id", null);
+            verify(fixture.lifecycle, never()).startCreated(any(), any());
+            verify(fixture.service, never()).updateTrainingJob(any());
+        } finally {
+            fixture.runner.stopManagedContainers();
+        }
+    }
+
+    // Catches: a stop that comes before the run has begun being forgotten, and the job training on to its end. Waits
+    // out a short time for a run that should end without doing anything.
+    @Test
+    void aStopThatComesBeforeTheRunBeginsCreatesNoContainer() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        TrainingJobResource job = fixture.job(ACCOUNT);
+        try {
+            fixture.runner.stop(job);
+            fixture.runner.runAsync(job, fixture.service);
+
+            verify(fixture.lifecycle, after(500).never()).create(any());
+            fixture.awaitEnd(ACCOUNT);
+            verify(fixture.service, never()).updateTrainingJob(any());
+        } finally {
+            fixture.runner.stopManagedContainers();
+        }
     }
 
     private static final String ACCOUNT = "000000000000";

@@ -133,6 +133,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         Closeable logs = null;
         try {
             requireNotPurged(job);
+            if (endedByStop(job, null)) {
+                return;
+            }
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
             String name = containerName(config, job.accountId, job.region, job.trainingJobName);
             lifecycleManager.removeIfExists(name);
@@ -155,6 +158,10 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             containers.put(identity(job), containerId);
             requireNotPurged(job);
             job.containerId = containerId;
+            // A stop that came while the container was being created found none to stop.
+            if (endedByStop(job, containerId)) {
+                return;
+            }
             copyTrainingInput(containerId, job, backoffMillis);
             lifecycleManager.startCreated(containerId, spec);
             job.trainingStartTime = System.currentTimeMillis();
@@ -216,6 +223,21 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
                 config, SERVICE, job.trainingJobName, job.accountId, job.region);
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         return labels;
+    }
+
+    /**
+     * Whether a stop of the job was asked for, which ends its run. A container the run created after the stop looked
+     * for one is removed, so that the job does not train on to its end.
+     */
+    private boolean endedByStop(TrainingJobResource job, String containerId) {
+        if (!stopRequested.remove(identity(job))) {
+            return false;
+        }
+        if (containerId != null) {
+            lifecycleManager.stopAndRemove(containerId, null);
+        }
+        containers.remove(identity(job));
+        return true;
     }
 
     private void requireNotPurged(TrainingJobResource job) {
