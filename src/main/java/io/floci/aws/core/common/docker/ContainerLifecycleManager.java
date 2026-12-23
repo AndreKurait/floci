@@ -2653,6 +2653,19 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     /**
+     * Whether a reset goes on without looking for the container {@code name}, which it logs: only when this process
+     * does not hold it, and no Docker daemon answers that could say whether it is there. One stored record would
+     * otherwise fail the reset of every service for good where Docker is gone.
+     */
+    public boolean givesUpForReset(String name, boolean held) {
+        if (held || isDockerReachable()) {
+            return false;
+        }
+        LOG.warnv("No Docker daemon answers, so the reset did not look for the container {0}", name);
+        return true;
+    }
+
+    /**
      * Returns the underlying control-plane DockerClient for operations not covered by this
      * manager. Prefer using manager methods when available. A stream that stays open for a
      * container's lifetime belongs on the {@link StreamingDocker} client instead.

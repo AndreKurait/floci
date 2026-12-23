@@ -982,7 +982,7 @@ class RedshiftContainerManagerTest {
     // Catches: a reset of every service failing for good over one stored cluster where there is no Docker.
     @Test
     void aResetWithoutDockerGivesUpOnlyAContainerThatIsNotHeldHere() {
-        when(lifecycleManager.isDockerReachable()).thenReturn(false);
+        when(lifecycleManager.givesUpForReset(anyString(), eq(false))).thenReturn(true);
 
         manager.stopForReset(ACCOUNT_ID, "stored");
 
@@ -1000,8 +1000,6 @@ class RedshiftContainerManagerTest {
 
     @Test
     void aResetWithDockerLooksForAContainerThatIsNotHeldHere() {
-        when(lifecycleManager.isDockerReachable()).thenReturn(true);
-
         manager.stopForReset(ACCOUNT_ID, "stored");
 
         verify(lifecycleManager).removeIfFlociCreatedExistsStrict(anyString(), anyBoolean(), any());

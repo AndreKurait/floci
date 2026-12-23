@@ -7,8 +7,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.lifecycle.EmulatorInfoController;
-import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.TempCredential;
@@ -20,8 +18,7 @@ import io.floci.aws.services.redshiftserverless.model.PricePerformanceTarget;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.testing.NamedVpcs;
-import io.floci.core.docker.ContainerTeardown;
-import io.floci.core.lifecycle.Resettable;
+import io.floci.aws.testing.StateResets;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1480,14 +1477,8 @@ class RedshiftServerlessServiceTest {
         assertTrue(Files.exists(dump));
     }
 
-    /** Resets the state as the endpoint does, which wipes the storage before it has the service clear its own. */
     private void reset() {
-        Instance<Resettable> resettables = mock();
-        when(resettables.iterator()).thenAnswer(invocation -> List.<Resettable>of(service).iterator());
-        Instance<ContainerTeardown> teardowns = mock();
-        when(teardowns.iterator()).thenAnswer(invocation -> List.<ContainerTeardown>of().iterator());
-        new EmulatorInfoController(null, null, storageFactory, resettables, teardowns, null, null,
-                (Instance<InfoContributor>) null).reset();
+        StateResets.reset(storageFactory, service);
     }
 
     private Workgroup workgroupWithDump(String name) {

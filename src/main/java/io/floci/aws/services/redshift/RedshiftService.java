@@ -15,6 +15,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -89,7 +90,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
@@ -155,10 +155,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
     // The accounts closed since the last reset: nothing takes a lock of theirs to change a resource any more.
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
-    // While a reset runs, nothing takes a lock to change a resource of any account.
-    private volatile boolean resetting;
-    // How long a purge or a reset waits for the work under way before it fails, to be tried again.
-    Duration workWait = Duration.ofSeconds(15);
+    // What changes a resource does so inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("Redshift");
 
     private record ResourceKey(String accountId, String kind, String identifier) { }
 
@@ -172,17 +170,14 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     }
 
     <T> T withResourceLock(String accountId, String kind, String identifier, Supplier<T> work) {
-        return withLockUnchecked(new ResourceKey(accountId, kind, identifier), () -> {
-            if (resetting) {
-                throw new AwsException("ServiceUnavailable", "Floci's state is being reset. Try again.", 503);
-            }
+        return withLockUnchecked(new ResourceKey(accountId, kind, identifier), () -> gate.call(accountId, () -> {
             if (purgedAccounts.contains(accountId)) {
                 boolean snapshot = RedshiftResourceType.SNAPSHOT.stem().equals(kind);
                 throw new AwsException(snapshot ? "ClusterSnapshotNotFound" : "ClusterNotFound",
                         (snapshot ? "Snapshot " : "Cluster ") + identifier + " not found: its account is closed", 404);
             }
             return work.get();
-        });
+        }));
     }
 
     private <T> T withLockUnchecked(ResourceKey key, Supplier<T> work) {
@@ -198,31 +193,6 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             scoped.lock.unlock();
             resourceLocks.compute(key, (ignored, existing) -> --scoped.users == 0 ? null : scoped);
         }
-    }
-
-    /**
-     * Waits for the work that holds a lock of an account {@code ofAccount} accepts, and returns whether all of it has
-     * ended in time. The caller has the work after it refused first.
-     */
-    private boolean awaitWork(Predicate<String> ofAccount) {
-        long deadline = System.nanoTime() + workWait.toNanos();
-        for (Map.Entry<ResourceKey, ResourceLock> held : resourceLocks.entrySet()) {
-            if (!ofAccount.test(held.getKey().accountId())) {
-                continue;
-            }
-            // Its work began before the caller refused the rest, so this very lock is the one it ends with.
-            ReentrantLock lock = held.getValue().lock;
-            try {
-                if (!lock.tryLock(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
-                    return false;
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-            lock.unlock();
-        }
-        return true;
     }
 
     // Acquire resource locks before the service monitor; snapshot I/O never takes the monitor.
@@ -429,16 +399,12 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     /** Refuses new work and waits for what is under way, so that nothing starts a container or writes a dump later. */
     @Override
     public void checkReset() {
-        resetting = true;
-        if (!awaitWork(accountId -> true)) {
-            throw new AwsException("ServiceUnavailable",
-                    "Work on Redshift resources is still in progress. Retry the reset.", 503);
-        }
+        gate.close();
     }
 
     @Override
     public void cancelResetCheck() {
-        resetting = false;
+        gate.open();
     }
 
     /**
@@ -461,7 +427,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
     @Override
     public void afterReset() {
-        resetting = false;
+        gate.open();
     }
 
     /**
@@ -472,8 +438,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     @Override
     public void purgeAccount(String accountId) {
         purgedAccounts.add(accountId);
-        // What has one of the account's locks began before and ends first; what takes one from here on is refused.
-        if (!awaitWork(accountId::equals)) {
+        // What is inside began before and ends first; what comes in from here on is refused.
+        if (!gate.awaitWork(accountId::equals)) {
             throw new IllegalStateException("Work on Redshift resources of account " + accountId
                     + " is still in progress");
         }

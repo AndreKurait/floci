@@ -4,19 +4,17 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.lifecycle.EmulatorInfoController;
-import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
-import io.floci.core.docker.ContainerTeardown;
+import io.floci.aws.testing.StateResets;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.lifecycle.Resettable;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -348,6 +346,7 @@ class RedshiftAccountPurgeTest {
     // Catches: a create that was under way during the reset leaving a container nobody removes.
     @Test
     void aResetWaitsForACreateAndRefusesTheNextUntilItIsOver() throws Exception {
+        service.gate = new ResetGate("Redshift", Duration.ofSeconds(3));
         when(containers.start(any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             block();
             return new RedshiftContainerHandle("container", "late", "127.0.0.1", 5432);
@@ -356,10 +355,8 @@ class RedshiftAccountPurgeTest {
                 () -> service.createCluster("late", "dc2.large", "admin", "Secret123"));
         assertTrue(working.await(5, TimeUnit.SECONDS));
 
-        service.workWait = Duration.ofMillis(50);
         assertUnavailable(() -> reset(service));
         verify(containers, never()).stopForReset(any(), any());
-        service.workWait = Duration.ofSeconds(10);
         Future<?> resetting = executor.submit(() -> reset(service));
         assertThrows(TimeoutException.class, () -> resetting.get(200, TimeUnit.MILLISECONDS));
         assertUnavailable(() -> service.createCluster("later", "dc2.large", "admin", "Secret123"));
@@ -413,14 +410,8 @@ class RedshiftAccountPurgeTest {
         assertTrue(clusters.scanAllAccountEntries(key -> true).isEmpty());
     }
 
-    /** Resets the state as the endpoint does, which wipes the storage before it has the services clear theirs. */
     private void reset(Resettable... services) {
-        Instance<Resettable> resettables = mock();
-        when(resettables.iterator()).thenAnswer(invocation -> List.of(services).iterator());
-        Instance<ContainerTeardown> teardowns = mock();
-        when(teardowns.iterator()).thenAnswer(invocation -> List.<ContainerTeardown>of().iterator());
-        new EmulatorInfoController(null, null, factory, resettables, teardowns, null, config,
-                (Instance<InfoContributor>) null).reset();
+        StateResets.reset(factory, services);
     }
 
     private static void assertUnavailable(Runnable work) {

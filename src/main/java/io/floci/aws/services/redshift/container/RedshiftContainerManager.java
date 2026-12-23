@@ -298,19 +298,15 @@ public class RedshiftContainerManager {
     }
 
     /**
-     * As {@link #stop}, but a container not held here is given up, with a warning, while no Docker daemon answers that
-     * could say whether it is there. A reset would otherwise fail for good where Docker is gone. A later cluster of
-     * the same name removes such a container before it starts its own.
+     * As {@link #stop}, but gives up a container not held here as {@link ContainerLifecycleManager#givesUpForReset}
+     * says. A later cluster of the same name removes such a container before it starts its own.
      */
     public void stopForReset(String accountId, String clusterIdentifier) {
         String key = containerKey(accountId, clusterIdentifier);
-        if (!containers.containsKey(key) && !adoptedContainers.containsKey(key)
-                && !lifecycleManager.isDockerReachable()) {
-            LOG.warnv("No Docker daemon answers, so the reset did not look for the container {0}",
-                    containerName(accountId, clusterIdentifier));
-            return;
+        boolean held = containers.containsKey(key) || adoptedContainers.containsKey(key);
+        if (!lifecycleManager.givesUpForReset(containerName(accountId, clusterIdentifier), held)) {
+            stop(accountId, clusterIdentifier);
         }
-        stop(accountId, clusterIdentifier);
     }
 
     /** Rolls back startup without destroying a container that survived an earlier process. */
