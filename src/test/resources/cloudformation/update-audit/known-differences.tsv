@@ -6,6 +6,8 @@ Bucket	ba	s3-buckets.inventoryConfigurations	an empty map is no configuration
 Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
 Bucket	ba	s3-buckets.versioning	versioning that was on can be suspended, not removed
 Cluster	ba	cwlogs-groups	the log group of Container Insights stays when it is turned off
+Cluster	ba	ecs-clusters.configuration	open: no AWS page says what dropping it does
+Cluster	ba	ecs-clusters.configuration.executeCommandConfiguration.logging	open: no AWS page says what dropping it does
 Deployment	both	apigateway-deployment	a deployment cannot be changed, so the update makes another one
 EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.functionResponseTypes	open: no AWS page says what dropping it does

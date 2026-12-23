@@ -34,7 +34,6 @@ final class CfnNoEffectValues {
             new Row("AWS::ApiGateway::DomainName", "EndpointAccessMode", "BASIC",
                     "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies.html"),
             new Row("AWS::ApiGateway::RestApi", "FailOnWarnings", "false", CFN + "aws-resource-apigateway-restapi.html"),
-            new Row("AWS::ECS::Service", "EnableECSManagedTags", "false", CFN + "aws-resource-ecs-service.html"),
             new Row("AWS::ApiGateway::ApiKey", "StageKeys", "stages a usage plan gives the key",
                     CfnNoEffectValues::usagePlansReachEveryStage, CFN + "aws-resource-apigateway-apikey.html"));
 

@@ -190,20 +190,28 @@ AWS::EC2::Subnet	Ipv6CidrBlock	keep:the association cannot be removed here, so a
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
 AWS::EC2::Subnet	Tags	clear	only the keys the stack wrote
 AWS::EC2::Subnet	VpcId	create-only	a drop is refused
+AWS::ECS::Service	AvailabilityZoneRebalancing	keep:an update that does not name it keeps the stored value, as AWS defaults it to the existing one
 AWS::ECS::Service	CapacityProviderStrategy	keep:AWS documents a removed strategy as no update; a declared empty list clears it
 AWS::ECS::Service	Cluster	create-only
 AWS::ECS::Service	DeploymentConfiguration	clear	it is stored as none, so it reads back as never set; a declared {} is stored as given
+AWS::ECS::Service	DeploymentController	keep:the update cannot change the deployment controller, so the stored one stays
 AWS::ECS::Service	DesiredCount	keep:AWS omits it from the update, so the stored count stays
+AWS::ECS::Service	EnableECSManagedTags	keep:no AWS page says what removing it does, so the stored value stays
 AWS::ECS::Service	EnableExecuteCommand	default:false
 AWS::ECS::Service	HealthCheckGracePeriodSeconds	default:0
 AWS::ECS::Service	LaunchType	keep:the provisioner leaves it out of the update, so the stored value stays
 AWS::ECS::Service	LoadBalancers	keep:AWS removes load balancers only through a declared empty list
 AWS::ECS::Service	NetworkConfiguration	keep:the update leaves a missing network configuration unchanged
+AWS::ECS::Service	PlacementConstraints	keep:AWS removes placement constraints only through a declared empty list
+AWS::ECS::Service	PlacementStrategies	keep:AWS removes placement strategies only through a declared empty list
 AWS::ECS::Service	PlatformVersion	default:LATEST
 AWS::ECS::Service	PropagateTags	default:NONE
+AWS::ECS::Service	Role	create-only
 AWS::ECS::Service	SchedulingStrategy	create-only
+AWS::ECS::Service	ServiceConnectConfiguration	keep:the update leaves a missing configuration unchanged
 AWS::ECS::Service	ServiceName	keep:the prior name is reused
 AWS::ECS::Service	ServiceRegistries	keep:AWS removes registries only through a declared empty list
+AWS::ECS::Service	Tags	clear	only the keys the stack wrote
 AWS::ECS::Service	TaskDefinition	keep:required for the ECS controller
 AWS::ElasticLoadBalancing::LoadBalancer	AccessLoggingPolicy	default:disabled	disables logging; retained bucket, prefix and emit interval are not cleared
 AWS::ElasticLoadBalancing::LoadBalancer	AppCookieStickinessPolicy	clear	nonempty declarations are rejected as unsupported; no such policy is provisioned

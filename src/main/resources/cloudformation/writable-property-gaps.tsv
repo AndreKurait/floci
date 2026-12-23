@@ -204,22 +204,9 @@ AWS::EC2::VPCEndpointService	PrivateDnsNameConfiguration	read-only members only;
 AWS::EC2::VPCEndpointServicePermissions	TransitGatewayAttachmentAllowedPrincipals	accepted and ignored
 AWS::ECS::CapacityProvider	ClusterName	accepted and ignored
 AWS::ECS::CapacityProvider	ManagedInstancesProvider	accepted and ignored
-AWS::ECS::Cluster	CapacityProviders	accepted and ignored
-AWS::ECS::Cluster	Configuration	accepted and ignored
-AWS::ECS::Cluster	DefaultCapacityProviderStrategy	accepted and ignored
-AWS::ECS::Cluster	ServiceConnectDefaults	accepted and ignored
-AWS::ECS::Cluster	Tags	accepted and ignored
-AWS::ECS::Service	AvailabilityZoneRebalancing	accepted and ignored
-AWS::ECS::Service	DeploymentController	accepted and ignored
-AWS::ECS::Service	EnableECSManagedTags	accepted and ignored
 AWS::ECS::Service	ForceNewDeployment	accepted and ignored
 AWS::ECS::Service	GatewayConnectors	accepted and ignored
 AWS::ECS::Service	Monitoring	accepted and ignored
-AWS::ECS::Service	PlacementConstraints	accepted and ignored
-AWS::ECS::Service	PlacementStrategies	accepted and ignored
-AWS::ECS::Service	Role	accepted and ignored
-AWS::ECS::Service	ServiceConnectConfiguration	accepted and ignored
-AWS::ECS::Service	Tags	accepted and ignored
 AWS::ECS::Service	VolumeConfigurations	accepted and ignored
 AWS::ECS::Service	VpcLatticeConfigurations	accepted and ignored
 AWS::EFS::FileSystem	BypassPolicyLockoutSafetyCheck	Floci's EFS service applies a file system policy without a lockout check, so there is nothing to bypass
