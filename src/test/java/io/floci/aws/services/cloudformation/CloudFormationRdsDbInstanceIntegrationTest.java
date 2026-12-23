@@ -85,6 +85,34 @@ class CloudFormationRdsDbInstanceIntegrationTest {
         assertEquals(List.of(encrypted), stackInstanceIds());
     }
 
+    /** RDS cannot make a storage smaller, so a template that asks for it fails, and a rollback keeps the larger one. */
+    @Test
+    void anUpdateChangesTheClassStorageAndVersionAndAFailedOnePutsTheClassBack() {
+        String id = output(stack.create(sized("db.t3.micro", 20, "16.3", false)), "DbId");
+
+        stack.update(sized("db.t3.small", 30, "16.4", false), "UPDATE_COMPLETE");
+        assertSize(id, "db.t3.small", 30, "16.4");
+
+        stack.update(sized("db.t3.medium", 40, "16.4", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertSize(id, "db.t3.small", 40, "16.4");
+
+        stack.update(sized("db.t3.small", 25, "16.4", false), "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(failedResourceReason(stack.name()).contains("Invalid storage size"));
+        assertSize(id, "db.t3.small", 40, "16.4");
+    }
+
+    private void assertSize(String id, String instanceClass, int storage, String version) {
+        DBInstance instance = instance(id);
+        assertEquals(List.of(instanceClass, storage, version),
+                List.of(instance.dbInstanceClass(), instance.allocatedStorage(), instance.engineVersion()));
+    }
+
+    private static String sized(String instanceClass, int storage, String version, boolean laterFails) {
+        return template(null, false, laterFails)
+                .replace("\"db.t3.micro\", \"AllocatedStorage\": 20", """
+                        "%s", "AllocatedStorage": %d, "EngineVersion": "%s\"""".formatted(instanceClass, storage, version));
+    }
+
     @ParameterizedTest
     @CsvSource({"Second, first, UPDATE_ROLLBACK_COMPLETE", "First, replaced, UPDATE_ROLLBACK_COMPLETE"})
     void aMembersGroupsChangedOnlyThroughAParameterOrAReplacedGroupFailTheUpdate(String group, String firstDescription,

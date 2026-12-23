@@ -1002,7 +1002,9 @@ changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBIn
 or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
 changes. `AWS::RDS::DBCluster` sends `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and update. An
 update that drops `PubliclyAccessible` sends `false` when the previous template declared it. One that drops
-`DeletionProtection` sends nothing, so the stored setting stays, as the cluster's does.
+`DeletionProtection` sends nothing, so the stored setting stays, as the cluster's does. A changed `DBInstanceClass`,
+`AllocatedStorage` or `EngineVersion` is applied at once. A smaller storage fails the update, and a rollback keeps the
+larger one, as on AWS.
 
 ### Managed passwords under IAM enforcement
 

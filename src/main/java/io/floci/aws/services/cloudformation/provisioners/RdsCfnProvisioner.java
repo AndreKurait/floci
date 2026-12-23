@@ -508,6 +508,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 rdsService.setDbInstanceVpcSecurityGroups(region, resource.getPhysicalId(), groupIds);
             }
         }
+        String instanceClass = textOrNull(prior.path("instanceClass"));
+        if (instanceClass != null) {
+            rdsService.modifyDbInstance(resource.getPhysicalId(), null, null, null, null, null,
+                    JsonNodes.asText(prior.path("region")), null, DbInstanceSettings.unchanged(), null,
+                    new DbInstanceScalingChanges(instanceClass, null, null, null), null);
+        }
         dropInPlaceRecord(resource);
         return !otherChanges;
     }
@@ -649,10 +655,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
         // provision() is re-invoked on every UpdateStack for every resource, so a same-id instance
         // already on file must be reconciled rather than re-created (createDbInstance throws
-        // DBInstanceAlreadyExists). Password, IAM auth, subnet group, CA certificate, roles, tags and VPC
-        // security groups are reconciled here. modifyDbInstance also takes DBInstanceClass,
-        // AllocatedStorage and EngineVersion now; threading them through an UpdateStack is a
-        // separate change.
+        // DBInstanceAlreadyExists). Password, IAM auth, subnet group, CA certificate, class, storage, engine
+        // version, roles, tags and VPC security groups are reconciled here.
         List<DbRoleAssociation> roles = parseAssociatedRoles(props, engine);
         String clusterMember = resolveOptional(props, "DBClusterIdentifier", engine);
         if (!roles.isEmpty() && clusterMember != null && !clusterMember.isBlank()) {
@@ -722,7 +726,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                             .withCaCertificateIdentifier(caCertificate),
                     publiclyAccessible != null ? publiclyAccessible
                             : ctx.previouslyDeclared("PubliclyAccessible") ? Boolean.FALSE : null,
-                    DbInstanceScalingChanges.unchanged(),
+                    changedScaling(props, ctx),
                     // A dropped DeletionProtection is sent as nothing: the stored setting stays, as AWS handles it.
                     deletionProtection);
         } else {
@@ -848,6 +852,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             ArrayNode priorGroups = saved.putArray("vpcSecurityGroups");
             groupsBefore.forEach(priorGroups::add);
         }
+        if (!Objects.equals(stateBefore.instanceClass(), instance.getDbInstanceClass())) {
+            saved.put("instanceClass", stateBefore.instanceClass());
+        }
         saved.put("otherChanges", !stateBefore.sameSettingsAs(DbInstanceInPlaceState.of(instance)));
         r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, saved.toString());
         if (groupsChange) {
@@ -858,9 +865,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * What an update that keeps a DB instance can change on it: the settings it hands
      * {@code modifyDbInstance}, the roles, and the VPC security groups, copied so the instance's later
-     * changes do not reach them. Only the groups have a rollback here.
+     * changes do not reach them. Only the groups and the class have a rollback here. Storage cannot become smaller
+     * again, so CloudFormation leaves it as it is on a rollback.
      */
-    private record DbInstanceInPlaceState(String masterPassword, boolean iamAuthentication, String subnetGroup,
+    private record DbInstanceInPlaceState(String instanceClass, String engineVersion, String masterPassword,
+                                          boolean iamAuthentication, String subnetGroup,
                                           String vpcId, String caCertificate, Set<String> roles,
                                           List<String> vpcSecurityGroups, boolean publiclyAccessible,
                                           boolean deletionProtection, String performanceInsightsKmsKeyId) {
@@ -870,16 +879,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             for (DbRoleAssociation role : instance.getAssociatedRoles()) {
                 roles.add(role.getRoleArn() + " " + blankToNull(role.getFeatureName()));
             }
-            return new DbInstanceInPlaceState(instance.getMasterPassword(),
+            return new DbInstanceInPlaceState(instance.getDbInstanceClass(), instance.getEngineVersion(),
+                    instance.getMasterPassword(),
                     instance.isIamDatabaseAuthenticationEnabled(), instance.getDbSubnetGroupName(),
                     instance.getVpcId(), instance.getCaCertificateIdentifier(), roles,
                     List.copyOf(instance.getVpcSecurityGroupIds()), instance.isPubliclyAccessible(),
                     instance.isDeletionProtection(), instance.getPerformanceInsightsKmsKeyId());
         }
 
-        /** Whether {@code other} has the same settings and roles, whatever its groups. */
+        /** Whether {@code other} has the same settings and roles, whatever its groups and its class. */
         boolean sameSettingsAs(DbInstanceInPlaceState other) {
-            return Objects.equals(masterPassword, other.masterPassword)
+            return Objects.equals(engineVersion, other.engineVersion)
+                    && Objects.equals(masterPassword, other.masterPassword)
                     && iamAuthentication == other.iamAuthentication
                     && Objects.equals(subnetGroup, other.subnetGroup)
                     && Objects.equals(caCertificate, other.caCertificate)
@@ -2115,6 +2126,22 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             LOG.warnv(e, "Failed to delete renamed {0} {1} after replacement by {2}",
                     resourceKind, priorPhysicalId, newName);
         }
+    }
+
+    /** The class, storage and engine version that the update changes. What RDS refuses fails the update, as on AWS. */
+    private DbInstanceScalingChanges changedScaling(JsonNode props, ProvisionContext ctx) {
+        Integer storage = changedValue(props, "AllocatedStorage", ctx) == null ? null
+                : parseIntProp(props, "AllocatedStorage", ctx.engine(), 20);
+        return new DbInstanceScalingChanges(changedValue(props, "DBInstanceClass", ctx), storage,
+                changedValue(props, "EngineVersion", ctx),
+                parseOptionalStrictBoolProp(props, "AllowMajorVersionUpgrade", ctx.engine()));
+    }
+
+    /** The value a template gives a property, or null when the previous template gave the same one. */
+    private String changedValue(JsonNode props, String name, ProvisionContext ctx) {
+        String value = resolveOptional(props, name, ctx.engine());
+        JsonNode prior = ctx.priorProperties();
+        return prior == null || Objects.equals(value, resolveOptional(prior, name, ctx.priorEngine())) ? null : value;
     }
 
     private int parseIntProp(JsonNode props, String name, CloudFormationTemplateEngine engine, int fallback) {
