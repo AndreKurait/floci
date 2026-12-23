@@ -201,8 +201,8 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::Api" -> {
-                    String stageId = expandServerlessApi(logicalId, mergeGlobals(globals, "Api", properties),
-                            expandedResources, apiStageDependencies);
+                    String stageId = expandServerlessApi(logicalId, resDef,
+                            mergeGlobals(globals, "Api", properties), expandedResources, apiStageDependencies);
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     // The deployment expandServerlessApi generated, as its stage names it.
                     generatedReferences.put(logicalId + ".Deployment", JsonNodes.asText(
@@ -2372,7 +2372,7 @@ class SamTransformProcessor {
         resources.set(logicalId, tableDef);
     }
 
-    private String expandServerlessApi(String logicalId, JsonNode properties, ObjectNode resources,
+    private String expandServerlessApi(String logicalId, JsonNode source, JsonNode properties, ObjectNode resources,
                                        Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
@@ -2399,6 +2399,7 @@ class SamTransformProcessor {
         JsonNode stageName = properties.path("StageName");
         new SamRestApiAuth(objectMapper).apply(properties.path("Auth"), apiProps.path("Body"),
                 stageName.isMissingNode() ? objectMapper.getNodeFactory().textNode("Prod") : stageName);
+        applyRestApiSettings(logicalId, properties, apiProps);
 
         apiDef.set("Properties", apiProps);
         resources.set(logicalId, apiDef);
@@ -2414,6 +2415,7 @@ class SamTransformProcessor {
         ArrayNode deployDeps = objectMapper.createArrayNode();
         deployDeps.add(logicalId);
         deployDef.set("DependsOn", deployDeps);
+        passThrough(source, deployDef);
         resources.set(deploymentLogicalId, deployDef);
 
         String stageLogicalId = logicalId + "Stage";
@@ -2443,14 +2445,75 @@ class SamTransformProcessor {
             copyIfPresent(properties, field, stageProps);
         }
         if (properties.hasNonNull("Tags")) {
-            stageProps.set("Tags", samTagsToCfnTags(properties.path("Tags")));
+            stageProps.set("Tags", tagList(properties.path("Tags")));
         }
         stageDef.set("Properties", stageProps);
         ArrayNode stageDeps = objectMapper.createArrayNode();
         stageDeps.add(deploymentLogicalId);
         stageDef.set("DependsOn", stageDeps);
+        passThrough(source, stageDef);
         resources.set(stageLogicalId, stageDef);
         return stageLogicalId;
+    }
+
+    /** SAM takes a media type with {@code ~1} for its slash, also inside an intrinsic function. */
+    private JsonNode mediaTypes(JsonNode declared) {
+        if (declared.isString()) {
+            return StringNode.valueOf(JsonNodes.asText(declared).replace("~1", "/"));
+        }
+        if (declared.isArray()) {
+            ArrayNode types = objectMapper.createArrayNode();
+            declared.forEach(type -> types.add(mediaTypes(type)));
+            return types;
+        }
+        if (declared.isObject()) {
+            ObjectNode types = objectMapper.createObjectNode();
+            declared.properties().forEach(entry -> types.set(entry.getKey(), mediaTypes(entry.getValue())));
+            return types;
+        }
+        return declared.deepCopy();
+    }
+
+    /** The settings of the API besides its definition, as {@code AWS::ApiGateway::RestApi} takes them. */
+    private void applyRestApiSettings(String logicalId, JsonNode properties, ObjectNode apiProps) {
+        if (isTruthy(properties.path("BinaryMediaTypes"))) {
+            apiProps.set("BinaryMediaTypes", mediaTypes(properties.path("BinaryMediaTypes")));
+        }
+        for (String field : List.of("ApiKeySourceType", "DisableExecuteApiEndpoint",
+                "EndpointAccessMode", "FailOnWarnings", "MinimumCompressionSize", "Mode", "Policy", "SecurityPolicy")) {
+            copyIfPresent(properties, field, apiProps);
+        }
+        if (apiProps.has("DisableExecuteApiEndpoint") && apiProps.has("BodyS3Location")) {
+            throw invalidResource(logicalId, "DisableExecuteApiEndpoint works only within 'DefinitionBody' property.");
+        }
+        JsonNode endpoint = properties.path("EndpointConfiguration");
+        if (isTruthy(endpoint)) {
+            apiProps.set("EndpointConfiguration", restApiEndpoint(logicalId, endpoint));
+        }
+        JsonNode propagate = properties.path("PropagateTags");
+        if (isTruthy(properties.path("Tags")) && propagate.isBoolean() && propagate.booleanValue()) {
+            apiProps.set("Tags", tagList(properties.path("Tags")));
+        }
+    }
+
+    /** SAM takes the endpoint type alone, or with settings that it names a little differently. */
+    private ObjectNode restApiEndpoint(String logicalId, JsonNode endpoint) {
+        ObjectNode configuration = objectMapper.createObjectNode();
+        if (!endpoint.isObject() || isIntrinsicObject(endpoint)) {
+            configuration.putArray("Types").add(endpoint.deepCopy());
+            return configuration;
+        }
+        if (endpoint.has("VPCEndpointIds") && endpoint.has("VpcEndpointIds")) {
+            throw invalidResource(logicalId, "'VPCEndpointIds' and 'VpcEndpointIds' cannot be used together in "
+                    + "EndpointConfiguration.");
+        }
+        if (isTruthy(endpoint.path("Type"))) {
+            configuration.putArray("Types").add(endpoint.path("Type").deepCopy());
+        }
+        copyRenamed(endpoint, "VPCEndpointIds", configuration, "VpcEndpointIds");
+        copyIfPresent(endpoint, "VpcEndpointIds", configuration);
+        copyIfPresent(endpoint, "IpAddressType", configuration);
+        return configuration;
     }
 
     /**
@@ -2546,7 +2609,13 @@ class SamTransformProcessor {
         samTag.put("Key", "stateMachine:createdBy");
         samTag.put("Value", "SAM");
         tags.add(samTag);
+        tags.addAll(tagList(tagsMap));
+        return tags;
+    }
 
+    /** SAM's map of tags as the list of keys and values that CloudFormation's own types take. */
+    private ArrayNode tagList(JsonNode tagsMap) {
+        ArrayNode tags = objectMapper.createArrayNode();
         if (tagsMap.isObject()) {
             Iterator<Map.Entry<String, JsonNode>> fields = tagsMap.properties().iterator();
             while (fields.hasNext()) {

@@ -2120,6 +2120,19 @@ If two APIs generate the same SAM stage logical ID and the input template declar
 resource under that ID, using it in `DependsOn` returns `ValidationError`.
 [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
 
+## SAM REST API settings
+
+`AWS::Serverless::Api` expands into an `AWS::ApiGateway::RestApi` with a deployment and a stage. The
+[settings of the API](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-api.html)
+apply as follows:
+
+- `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `EndpointAccessMode`, `FailOnWarnings`,
+  `MinimumCompressionSize`, `Mode`, `Policy` and `SecurityPolicy` go to the API. `DisableExecuteApiEndpoint` next to a
+  `DefinitionUri` fails the template, as in SAM.
+- `EndpointConfiguration` takes the endpoint type alone or with `VPCEndpointIds` and `IpAddressType`.
+- `Tags` go to the stage, and with `PropagateTags: true` to the API as well.
+- The deployment and the stage have the `Condition`, `DeletionPolicy` and `UpdateReplacePolicy` of the API.
+
 ## Explicit SAM REST API authentication
 
 `AWS::Serverless::Api.Auth` supports `DefaultAuthorizer: AWS_IAM` and the boolean
