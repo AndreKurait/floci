@@ -98,6 +98,8 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
         assertEquals(List.of(PRIVATE_IP, IPV6, VPC_IPV6), guest.command().subList(4, 7));
         Exec router = only(launch.beforeStart(), ROUTER, "ipv6-router");
         assertEquals(List.of(ROUTER_MAC, VPC_IPV6), router.command().subList(4, 6));
+        Exec name = only(launch.beforeStart(), HELPER, "own-name");
+        assertEquals(PRIVATE_IP, name.command().get(4), "the guest's own name leads to its private address");
     }
 
     @Test
