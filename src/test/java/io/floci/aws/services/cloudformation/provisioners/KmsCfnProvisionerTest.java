@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsKey;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -214,5 +215,106 @@ class KmsCfnProvisionerTest {
         assertFalse(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         assertNull(restored.getAttributes().get(CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR));
         assertFalse(provisioner.rollbackUpdate(restored));
+    }
+
+    private static StackResource aliasResource(String physicalId) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Alias");
+        resource.setResourceType("AWS::KMS::Alias");
+        resource.setPhysicalId(physicalId);
+        resource.setAttributes(new HashMap<>());
+        return resource;
+    }
+
+    private static ProvisionContext aliasUpdate(String priorAlias) {
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "stack", priorAlias);
+    }
+
+    private ObjectNode aliasProps(String aliasName, String targetKeyId) {
+        return mapper.createObjectNode().put("AliasName", aliasName).put("TargetKeyId", targetKeyId);
+    }
+
+    private void aliasPointsAt(String aliasName, String keyId) {
+        when(kms.listAliases(REGION)).thenReturn(List.of(new KmsAlias(aliasName, "arn:" + aliasName, keyId)));
+    }
+
+    @Test
+    void aRollbackPutsARepointedAliasBackOnItsKey() {
+        // Catches: a failed update that repointed an alias leaving it on the key the update chose.
+        aliasPointsAt("alias/app", "key-a");
+        StackResource alias = aliasResource("alias/app");
+
+        provisioner.provision(alias, aliasProps("alias/app", "key-b"), aliasUpdate("alias/app"));
+
+        verify(kms).updateAlias("alias/app", "key-b", REGION);
+        assertNotNull(alias.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(alias));
+        verify(kms).updateAlias("alias/app", "key-a", REGION);
+        assertNull(alias.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+        assertEquals("alias/app", alias.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackRemovesTheAliasARenameCreatedAndLeavesTheOldOne() {
+        // Catches: the new name staying on its key after the rollback, or the old name being deleted with it.
+        StackResource alias = aliasResource("alias/old");
+
+        provisioner.provision(alias, aliasProps("alias/new", "key-b"), aliasUpdate("alias/old"));
+
+        verify(kms).createAlias("alias/new", "key-b", REGION);
+        assertEquals("alias/new", alias.getPhysicalId());
+        assertTrue(provisioner.rollbackUpdate(alias));
+        verify(kms).deleteAlias("alias/new", REGION);
+        verify(kms, never()).deleteAlias("alias/old", REGION);
+        assertEquals("alias/old", alias.getPhysicalId());
+        assertNull(alias.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aRenamedAliasThatIsAlreadyGoneStillRollsBack() {
+        // Catches: a rollback that fails on the alias it was asked to remove because another step already did.
+        StackResource alias = aliasResource("alias/old");
+        provisioner.provision(alias, aliasProps("alias/new", "key-b"), aliasUpdate("alias/old"));
+        doThrow(new AwsException("NotFoundException", "gone", 400)).when(kms).deleteAlias("alias/new", REGION);
+
+        assertTrue(provisioner.rollbackUpdate(alias));
+
+        assertEquals("alias/old", alias.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackThatFailedKeepsTheSnapshotForTheRetry() {
+        // Catches: a rollback that throws spending its snapshot, so the retry has nothing to undo.
+        aliasPointsAt("alias/app", "key-a");
+        StackResource alias = aliasResource("alias/app");
+        provisioner.provision(alias, aliasProps("alias/app", "key-b"), aliasUpdate("alias/app"));
+        doThrow(new AwsException("KMSInternalException", "unavailable", 500)).doNothing()
+                .when(kms).updateAlias("alias/app", "key-a", REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(alias));
+        assertNotNull(alias.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(alias));
+        verify(kms, times(2)).updateAlias("alias/app", "key-a", REGION);
+        assertNull(alias.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aCommittedAliasUpdateDropsItsSnapshotAndAFirstCreateKeepsNone() {
+        // Catches: a snapshot that outlives the update, which a later failed update would then undo to a stale state.
+        StackResource created = aliasResource(null);
+        provisioner.provision(created, aliasProps("alias/app", "key-a"),
+                new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000", "stack"));
+        assertNull(created.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+
+        aliasPointsAt("alias/app", "key-a");
+        StackResource alias = aliasResource("alias/app");
+        provisioner.provision(alias, aliasProps("alias/app", "key-b"), aliasUpdate("alias/app"));
+        assertNotNull(alias.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+
+        provisioner.completeUpdate(alias);
+
+        assertNull(alias.getAttributes().get(CfnRollback.KMS_ALIAS_UPDATE_SNAPSHOT_ATTR));
+        assertFalse(provisioner.rollbackUpdate(alias), "a committed update has nothing to roll back");
     }
 }
