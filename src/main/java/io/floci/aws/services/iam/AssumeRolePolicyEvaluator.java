@@ -250,6 +250,15 @@ public class AssumeRolePolicyEvaluator {
                 principalId(caller));
     }
 
+    /**
+     * As {@link #decide(String, IamService.CallerArns, String, Map)} for the trust policy of {@code role}, which a
+     * membership of a service principal narrowed to named roles is matched against.
+     */
+    public TrustDecision decideAssumeRole(IamRole role, IamService.CallerArns caller,
+                                          String callerAccount, Map<String, List<String>> requestContext) {
+        return decide(role, caller, callerAccount, requestContext, ASSUME_ROLE_ACTION);
+    }
+
     /** The same principal and condition evaluation for the requested session trust action. */
     private TrustDecision decide(String action, String trustPolicyDocument, IamService.CallerArns caller,
                                  String callerAccount, Map<String, List<String>> requestContext) {
@@ -264,6 +273,13 @@ public class AssumeRolePolicyEvaluator {
                                                String callerAccount, Map<String, List<String>> requestContext,
                                                String principalId) {
         return decide(ASSUME_ROLE_ACTION, trustPolicyDocument, null, caller, callerAccount, requestContext, principalId);
+    }
+
+    /** As {@link #decideWithPrincipalId(String, IamService.CallerArns, String, Map, String)} for the trust policy of {@code role}. */
+    public TrustDecision decideWithPrincipalId(IamRole role, IamService.CallerArns caller, String callerAccount,
+                                               Map<String, List<String>> requestContext, String principalId) {
+        return decide(ASSUME_ROLE_ACTION, role.getAssumeRolePolicyDocument(), role.getArn(), caller, callerAccount,
+                requestContext, principalId);
     }
 
     private TrustDecision decide(String action, String trustPolicyDocument, String roleArn, IamService.CallerArns caller,
@@ -456,17 +472,20 @@ public class AssumeRolePolicyEvaluator {
 
     /**
      * Whether the statement names a service principal that the caller's account is a local member of, and its conditions
-     * hold for the caller's request with the keys that membership brings: those the service itself would send.
+     * hold for the caller's request with the keys that membership brings: those the service itself would send. A
+     * membership narrowed to callers or roles is for them only in an Allow; a Deny names the account's membership by
+     * name, so that narrowing never lifts a refusal.
      */
     private boolean appliesToMember(JsonNode stmt, String roleArn, String callerArn, Map<String, List<String>> context,
                                     String policyVersion) {
         JsonNode principal = stmt.get("Principal");
+        boolean narrowed = effectOf(stmt) == Match.ALLOW;
         return principal != null && principal.isObject() && anyEntry(principal.get("Service"), service -> {
-            if (!policyEvaluator.matchesServicePrincipalMembership(callerArn, service, roleArn)) {
+            if (!policyEvaluator.matchesServicePrincipalMembership(callerArn, service, roleArn, narrowed)) {
                 return false;
             }
             Map<String, List<String>> asService = new HashMap<>(context);
-            asService.putAll(policyEvaluator.servicePrincipalMembershipKeys(callerArn, service, roleArn));
+            asService.putAll(policyEvaluator.servicePrincipalMembershipKeys(callerArn, service, roleArn, narrowed));
             return policyEvaluator.conditionMatches(stmt, asService, policyVersion);
         });
     }

@@ -256,7 +256,7 @@ public class GetStackOutputRoleAuthorizer {
 
     private boolean admitsAdministrator(ExecutionIdentity administrator, IamRole role, String roleArn, String region) {
         String callerAccount = AwsArnUtils.parse(administrator.caller().principalArn()).accountId();
-        TrustDecision trust = trustEvaluator.decide(role.getAssumeRolePolicyDocument(), administrator.caller(),
+        TrustDecision trust = trustEvaluator.decideAssumeRole(role, administrator.caller(),
                 callerAccount, assumeContext(administrator, roleArn, region));
         return trust == TrustDecision.ALLOW || trust == TrustDecision.ALLOW_ACCOUNT;
     }
@@ -332,8 +332,7 @@ public class GetStackOutputRoleAuthorizer {
         String callerAccount = AwsArnUtils.parse(identity.caller().principalArn()).accountId();
         String roleAccount = AwsArnUtils.parse(roleArn).accountId();
         Map<String, List<String>> context = assumeContext(identity, roleArn, region);
-        TrustDecision trust = trustEvaluator.decide(
-                role.getAssumeRolePolicyDocument(), identity.caller(), callerAccount, context);
+        TrustDecision trust = trustEvaluator.decideAssumeRole(role, identity.caller(), callerAccount, context);
         if (trust != TrustDecision.ALLOW && trust != TrustDecision.ALLOW_ACCOUNT) {
             return false;
         }
