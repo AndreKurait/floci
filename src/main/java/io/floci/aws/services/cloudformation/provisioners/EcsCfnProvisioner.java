@@ -340,7 +340,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             update.setDesiredCount(desiredCount);
             update.setNetworkConfiguration(networkConfiguration);
             update.setDeploymentConfiguration(deploymentConfiguration);
-            // A dropped strategy or registries stay null, so the stored value stays; only a declared empty list clears it.
+            // Dropped load balancers, a dropped strategy or registries stay null, so the stored value stays; only a
+            // declared empty list clears it.
+            update.setLoadBalancers(props != null && props.hasNonNull("LoadBalancers") ? loadBalancers : null);
             update.setCapacityProviderStrategy(capacityProviderStrategy);
             update.setServiceRegistries(serviceRegistries);
             // A removed grace period is AWS's default, 0, and a removed platform version is LATEST; a value the
@@ -422,7 +424,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The update that puts {@code prior} back on what {@code update} changed: its task definition
      * and network configuration, and each setting the update declared, the desired count among
-     * them. A capacity provider strategy or service registries the service did not have are put
+     * them. Load balancers, a capacity provider strategy or service registries the service did not have are put
      * back empty, so a registry the update added is deregistered; a setting the update left
      * unchanged is left unchanged again, so the restore rolls no deployment for registries nobody
      * touched. The deployment configuration is not here: updateService cannot put back none, so
@@ -456,6 +458,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (update.getCapacityProviderStrategy() != null) {
             restore.setCapacityProviderStrategy(Objects.requireNonNullElse(prior.getCapacityProviderStrategy(), List.of()));
+        }
+        if (update.getLoadBalancers() != null) {
+            restore.setLoadBalancers(Objects.requireNonNullElse(prior.getLoadBalancers(), List.of()));
         }
         if (update.getServiceRegistries() != null) {
             restore.setServiceRegistries(Objects.requireNonNullElse(prior.getServiceRegistries(), List.of()));
