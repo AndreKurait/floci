@@ -388,6 +388,8 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         "ProvisionedPollerConfig, false",
         "LoggingConfig, true",
         "LoggingConfig, false",
+        "DocumentDBEventSourceConfig, true",
+        "DocumentDBEventSourceConfig, false",
     })
     void aStructureTheUpdateDropsIsEmptied(String property, boolean declaredBefore) {
         StackResource r = new StackResource();

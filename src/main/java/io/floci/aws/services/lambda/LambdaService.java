@@ -2410,6 +2410,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                             "Topics is required for Amazon MSK event sources", 400);
                 }
                 topics = requestedTopics(request);
+            }
+            if (EventSourceMappingSettings.takesSourceAccess(eventSourceArn)) {
                 sourceAccessConfigurations = requestedSourceAccess(request);
             }
 
@@ -2447,6 +2449,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.created(request, eventSourceArn);
         KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisionedPollers);
         KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
+        Map<String, String> documentDb = EventSourceMappingSettings.documentDb(request, eventSourceArn);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
@@ -2493,6 +2496,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setProvisionedPollerConfig(provisionedPollers);
         esm.setSystemLogLevel(systemLogLevel);
         esm.setKafkaConfig(kafkaConfig);
+        esm.setDocumentDbConfig(documentDb);
         esm.setFunctionResponseTypes(functionResponseTypes);
         esm.setBisectBatchOnFunctionError(bisectBatchOnFunctionError);
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
@@ -2856,14 +2860,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (!"AT_TIMESTAMP".equals(position)) {
             return new StartingPositionSpec(position, null);
         }
-        // AT_TIMESTAMP is supported for Amazon Kinesis and Apache Kafka event sources -
+        // AT_TIMESTAMP is supported for Amazon Kinesis, Apache Kafka and Amazon DocumentDB event sources -
         // DynamoDB Streams shard iterators have no timestamp form at all, so silently accepting it there
         // would promise a starting point that can never be honoured.
         boolean isKinesis = AwsArnUtils.isArnFor(eventSourceArn, "kinesis");
-        if (!isKinesis && !EventSourceMappingSettings.isKafkaSource(eventSourceArn)) {
+        if (!isKinesis && !EventSourceMappingSettings.isKafkaSource(eventSourceArn)
+                && !EventSourceMappingSettings.isDocumentDb(eventSourceArn)) {
             throw new AwsException("InvalidParameterValueException",
-                    "AT_TIMESTAMP is only supported for Amazon Kinesis, Amazon MSK, and self-managed Apache Kafka event "
-                            + "sources", 400);
+                    "AT_TIMESTAMP is only supported for Amazon Kinesis, Amazon MSK, self-managed Apache Kafka, and "
+                            + "Amazon DocumentDB event sources", 400);
         }
         Object rawTimestamp = request.get("StartingPositionTimestamp");
         if (rawTimestamp == null) {
@@ -3175,6 +3180,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisioned);
         KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
         changes.add(m -> m.setKafkaConfig(kafkaConfig));
+        Map<String, String> documentDb = EventSourceMappingSettings.documentDb(request, esm.getEventSourceArn());
+        if (documentDb != null) {
+            changes.add(m -> m.setDocumentDbConfig(documentDb));
+        }
         if (request.containsKey("MetricsConfig")) {
             MetricsConfig metricsConfig = parseMetricsConfig(request);
             changes.add(m -> m.setMetricsConfig(metricsConfig));
@@ -3990,6 +3999,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         structureMember(request, "LoggingConfig");
         structureMember(request, "AmazonManagedKafkaEventSourceConfig");
         structureMember(request, "SelfManagedKafkaEventSourceConfig");
+        structureMember(request, "DocumentDBEventSourceConfig");
         Map<String, Object> destinationConfig = structureMember(request, "DestinationConfig");
         if (destinationConfig != null) {
             structureValue(destinationConfig.get("OnFailure"), "DestinationConfig.OnFailure");

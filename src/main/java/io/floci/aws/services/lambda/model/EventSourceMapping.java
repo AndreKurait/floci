@@ -34,6 +34,7 @@ public class EventSourceMapping {
     private ProvisionedPollerConfig provisionedPollerConfig;
     private String systemLogLevel;
     private KafkaEventSourceConfig kafkaConfig;
+    private Map<String, String> documentDbConfig;
     private String kmsKeyArn;
     private Boolean bisectBatchOnFunctionError;
     private Integer maximumRetryAttempts;
@@ -133,6 +134,10 @@ public class EventSourceMapping {
     /** The settings of a Kafka source, or {@code null} when none were given. */
     public KafkaEventSourceConfig getKafkaConfig() { return kafkaConfig; }
     public void setKafkaConfig(KafkaEventSourceConfig kafkaConfig) { this.kafkaConfig = kafkaConfig; }
+
+    /** The {@code DocumentDBEventSourceConfig} of a DocumentDB source, or {@code null} when none was given. */
+    public Map<String, String> getDocumentDbConfig() { return documentDbConfig; }
+    public void setDocumentDbConfig(Map<String, String> documentDbConfig) { this.documentDbConfig = documentDbConfig; }
 
     /** The customer managed key of the filter criteria, or {@code null} for none. */
     public String getKmsKeyArn() { return kmsKeyArn; }

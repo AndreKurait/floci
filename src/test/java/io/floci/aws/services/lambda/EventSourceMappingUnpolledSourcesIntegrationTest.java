@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.lambda.LambdaClient;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
@@ -160,6 +161,37 @@ class EventSourceMappingUnpolledSourcesIntegrationTest {
             .body("SelfManagedKafkaEventSourceConfig", not(hasKey("ConsumptionMode")))
             .body("$", not(hasKey("AmazonManagedKafkaEventSourceConfig")));
         create(SELF_MANAGED + ", \"AmazonManagedKafkaEventSourceConfig\": {}").statusCode(400);
+    }
+
+    // ─────────── Amazon DocumentDB ───────────
+
+    @Test
+    void aDocumentDbClusterIsMappedWithItsDatabaseAndCollection() {
+        String cluster = "arn:aws:rds:" + REGION + ":" + ACCOUNT + ":cluster:docs";
+        String uuid = create("""
+                "EventSourceArn": "%s", "BatchSize": 500,
+                "StartingPosition": "AT_TIMESTAMP", "StartingPositionTimestamp": 1541139109,
+                "SourceAccessConfigurations": [{"Type": "BASIC_AUTH",
+                  "URI": "arn:aws:secretsmanager:eu-west-2:%s:secret:s"}],
+                "DocumentDBEventSourceConfig": {"DatabaseName": "shop", "CollectionName": "orders"}
+                """.formatted(cluster, ACCOUNT))
+            .statusCode(202)
+            .body("EventSourceArn", equalTo(cluster))
+            .body("SourceAccessConfigurations[0].Type", equalTo("BASIC_AUTH"))
+            .body("DocumentDBEventSourceConfig", equalTo(Map.of("DatabaseName", "shop", "CollectionName", "orders",
+                    "FullDocument", "Default")))
+            .extract().path("UUID");
+
+        update(uuid, "{\"BatchSize\": 5}")
+            .statusCode(202)
+            .body("DocumentDBEventSourceConfig.CollectionName", equalTo("orders"));
+        update(uuid, """
+                {"DocumentDBEventSourceConfig": {"DatabaseName": "shop", "FullDocument": "UpdateLookup"}}""")
+            .statusCode(202);
+        read(uuid)
+            .body("BatchSize", equalTo(5))
+            .body("DocumentDBEventSourceConfig",
+                    equalTo(Map.of("DatabaseName", "shop", "FullDocument", "UpdateLookup")));
     }
 
     // ─────────── Helpers ───────────

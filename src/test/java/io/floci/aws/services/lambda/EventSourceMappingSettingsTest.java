@@ -23,6 +23,7 @@ class EventSourceMappingSettingsTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String MSK = "arn:aws:kafka:us-east-1:000000000000:cluster/c/abcd1234-5678";
+    private static final String DOCUMENT_DB = "arn:aws:rds:us-east-1:000000000000:cluster:docs";
     private static final String STREAM = "arn:aws:kinesis:us-east-1:000000000000:stream/s";
     /** A self-managed Kafka mapping has no event source ARN. */
     private static final String SELF_MANAGED_KAFKA = null;
@@ -118,6 +119,45 @@ class EventSourceMappingSettingsTest {
 
     private static String systemLogLevel(String source, String config) {
         return EventSourceMappingSettings.systemLogLevel(request("LoggingConfig", config), source);
+    }
+
+    // ─────────── DocumentDBEventSourceConfig ───────────
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{'DatabaseName':'shop','CollectionName':'orders','FullDocument':'UpdateLookup'} "
+                + "| {'DatabaseName':'shop','CollectionName':'orders','FullDocument':'UpdateLookup'}",
+        "{'DatabaseName':'shop'} | {'DatabaseName':'shop','FullDocument':'Default'}",
+        "{} | {'FullDocument':'Default'}",
+    })
+    void aDocumentDbMappingNamesItsDatabaseAndCollection(String config, String expected) {
+        assertEquals(request("m", expected).get("m"), documentDb(DOCUMENT_DB, config));
+        assertNull(documentDb(DOCUMENT_DB, "null"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{'DatabaseName':''}", "{'DatabaseName':'a.b'}", "{'DatabaseName':'a b'}", "{'CollectionName':''}",
+        "{'CollectionName':'system.users'}", "{'CollectionName':'$cmd'}", "{'CollectionName':'a$b'}",
+        "{'FullDocument':'Always'}",
+        "{'DatabaseName':'d123456789012345678901234567890123456789012345678901234567890123'}",
+        "{'CollectionName':'c123456789012345678901234567890123456789012345678901234567'}",
+    })
+    void aNameOutsideTheLimitsOfTheApiIsRefused(String config) {
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> documentDb(DOCUMENT_DB, config))
+                .getErrorCode());
+    }
+
+    @Test
+    void anotherSourceHasNoDatabase() {
+        String message = "DocumentDBEventSourceConfig is only supported for Amazon DocumentDB event source mappings";
+
+        assertRefused(message, () -> documentDb(QUEUE, "{}"));
+        assertRefused(message, () -> documentDb(SELF_MANAGED_KAFKA, "{}"));
+    }
+
+    private static Map<String, String> documentDb(String source, String config) {
+        return EventSourceMappingSettings.documentDb(request("DocumentDBEventSourceConfig", config), source);
     }
 
     // ─────────── Helpers ───────────

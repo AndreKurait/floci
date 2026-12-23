@@ -2085,7 +2085,7 @@ aws lambda update-function-code \
 
 ## Event Source Mappings
 
-Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Mappings to an Amazon MSK cluster or a self-managed Apache Kafka cluster are accepted, validated, kept and returned, but Floci does not poll Kafka, so they never invoke the function.
+Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Mappings to an Amazon MSK cluster, a self-managed Apache Kafka cluster or an Amazon DocumentDB cluster are accepted, validated, kept and returned, but Floci does not poll these sources, so such a mapping never invokes the function.
 
 For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it. Whatever `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says, a mapping never delivers a stream record more than 24 hours old, as on AWS, where the stream has dropped it by then. Such records at the head of a batch are skipped without an OnFailure record, when a batch is first read and when its retry is due, and the records after them follow as a new batch with fresh retries. With the defaults (`-1` or unset), a record that keeps failing holds its shard back until it is 24 hours old, plus at most one retry backoff.
 
@@ -2230,6 +2230,16 @@ A mapping with a `SelfManagedEventSource` has the settings above under this name
 `StartingPosition`, `StartingPositionTimestamp`, `MaximumBatchingWindowInSeconds` and a
 `MaximumRetryAttempts` of `-1` are rejected, and `MaximumRetryAttempts` is `0` when none is given.
 The responses hold a `ConsumptionMode` only when one was given; it is `Stream` otherwise.
+
+### DocumentDBEventSourceConfig (Amazon DocumentDB only)
+
+An [Amazon DocumentDB](https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html) mapping has the
+ARN of a cluster (`arn:aws:rds:<region>:<account>:cluster:<name>`) as `EventSourceArn`, which Floci
+does not look up, and may have `SourceAccessConfigurations`. `DocumentDBEventSourceConfig` holds the
+`DatabaseName`, the `CollectionName` and `FullDocument`, `UpdateLookup` or `Default`, the value a
+response gives when it was left out. An update replaces the three as a whole, so one without a
+`CollectionName` goes back to all collections. AWS's pages do not say how an update treats a
+member it leaves out.
 
 ### MetricsConfig
 
@@ -2427,7 +2437,8 @@ of `{}` or with an empty `Filters` array clears any existing filters.
     CloudFormation `AWS::Lambda::EventSourceMapping` resources forward
     `FilterCriteria`, `MaximumBatchingWindowInSeconds`, `TumblingWindowInSeconds`,
     `ScalingConfig`, `ProvisionedPollerConfig`, `LoggingConfig`, `MetricsConfig`, `KmsKeyArn`,
-    `AmazonManagedKafkaEventSourceConfig`, `SelfManagedKafkaEventSourceConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
+    `AmazonManagedKafkaEventSourceConfig`, `SelfManagedKafkaEventSourceConfig`,
+    `DocumentDBEventSourceConfig` and `DestinationConfig`, so a stack-created mapping behaves as one created through the Lambda API. SAM `SQS`, `Kinesis` and `DynamoDB` function events
     forward only the queue or stream, `BatchSize` and `Enabled`, so any other
     event property, `FilterCriteria` included, is dropped.
 

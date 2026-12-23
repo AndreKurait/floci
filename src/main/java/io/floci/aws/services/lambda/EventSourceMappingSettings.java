@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
 import io.floci.aws.services.lambda.model.ScalingConfig;
 
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -21,6 +23,13 @@ final class EventSourceMappingSettings {
     private static final int MAX_MINIMUM_POLLERS = 200;
     private static final int MAX_POLLER_GROUP_NAME_LENGTH = 128;
     private static final Pattern POLLER_GROUP_NAME = Pattern.compile("[a-zA-Z0-9-_]*");
+    private static final String DOCUMENT_DB = "DocumentDBEventSourceConfig";
+    private static final int MAX_DATABASE_NAME_LENGTH = 63;
+    private static final Pattern DATABASE_NAME = Pattern.compile("[^ /\\.$\\x22]*");
+    private static final int MAX_COLLECTION_NAME_LENGTH = 57;
+    private static final Pattern COLLECTION_NAME =
+            Pattern.compile("(^(?!(system\\x2e)))(^[_a-zA-Z0-9])([^$]*)");
+    private static final List<String> FULL_DOCUMENTS = List.of("UpdateLookup", "Default");
     private static final Set<String> SYSTEM_LOG_LEVELS = Set.of("DEBUG", "INFO", "WARN");
 
     private EventSourceMappingSettings() {
@@ -30,9 +39,21 @@ final class EventSourceMappingSettings {
     static void requireKnownSource(String eventSourceArn) {
         if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !LambdaService.isStreamSource(eventSourceArn)
                 && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "cluster")
-                && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "vpc-connection")) {
-            throw invalid("Only SQS, Kinesis, DynamoDB Streams, and Amazon MSK event sources are supported.");
+                && !AwsArnUtils.isArnFor(eventSourceArn, "kafka", "vpc-connection")
+                && !isDocumentDb(eventSourceArn)) {
+            throw invalid("Only SQS, Kinesis, DynamoDB Streams, Amazon MSK, and Amazon DocumentDB event sources are "
+                    + "supported.");
         }
+    }
+
+    /** A DocumentDB cluster has the ARN of an Amazon RDS one. */
+    static boolean isDocumentDb(String eventSourceArn) {
+        return AwsArnUtils.isArnFor(eventSourceArn, "rds", "cluster");
+    }
+
+    /** Whether Lambda signs in to the source with credentials of its own, which a mapping then names. */
+    static boolean takesSourceAccess(String eventSourceArn) {
+        return isKafkaSource(eventSourceArn) || isDocumentDb(eventSourceArn);
     }
 
     static boolean isKafkaSource(String eventSourceArn) {
@@ -107,6 +128,39 @@ final class EventSourceMappingSettings {
             throw invalid("LoggingConfig.SystemLogLevel must be DEBUG, INFO or WARN");
         }
         return level;
+    }
+
+    /**
+     * The database and collection whose changes a DocumentDB mapping reads, or {@code null} when the request does not
+     * say. {@code FullDocument} is {@code Default} when it is left out.
+     */
+    static Map<String, String> documentDb(Map<String, Object> request, String eventSourceArn) {
+        Map<String, Object> config = LambdaService.structureMember(request, DOCUMENT_DB);
+        if (config == null) {
+            return null;
+        }
+        if (!isDocumentDb(eventSourceArn)) {
+            throw invalid(DOCUMENT_DB + " is only supported for Amazon DocumentDB event source mappings");
+        }
+        Map<String, String> documentDb = new LinkedHashMap<>();
+        putName(documentDb, config, "DatabaseName", "databaseName", MAX_DATABASE_NAME_LENGTH, DATABASE_NAME);
+        putName(documentDb, config, "CollectionName", "collectionName", MAX_COLLECTION_NAME_LENGTH, COLLECTION_NAME);
+        String fullDocument = text(config, "FullDocument", DOCUMENT_DB + ".FullDocument");
+        LambdaService.validateEnum(fullDocument, "documentDBEventSourceConfig.fullDocument", FULL_DOCUMENTS);
+        documentDb.put("FullDocument", fullDocument == null ? "Default" : fullDocument);
+        return documentDb;
+    }
+
+    private static void putName(Map<String, String> documentDb, Map<String, Object> config, String member,
+                                String field, int maxLength, Pattern pattern) {
+        String name = text(config, member, DOCUMENT_DB + "." + member);
+        if (name != null) {
+            String path = "documentDBEventSourceConfig." + field;
+            LambdaService.validateNonEmpty(name, path, false);
+            LambdaService.validateMaxLength(name, path, maxLength);
+            LambdaService.validatePattern(name, path, pattern);
+            documentDb.put(member, name);
+        }
     }
 
     static String text(Map<String, Object> structure, String member, String path) {

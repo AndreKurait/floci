@@ -33,8 +33,9 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
             "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
 
-    // Structures an update leaves as they are for a null, and removes for an empty one.
-    private static final List<String> EMPTIED_STRUCTURES = List.of("ProvisionedPollerConfig", "LoggingConfig");
+    // Structures an update leaves as they are for a null, and removes or sets back to their defaults for an empty one.
+    private static final List<String> EMPTIED_STRUCTURES =
+            List.of("ProvisionedPollerConfig", "LoggingConfig", "DocumentDBEventSourceConfig");
 
     private static final List<String> KAFKA_CONFIGS =
             List.of("AmazonManagedKafkaEventSourceConfig", "SelfManagedKafkaEventSourceConfig");
@@ -95,7 +96,7 @@ public class LambdaEventSourceMappingCfnProvisioner implements CfnResourceProvis
 
         for (String name : List.of("FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig",
                 "ProvisionedPollerConfig", "LoggingConfig", "AmazonManagedKafkaEventSourceConfig",
-                "SelfManagedKafkaEventSourceConfig")) {
+                "SelfManagedKafkaEventSourceConfig", "DocumentDBEventSourceConfig")) {
             if (props != null && props.has(name)) {
                 JsonNode resolved = ctx.engine().resolveNode(props.get(name));
                 if (resolved == null || resolved.isNull() || (resolved.isString() && resolved.stringValue(null).isEmpty())) {

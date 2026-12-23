@@ -630,6 +630,9 @@ public class LambdaController {
                 kafka.put("ConsumptionMode", config.getConsumptionMode());
             }
         }
+        if (esm.getDocumentDbConfig() != null) {
+            node.set("DocumentDBEventSourceConfig", objectMapper.valueToTree(esm.getDocumentDbConfig()));
+        }
         if (esm.getKmsKeyArn() != null) {
             node.put("KMSKeyArn", esm.getKmsKeyArn());
         }

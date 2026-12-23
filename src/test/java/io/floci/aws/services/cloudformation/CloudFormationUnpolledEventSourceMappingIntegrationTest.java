@@ -92,6 +92,22 @@ class CloudFormationUnpolledEventSourceMappingIntegrationTest {
         assertEquals(0, mapping().getInt("MaximumRetryAttempts"));
     }
 
+    @Test
+    void aStackMapsADocumentDbClusterAndGoesBackToAllItsCollections() {
+        String source = """
+                "EventSourceArn": "arn:aws:rds:us-east-1:%s:cluster:docs", "StartingPosition": "LATEST"
+                """.formatted(ACCOUNT);
+        create(source + """
+                , "DocumentDBEventSourceConfig": {"DatabaseName": "shop", "CollectionName": "orders",
+                  "FullDocument": "UpdateLookup"}""");
+        assertEquals(Map.of("DatabaseName", "shop", "CollectionName", "orders", "FullDocument", "UpdateLookup"),
+                mapping().getMap("DocumentDBEventSourceConfig"));
+
+        update(source + ", \"DocumentDBEventSourceConfig\": {\"DatabaseName\": \"shop\"}", "UPDATE_COMPLETE");
+        assertEquals(Map.of("DatabaseName", "shop", "FullDocument", "Default"),
+                mapping().getMap("DocumentDBEventSourceConfig"));
+    }
+
     private void create(String properties) {
         CfnStackWaits.createStack(client, stack, template(properties), "CREATE_COMPLETE");
     }
