@@ -1,0 +1,32 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-event-bus-cmkey.html"
+    ],
+    "fetcher": "tools/aws/fetch_eventbridge_kms_permissions.py",
+    "retrieved": "2026-12-23",
+    "note": "What the page says a caller of an event bus's rule operations needs of AWS KMS when the bus is encrypted with a customer managed key, and the encryption context EventBridge uses, as it stands."
+  },
+  "ruleOperations": {
+    "sentence": "In addition, to perform certain event bus actions on an event bus encrypted using a customer managed key, you must have kms:Decrypt permission for the specified customer managed key.",
+    "needed": [
+      "kms:Decrypt"
+    ],
+    "operations": [
+      "DescribeRule",
+      "DisableRule",
+      "EnableRule",
+      "ListRules",
+      "ListTargetsByRule",
+      "PutRule",
+      "ListRuleNamesByTarget",
+      "PutTargets"
+    ]
+  },
+  "encryptionContext": {
+    "sentence": "For event buses, EventBridge uses the same encryption context in all AWS KMS cryptographic operations.",
+    "pair": "The context includes a single key–value pair, which contains the event bus ARN.",
+    "key": "aws:events:event-bus:arn",
+    "conditionKey": "kms:EncryptionContext:aws:events:event-bus:arn"
+  }
+}

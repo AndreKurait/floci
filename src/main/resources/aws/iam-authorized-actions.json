@@ -6187,6 +6187,112 @@
           }
         }
       ]
+    },
+    "events": {
+      "DescribeRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DisableRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "EnableRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "ListRuleNamesByTarget": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "ListRules": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "ListTargetsByRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutRule": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "PutTargets": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "events",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:events:event-bus:arn",
+            "arn": "resource"
+          }
+        }
+      ]
     }
   },
   "forwardedKeys": {

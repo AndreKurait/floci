@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +43,7 @@ class EventBridgeArchiveTagRefusalTest {
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
                 mock(TargetDispatcher.class), mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class));
-        handler = new EventBridgeHandler(service, MAPPER);
+        handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER);
         service.createArchive("guarded", SOURCE, "d", null, 7, REGION);
     }
 

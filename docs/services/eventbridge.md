@@ -581,6 +581,47 @@ account a statement naming the caller's role or user, or `*`, can allow a call o
 naming only the account leaves it to the caller's identity policies, and an explicit `Deny` in either
 refuses it. Across accounts the bus policy and the caller's identity policies both have to allow it.
 
+## The Event Bus's KMS Key
+
+With `floci.services.iam.enforcement-enabled` on, a rule operation on an event bus encrypted with a customer managed KMS
+key also needs the permission the
+[EventBridge User Guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-event-bus-cmkey.html)
+gives for it: "to perform certain event bus actions on an event bus encrypted using a customer managed key, you must have
+`kms:Decrypt` permission for the specified customer managed key". The bus's key is the one `CreateEventBus` or
+`UpdateEventBus` named: a key ID, an alias name or an ARN of a key or alias. The operations the guide lists are checked,
+for the bus the request's `EventBusName` names (a name or an ARN, the default bus when it is left out):
+
+| Operation | KMS permission | On the key |
+|-----------|----------------|------------|
+| `DescribeRule`, `DisableRule`, `EnableRule`, `ListRules`, `ListTargetsByRule`, `PutRule`, `ListRuleNamesByTarget`, `PutTargets` | `kms:Decrypt` | the bus's key |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `events.<Region>.amazonaws.com`. The request carries the encryption context `aws:events:event-bus:arn`, the bus's ARN,
+  which the guide gives as the key policy condition `kms:EncryptionContext:aws:events:event-bus:arn`. The check comes
+  before the request is validated, so a caller who lacks the permission is refused whatever else is wrong with the
+  request.
+- A refusal is answered as `AccessDeniedException` with HTTP status 400, naming the action and the key; with IAM
+  enforcement on, a key KMS holds nothing under is refused the same way. A bus without a customer managed key, and a
+  bus that does not exist, are not checked.
+- The list comes from the guide's page through `tools/aws/fetch_eventbridge_kms_permissions.py`, which writes
+  `tools/aws/sources/eventbridge-kms-permissions.json`; `tools/aws/regen_iam_authorized_actions.py` turns it into the
+  `events` entries of `iam-authorized-actions.json`.
+
+What the guide leaves open is not checked, and Floci leaves it as it was:
+
+- `PutEvents`: the guide names no KMS permission for its caller, and no refusal. EventBridge's own use of the key to
+  encrypt the events, and its errors, which the guide sends to the bus's dead-letter queue, are not modeled.
+- Operations the list does not name. The guide introduces it with "These actions include", so it is not stated to be
+  complete: `DeleteRule`, `RemoveTargets`, `DescribeEventBus`, `PutPermission` and the like are not checked.
+- The requests EventBridge makes as its own principal, and which of the key's actions each needs. The key policy the
+  guide gives for the `events.amazonaws.com` principal is for the key's owner to write; Floci does not apply it.
+- The `aws:CalledVia` principal of the requests: the guide gives none, so the table entries leave it out.
+- The state of the key: a disabled key or one pending deletion does not refuse a request.
+- The six KMS actions the guide gives for creating or updating an encrypted bus (`kms:GenerateDataKeyWithoutPlaintext`,
+  `kms:Decrypt`, `kms:Encrypt`, `kms:ReEncryptFrom`, `kms:ReEncryptTo` and `kms:DescribeKey`) are not checked.
+- The error a refusal is answered with: the EventBridge API model lists no KMS error, so `AccessDeniedException` is the
+  one an IAM refusal of EventBridge already uses.
+
 ## Current Behavior
 
 - `PutRule` validates schedule expressions before creating or updating a rule, including disabled rules and rules with an event pattern. Rate values must be positive integers, with singular `minute`, `hour` or `day` for 1 and plural units for larger values. Invalid expressions return `ValidationException` without changing an existing rule or its timer.

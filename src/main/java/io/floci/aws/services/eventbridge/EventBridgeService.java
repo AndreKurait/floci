@@ -2160,6 +2160,17 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     }
 
     /**
+     * The event bus {@code busName} (a name or an ARN, the default bus when blank) names in the caller's account and
+     * {@code region}, when it is encrypted with a customer managed KMS key. Read in place, so a bus saved before
+     * accounts were kept apart stays where it is: empty for a bus that does not exist, and for the default bus nothing
+     * has created yet, as for one with no key.
+     */
+    public Optional<EventBus> findEncryptedBus(String busName, String region) {
+        return readInAccount(busStore, regionResolver.getAccountId(), busKey(region, resolvedBusName(busName)))
+                .filter(bus -> bus.getKmsKeyIdentifier() != null && !bus.getKmsKeyIdentifier().isBlank());
+    }
+
+    /**
      * The bus a permission call addresses. {@code PutPermission} and {@code RemovePermission} model
      * the name as {@code NonPartnerEventBusName}, so a partner bus, whose name holds a slash, is
      * refused there as AWS refuses it rather than given a policy nothing would enforce.

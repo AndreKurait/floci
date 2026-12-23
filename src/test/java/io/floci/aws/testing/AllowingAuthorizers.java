@@ -1,6 +1,7 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.eventbridge.EventBusKeyAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.kinesis.KinesisKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
@@ -46,5 +47,10 @@ public final class AllowingAuthorizers {
     /** Lets every caller and role use a stream's key. */
     public static KinesisKeyAuthorizer allowStreamKeys() {
         return allowing(KinesisKeyAuthorizer.class);
+    }
+
+    /** Lets every caller use an event bus's key. */
+    public static EventBusKeyAuthorizer allowBusKeys() {
+        return allowing(EventBusKeyAuthorizer.class);
     }
 }

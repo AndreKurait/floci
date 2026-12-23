@@ -172,7 +172,7 @@ public class AwsServiceRouter {
                 case "sns" -> caller.roleArn() == null
                         ? snsHandler.handle(action, requestBody, region, caller.authorization())
                         : snsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
-                case "events" -> eventBridgeHandler.handle(action, requestBody, region);
+                case "events" -> eventBridgeHandler.handle(action, requestBody, region, caller.caller());
                 case "ssm" -> caller.roleArn() == null
                         ? ssmHandler.handle(action, requestBody, region, caller.authorization(), null)
                         : ssmHandler.handleAsRole(action, requestBody, region, caller.roleArn());

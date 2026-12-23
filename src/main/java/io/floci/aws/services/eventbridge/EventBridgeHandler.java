@@ -24,6 +24,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.SqsParameters;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -38,6 +39,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * EventBridge JSON handler. Not a JAX-RS resource; dispatched from {@link AwsJson11Controller}.
@@ -47,19 +50,47 @@ public class EventBridgeHandler {
 
     private static final Logger LOG = Logger.getLogger(EventBridgeHandler.class);
 
+    /**
+     * The operations the Amazon EventBridge User Guide says need {@code kms:Decrypt} on the customer managed key of the
+     * event bus they act on; the generated IAM table ({@link EventBusKeyAuthorizer}) gives each its request.
+     */
+    private static final Set<String> BUS_KEY_OPERATIONS = Set.of("DescribeRule", "DisableRule", "EnableRule", "ListRules",
+            "ListTargetsByRule", "PutRule", "ListRuleNamesByTarget", "PutTargets");
+
     private final EventBridgeService eventBridgeService;
+    private final EventBusKeyAuthorizer busKeys;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public EventBridgeHandler(EventBridgeService eventBridgeService, ObjectMapper objectMapper) {
+    public EventBridgeHandler(EventBridgeService eventBridgeService, EventBusKeyAuthorizer busKeys,
+                              ObjectMapper objectMapper) {
         this.eventBridgeService = eventBridgeService;
+        this.busKeys = Objects.requireNonNull(busKeys, "busKeys");
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * Handles a request that carries no credentials of its own, for a caller inside Floci that makes only unchecked
+     * operations and for a test: with IAM enforcement on, the key check of an operation on an encrypted event bus
+     * refuses it, as it does any request that names no caller.
+     */
     public Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, Caller.signer(null));
+    }
+
+    /**
+     * @param caller who the request is made as, which EventBridge checks on the customer managed KMS key of the event
+     *               bus {@code DescribeRule}, {@code DisableRule}, {@code EnableRule}, {@code ListRules},
+     *               {@code ListTargetsByRule}, {@code PutRule}, {@code ListRuleNamesByTarget} and {@code PutTargets} act
+     *               on
+     */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         LOG.debugv("EventBridge action: {0}", action);
 
         try {
+            if (BUS_KEY_OPERATIONS.contains(action)) {
+                busKeys.require(caller, action, JsonNodes.asText(request.path("EventBusName"), null), region);
+            }
             return switch (action) {
                 case "CreateEventBus" -> handleCreateEventBus(request, region);
                 case "DeleteEventBus" -> handleDeleteEventBus(request, region);

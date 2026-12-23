@@ -458,6 +458,10 @@ SNS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sns-kms-permissions.json"
 # stream encrypted with a customer managed key need of AWS KMS, the encryption context it names, and the
 # errors the API pages give: tools/aws/fetch_kinesis_kms_permissions.py copies them.
 KINESIS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/kinesis-kms-permissions.json"
+# The Amazon EventBridge user guide's sentences on what a caller of an event bus's rule operations needs of AWS KMS
+# when the bus is encrypted with a customer managed key, and the encryption context EventBridge uses:
+# tools/aws/fetch_eventbridge_kms_permissions.py copies them.
+EVENTBRIDGE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridge-kms-permissions.json"
 # What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
 KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # The Lambda developer guide's AWS KMS permissions a caller needs for a function whose environment variables are
@@ -1641,6 +1645,13 @@ def load_kinesis_kms_permissions(source: Path = KINESIS_KMS_PERMISSIONS) -> dict
     consumer of a stream encrypted with a customer managed key need (`fetch_kinesis_kms_permissions`).
     The file is required: without it a put to or a read of such a stream would need nothing beside its
     operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_eventbridge_kms_permissions(source: Path = EVENTBRIDGE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon EventBridge page's sentences on the AWS KMS permission a caller of an event bus's rule
+    operations needs when the bus is encrypted with a customer managed key (`fetch_eventbridge_kms_permissions`).
+    The file is required: without it a rule operation on such a bus would need nothing beside its own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4742,6 +4753,53 @@ def kinesis_forwarded(documents: list[dict], source: dict, via_services: dict[st
     return {"kinesis": found} if found else {}
 
 
+EVENTBRIDGE_VIA_SERVICE_NAME = "Amazon EventBridge"
+
+
+def events_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                     ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an Amazon EventBridge rule operation has the service make as the caller, on the customer
+    managed key its event bus is encrypted with, from the vendored page (`source`, `load_eventbridge_kms_permissions`):
+    "to perform certain event bus actions on an event bus encrypted using a customer managed key, you must have
+    kms:Decrypt permission for the specified customer managed key", for the operations the page lists. Each carries, as
+    `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService` key, which the AWS
+    KMS guide gives the value `events.<Region>.amazonaws.com` (`via_services`, `load_via_services`), naming Amazon
+    EventBridge's endpoint, and the one-pair encryption context the page gives (`aws:events:event-bus:arn`), holding the
+    event bus's ARN. None carries `calledVia`: the page names no principal EventBridge makes the request as.
+
+    The page's list says the operations "include" those, and no operation beside them is read here, nor PutEvents, for
+    which the page names no permission of its caller. An operation the page lists that the reference does not list for
+    EventBridge, an action it does not give a key alone, or a page whose condition key does not match its context key
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    events = by_name.get("events")
+    if events is None or "kms" not in by_name:
+        return {}
+    via = via_services.get(EVENTBRIDGE_VIA_SERVICE_NAME)
+    if via != "events.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {EVENTBRIDGE_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"EventBridge's endpoint")
+    context = source["encryptionContext"]
+    if context["conditionKey"] != f"kms:EncryptionContext:{context['key']}":
+        raise ValueError("the Amazon EventBridge user guide's condition key does not match its encryption context key")
+    rules = source["ruleOperations"]
+    listed_operations = {operation.get("Name") for operation in events.get("Operations") or []}
+    found: dict[str, list[dict]] = {}
+    for name in sorted(rules["operations"]):
+        if name not in listed_operations:
+            raise ValueError(f"the Amazon EventBridge user guide lists {name}, which the Service Reference does not "
+                             f"list for EventBridge")
+        for action in rules["needed"]:
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon EventBridge needs {action}, which the Service Reference does not give a "
+                                 f"key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "events"),
+                 "context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}})
+    return {"events": found} if found else {}
+
+
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                   ) -> dict[str, dict[str, list[dict]]]:
@@ -6471,7 +6529,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
                       **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services()),
                       **lambda_forwarded(documents, load_lambda_kms_permissions()),
-                      **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services())},
+                      **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services()),
+                      **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -6510,10 +6569,10 @@ def build(documents: list[dict], provenance: str, routed: list[str],
 
 # The principal `aws:CalledVia` names a service by in a request it makes for its caller: `dynamodb.amazonaws.com`.
 CALLED_VIA_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.amazonaws\.com")
-# A key of a forwarded request's encryption context, `aws:s3:arn`, `PARAMETER_ARN` or Secrets Manager's `SecretARN`, and
-# what a pair of one giving `pairs` may hold.
+# A key of a forwarded request's encryption context, `aws:s3:arn`, `aws:events:event-bus:arn`, `PARAMETER_ARN` or Secrets
+# Manager's `SecretARN`, and what a pair of one giving `pairs` may hold.
 CONTEXT_PAIR_VALUES = ("arn", "name", "account", "given", "givenOrNone")
-CONTEXT_KEY_RE = re.compile(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Z0-9_]*|[A-Z][A-Za-z]+")
+CONTEXT_KEY_RE = re.compile(r"[a-z0-9]+(?::[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)+|[A-Z][A-Z0-9_]*|[A-Z][A-Za-z]+")
 
 
 def _forwarded_context_holds(context) -> bool:
@@ -7688,6 +7747,13 @@ def main(argv: list[str] | None = None) -> int:
                           f"pages do (run tools/aws/fetch_kinesis_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_eventbridge_kms_permissions
+                if fetch_eventbridge_kms_permissions.stale(load_eventbridge_kms_permissions(),
+                                                           *fetch_eventbridge_kms_permissions.fetch_all()):
+                    print(f"error: {EVENTBRIDGE_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon "
+                          f"EventBridge page does (run tools/aws/fetch_eventbridge_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -7927,7 +7993,8 @@ def main(argv: list[str] | None = None) -> int:
                                   **sqs_forwarded(documents, load_sqs_kms_permissions(), load_via_services()),
                                   **sns_forwarded(documents, load_sns_kms_permissions(), load_via_services()),
                                   **lambda_forwarded(documents, load_lambda_kms_permissions()),
-                                  **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services())},
+                                  **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services()),
+                                  **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),
