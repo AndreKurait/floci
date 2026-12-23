@@ -469,6 +469,10 @@ notifications the topic delivers (see Message signatures). Floci stores `Tracing
 attributes and returns them from `GetTopicAttributes`, but does not trace or write delivery status logs
 because of them.
 
+Two `AWS::SNS::Subscription` resources of a stack with the same topic, protocol and endpoint are one
+subscription, and both return its ARN. It is removed with the last of them, so a resource that only gets
+another logical ID keeps its subscription.
+
 `DataProtectionPolicy` and `ArchivePolicy` on the topic, and `ReplayPolicy` on the subscription, are
 accepted by CloudFormation and not applied: Floci has no data protection, message archive or replay
 feature behind them.

@@ -25,6 +25,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -167,6 +168,21 @@ class CloudFormationSubscriptionToAnotherAccountsTopicIntegrationTest extends Cl
 
         assertThat(stackEvents(), containsString("is not authorized to perform: " + UNSUBSCRIBE));
         assertTrue(subscriptions(theirs, theirTopic).contains(firstQueue), "the old subscription is still there");
+    }
+
+    // Catches: the stack removed the subscription of a resource that got another logical ID, and needed the right to.
+    @Test
+    void aSubscriptionThatOnlyGetsAnotherLogicalIdStaysAndNeedsNoRightToRemoveIt() {
+        Map<String, String> caller = user(deployer, WITHOUT_UNSUBSCRIBE);
+        grant(SUBSCRIBE);
+        String template = template(theirTopic, firstQueue, "");
+        deploy("CreateStack", caller, template, "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller, template.replace("\"Resource\":{\"Type\"", "\"Renamed\":{\"Type\""),
+                "UPDATE_COMPLETE");
+
+        assertThat(stackEvents(), not(containsString("is not authorized to perform")));
+        assertEquals(List.of(firstQueue), subscriptions(theirs, theirTopic));
     }
 
     @Test

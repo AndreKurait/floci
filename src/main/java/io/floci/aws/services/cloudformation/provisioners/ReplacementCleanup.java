@@ -223,12 +223,14 @@ public final class ReplacementCleanup {
      * {@link CfnRollback#USES_ATTR_PREFIX} ones, which describe the entity as the public ones do.
      * So are the {@code __Floci...TagKeys} records of the tag keys the stack owns, which name the
      * live entity's tags as {@link Ec2Tags#recordKeys} writes them. So is an ECR repository's
-     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it. Other {@code __Floci} keys are
-     * rollback bookkeeping that outlives the revert.
+     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it, and the
+     * {@link CfnWrittenPolicy#CLAIMS_ATTR} by which a resource tells others of its stack what it holds. Other
+     * {@code __Floci} keys are rollback bookkeeping that outlives the revert.
      */
     private static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
-                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR);
+                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)
+                || key.equals(CfnWrittenPolicy.CLAIMS_ATTR);
     }
 
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */

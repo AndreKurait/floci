@@ -109,8 +109,15 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return completeUpdate(resource, List.of());
+    }
+
+    /** The subscription a resource left stays while a peer names it. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
         resource.getAttributes().remove(POLICY_SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource, (type, physicalId, region) ->
+                deleteUnlessNamedByPeer(type, physicalId, region, peers));
     }
 
     @Override
@@ -662,6 +669,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(subscriptionArn);
         r.getAttributes().put("Arn", subscriptionArn);
+        CfnWrittenPolicy.claim(r.getAttributes(), List.of(subscriptionArn), null);
         // A subscription the update only adopted, because another one already had these values, is not
         // deleted by a rollback.
         ReplacementCleanup.record(r, ctx, attributesBefore, ctx.isUpdate() && !inPlace, created);
@@ -948,7 +956,23 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             topicArns.forEach(topicArn -> resetTopicPolicyUnlessClaimed(topicArn, peerAttributes, region));
             return;
         }
-        delete(resource.getResourceType(), resource.getPhysicalId(), region);
+        deleteUnlessNamedByPeer(resource.getResourceType(), resource.getPhysicalId(), region, peers);
+    }
+
+    /**
+     * Two subscriptions of a stack with the same topic, protocol and endpoint are one, as Subscribe answers the second
+     * with the ARN of the first. CloudFormation keeps it when its resource gets another logical ID (measured in
+     * github.com/go-to-k/cdkd/issues/7371), so it stays while a peer names it. Nothing is removed then, and nothing
+     * is asked.
+     */
+    private void deleteUnlessNamedByPeer(String resourceType, String physicalId, String region,
+                                         Collection<StackResource> peers) {
+        if (SUBSCRIPTION.equals(resourceType)
+                && !CfnWrittenPolicy.claimed(CfnWrittenPolicy.attributesOf(peers), physicalId).isEmpty()) {
+            LOG.debugv("Subscription {0} is left as it is: another resource of the stack names it", physicalId);
+            return;
+        }
+        delete(resourceType, physicalId, region);
     }
 
     @Override

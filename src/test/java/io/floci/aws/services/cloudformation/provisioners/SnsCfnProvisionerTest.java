@@ -1013,7 +1013,8 @@ class SnsCfnProvisionerTest {
                 """.formatted(TOPIC_ARN));
 
         assertEquals("arn:sub", r.getPhysicalId());
-        assertEquals(Map.of("Arn", "arn:sub"), r.getAttributes());
+        assertEquals(Map.of("Arn", "arn:sub", CfnWrittenPolicy.CLAIMS_ATTR, CfnWrittenPolicy.digest(null) + "\tarn:sub"),
+                r.getAttributes());
     }
 
     /**
@@ -1360,6 +1361,48 @@ class SnsCfnProvisionerTest {
 
         assertEquals("AccessDenied", e.getErrorCode());
         verify(sns, never()).unsubscribe(anyString(), anyString());
+    }
+
+    // Catches: a caller who may not unsubscribe was refused the delete of a resource whose subscription another
+    // resource of the stack names, which removes nothing.
+    @Test
+    void aSubscriptionAnotherResourceOfTheStackNamesIsNeitherAskedForNorRemoved() {
+        String properties = """
+                {"TopicArn": "t", "Protocol": "sqs", "Endpoint": "e"}
+                """;
+        StackResource first = provision("AWS::SNS::Subscription", properties);
+        StackResource second = provision("AWS::SNS::Subscription", properties);
+        reset(access);
+
+        provisioner.delete(first, REGION, List.of(second));
+
+        verifyNoInteractions(access);
+        verify(sns, never()).unsubscribe(anyString(), anyString());
+
+        provisioner.delete(second, REGION, List.of());
+
+        verify(sns).unsubscribe("arn:prior", REGION);
+    }
+
+    // Catches: a resource put back at its old subscription still told the others of the stack that it names the
+    // one the failed update gave it, so the old one was removed with another resource that named it too.
+    @Test
+    void aResourcePutBackAtItsSubscriptionNamesThatOneAgain() {
+        when(sns.subscribe("t", "sqs", "replacement", REGION, Map.of())).thenReturn(subscription("arn:replacement"));
+        String before = """
+                {"TopicArn": "t", "Protocol": "sqs", "Endpoint": "e"}
+                """;
+        StackResource resource = provision("AWS::SNS::Subscription", before);
+        StackResource other = provision("AWS::SNS::Subscription", before);
+        provisioner.provision(resource, props("""
+                {"TopicArn": "t", "Protocol": "sqs", "Endpoint": "replacement"}
+                """), subscriptionUpdate(props(before)));
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        provisioner.delete(other, REGION, List.of(resource));
+
+        verify(sns).unsubscribe("arn:replacement", REGION);
+        verify(sns, never()).unsubscribe("arn:prior", REGION);
     }
 
     @Test
