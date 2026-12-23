@@ -1620,28 +1620,31 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
      * still reports the evaluated count; once the query string contains unsupported syntax
      * ({@code Failed}) both the rows and {@code recordsMatched} are empty, since such a query is never
      * evaluated. Only a Complete query exposes rows. An unknown queryId is an error on real AWS, and a
-     * query that has fallen out of the bounded LRU cache 404s the same way.
+     * query that has fallen out of the bounded LRU cache 404s the same way, as does a query another
+     * account started.
      */
     public QueryState getQueryResults(String queryId) {
+        return requireQuery(queryId).snapshot(clock.getAsLong());
+    }
+
+    /** The query the calling account started under {@code queryId}; any other id fails as an unknown one. */
+    private QueryRecord requireQuery(String queryId) {
         QueryRecord rec = insightsQueries.get(queryId);
-        if (rec == null) {
+        if (rec == null || !rec.accountId().equals(indexAccount(null))) {
             throw new AwsException("ResourceNotFoundException",
                     "The specified query does not exist.", 400);
         }
-        return rec.snapshot(clock.getAsLong());
+        return rec;
     }
 
     /**
      * Stop an in-progress query. Mirrors AWS StopQuery: a running query is cancelled and returns
      * {@code success=true}; an already-ended query throws {@code InvalidParameterException} ("not
-     * running"); an unknown queryId throws {@code ResourceNotFoundException}.
+     * running"); an unknown queryId, or one another account started, throws
+     * {@code ResourceNotFoundException}.
      */
     public boolean stopQuery(String queryId) {
-        QueryRecord rec = insightsQueries.get(queryId);
-        if (rec == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "The specified query does not exist.", 400);
-        }
+        QueryRecord rec = requireQuery(queryId);
         if (rec.stopIfRunning(clock.getAsLong())) {
             return true;
         }

@@ -70,12 +70,14 @@ class CloudWatchLogsServiceAccountPurgeTest {
         seed(OTHER, 1);
         String closedQuery = startQuery(CLOSED, "fields @message");
         String otherQuery = startQuery(OTHER, "fields @message");
+        account.set(CLOSED);
         assertEquals("Complete", service.getQueryResults(closedQuery).status());
 
         service.purgeAccount(CLOSED);
 
         AwsException gone = assertThrows(AwsException.class, () -> service.getQueryResults(closedQuery));
         assertEquals("ResourceNotFoundException", gone.getErrorCode());
+        account.set(OTHER);
         assertEquals(1, service.getQueryResults(otherQuery).rows().size());
     }
 
