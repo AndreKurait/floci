@@ -31,7 +31,7 @@ class VpcPublicApiCommandsTest {
     void nativePublicApiCallerRetainsItsExactSourceOnTheSelectedBridgeInterface() {
         String script = VpcRoutingCommands.publicApi("192.0.2.1", "172.18.0.1", 14566, 14566, "eth1",
                 List.of(new VpcRoutingCommands.Hop("172.18.0.2", "172.18.0.2", "eth0", true)));
-        assertTrue(script.contains("ip -4 route replace 172.18.0.2/32 via 172.18.0.2 dev eth0 src 192.0.2.1"));
+        assertTrue(script.contains("\n172.18.0.2 via 172.18.0.2 dev eth0 src 192.0.2.1\n"));
         assertTrue(script.contains("ingress iifname \"eth0\" ip saddr 172.18.0.2"
                 + " ip daddr 192.0.2.1 tcp dport { 80, 443 } counter accept"));
         assertTrue(script.contains("egress oifname \"eth0\" ip saddr 192.0.2.1 ip daddr 172.18.0.2"
@@ -125,7 +125,8 @@ class VpcPublicApiCommandsTest {
     void bridgeAllowsOnlyTheDeclaredHttpAndHttpsUpstreamPorts() {
         String script = VpcRoutingCommands.publicApi("192.0.2.1", "172.20.0.5", 8080, 8443, "eth1", List.of());
         assertTrue(script.contains("policy drop"));
-        List<String> outbound = script.lines().filter(line -> line.contains("egress ip daddr")).toList();
+        List<String> outbound = script.lines()
+                .filter(line -> line.startsWith("add rule") && line.contains("egress ip daddr")).toList();
         assertEquals(List.of(
                 "add rule inet floci_public_api egress ip daddr 172.20.0.5 tcp dport 8080 counter accept",
                 "add rule inet floci_public_api egress ip daddr 172.20.0.5 tcp dport 8443 counter accept"), outbound);
@@ -136,7 +137,8 @@ class VpcPublicApiCommandsTest {
     @Test
     void defaultSharedListenerNeedsOnlyOneUpstreamPermission() {
         String script = VpcRoutingCommands.publicApi("192.0.2.1", "172.20.0.5", 4566, 4566, "eth1", List.of());
-        assertEquals(1, script.lines().filter(line -> line.contains("egress ip daddr")).count());
+        assertEquals(1, script.lines()
+                .filter(line -> line.startsWith("add rule") && line.contains("egress ip daddr")).count());
     }
 
     @Test
@@ -146,7 +148,7 @@ class VpcPublicApiCommandsTest {
         String script = VpcRoutingCommands.publicApi("192.0.2.1", "172.20.0.5", 80, "172.20.0.5", 443,
                 "eth1", List.of(apiCaller), "172.20.0.6", List.of(albCaller));
 
-        assertTrue(script.contains("ip -4 address replace 192.0.2.2/32 dev lo"));
+        assertTrue(script.contains("\naddress replace 192.0.2.2/32 dev lo\n"));
         assertTrue(script.contains("ip saddr 172.18.1.10 ip daddr 192.0.2.1 tcp dport { 80, 443 }"));
         assertTrue(script.contains("ip saddr 172.18.1.11 ip daddr 192.0.2.2 tcp dport { 80, 443 }"));
         assertFalse(script.contains("ip saddr 172.18.1.10 ip daddr 192.0.2.2"));

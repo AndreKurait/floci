@@ -6,10 +6,11 @@ import io.floci.aws.services.ec2.SecurityGroupNftCompiler.ControlListener;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
+import java.util.TreeMap;
 
 /** Linux commands for owned namespaces; no command addresses the Docker host. */
 final class VpcRoutingCommands {
@@ -18,6 +19,54 @@ final class VpcRoutingCommands {
                     + EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
     /** Where an ECS task reaches its role credentials and task metadata, port 80. */
     static final String ECS_TASK_ENDPOINT_ADDRESS = "169.254.170.2";
+
+    private static final String ENDPOINT_CHAINS = """
+            add table inet floci_vpc_routes
+            add chain inet floci_vpc_routes ingress { type filter hook input priority -5; policy drop; }
+            add chain inet floci_vpc_routes egress { type filter hook output priority -5; policy drop; }
+            """;
+    private static final String NAT_CHAINS = """
+            add table inet floci_public_nat
+            add chain inet floci_public_nat forwarding { type filter hook forward priority -5; policy drop; }
+            add chain inet floci_public_nat incoming { type filter hook input priority -5; policy drop; }
+            add chain inet floci_public_nat local_output { type filter hook output priority -5; policy drop; }
+            add chain inet floci_public_nat outgoing { type nat hook postrouting priority srcnat; }
+            """;
+    private static final String API_CHAINS = """
+            add table inet floci_public_api
+            add chain inet floci_public_api ingress { type filter hook input priority -5; policy drop; }
+            add chain inet floci_public_api egress { type filter hook output priority -5; policy drop; }
+            """;
+    /**
+     * Compares the routes in {@code $wanted} with those the kernel has: {@code $changes} are the lines for
+     * {@code ip -batch} that make the difference, {@code $closed} their destinations, each followed by a comma.
+     */
+    private static final String ROUTE_CHANGES = """
+            line='
+            '
+            kept=' ' closed= changes=
+            found=$(ip -4 route show table main proto 186)
+            while read -r destination way; do
+              [ -n "$destination" ] || continue
+              destination=${destination%/32}
+              case "$wanted" in
+                *"$line$destination $way$line"*) kept="$kept$destination "; continue ;;
+                *"$line$destination "*) ;;
+                *) changes="${changes}route del $destination/32 proto 186$line" ;;
+              esac
+              closed="$closed$destination, "
+            done <<EOF
+            $found
+            EOF
+            while read -r destination way; do
+              [ -n "$destination" ] || continue
+              case "$kept" in *" $destination "*) continue ;; esac
+              changes="${changes}route replace $destination/32 $way proto 186$line"
+              case " $closed" in *" $destination, "*) ;; *) closed="$closed$destination, " ;; esac
+            done <<EOF
+            $wanted
+            EOF
+            """;
 
     private VpcRoutingCommands() {}
 
@@ -57,35 +106,51 @@ final class VpcRoutingCommands {
         }
     }
 
-    /** Keep deny-first ordering in one exec; set -e prevents applying routes if the guard fails. */
-    static String guardedEndpoint(List<String> resolvers, String policy) {
-        return endpointGuard(resolvers) + "\n" + policy;
+    /** Closes a namespace that is registered, in one exec with {@code command}, which runs only if that succeeds. */
+    static String guardedEndpoint(String command) {
+        return endpointGuard() + command;
     }
 
+    /** Closes the namespace: one that has no policy yet, is on its way out, or holds an unknown part of a policy. */
     static String endpointGuard() {
-        return endpointGuard(List.of());
-    }
-
-    static String endpointGuard(List<String> resolvers) {
-        StringBuilder rules = new StringBuilder("""
-                add table inet floci_vpc_routes
-                add chain inet floci_vpc_routes ingress { type filter hook input priority -5; policy drop; }
-                add chain inet floci_vpc_routes egress { type filter hook output priority -5; policy drop; }
+        return "set -eu\n" + nft(ENDPOINT_CHAINS + """
                 flush chain inet floci_vpc_routes ingress
                 flush chain inet floci_vpc_routes egress
                 """);
-        appendResolverEgress(rules, resolvers);
-        for (String resolver : resolvers) {
-            if (!resolver.contains(":")) {
-                String address = VpcRouteSelection.ipv4(resolver);
-                for (String protocol : List.of("udp", "tcp")) {
-                    rules.append("add rule inet floci_vpc_routes ingress ip saddr ").append(address)
-                            .append(' ').append(protocol).append(" sport 53")
-                            .append(" ct state established ct direction reply counter accept\n");
-                }
-            }
+    }
+
+    /**
+     * Brings a namespace to the given routes and rules from whatever it has, and interrupts nothing that stays the same.
+     * The new rules come first and replace the old ones in one transaction, so what they withdraw is closed at once. A
+     * route has no such step: the same transaction closes the destinations whose route is new, another one or gone, and
+     * no others, and a second one opens them once their routes are written. An {@code ip} command waits for a lock that
+     * Docker holds while it makes and removes interfaces, often a tenth of a second, and a workload whose first packet is
+     * dropped meanwhile sends it again only after a second. A command that fails ends the script, with those
+     * destinations still closed.
+     *
+     * @param chains makes the table and its chains where they are missing, each dropping what no rule accepts
+     * @param exit the chain that everything leaving the namespace passes
+     * @param routes for each destination, the rest of its route as {@code ip route} takes and prints it
+     * @param commands what else {@code ip} has to do, before the routes
+     */
+    private static String change(String chains, String exit, Map<String, String> routes, List<String> commands,
+                                 String rules) {
+        StringBuilder script = new StringBuilder("set -eu\nwanted='\n");
+        routes.forEach((destination, way) -> script.append(destination).append(' ').append(way).append('\n'));
+        script.append("'\n").append(ROUTE_CHANGES)
+                // No pipe feeds nft: a shell takes no notice when what writes into one fails, and nft accepts nothing at all.
+                .append("rules='").append(chains).append(rules).append("'\n")
+                // Inserted last, so ahead of every rule that accepts.
+                .append("drop=\n[ -z \"$closed\" ] || drop=\"insert rule ").append(exit)
+                .append(" ip daddr { ${closed%, } } counter drop\"\n")
+                .append("nft -f - <<FLOCI_RULES\n$rules$drop\nFLOCI_RULES\n");
+        if (commands.isEmpty()) {
+            script.append("[ -z \"$changes\" ] || ");
         }
-        return "set -eu\n" + nft(rules.toString());
+        script.append("ip -4 -batch - <<FLOCI_ROUTES\n");
+        commands.forEach(command -> script.append(command).append('\n'));
+        return script.append("$changes\nFLOCI_ROUTES\n")
+                .append("[ -z \"$closed\" ] || nft -f - <<FLOCI_RULES\n$rules\nFLOCI_RULES\n").toString();
     }
 
     private static void appendResolverEgress(StringBuilder rules, List<String> resolvers) {
@@ -176,7 +241,7 @@ final class VpcRoutingCommands {
                                         List<String> localIpv6Routes) {
         return endpointWithFrontends(privateAddress, privateDevice, localRoutes, hops, deniedDestinations, resolvers,
                 controls, instanceMetadataAllowed, publicDevice, inboundPublicSources, listeners, nativeApi,
-                frontends, instanceIngress, localIpv6Routes, List.of(), ClosedDevices.NONE);
+                frontends, instanceIngress, localIpv6Routes, List.of(), ClosedDevices.NONE, Map.of(), "");
     }
 
     /**
@@ -185,7 +250,10 @@ final class VpcRoutingCommands {
      */
     record AttachedInterface(String device, List<LocalRoute> routes) {}
 
-    /** As above, with the interfaces that were attached to the running instance, and the devices that carry none. */
+    /**
+     * As above, with the interfaces that were attached to the running instance, the devices that carry none, and what the
+     * namespace's address translation adds to the routes and, in the same transaction, to the rules.
+     */
     static String endpointWithFrontends(String privateAddress, String privateDevice, List<LocalRoute> localRoutes,
                                         List<Hop> hops, List<String> deniedDestinations, List<String> resolvers,
                                         List<ControlConnection> controls, boolean instanceMetadataAllowed,
@@ -193,27 +261,21 @@ final class VpcRoutingCommands {
                                         List<ControlListener> listeners, NativeApi nativeApi,
                                         List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress,
                                         List<String> localIpv6Routes, List<AttachedInterface> attached,
-                                        ClosedDevices closed) {
+                                        ClosedDevices closed, Map<String, String> translatedRoutes,
+                                        String translations) {
         String source = VpcRouteSelection.ipv4(privateAddress);
-        StringBuilder script = new StringBuilder("set -eu\n");
-        pruneManagedRoutes(script, hops, deniedDestinations);
         // A retained namespace can cache the retired MAC of a recreated next hop.
-        List<String> nextHops = hops.stream()
-                .map(hop -> hop.gateway() + "/32 dev " + hop.device()).distinct().toList();
-        for (String nextHop : nextHops) {
-            script.append("ip -4 neigh flush to ").append(nextHop).append('\n');
-        }
+        List<String> refresh = hops.stream()
+                .map(hop -> "neigh flush to " + hop.gateway() + "/32 dev " + hop.device()).distinct().toList();
+        Map<String, String> routes = new LinkedHashMap<>();
         for (Hop hop : hops) {
-            script.append("ip -4 route replace ").append(hop.destination()).append("/32 via ")
-                    .append(hop.gateway()).append(" dev ").append(hop.device())
-                    .append(" src ").append(source).append(" proto 186\n");
+            routes.put(hop.destination(), "via " + hop.gateway() + " dev " + hop.device() + " src " + source);
         }
         // A route lookup must reach OUTPUT for its drop policy to model a packet timeout.
         for (String destination : deniedDestinations) {
-            script.append("ip -4 route replace ").append(VpcRouteSelection.ipv4(destination))
-                    .append("/32 dev ").append(device(privateDevice)).append(" src ").append(source)
-                    .append(" proto 186\n");
+            routes.put(VpcRouteSelection.ipv4(destination), direct(privateDevice, source));
         }
+        routes.putAll(translatedRoutes);
         StringBuilder rules = new StringBuilder("flush chain inet floci_vpc_routes ingress\n")
                 .append("flush chain inet floci_vpc_routes egress\n")
                 .append("add rule inet floci_vpc_routes egress oifname lo counter accept\n");
@@ -306,24 +368,12 @@ final class VpcRoutingCommands {
             }
         }
         rules.append("add rule inet floci_vpc_routes egress counter drop\n");
-        return script.append(nft(rules.toString())).toString();
+        return change(ENDPOINT_CHAINS, "inet floci_vpc_routes egress", routes, refresh, rules + translations);
     }
 
-    private static void pruneManagedRoutes(StringBuilder script, List<Hop> hops, List<String> denied) {
-        Set<String> desired = new LinkedHashSet<>();
-        hops.forEach(hop -> desired.add(hop.destination()));
-        denied.forEach(address -> desired.add(VpcRouteSelection.ipv4(address)));
-        // ip route flush repeatedly dumps and deletes the entire set. Keep destinations that
-        // the replacements below will update, and remove stale routes under the namespace's guard.
-        script.append("routes=$(ip -4 route show table main proto 186)\n")
-                .append("while read -r destination attributes; do\n")
-                .append("  [ -n \"$destination\" ] || continue\n");
-        if (!desired.isEmpty()) {
-            script.append("  case \"${destination%/32}\" in ")
-                    .append(String.join("|", desired)).append(") continue ;; esac\n");
-        }
-        script.append("  ip -4 route del \"$destination\" proto 186\n")
-                .append("done <<EOF\n$routes\nEOF\n");
+    /** The rest of a route that leaves by {@code device} without a gateway. */
+    private static String direct(String device, String source) {
+        return "dev " + device(device) + " scope link src " + source;
     }
 
     private static void appendFrontendControls(StringBuilder rules, List<String> resolvers,
@@ -431,7 +481,7 @@ final class VpcRoutingCommands {
                         .append(" snat to ").append(external).append('\n');
             }
         }
-        return nft(rules.toString());
+        return rules.toString();
     }
 
     /** Keep both translation directions in the caller namespace; filters inspect the original API tuple. */
@@ -469,25 +519,25 @@ final class VpcRoutingCommands {
             }
         }
         rules.append("add rule ip floci_native_api egress ").append(NATIVE_API_TRANSLATION).append(" counter drop\n");
-        return nft(rules.toString());
+        return rules.toString();
+    }
+
+    /** The routes of {@link #gatewayApi}'s destinations: they leave by the caller's own transport. */
+    static Map<String, String> gatewayRoutes(String privateAddress, String transportDevice, List<GatewayApi> routes) {
+        String way = direct(transportDevice, VpcRouteSelection.ipv4(privateAddress));
+        Map<String, String> ways = new TreeMap<>();
+        routes.forEach(route -> ways.put(route.address(), way));
+        return ways;
     }
 
     /**
-     * Gateway endpoint routes, applied after {@link #endpointWithFrontends}: an admitted S3 or DynamoDB
+     * The rules of the Gateway endpoints, behind those of {@link #endpointWithFrontends}: an admitted S3 or DynamoDB
      * destination is translated to the public API backend and leaves through the caller's own Docker
      * transport with that transport's source address, so no out-of-subnet address crosses the bridge.
      * Accepts are inserted ahead of the route policy's final drop; every other destination keeps it.
      */
     static String gatewayApi(String privateAddress, String transportAddress, String transportDevice,
                              List<GatewayApi> routes) {
-        StringBuilder script = new StringBuilder();
-        for (String service : VpcRouteSelection.GATEWAY_SERVICES) {
-            String address = VpcRouteSelection.gatewayAddress(service);
-            if (routes.stream().noneMatch(route -> route.address().equals(address))) {
-                // A denied destination's own route already replaced this one; only a stale route remains.
-                script.append("ip -4 route del ").append(address).append("/32 proto 187 2>/dev/null || true\n");
-            }
-        }
         StringBuilder rules = new StringBuilder("""
                 add table ip floci_gateway_api
                 add chain ip floci_gateway_api destination { type nat hook output priority dstnat; }
@@ -505,8 +555,6 @@ final class VpcRoutingCommands {
                 throw new IllegalArgumentException("Gateway endpoints require a distinct transport address");
             }
             for (GatewayApi route : routes) {
-                script.append("ip -4 route replace ").append(route.address()).append("/32 dev ").append(device)
-                        .append(" src ").append(logical).append(" proto 187\n");
                 for (int port : List.of(80, 443)) {
                     String backend = port == 80 ? route.httpAddress() : route.httpsAddress();
                     int backendPort = port == 80 ? route.httpPort() : route.httpsPort();
@@ -533,22 +581,15 @@ final class VpcRoutingCommands {
                 .append(String.join(", ", VpcRouteSelection.GATEWAY_SERVICES.stream()
                         .map(VpcRouteSelection::gatewayAddress).toList()))
                 .append(" } counter drop\n");
-        return script.append(nft(rules.toString())).toString();
+        return rules.toString();
     }
 
+    /** Closes a NAT gateway's namespace, whatever it has. */
     static String natGuard() {
-        return """
-                set -eu
-                nft -f - <<'FLOCI_RULES'
-                add table inet floci_public_nat
-                add chain inet floci_public_nat forwarding { type filter hook forward priority -5; policy drop; }
-                add chain inet floci_public_nat incoming { type filter hook input priority -5; policy drop; }
-                add chain inet floci_public_nat local_output { type filter hook output priority -5; policy drop; }
-                add chain inet floci_public_nat outgoing { type nat hook postrouting priority srcnat; }
+        return "set -eu\n" + nft(NAT_CHAINS + """
                 flush chain inet floci_public_nat forwarding
                 flush chain inet floci_public_nat outgoing
-                FLOCI_RULES
-                """;
+                """);
     }
 
     static String nat(String publicAddress, Cidr4 vpc, String privateDevice, String publicDevice,
@@ -559,9 +600,7 @@ final class VpcRoutingCommands {
         if (inside.equals(outside)) {
             throw new IllegalArgumentException("A NAT gateway requires separate private and public interfaces");
         }
-        StringBuilder script = new StringBuilder("set -eu\nip -4 route flush default\n");
-        pruneManagedRoutes(script, destinations, List.of());
-        script.append("ip -4 address replace ").append(external).append("/32 dev lo\n");
+        Map<String, String> routes = new LinkedHashMap<>();
         StringBuilder rules = new StringBuilder("flush chain inet floci_public_nat forwarding\n")
                 .append("flush chain inet floci_public_nat outgoing\n");
         for (Hop destination : destinations) {
@@ -569,8 +608,7 @@ final class VpcRoutingCommands {
                 throw new IllegalArgumentException("NAT destinations must use the public transport interface");
             }
             String address = destination.destination();
-            script.append("ip -4 route replace ").append(address).append("/32 via ")
-                    .append(destination.gateway()).append(" dev ").append(outside).append(" proto 186\n");
+            routes.put(address, "via " + destination.gateway() + " dev " + outside);
             rules.append("add rule inet floci_public_nat forwarding iifname \"").append(inside)
                     .append("\" oifname \"").append(outside).append("\" ip saddr ").append(vpc)
                     .append(" ip daddr ").append(address)
@@ -582,7 +620,8 @@ final class VpcRoutingCommands {
                     .append("\" ip saddr ").append(vpc).append(" ip daddr ").append(address)
                     .append(" snat ip to ").append(external).append('\n');
         }
-        return script.append(nft(rules.toString())).toString();
+        return change(NAT_CHAINS, "inet floci_public_nat forwarding", routes,
+                List.of("route flush default", "address replace " + external + "/32 dev lo"), rules.toString());
     }
 
     static String publicApi(String publicAddress, String backendAddress, int httpPort, int httpsPort,
@@ -621,16 +660,12 @@ final class VpcRoutingCommands {
         if (albBackend == null && !albCallers.isEmpty()) {
             throw new IllegalArgumentException("Native ALB callers require their own upstream");
         }
-        StringBuilder script = new StringBuilder("set -eu\nip -4 route flush default dev ")
-                .append(outside).append("\nip -4 route flush proto 186\n")
-                .append("ip -4 address replace ").append(external).append("/32 dev lo\n");
+        List<String> commands = new ArrayList<>(List.of("route flush default dev " + outside,
+                "address replace " + external + "/32 dev lo"));
         if (albBackend != null) {
-            script.append("ip -4 address replace ").append(albPublic).append("/32 dev lo\n");
+            commands.add("address replace " + albPublic + "/32 dev lo");
         }
         StringBuilder rules = new StringBuilder("""
-                add table inet floci_public_api
-                add chain inet floci_public_api ingress { type filter hook input priority -5; policy drop; }
-                add chain inet floci_public_api egress { type filter hook output priority -5; policy drop; }
                 flush chain inet floci_public_api ingress
                 flush chain inet floci_public_api egress
                 add rule inet floci_public_api ingress iifname lo counter accept
@@ -649,17 +684,17 @@ final class VpcRoutingCommands {
         }
         List<Hop> replies = new ArrayList<>(callers);
         replies.addAll(albCallers);
-        for (Hop caller : replies.stream().distinct().toList()) {
+        Map<String, String> routes = new LinkedHashMap<>();
+        for (Hop caller : replies) {
             if (!caller.replyOnly()) {
                 throw new IllegalArgumentException("Public API routes must only permit replies");
             }
-            script.append("ip -4 route replace ").append(caller.destination()).append("/32 via ")
-                    .append(caller.gateway()).append(" dev ").append(caller.device())
-                    .append(" src ").append(external).append(" proto 186\n");
+            routes.put(caller.destination(),
+                    "via " + caller.gateway() + " dev " + caller.device() + " src " + external);
         }
         publicCallerRules(rules, callers, external, "{ 80, 443 }");
         publicCallerRules(rules, albCallers, albPublic, "{ 80, 443 }");
-        return script.append(nft(rules.toString())).toString();
+        return change(API_CHAINS, "inet floci_public_api egress", routes, commands, rules.toString());
     }
 
     private static void publicCallerRules(StringBuilder rules, List<Hop> callers, String address, String ports) {
@@ -683,7 +718,7 @@ final class VpcRoutingCommands {
         return value;
     }
 
-    private static String nft(String rules) {
+    static String nft(String rules) {
         return "nft -f - <<'FLOCI_RULES'\n" + rules + "FLOCI_RULES\n";
     }
 }

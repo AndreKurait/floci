@@ -258,13 +258,18 @@ changes and stop/start, and repeats the private frontend and public NAT cases wi
 enabled. The bounded test client waits on dropped packets; no server delay is injected.
 
 Floci installs routing and translation rules inside owned container namespaces.
-During route replacement, the temporary default-deny guard preserves UDP and TCP
-port 53 only to the endpoint's declared resolvers, with connection-tracked replies.
-The guard and its resolver permits are installed in one nftables transaction.
-Peer traffic remains withdrawn until the new routes and policy are installed;
-initial admission and failure quarantine still deny all traffic.
+A change interrupts only the destinations whose route it changes. The namespace
+compares the routes it has with those it is to have, and replaces all of its rules
+in one nftables transaction. What the new rules withdraw is closed from then on,
+and so are, for now, the destinations whose route is new, a different one or gone.
+It writes only those routes with one `ip -batch`, and a second transaction opens
+their destinations. Every other connection goes on. An `ip` command can wait a tenth
+of a second and more for a lock that Docker holds while it makes interfaces, and a
+workload whose first packet is dropped meanwhile repeats it only after a second.
+The namespaces of NAT gateways and of the AWS API bridge change in the same way.
+Initial admission and failure quarantine still deny all traffic.
 Routing reconciliation plans changes under its topology lock and applies changed
-helpers with at most four concurrent workers. Each helper's guard and route writes
+helpers with at most four concurrent workers. Each helper's route and rule writes
 remain ordered, unchanged policies are skipped, and all writers finish before
 successful state is published or failure quarantine begins.
 A NAT gateway's namespace is made without that lock, at most eight gateways at a
@@ -275,12 +280,12 @@ gateway that no workload uses has none. The interface's protected namespace wait
 for it before its own routes are installed, also after a restart. Deleting a gateway that is still starting
 waits for the start to end and then retires it, and reconciliation leaves out a
 gateway whose deletion is in progress.
-While that guard is active, endpoint route installation refreshes dynamic
+Together with the routes, endpoint route installation refreshes dynamic
 neighbors for only the distinct managed next-hop IPv4 addresses and interfaces.
 Each selector is an exact `/32`. This lets a retained guest learn a recreated
 NAT gateway's new MAC without waiting for its old reachable entry to expire.
 Unrelated neighbors and permanent entries remain unchanged. A failed refresh
-keeps the guard closed; it does not publish the new packet permissions.
+or route keeps the changed destinations closed, and quarantine then closes the rest.
 Docker manages its host bridge configuration. Removing a NAT
 gateway retires forwarding before releasing its addresses. A namespace still
 used by a container retains its reservation and makes deletion retryable.

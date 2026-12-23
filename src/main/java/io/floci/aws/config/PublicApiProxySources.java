@@ -54,6 +54,19 @@ public class PublicApiProxySources {
         admissions.put(address, new Admission(owner, Map.copyOf(checked)));
     }
 
+    /** Withdraws the callers {@code owner} admits that are not among {@code callers}. */
+    public synchronized void retain(Object owner, Map<String, Set<String>> callers) {
+        admissions.replaceAll((peer, admission) -> {
+            if (admission.owner() != owner) {
+                return admission;
+            }
+            Map<String, Set<String>> retained = new HashMap<>();
+            admission.callers().forEach((destination, admitted) -> retained.put(destination, admitted.stream()
+                    .filter(callers.getOrDefault(destination, Set.of())::contains).collect(Collectors.toUnmodifiableSet())));
+            return retained.equals(admission.callers()) ? admission : new Admission(owner, Map.copyOf(retained));
+        });
+    }
+
     public synchronized void revoke(Object owner) {
         admissions.values().removeIf(value -> value.owner() == owner);
     }
