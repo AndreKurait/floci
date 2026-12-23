@@ -499,31 +499,53 @@ public class TransferService {
      * whole set.
      */
     public Map<String, String> heldTags(String arn) {
+        return readHeldTags(arn).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /**
+     * Whether this service holds the server or user the ARN names, tagged or not, found as {@link #heldTags} finds it;
+     * empty for an ARN of another account, of any other kind (a connector) or in another form, which it does not read.
+     */
+    public Optional<Boolean> holds(String arn) {
+        if (readHeldTags(arn).isPresent()) {
+            return Optional.of(true);
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "transfer") ? AwsArnUtils.parse(arn) : null;
+        if (parsed == null || !parsed.accountId().equals(currentAccount())) {
+            return Optional.empty();
+        }
+        String[] parts = parsed.resource().split("/");
+        boolean read = parsed.resource().startsWith(TransferResourceType.SERVER.prefix()) && parts.length == 2
+                || parsed.resource().startsWith(TransferResourceType.USER.prefix()) && parts.length == 3;
+        return read ? Optional.of(false) : Optional.empty();
+    }
+
+    private Optional<Map<String, String>> readHeldTags(String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException expected) {
             // Not an ARN: it names no server or user.
-            return Map.of();
+            return Optional.empty();
         }
         String account = parsed.accountId();
         if (!"transfer".equals(parsed.service()) || !account.equals(currentAccount())) {
-            return Map.of();
+            return Optional.empty();
         }
         String resource = parsed.resource();
-        Optional<Map<String, String>> tags = Optional.empty();
         if (resource.startsWith(TransferResourceType.SERVER.prefix())) {
             String key = resource.substring(TransferResourceType.SERVER.prefix().length());
-            tags = serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+            return serverStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
                             server -> arn.equals(server.getArn()))
-                    .map(Server::getTags);
-        } else if (resource.startsWith(TransferResourceType.USER.prefix())) {
-            String key = resource.substring(TransferResourceType.USER.prefix().length());
-            tags = userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
-                            user -> arn.equals(user.getArn()))
-                    .map(User::getTags);
+                    .map(server -> server.getTags() == null ? Map.of() : server.getTags());
         }
-        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+        if (resource.startsWith(TransferResourceType.USER.prefix())) {
+            String key = resource.substring(TransferResourceType.USER.prefix().length());
+            return userStore.getForAccountWithLegacyKeys(account, scopedKey(parsed.region(), key), List.of(key),
+                            user -> arn.equals(user.getArn()))
+                    .map(user -> user.getTags() == null ? Map.of() : user.getTags());
+        }
+        return Optional.empty();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

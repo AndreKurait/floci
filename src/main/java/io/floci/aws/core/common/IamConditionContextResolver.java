@@ -207,6 +207,10 @@ public class IamConditionContextResolver {
     @Inject
     Instance<CloudFormationDriftService> driftService;
 
+    /** Resolved lazily: a Resource Groups Tagging API write is checked with the tags its store keeps too. */
+    @Inject
+    Instance<TaggingStoreTags> taggingStore;
+
     /** Resolved lazily: KMS's own condition keys need the aliases of the key a request names. */
     @Inject
     Instance<KmsService> kmsService;
@@ -554,11 +558,17 @@ public class IamConditionContextResolver {
         if (!AwsArnUtils.isArn(resource)) {
             return null;
         }
+        List<StoredResourceArns> stored = storedResourceArns(AwsArnUtils.parse(resource).service());
+        return resourceTags(action, resource, storedTags(resource, stored), stored);
+    }
+
+    /** As {@link #resourceTags(String, String)}, with {@code own} for the tags of the resource itself. */
+    private Map<String, List<String>> resourceTags(String action, String resource, Map<String, String> own,
+                                                   List<StoredResourceArns> stored) {
         String namespace = AwsArnUtils.parse(resource).service();
         Map<String, List<String>> types = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault(namespace, Map.of());
-        List<StoredResourceArns> stored = storedResourceArns(namespace);
-        Map<String, String> tags = withInheritedTags(resource, stored);
+        Map<String, String> tags = withInheritedTags(resource, own, stored);
         Set<String> prefixes = new LinkedHashSet<>(resourceTagPrefixes(namespace, resource, types));
         if (action != null && action.contains(":")) {
             String callerNamespace = action.substring(0, action.indexOf(':'));
@@ -636,8 +646,8 @@ public class IamConditionContextResolver {
     }
 
     /** The resource's own tags override those inherited from its generated tag parent. */
-    private Map<String, String> withInheritedTags(String resource, List<StoredResourceArns> stored) {
-        Map<String, String> own = storedTags(resource, stored);
+    private Map<String, String> withInheritedTags(String resource, Map<String, String> own,
+                                                  List<StoredResourceArns> stored) {
         Optional<String> parent = RequestResourceMembers.table().tagParent(resource);
         if (parent.isEmpty()) {
             return own;
@@ -848,6 +858,70 @@ public class IamConditionContextResolver {
                                                          String resource) {
         return withResourceTags(withResourceTags(context, resourceTags(action, resource)),
                 resourceKeys(action, resource));
+    }
+
+    /**
+     * As {@link #withResourceContext}, for a resource a Resource Groups Tagging API write names, whose tags may be in
+     * that API's own store ({@link TaggingStoreTags}): each set of condition keys the policies must allow the write
+     * with, so that a Deny on a tag refuses it wherever the tag is kept. Where the service that owns the resource says
+     * it does not hold it ({@link StoredResourceArns#holds}), the store's tags are the resource's, and one set has
+     * them. Otherwise the first set has the service's own tags alone and the next the store's beside them. The store
+     * takes the tags of a resource whose service has no part in the tagging API, but its copy may also be left from
+     * before the resource was made, so it can refuse the write and never grants it. The service's value of a tag both
+     * have is the resource's where the service holds it, as GetResources returns it, and not where it cannot tell.
+     *
+     * <p>A service answers for the caller's own account and Region: for an ARN of another its answer counts as unknown,
+     * and the tags the store keeps under the ARN's account and Region are read beside those it keeps under
+     * {@code accountId} and {@code region}.
+     */
+    public List<Map<String, List<String>>> withTaggingApiResourceContext(Map<String, List<String>> context,
+                                                                         String action, String resource,
+                                                                         String region, String accountId) {
+        Map<String, List<String>> own = withResourceContext(context, action, resource);
+        if (!AwsArnUtils.isArn(resource) || taggingStore == null || !taggingStore.isResolvable()) {
+            return List.of(own);
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        String arnAccount = arn.accountId().isBlank() ? accountId : arn.accountId();
+        String arnRegion = arn.region().isBlank() ? region : arn.region();
+        boolean elsewhere = !Objects.equals(arnAccount, accountId) || !Objects.equals(arnRegion, region);
+        TaggingStoreTags store = taggingStore.get();
+        List<Map<String, String>> copies = new ArrayList<>(List.of(store.storedTags(accountId, region, resource)));
+        if (elsewhere) {
+            copies.add(store.storedTags(arnAccount, arnRegion, resource));
+        }
+        copies.removeIf(Map::isEmpty);
+        if (copies.isEmpty()) {
+            return List.of(own);
+        }
+        List<StoredResourceArns> readers = storedResourceArns(arn.service());
+        Optional<Boolean> held = elsewhere ? Optional.empty() : held(resource, readers);
+        // A set, as a service that keeps its own tags in the tagging store gives the same keys twice.
+        Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
+        if (held.orElse(true)) {
+            contexts.add(own);
+        }
+        Map<String, String> ownTags = storedTags(resource, readers);
+        for (Map<String, String> copy : copies) {
+            Map<String, String> tags = new LinkedHashMap<>(ownTags);
+            copy.forEach(held.orElse(false) ? tags::putIfAbsent : tags::put);
+            contexts.add(withResourceTags(withResourceTags(context, resourceTags(action, resource, tags, readers)),
+                    resourceKeys(action, resource)));
+        }
+        return List.copyOf(contexts);
+    }
+
+    /**
+     * Whether the service {@code readers} are of holds {@code resource}: it does where one of them says so, does not
+     * where every one says so, and is unknown otherwise, for a service without a reader too.
+     */
+    private Optional<Boolean> held(String resource, List<StoredResourceArns> readers) {
+        List<Optional<Boolean>> answers = inArnScope(resource,
+                () -> readers.stream().map(reader -> reader.holds(resource)).toList());
+        if (answers.contains(Optional.of(true))) {
+            return Optional.of(true);
+        }
+        return answers.isEmpty() || answers.contains(Optional.<Boolean>empty()) ? Optional.empty() : Optional.of(false);
     }
 
     /**

@@ -40,20 +40,21 @@ class ResourceGroupsTaggingAuthorizerTest {
     void setUp() {
         filter = mock(IamEnforcementFilter.class);
         when(filter.checksCaller(AUTHORIZATION)).thenReturn(true);
-        when(filter.entryRefusal(eq(AUTHORIZATION), anyString(), anyString(), any())).thenReturn(Optional.empty());
+        when(filter.taggingEntryRefusal(eq(AUTHORIZATION), anyString(), anyString(), any()))
+                .thenReturn(Optional.empty());
         authorizer = new ResourceGroupsTaggingAuthorizer(filter);
     }
 
     @Test
     void aQueueIsCheckedForSqsTagQueueWithTheTagsItWrites() {
         assertEquals(Optional.empty(), authorizer.forTagging(AUTHORIZATION, Map.of("team", "a")).refusal(QUEUE));
-        verify(filter).entryRefusal(AUTHORIZATION, "sqs:TagQueue", QUEUE,
+        verify(filter).taggingEntryRefusal(AUTHORIZATION, "sqs:TagQueue", QUEUE,
                 Map.of("aws:RequestTag/team", List.of("a"), "aws:TagKeys", List.of("team")));
     }
 
     @Test
     void aRefusedCandidateIsTheArnsAccessDeniedWithIamsSentence() {
-        when(filter.entryRefusal(AUTHORIZATION, "sqs:UntagQueue", QUEUE, Map.of("aws:TagKeys", List.of("team"))))
+        when(filter.taggingEntryRefusal(AUTHORIZATION, "sqs:UntagQueue", QUEUE, Map.of("aws:TagKeys", List.of("team"))))
                 .thenReturn(Optional.of(REFUSED));
 
         AwsException refused = authorizer.forUntagging(AUTHORIZATION, List.of("team")).refusal(QUEUE).orElseThrow();
@@ -66,11 +67,11 @@ class ResourceGroupsTaggingAuthorizerTest {
     /** Any one of a bucket's native tagging actions will do, and reading its tags is needed beside it. */
     @Test
     void anyOneCandidateWillDoButEveryAlsoActionIsNeeded() {
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:TagResource"), eq(BUCKET), any()))
+        when(filter.taggingEntryRefusal(eq(AUTHORIZATION), eq("s3:TagResource"), eq(BUCKET), any()))
                 .thenReturn(Optional.of(REFUSED));
         assertEquals(Optional.empty(), authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(BUCKET));
 
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:GetBucketTagging"), eq(BUCKET), any()))
+        when(filter.taggingEntryRefusal(eq(AUTHORIZATION), eq("s3:GetBucketTagging"), eq(BUCKET), any()))
                 .thenReturn(Optional.of(REFUSED));
         assertEquals("AccessDeniedException", authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(BUCKET)
                 .orElseThrow().getErrorCode());
@@ -86,11 +87,11 @@ class ResourceGroupsTaggingAuthorizerTest {
         String tags = "arn:aws:apigateway:us-east-1::/tags/"
                 + "arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Frestapis%2Fa1b2c3";
         assertEquals(Optional.empty(), authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(api));
-        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PUT"), eq(tags), any());
-        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any());
-        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(tags), any());
+        verify(filter).taggingEntryRefusal(eq(AUTHORIZATION), eq("apigateway:PUT"), eq(tags), any());
+        verify(filter).taggingEntryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any());
+        verify(filter, never()).taggingEntryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(tags), any());
 
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any()))
+        when(filter.taggingEntryRefusal(eq(AUTHORIZATION), eq("apigateway:PATCH"), eq(api), any()))
                 .thenReturn(Optional.of(REFUSED));
         assertEquals("AccessDeniedException", authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(api)
                 .orElseThrow().getErrorCode());
@@ -101,14 +102,14 @@ class ResourceGroupsTaggingAuthorizerTest {
     @Test
     void whenEveryCandidateIsRefusedTheFirstRefusalIsTheAnswer() {
         IamEnforcementFilter.CallerRefusal second = new IamEnforcementFilter.CallerRefusal("c", "r", "second");
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:PutBucketTagging"), eq(BUCKET), any()))
+        when(filter.taggingEntryRefusal(eq(AUTHORIZATION), eq("s3:PutBucketTagging"), eq(BUCKET), any()))
                 .thenReturn(Optional.of(REFUSED));
-        when(filter.entryRefusal(eq(AUTHORIZATION), eq("s3:TagResource"), eq(BUCKET), any()))
+        when(filter.taggingEntryRefusal(eq(AUTHORIZATION), eq("s3:TagResource"), eq(BUCKET), any()))
                 .thenReturn(Optional.of(second));
 
         assertEquals(REFUSED.message(), authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(BUCKET)
                 .orElseThrow().getMessage());
-        verify(filter, never()).entryRefusal(eq(AUTHORIZATION), eq("s3:GetBucketTagging"), anyString(), any());
+        verify(filter, never()).taggingEntryRefusal(eq(AUTHORIZATION), eq("s3:GetBucketTagging"), anyString(), any());
     }
 
     /** A type the tagging API does not tag is answered as one it does not support, and nothing is checked. */
@@ -141,7 +142,7 @@ class ResourceGroupsTaggingAuthorizerTest {
 
         assertTrue(unchecked.refusal("arn:aws:nosuchservice:us-east-1:000000000000:thing/t1").isEmpty());
         assertTrue(unchecked.refusal(QUEUE).isEmpty());
-        verify(filter, never()).entryRefusal(anyString(), anyString(), anyString(), any());
+        verify(filter, never()).taggingEntryRefusal(anyString(), anyString(), anyString(), any());
     }
 
     /** API Gateway's tagging is checked as the method of the API's own TagResource, on its tags resource. */
@@ -150,7 +151,7 @@ class ResourceGroupsTaggingAuthorizerTest {
         String api = "arn:aws:apigateway:us-east-1::/apis/a1";
         authorizer.forTagging(AUTHORIZATION, Map.of("k", "v")).refusal(api);
 
-        verify(filter).entryRefusal(eq(AUTHORIZATION), eq("apigateway:POST"),
+        verify(filter).taggingEntryRefusal(eq(AUTHORIZATION), eq("apigateway:POST"),
                 eq("arn:aws:apigateway:us-east-1::/tags/arn%3Aaws%3Aapigateway%3Aus-east-1%3A%3A%2Fapis%2Fa1"), any());
     }
 }

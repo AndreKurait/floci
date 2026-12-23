@@ -82,6 +82,10 @@ class RoleResourceAccessAuthorizerTest {
         conditionContext = mock(IamConditionContextResolver.class);
         when(conditionContext.withResourceContext(any(), anyString(), anyString()))
                 .thenAnswer(call -> call.getArgument(0));
+        when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
+                .thenAnswer(call -> call.getArgument(4));
+        when(conditionContext.withTaggingApiResourceContext(any(), anyString(), anyString(), anyString(),
+                anyString())).thenAnswer(call -> List.of(call.<Map<String, List<String>>>getArgument(0)));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 providers, new ResourceArnBuilder(), conditionContext, new PassedRoleLookups(iamService, List.of()));
     }
@@ -527,6 +531,25 @@ class RoleResourceAccessAuthorizerTest {
 
         assertThat(taggingRefusal("tag:TagResources", unmapped, "\"Tags\":{\"k\":\"v\"}"),
                 equalTo(Optional.of("the generated IAM tables give no tagging action for " + unmapped)));
+    }
+
+    /** A network interface's {@code ec2:Vpc} reaches the check, as it does for the same request made directly. */
+    @Test
+    void aTaggingApiWriteAsARoleIsRefusedByADenyOnAKeyEc2HoldsForTheResource() {
+        String networkInterface = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":network-interface/eni-1";
+        String vpc = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/vpc-1";
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"ec2:CreateTags","Resource":"*",
+                   "Condition":{"ArnEquals":{"ec2:Vpc":"%s"}}}]}""".formatted(vpc))));
+        assertThat(taggingRefusal("tag:TagResources", networkInterface, "\"Tags\":{\"team\":\"a\"}"),
+                equalTo(Optional.empty()));
+
+        when(conditionContext.withEc2EntryContext(eq("ec2:CreateTags"), eq(networkInterface), eq("us-east-1"),
+                eq(ACCOUNT), any())).thenReturn(Map.of("ec2:Vpc", List.of(vpc)));
+
+        assertThat(taggingRefusal("tag:TagResources", networkInterface, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
+                containsString("explicit deny"));
     }
 
     private Optional<String> taggingRefusal(String operation, String arn, String member) {

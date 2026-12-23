@@ -264,6 +264,11 @@ public final class RequestChecks {
         return List.copyOf(checks);
     }
 
+    /** Whether {@code operation} is a Resource Groups Tagging API write, whose own store may keep a resource's tags. */
+    public static boolean isTaggingApiWrite(String operation) {
+        return TAGGING_API_WRITES.containsKey(operation);
+    }
+
     /**
      * The checks of a Resource Groups Tagging API write the request-resource table does not read: its own action on
      * {@code *}, as the filter checks it, the {@code tag} namespace taking no resource ARN, and those of each resource

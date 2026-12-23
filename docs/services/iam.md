@@ -5094,6 +5094,8 @@ floci populates:
   replication instance, `dms:endpoint-tag/` on an endpoint), which `regen_iam_request_resources.py`
   reads from the Service Reference for every namespace it reads, valued from the tags the type's service
   holds on that resource (`StoredResourceArns.storedTags`); a service that holds none leaves them absent.
+  A Resource Groups Tagging API write is also checked with the tags that API's own store keeps
+  ([the tagging API's page](resource-groups-tagging.md#iam-enforcement)).
   Secrets Manager answers for its secrets, S3 Tables for its table buckets and tables, EventBridge Scheduler for
   its schedule groups, EventBridge for its event buses and rules, RDS for its resources and DocumentDB's,
   CloudFormation for its stacks, stack sets and change sets, Lambda for its functions, their versions and aliases

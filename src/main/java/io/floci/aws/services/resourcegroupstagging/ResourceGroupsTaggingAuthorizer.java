@@ -87,8 +87,8 @@ public class ResourceGroupsTaggingAuthorizer {
         Optional<IamEnforcementFilter.CallerRefusal> first = Optional.empty();
         boolean allowed = false;
         for (String candidate : needed.candidates()) {
-            Optional<IamEnforcementFilter.CallerRefusal> refused = filter.entryRefusal(authorization, candidate,
-                    needed.checkedOn(), needed.conditions(candidate, tags, keys));
+            Optional<IamEnforcementFilter.CallerRefusal> refused = filter.taggingEntryRefusal(authorization,
+                    candidate, needed.checkedOn(), needed.conditions(candidate, tags, keys));
             if (refused.isEmpty()) {
                 allowed = true;
                 break;
@@ -101,7 +101,7 @@ public class ResourceGroupsTaggingAuthorizer {
             return first.map(ResourceGroupsTaggingAuthorizer::accessDenied);
         }
         for (String also : needed.also()) {
-            Optional<IamEnforcementFilter.CallerRefusal> refused = filter.entryRefusal(authorization, also,
+            Optional<IamEnforcementFilter.CallerRefusal> refused = filter.taggingEntryRefusal(authorization, also,
                     needed.alsoOn(), needed.conditions(also, tags, keys));
             if (refused.isPresent()) {
                 return refused.map(ResourceGroupsTaggingAuthorizer::accessDenied);

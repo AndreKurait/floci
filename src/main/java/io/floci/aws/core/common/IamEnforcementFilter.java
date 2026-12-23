@@ -2508,9 +2508,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * As {@link #authorizeEntryResource}, with {@code requestConditions} beside the resource's own keys and the
-     * policies' refusal returned rather than thrown, for a handler that answers a refused entry in that entry and goes
-     * on with the others: a Resource Groups Tagging API write checks the tagging permission of the service owning each
-     * resource it names so, with the tags it writes as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}. The
+     * policies' refusal returned rather than thrown, for a handler that answers a refused entry itself. The
      * resource's keys are read as a request naming it directly reads them: an EC2 resource's own keys
      * ({@link IamConditionContextResolver#withEc2EntryContext}, a network interface's {@code ec2:Vpc}), then its
      * stored tags as {@code aws:ResourceTag/<key>} ({@link IamConditionContextResolver#withResourceContext}). The
@@ -2522,14 +2520,45 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public Optional<CallerRefusal> entryRefusal(String authorizationHeader, String action, String resource,
                                                 Map<String, List<String>> requestConditions) {
-        // An EC2 resource's own keys first, as a CreateTags or DeleteTags request naming it reads them (a network
-        // interface's ec2:Vpc), then its tags.
-        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
-        Map<String, List<String>> ec2Keys = conditionContextResolver.withEc2EntryContext(action, resource, region,
-                requestContext.getAccountId(), requestConditions == null ? Map.of() : requestConditions);
-        Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(ec2Keys, action, resource);
+        Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
+                ec2EntryKeys(action, resource, requestConditions), action, resource);
         return additionalResourceRefusal(authorizationHeader, action, resource, null, null, null, null, conditions,
-                null, true, requestConnection(), null);
+                null, true);
+    }
+
+    /**
+     * As {@link #entryRefusal}, for a resource a Resource Groups Tagging API write names: checks the tagging permission
+     * of the service owning it, with the tags the request writes as {@code aws:RequestTag/<key>} and
+     * {@code aws:TagKeys} in {@code requestConditions}. The policies have to allow it with each set of tags the
+     * resource may have, the owning service's and those the tagging API's store keeps
+     * ({@link IamConditionContextResolver#withTaggingApiResourceContext}); the first refusal is returned.
+     */
+    public Optional<CallerRefusal> taggingEntryRefusal(String authorizationHeader, String action, String resource,
+                                                       Map<String, List<String>> requestConditions) {
+        for (Map<String, List<String>> conditions : conditionContextResolver.withTaggingApiResourceContext(
+                ec2EntryKeys(action, resource, requestConditions), action, resource, entryRegion(),
+                requestContext.getAccountId())) {
+            Optional<CallerRefusal> refused = additionalResourceRefusal(authorizationHeader, action, resource, null,
+                    null, null, null, conditions, null, true);
+            if (refused.isPresent()) {
+                return refused;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * An EC2 resource's own keys beside {@code requestConditions}, as a CreateTags or DeleteTags request naming it
+     * reads them (a network interface's {@code ec2:Vpc}), before its tags are read.
+     */
+    private Map<String, List<String>> ec2EntryKeys(String action, String resource,
+                                                   Map<String, List<String>> requestConditions) {
+        return conditionContextResolver.withEc2EntryContext(action, resource, entryRegion(),
+                requestContext.getAccountId(), requestConditions == null ? Map.of() : requestConditions);
+    }
+
+    private String entryRegion() {
+        return requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
     }
 
     /**
