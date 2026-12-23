@@ -2940,7 +2940,9 @@ AWS writes it in the ARN, a package group by the ARN CodeArtifact stores for it,
 Glue database or table by its name in lower case, however the request spells it, as Glue stores it ("For Hive
 compatibility, this name is entirely lowercase", the
 [Glue API Reference](https://docs.aws.amazon.com/glue/latest/webapi/API_GetTable.html) says of both). AWS does not say
-so of a user-defined function's name; Floci stores it in lower case too, so it is checked the same way. A
+so of a user-defined function's name; Floci stores it in lower case too, so it is checked the same way. A policy has to
+write these names in lower case to match, and Glue's tag operations keep the tags under the same ARN: tags an earlier
+version of Floci kept under an ARN spelled with capital letters are not read, so apply them again. A
 `registryId` that is no account id names no repository, while a null one is the caller's, as ECR
 reads it. Step Functions Local's `<stateMachineArn>#<test case>`, which `StartExecution` and
 `StartSyncExecution` take and run the machine before the `#` of, is checked as given: it is no ARN AWS has,
