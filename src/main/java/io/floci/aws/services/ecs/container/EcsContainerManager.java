@@ -1930,7 +1930,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
                     hostPortBindAddress(), namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
-            routeCredentialsEndpoint(namespace.helperId(), taskRoleEndpoint);
+            prepareTaskNamespace(namespace.helperId(), taskRoleEndpoint);
             boolean attached = vpcNetworks != null && vpcNetworks.attach(regionResolver.getAccountId(), region, eni.getVpcId(),
                     eni.getSubnetId(), namespace.helperId(), eni.getPrivateIpAddress(), !eni.getIpv6Addresses().isEmpty()).isPresent();
             if (vpcNetworks != null && vpcNetworks.enabled() && !attached) {
@@ -2103,7 +2103,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId), hostPortBindAddress(),
                 namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
         try {
-            routeCredentialsEndpoint(namespace.helperId(), taskRoleEndpoint);
+            prepareTaskNamespace(namespace.helperId(), taskRoleEndpoint);
         } catch (RuntimeException e) {
             lifecycleManager.removeIfExists(namespace.helperId());
             throw e;
@@ -2112,19 +2112,25 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
-     * Makes the credentials endpoint reachable from the helper's namespace on a Docker network whose
-     * bridge drops traffic leaving its subnet (an {@code --internal} network): the endpoint stays
-     * 169.254.170.2 to the task, and the namespace forwards it to the proxy's in-subnet address.
+     * Sets up the helper's namespace before the task's containers join it, in one command. The name
+     * {@code localhost} is 127.0.0.1 alone, as in the hosts file the ECS agent writes for a Fargate task.
+     *
+     * <p>With role credentials, their endpoint is reachable on a Docker network whose bridge drops traffic
+     * leaving its subnet (an {@code --internal} network): the endpoint stays 169.254.170.2 to the task, and
+     * the namespace forwards it to the proxy's in-subnet address.
      */
-    private void routeCredentialsEndpoint(String helperId, TaskRoleCredentialEndpoint taskRoleEndpoint) {
+    private void prepareTaskNamespace(String helperId, TaskRoleCredentialEndpoint taskRoleEndpoint) {
         if (!taskRoleEndpoint.vending()) {
+            firewallManager.runNamespaceSetup(helperId, SecurityGroupFirewallManager.LOCALHOST_ON_IPV4,
+                    "keep localhost on 127.0.0.1");
             return;
         }
         String proxyAddress = credentialsProxy.addressOn(taskRoleEndpoint.network()).orElseThrow(() ->
                 new IllegalStateException("The ECS credentials proxy has no address on network "
                         + taskRoleEndpoint.network()));
-        firewallManager.runNamespaceSetup(helperId, EcsCredentialsEndpointRouting.commands(proxyAddress),
-                "route the ECS credentials endpoint");
+        firewallManager.runNamespaceSetup(helperId, SecurityGroupFirewallManager.LOCALHOST_ON_IPV4 + " || exit 1\n"
+                + EcsCredentialsEndpointRouting.commands(proxyAddress),
+                "keep localhost on 127.0.0.1 and route the ECS credentials endpoint");
     }
 
     /** Removes a bridge task's Service Connect helper, which holds no ENI, ports or link-local address. */

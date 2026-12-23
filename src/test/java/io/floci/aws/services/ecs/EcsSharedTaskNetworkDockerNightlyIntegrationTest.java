@@ -112,7 +112,8 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
             assertNotEquals(front.getDockerId(), helperId, "a helper holds the namespace, not a task container");
 
             ContainerExec.Result local = ContainerExec.run(dockerClient, front.getDockerId(), new String[] {"sh", "-c",
-                    "for i in 1 2 3 4 5 6 7 8 9 10; do wget -q -O- -T 1 http://127.0.0.1:" + BACKEND_PORT
+                    // Alpine's wget tries only the first address of a name, and the backend listens on IPv4 alone.
+                    "for i in 1 2 3 4 5 6 7 8 9 10; do wget -q -O- -T 1 http://localhost:" + BACKEND_PORT
                             + "/ && exit 0; sleep 0.2; done; exit 1"}, 30);
             assertEquals(0, local.exitCode(), "front must reach backend on localhost: " + local.summary());
             assertEquals("backend", local.stdout().trim());
@@ -159,19 +160,21 @@ class EcsSharedTaskNetworkDockerNightlyIntegrationTest {
     }
 
     private TaskDefinition registerFrontAndBackend() {
-        ContainerDefinition front = server("front", FRONT_PORT);
+        ContainerDefinition front = server("front", TestImages.PYTHON_ALPINE,
+                "python3 -m http.server -d /www " + FRONT_PORT);
         front.setPortMappings(List.of(new PortMapping(FRONT_PORT)));
-        ContainerDefinition backend = server("backend", BACKEND_PORT);
+        ContainerDefinition backend = server("backend", TestImages.BUSYBOX,
+                "httpd -f -p 0.0.0.0:" + BACKEND_PORT + " -h /www");
         return ecsService.registerTaskDefinition(unique("shared-netns-td"), List.of(front, backend),
                 NetworkMode.awsvpc, null, null, null, null, null, REGION);
     }
 
-    private static ContainerDefinition server(String name, int port) {
+    private static ContainerDefinition server(String name, String image, String serve) {
         ContainerDefinition container = new ContainerDefinition();
         container.setName(name);
-        container.setImage(TestImages.BUSYBOX);
+        container.setImage(image);
         container.setCommand(List.of("sh", "-c", "mkdir -p /www && echo " + name
-                + " > /www/index.html; httpd -f -p " + port + " -h /www & server=$!; "
+                + " > /www/index.html; " + serve + " & server=$!; "
                 + "trap 'kill \"$server\"; wait \"$server\"; exit 0' TERM INT; wait \"$server\""));
         return container;
     }

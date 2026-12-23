@@ -968,6 +968,17 @@ public class SecurityGroupFirewallManager implements ContainerTeardown, DnsClien
     }
 
     /**
+     * A shell command for a namespace's helper that keeps the name {@code localhost} on 127.0.0.1. Docker's hosts file,
+     * which the workloads share, also has a line {@code ::1 localhost}. In a namespace with IPv6 a resolver answers
+     * {@code ::1} first, so a client that tries only one address misses a server that listens on IPv4. The command
+     * drops the name from the {@code ::1} lines, and a line left without a name. It writes into the file, as Docker
+     * mounts it and it cannot be replaced.
+     */
+    public static final String LOCALHOST_ON_IPV4 = "hosts=$(awk '$1 == \"::1\" { out = $1;"
+            + " for (i = 2; i <= NF; i++) if ($i != \"localhost\") out = out \"\\t\" $i;"
+            + " if (out != $1) print out; next } { print }' /etc/hosts) && printf '%s\\n' \"$hosts\" > /etc/hosts";
+
+    /**
      * Runs a setup script in a namespace's helper before any workload joins it, failing the launch if it
      * does not finish with exit code 0. Like the commands {@link #createNamespace} runs, it is not safe to
      * run again.
