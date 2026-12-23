@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.CfnRolePass;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.FilterRule;
@@ -67,6 +68,7 @@ import java.util.regex.Pattern;
  * <p>{@code AnalyticsConfigurations}, {@code IntelligentTieringConfigurations}, {@code InventoryConfigurations} and
  * {@code ReplicationConfiguration} are stored for S3's own calls to answer; no report is written, no object is archived
  * and none is replicated. An update handles the lists as it does the metrics, and removes a dropped replication.
+ * The replication's {@code Role} is one the stack has to be allowed to pass to S3 ({@link CfnRolePass}).
  * {@code AbacStatus} goes back to {@code Disabled} when an update drops it.
  *
  * <p>{@code WebsiteURL} is reported whether or not website hosting is configured. That is not a
@@ -89,9 +91,11 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final Pattern BUCKET_NAME_PREFIX_CHARS = Pattern.compile("[a-z0-9][a-z0-9.-]*");
 
     private final S3Service s3Service;
+    private final CfnRolePass rolePass;
 
-    public S3CfnProvisioner(S3Service s3Service) {
+    public S3CfnProvisioner(S3Service s3Service, CfnRolePass rolePass) {
         this.s3Service = s3Service;
+        this.rolePass = rolePass;
     }
 
     @Override
@@ -190,6 +194,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             JsonNode replicationNode = declared(props, "ReplicationConfiguration");
             JsonNode replication = replicationNode == null
                     ? null : ctx.engine().resolveNodeOmittingNoValue(replicationNode);
+            if (replication != null) {
+                rolePass.require(JsonNodes.asText(replication.path("Role"), null), "s3", ctx.region());
+            }
             String abacStatus = ctx.resolveOptional(props, "AbacStatus");
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             if (ctx.reusesPriorEntity(bucketName)) {

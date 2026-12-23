@@ -468,7 +468,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new S3VectorsCfnProvisioner(s3VectorsService));
             }
             if (s3Service != null) {
-                discovered.add(new S3CfnProvisioner(s3Service));
+                discovered.add(new S3CfnProvisioner(s3Service, mock(CfnRolePass.class)));
             }
             if (waitConditionSignals == null && s3Service != null && presigner != null && reachableEndpoint != null) {
                 discovered.add(new WaitConditionHandleCfnProvisioner(s3Service, presigner, reachableEndpoint));

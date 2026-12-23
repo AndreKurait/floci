@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.s3.S3Client;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -27,7 +28,7 @@ import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** With IAM enforcement on, a stack passes a role to API Gateway only where whoever runs it may. */
+/** With IAM enforcement on, a stack passes a role to API Gateway or S3 only where whoever runs it may. */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationRolePassIamIntegrationTest {
@@ -82,6 +83,42 @@ class CloudFormationRolePassIamIntegrationTest {
         CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
         assertTrue(reasons().contains("iam:PassRole on resource: " + SECOND), reasons());
         assertEquals(List.of(FIRST), credentials());
+    }
+
+    @Test
+    void theCallerOfTheStackNeedsToPassTheRoleOfABucketsReplication() {
+        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT,
+                Region.US_EAST_1)) {
+            allow(STACKS + "," + pass(FIRST, "apigateway"));
+            caller.createStack(request -> request.stackName(name).templateBody(replicated(FIRST)));
+            CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+            assertTrue(reasons().contains("iam:PassRole on resource: " + FIRST), reasons());
+            assertTrue(s3.listBuckets().buckets().stream().noneMatch(bucket -> name.equals(bucket.name())));
+            CfnStackWaits.deleteStack(root, name);
+
+            allow(STACKS + "," + pass(FIRST, "s3"));
+            caller.createStack(request -> request.stackName(name).templateBody(replicated(FIRST)));
+            CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+            assertEquals(FIRST, replicationRole(s3));
+
+            caller.updateStack(request -> request.stackName(name).templateBody(replicated(SECOND)));
+            CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
+            assertTrue(reasons().contains("iam:PassRole on resource: " + SECOND), reasons());
+            assertEquals(FIRST, replicationRole(s3));
+        }
+    }
+
+    private String replicationRole(S3Client s3) {
+        return s3.getBucketReplication(request -> request.bucket(name)).replicationConfiguration().role();
+    }
+
+    private String replicated(String role) {
+        return """
+                {"Resources": {"Bucket": {"Type": "AWS::S3::Bucket", "Properties": {"BucketName": "%s",
+                 "VersioningConfiguration": {"Status": "Enabled"}, "ReplicationConfiguration": {"Role": "%s",
+                 "Rules": [{"Id": "rule", "Status": "Enabled", "Prefix": "",
+                            "Destination": {"Bucket": "arn:aws:s3:::replica"}}]}}}}}
+                """.formatted(name, role);
     }
 
     private void allow(String statements) {

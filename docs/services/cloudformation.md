@@ -1334,6 +1334,12 @@ the [request metrics](s3.md#request-metrics) of each, by its `Id`. An update rem
 new one drops, and leaves one put directly through S3 alone. A failed stack update restores the
 previous configurations.
 
+## S3 replication role
+
+With [IAM enforcement](iam.md) on, an `AWS::S3::Bucket` with a `ReplicationConfiguration` needs `iam:PassRole` for
+`s3.amazonaws.com` on its `Role`, as `PutBucketReplication` does. The stack's execution role needs it, or whoever runs
+the operation when the stack has none. A bucket whose role is refused is not created, and an update leaves it as it was.
+
 ## S3 ownership controls
 
 `AWS::S3::Bucket` applies `OwnershipControls` through the same S3 call as

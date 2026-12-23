@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.CfnRolePass;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -52,6 +53,7 @@ class S3CfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String NO_DUAL_STACK_REGION = "eu-isoe-west-1";
 
+    private final CfnRolePass rolePass = mock(CfnRolePass.class);
     private S3Service s3;
     private S3CfnProvisioner provisioner;
     private ProvisionContext ctx;
@@ -59,7 +61,7 @@ class S3CfnProvisionerTest {
     @BeforeEach
     void setUp() {
         s3 = mock(S3Service.class);
-        provisioner = new S3CfnProvisioner(s3);
+        provisioner = new S3CfnProvisioner(s3, rolePass);
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
@@ -93,6 +95,21 @@ class S3CfnProvisionerTest {
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
         provisioner.provision(r, props(json), ctx);
         return r;
+    }
+
+    @Test
+    void aReplicationRoleTheStackMayNotPassIsRefusedBeforeTheBucketIsCreated() {
+        String role = "arn:aws:iam::000000000000:role/replication";
+        doThrow(new AwsException("AccessDeniedException", "not authorized", 403))
+                .when(rolePass).require(role, "s3", REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName": "source", "ReplicationConfiguration": {"Role": "%s", "Rules": []}}
+                """.formatted(role)));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketReplication(anyString(), anyString());
     }
 
     @Test

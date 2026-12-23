@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnRolePass;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
@@ -300,7 +301,7 @@ class CfnStableNameUpdatePathTest {
     @Test
     void s3UpdateDoesNotRecreateTheBucketItAlreadyOwns() {
         S3Service s3 = mock(S3Service.class);
-        S3CfnProvisioner provisioner = new S3CfnProvisioner(s3);
+        S3CfnProvisioner provisioner = new S3CfnProvisioner(s3, mock(CfnRolePass.class));
         JsonNode props = mapper.createObjectNode();
 
         StackResource created = resource("AWS::S3::Bucket", "Bucket");
