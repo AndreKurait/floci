@@ -475,17 +475,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         // Internal bridges cannot carry the routed API destination, so retain their managed transport.
         String apiNetwork = internal ? transportNetwork : nativeNetwork;
         endpoint.publicAddress = new NativePublicAddress(VpcRouteSelection.ipv4(publicIp),
-                transportNetwork, null, null, true, apiNetwork, null, null, nativeNetwork);
+                transportNetwork, null, null, true, apiNetwork, null, null, nativeNetwork, List.of());
         try {
             if (docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values().stream()
                     .noneMatch(value -> transportNetwork.equals(value.getNetworkID()))) {
                 docker.connectToNetworkCmd().withNetworkId(transportNetwork).withContainerId(helper).exec();
             }
-            String transport = networkAddress(helper, transportNetwork);
-            String publicDevice = deviceFor(helper, transport);
-            String nativeDevice = deviceFor(helper, publicIp);
-            endpoint.publicAddress = new NativePublicAddress(publicIp, transportNetwork, publicDevice,
-                    transport, true, apiNetwork, internal ? publicDevice : nativeDevice, nativeDevice, nativeNetwork);
+            findPublicInterfaces(endpoint, docker.inspectContainerCmd(helper).exec());
             publishPublicInstances();
             reconcile();
         } catch (RuntimeException failure) {
@@ -498,6 +494,30 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
             }
             throw failure;
         }
+    }
+
+    /** Asks the namespace which interfaces hold the public and the transport address that {@code inspection} shows. */
+    private void findPublicInterfaces(Endpoint endpoint, InspectContainerResponse inspection) {
+        NativePublicAddress address = endpoint.publicAddress;
+        String transport = networkAddress(inspection, address.network());
+        JsonNode devices = addresses(endpoint.helper, new String[]{"ip", "-j", "-4", "address"}, 10);
+        String device = deviceFor(devices, transport);
+        String nativeDevice = deviceFor(devices, address.address());
+        endpoint.publicAddress = new NativePublicAddress(address.address(), address.network(), device, transport,
+                address.separateTransport(), address.apiNetwork(),
+                address.apiNetwork().equals(address.network()) ? device : nativeDevice, nativeDevice,
+                address.addressNetwork(), attachments(inspection, address));
+    }
+
+    /**
+     * Docker's ids of the attachments that hold the public and the transport address. An attachment gets a new id each
+     * time the container starts and each time it joins the network, and its interface may then have another name.
+     */
+    private static List<String> attachments(InspectContainerResponse inspection, NativePublicAddress address) {
+        return inspection.getNetworkSettings().getNetworks().values().stream()
+                .filter(network -> address.network().equals(network.getNetworkID())
+                        || address.addressNetwork().equals(network.getNetworkID()))
+                .map(network -> String.valueOf(network.getEndpointId())).sorted().toList();
     }
 
     private void detachPublicInstance(Endpoint endpoint) {
@@ -1102,6 +1122,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
         if (matches != 1) {
             throw new InvalidPublicInterfaceException();
         }
+        if (address.transport() != null && !address.attachments().equals(attachments(inspection, address))) {
+            // The namespace or the interface is a new one: what was written before is gone, and names may have changed.
+            endpoint.applied = null;
+            endpoint.gatewayDevice = null;
+            endpoint.privateDevice = deviceFor(endpoint.helper, endpoint.identity.logicalAddress());
+            findPublicInterfaces(endpoint, inspection);
+        }
     }
 
     /**
@@ -1692,7 +1719,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
     }
 
     private String networkAddress(String helper, String network) {
-        return docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks().values().stream()
+        return networkAddress(docker.inspectContainerCmd(helper).exec(), network);
+    }
+
+    private static String networkAddress(InspectContainerResponse inspection, String network) {
+        return inspection.getNetworkSettings().getNetworks().values().stream()
                 .filter(value -> network.equals(value.getNetworkID())).map(ContainerNetwork::getIpAddress)
                 .filter(value -> value != null && !value.isBlank()).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Public transport attachment has no address"));
@@ -2008,14 +2039,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable {
 
     private record NativePublicAddress(String address, String network, String device, String transport,
                                        boolean separateTransport, String apiNetwork, String apiDevice,
-                                       String nativeDevice, String addressNetwork) {}
+                                       String nativeDevice, String addressNetwork, List<String> attachments) {}
 
     private static final class Endpoint {
         final SecurityGroupNftCompiler.Endpoint identity;
         final String subnet;
         final String helper;
-        final String privateDevice;
         final List<String> resolvers;
+        String privateDevice;
         String applied;
         NativePublicAddress publicAddress;
         /** The transport device once a Gateway endpoint routed it; its rules are then always rewritten. */

@@ -149,21 +149,21 @@ class CodeBuildServiceRoleDockerNightlyIntegrationTest {
         if (createdNetworkId != null) {
             // The proxy lives for the process; it has to go before the network it holds an address on.
             credentialsProxy.stopManagedContainers();
-            awaitNoContainerOn(createdNetworkId);
-            dockerClient.removeNetworkCmd(createdNetworkId).exec();
+            removeNetwork(createdNetworkId);
         }
     }
 
     /**
-     * The runner removes the build's container after it has reported the build complete, so a
-     * network removed at once still has that endpoint.
+     * The runner removes the build's container after it has reported the build complete, and Docker answers "has active
+     * endpoints" for a moment longer than the network lists that container.
      */
-    private void awaitNoContainerOn(String networkId) {
-        await("no container on the build's network").atMost(Duration.ofSeconds(30))
-                .pollInterval(Duration.ofMillis(200)).until(() -> {
-                    Map<String, ?> containers =
-                            dockerClient.inspectNetworkCmd().withNetworkId(networkId).exec().getContainers();
-                    return containers == null || containers.isEmpty();
+    private void removeNetwork(String networkId) {
+        await("the build's network can be removed").atMost(Duration.ofSeconds(30))
+                .pollInterval(Duration.ofMillis(200))
+                .ignoreExceptionsMatching(failure -> String.valueOf(failure.getMessage()).contains("active endpoints"))
+                .until(() -> {
+                    dockerClient.removeNetworkCmd(networkId).exec();
+                    return true;
                 });
     }
 

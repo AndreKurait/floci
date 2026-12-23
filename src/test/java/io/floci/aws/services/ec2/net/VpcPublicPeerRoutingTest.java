@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
+import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
@@ -154,6 +155,43 @@ class VpcPublicPeerRoutingTest {
         verify(docker, times(1)).execCreateCmd("aws-api");
         helpers.forEach(helper -> verify(docker, never()).execCreateCmd(helper));
         helpers.forEach(helper -> assertTrue(latest(helper).contains("dnat to 172.18.0.20:8443")));
+    }
+
+    /** A restart gives the container a new namespace, which has no rules and may name its interfaces otherwise. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aPassFindsTheInterfacesOfARestartedInstanceAgain(boolean renamed) {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        admit("third", 4, true);
+        routes.addFirst(route("172.18.0.4/32", "igw", "blackhole"));
+        manager.reconcile();
+        assertFirstRoutesThrough("eth2", "eth0", "eth1");
+        attachments("first", 2, "-2");
+        if (renamed) {
+            interfaces("first", "240.0.0.2", "172.18.0.2", "10.0.2.10");
+        }
+        scripts.get("first").clear();
+
+        manager.reconcile();
+
+        assertEquals(1, scripts.get("first").size());
+        if (renamed) {
+            assertFirstRoutesThrough("eth0", "eth1", "eth2");
+        } else {
+            assertFirstRoutesThrough("eth2", "eth0", "eth1");
+        }
+        clearInvocations(docker);
+        manager.reconcile();
+        verify(docker, never()).execCreateCmd("first");
+    }
+
+    /** Its peer is reached over the transport network, and a destination without a route is lost on the VPC's. */
+    private void assertFirstRoutesThrough(String transport, String publicNetwork, String vpc) {
+        String script = latest("first");
+        assertTrue(script.contains("ip -4 route replace 172.18.0.3/32 via 240.0.0.3 dev " + transport + " "), script);
+        assertTrue(script.contains("incoming iifname \"" + publicNetwork + "\" ip daddr 172.18.0.2 dnat"), script);
+        assertTrue(script.contains("ip -4 route replace 172.18.0.4/32 dev " + vpc + " "), script);
     }
 
     @ParameterizedTest
@@ -1422,11 +1460,7 @@ class VpcPublicPeerRoutingTest {
         eni.setPrivateIpAddress(privateIp);
         when(ec2.describeNetworkInterfaces(ACCOUNT, REGION, List.of(helper), Map.of()))
                 .thenReturn(new NetworkInterfaceListResult(List.of(eni), null));
-        Map<String, ContainerNetwork> attachments = Map.of(
-                "control", attachment("control-network", "172.18.0." + host),
-                "vpc", attachment("vpc-network", privateIp),
-                "public", attachment("public-network", "240.0.0." + host));
-        when(docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()).thenReturn(attachments);
+        attachments(helper, host, "");
         when(docker.inspectContainerCmd(helper).exec().getName()).thenReturn("/" + helper);
         when(docker.inspectContainerCmd(helper).exec().getState().getRunning()).thenReturn(true);
         Network control = mock(Network.class);
@@ -1451,16 +1485,31 @@ class VpcPublicPeerRoutingTest {
             return create;
         }).when(create).withCmd(any(String[].class));
         when(docker.inspectExecCmd(helper + "-exec").exec().getExitCodeLong()).thenReturn(0L);
-        when(docker.execStartCmd(helper + "-exec").exec(any())).thenAnswer(invocation -> {
+        interfaces(helper, "172.18.0." + host, privateIp, "240.0.0." + host);
+    }
+
+    /** The networks of a helper, whose attachments have ids that end with {@code suffix}. */
+    private void attachments(String helper, int host, String suffix) {
+        when(docker.inspectContainerCmd(helper).exec().getNetworkSettings().getNetworks()).thenReturn(Map.of(
+                "control", attachment("control-network", "172.18.0." + host, helper + "-control" + suffix),
+                "vpc", attachment("vpc-network", "10.0." + host + ".10", helper + "-vpc" + suffix),
+                "public", attachment("public-network", "240.0.0." + host, helper + "-public" + suffix)));
+    }
+
+    /** The helper's interfaces eth0, eth1 and so on have these addresses. */
+    private void interfaces(String helper, String... addresses) {
+        List<Map<String, Object>> devices = new ArrayList<>();
+        for (String address : addresses) {
+            devices.add(Map.of("ifname", "eth" + devices.size(), "addr_info", List.of(Map.of("local", address))));
+        }
+        ExecStartCmd start = docker.execStartCmd(helper + "-exec");
+        doAnswer(invocation -> {
             ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
-            String addresses = JSON.writeValueAsString(List.of(
-                    Map.of("ifname", "eth0", "addr_info", List.of(Map.of("local", "172.18.0." + host))),
-                    Map.of("ifname", "eth1", "addr_info", List.of(Map.of("local", privateIp))),
-                    Map.of("ifname", "eth2", "addr_info", List.of(Map.of("local", "240.0.0." + host)))));
-            callback.onNext(new Frame(StreamType.STDOUT, addresses.getBytes(StandardCharsets.UTF_8)));
+            callback.onNext(new Frame(StreamType.STDOUT,
+                    JSON.writeValueAsString(devices).getBytes(StandardCharsets.UTF_8)));
             callback.onComplete();
             return callback;
-        });
+        }).when(start).exec(any());
     }
 
     private String latest(String helper) {
@@ -1474,7 +1523,12 @@ class VpcPublicPeerRoutingTest {
     }
 
     private static ContainerNetwork attachment(String network, String address) {
-        return JSON.convertValue(Map.of("NetworkID", network, "IPAddress", address), ContainerNetwork.class);
+        return attachment(network, address, network + address);
+    }
+
+    private static ContainerNetwork attachment(String network, String address, String id) {
+        return JSON.convertValue(Map.of("NetworkID", network, "IPAddress", address, "EndpointID", id),
+                ContainerNetwork.class);
     }
 
     private static Route route(String cidr, String gateway, String state) {

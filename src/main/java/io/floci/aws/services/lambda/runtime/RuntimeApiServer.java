@@ -734,9 +734,10 @@ public class RuntimeApiServer {
                 binds.add(siblings.get(index - 1).requestHandler(admitted).listen(port, bindHosts.get(index)));
             }
         } catch (RuntimeException failure) {
-            // A server or bind that throws rather than failing its future leaves none of the others listening.
+            // A server or bind that throws rather than failing its future leaves none of the others listening. One closed
+            // while it still binds would go on listening.
             LOG.errorv(failure, "RuntimeApiServer failed to bind on port {0}", String.valueOf(port));
-            closeAll();
+            Future.join(binds).onComplete(bound -> closeAll());
             started.completeExceptionally(failure);
             return;
         }
