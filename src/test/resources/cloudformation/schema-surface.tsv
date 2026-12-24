@@ -1,4 +1,6 @@
+AWS::ACMPCA::Certificate	Arn,Certificate	ApiPassthrough,CertificateAuthorityArn,CertificateSigningRequest,SigningAlgorithm,TemplateArn,Validity,ValidityNotBefore
 AWS::ACMPCA::CertificateAuthority	Arn,CertificateSigningRequest	CsrExtensions,KeyAlgorithm,KeyStorageSecurityStandard,RevocationConfiguration,ServiceAffiliation,SigningAlgorithm,Subject,Tags,Type,UsageMode
+AWS::ACMPCA::CertificateAuthorityActivation	CompleteCertificateChain	Certificate,CertificateAuthorityArn,CertificateChain,Status
 AWS::ACMPCA::Permission		Actions,CertificateAuthorityArn,Principal,SourceAccount
 AWS::APS::AnomalyDetector	Arn	Alias,Configuration,EvaluationIntervalInSeconds,Labels,MissingDataAction,Tags,Workspace
 AWS::APS::ResourcePolicy		PolicyDocument,WorkspaceArn

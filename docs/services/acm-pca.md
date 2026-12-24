@@ -147,9 +147,18 @@ change replaces the permission, and a change that keeps its authority, principal
 account is refused as on AWS (the update rolls back and the permission keeps its actions).
 A permission is recorded and listed but nothing consults it: Floci's certificate renewal is
 not gated by it, and `ListPermissions` accepts `MaxResults` and `NextToken` without paging.
-Deleting an authority for good removes its permissions. `AWS::ACMPCA::Certificate` and
-`AWS::ACMPCA::CertificateAuthorityActivation` are not provisioned: activate the
-authority with the API calls above.
+Deleting an authority for good removes its permissions.
+
+`AWS::ACMPCA::Certificate` issues a certificate as `IssueCertificate` does, and returns its
+`Arn` and `Certificate`. A change to any property issues another one. Certificates stay when
+the resource is deleted. `AWS::ACMPCA::CertificateAuthorityActivation` imports an
+authority's certificate and sets its `Status`; `Ref` returns the authority's ARN and
+`Fn::GetAtt` `CompleteCertificateChain` the certificate followed by its chain. Both change in
+place, but an authority that stays `DISABLED` takes no other certificate. Deleting the
+resource disables the authority. With IAM enforcement on, a stack needs
+`acm-pca:IssueCertificate` and `acm-pca:GetCertificate` for a certificate, and
+`acm-pca:ImportCertificateAuthorityCertificate` and `acm-pca:UpdateCertificateAuthority` for
+an activation, on the authority they name.
 
 ## Configuration
 

@@ -645,7 +645,7 @@ public class CloudControlService {
                 case "AWS::ECS::TaskSet", "AWS::ElasticBeanstalk::ApplicationVersion",
                         "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
                         physicalId.substring(physicalId.lastIndexOf('|') + 1);
-                case "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
+                case "AWS::ACMPCA::Certificate", "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
                         "AWS::IdentityStore::GroupMembership", "AWS::SSM::ResourcePolicy" ->
                         physicalId.split("\\|", 2)[0];
                 default -> physicalId;
@@ -888,6 +888,8 @@ public class CloudControlService {
             case "AWS::Route53Resolver::FirewallConfig" -> "Arn";
             case "AWS::Config::RemediationConfiguration" -> "ConfigRuleName";
             case "AWS::Config::StoredQuery" -> "QueryName";
+            case "AWS::ACMPCA::Certificate" -> "Arn";
+            case "AWS::ACMPCA::CertificateAuthorityActivation" -> "CertificateAuthorityArn";
             default -> "Id";
         };
     }

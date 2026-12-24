@@ -301,6 +301,8 @@ notes:
   AWS::CodeArtifact::Domain: '`Ref` returns the ARN; a dropped policy is removed'
   AWS::CodeArtifact::PackageGroup: '`Ref` returns the ARN; the pattern `/*` takes over the domain''s root group, which still needs `codeartifact:CreatePackageGroup`, the action AWS lists for the type''s create, and stays when the stack is deleted; a `DomainOwner` other than the stack''s account fails'
   AWS::CodeArtifact::Repository: '`Ref` returns the ARN; an update takes away the upstreams, external connection and policy that the template drops and leaves a dropped `Description`; a `DomainOwner` other than the stack''s account fails'
+  AWS::ACMPCA::Certificate: 'issued as by `IssueCertificate`; it stays once the resource is deleted'
+  AWS::ACMPCA::CertificateAuthorityActivation: '`Ref` returns the ARN of the authority, which is disabled when the resource is deleted; an authority that stays disabled takes no other certificate'
   AWS::APS::AnomalyDetector: '`Ref` returns the ARN; the stack waits until the first evaluation, which runs in containers, succeeds'
   AWS::APS::ResourcePolicy: '`Ref` returns the ARN of the workspace; it fails when the workspace has a policy already'
   AWS::APS::RuleGroupsNamespace: '`Ref` returns the ARN; `Workspace` takes the ARN of a workspace in the stack''s account and Region'

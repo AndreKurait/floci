@@ -6,6 +6,8 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::ACMPCA::Certificate": "AWS::ACMPCA::Certificate",
+    "AWS::ACMPCA::CertificateAuthorityActivation": "AWS::ACMPCA::CertificateAuthorityActivation",
     "AWS::APS::AnomalyDetector": "AWS::APS::AnomalyDetector",
     "AWS::APS::ResourcePolicy": "AWS::APS::ResourcePolicy",
     "AWS::APS::RuleGroupsNamespace": "AWS::APS::RuleGroupsNamespace",
@@ -298,6 +300,243 @@
     "AWS::XRay::SamplingRule": "AWS::XRay::SamplingRule"
   },
   "shapes": {
+    "AWS::ACMPCA::Certificate": {
+      "type": "structure",
+      "members": {
+        "ApiPassthrough": "AWS::ACMPCA::Certificate/ApiPassthrough",
+        "CertificateAuthorityArn": "AWS::ACMPCA::Certificate/Arn",
+        "CertificateSigningRequest": "AWS::ACMPCA::Certificate.CertificateSigningRequest",
+        "SigningAlgorithm": "String",
+        "TemplateArn": "AWS::ACMPCA::Certificate/Arn",
+        "Validity": "AWS::ACMPCA::Certificate/Validity",
+        "ValidityNotBefore": "AWS::ACMPCA::Certificate/Validity",
+        "Certificate": "String",
+        "Arn": "AWS::ACMPCA::Certificate/Arn"
+      },
+      "required": [
+        "CertificateAuthorityArn",
+        "CertificateSigningRequest",
+        "SigningAlgorithm",
+        "Validity"
+      ]
+    },
+    "AWS::ACMPCA::Certificate.CertificateSigningRequest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::ACMPCA::Certificate/ApiPassthrough": {
+      "type": "structure",
+      "members": {
+        "Extensions": "AWS::ACMPCA::Certificate/Extensions",
+        "Subject": "AWS::ACMPCA::Certificate/Subject"
+      }
+    },
+    "AWS::ACMPCA::Certificate/Arn": {
+      "type": "string"
+    },
+    "AWS::ACMPCA::Certificate/CertificatePolicyList": {
+      "type": "list",
+      "member": "AWS::ACMPCA::Certificate/PolicyInformation"
+    },
+    "AWS::ACMPCA::Certificate/CustomAttribute": {
+      "type": "structure",
+      "members": {
+        "ObjectIdentifier": "AWS::ACMPCA::Certificate/CustomObjectIdentifier",
+        "Value": "String"
+      },
+      "required": [
+        "ObjectIdentifier",
+        "Value"
+      ]
+    },
+    "AWS::ACMPCA::Certificate/CustomAttributeList": {
+      "type": "list",
+      "member": "AWS::ACMPCA::Certificate/CustomAttribute"
+    },
+    "AWS::ACMPCA::Certificate/CustomExtension": {
+      "type": "structure",
+      "members": {
+        "Critical": "Boolean",
+        "ObjectIdentifier": "AWS::ACMPCA::Certificate/CustomObjectIdentifier",
+        "Value": "String"
+      },
+      "required": [
+        "ObjectIdentifier",
+        "Value"
+      ]
+    },
+    "AWS::ACMPCA::Certificate/CustomExtensionList": {
+      "type": "list",
+      "member": "AWS::ACMPCA::Certificate/CustomExtension"
+    },
+    "AWS::ACMPCA::Certificate/CustomObjectIdentifier": {
+      "type": "string"
+    },
+    "AWS::ACMPCA::Certificate/DnsName": {
+      "type": "string"
+    },
+    "AWS::ACMPCA::Certificate/EdiPartyName": {
+      "type": "structure",
+      "members": {
+        "PartyName": "String",
+        "NameAssigner": "String"
+      },
+      "required": [
+        "PartyName",
+        "NameAssigner"
+      ]
+    },
+    "AWS::ACMPCA::Certificate/ExtendedKeyUsage": {
+      "type": "structure",
+      "members": {
+        "ExtendedKeyUsageType": "String",
+        "ExtendedKeyUsageObjectIdentifier": "AWS::ACMPCA::Certificate/CustomObjectIdentifier"
+      }
+    },
+    "AWS::ACMPCA::Certificate/ExtendedKeyUsageList": {
+      "type": "list",
+      "member": "AWS::ACMPCA::Certificate/ExtendedKeyUsage"
+    },
+    "AWS::ACMPCA::Certificate/Extensions": {
+      "type": "structure",
+      "members": {
+        "CertificatePolicies": "AWS::ACMPCA::Certificate/CertificatePolicyList",
+        "ExtendedKeyUsage": "AWS::ACMPCA::Certificate/ExtendedKeyUsageList",
+        "KeyUsage": "AWS::ACMPCA::Certificate/KeyUsage",
+        "SubjectAlternativeNames": "AWS::ACMPCA::Certificate/GeneralNameList",
+        "CustomExtensions": "AWS::ACMPCA::Certificate/CustomExtensionList"
+      }
+    },
+    "AWS::ACMPCA::Certificate/GeneralName": {
+      "type": "structure",
+      "members": {
+        "OtherName": "AWS::ACMPCA::Certificate/OtherName",
+        "Rfc822Name": "AWS::ACMPCA::Certificate/Rfc822Name",
+        "DnsName": "AWS::ACMPCA::Certificate/DnsName",
+        "DirectoryName": "AWS::ACMPCA::Certificate/Subject",
+        "EdiPartyName": "AWS::ACMPCA::Certificate/EdiPartyName",
+        "UniformResourceIdentifier": "AWS::ACMPCA::Certificate/UniformResourceIdentifier",
+        "IpAddress": "AWS::ACMPCA::Certificate/IpAddress",
+        "RegisteredId": "AWS::ACMPCA::Certificate/CustomObjectIdentifier"
+      }
+    },
+    "AWS::ACMPCA::Certificate/GeneralNameList": {
+      "type": "list",
+      "member": "AWS::ACMPCA::Certificate/GeneralName"
+    },
+    "AWS::ACMPCA::Certificate/IpAddress": {
+      "type": "string"
+    },
+    "AWS::ACMPCA::Certificate/KeyUsage": {
+      "type": "structure",
+      "members": {
+        "DigitalSignature": "Boolean",
+        "NonRepudiation": "Boolean",
+        "KeyEncipherment": "Boolean",
+        "DataEncipherment": "Boolean",
+        "KeyAgreement": "Boolean",
+        "KeyCertSign": "Boolean",
+        "CRLSign": "Boolean",
+        "EncipherOnly": "Boolean",
+        "DecipherOnly": "Boolean"
+      }
+    },
+    "AWS::ACMPCA::Certificate/OtherName": {
+      "type": "structure",
+      "members": {
+        "TypeId": "AWS::ACMPCA::Certificate/CustomObjectIdentifier",
+        "Value": "String"
+      },
+      "required": [
+        "TypeId",
+        "Value"
+      ]
+    },
+    "AWS::ACMPCA::Certificate/PolicyInformation": {
+      "type": "structure",
+      "members": {
+        "CertPolicyId": "AWS::ACMPCA::Certificate/CustomObjectIdentifier",
+        "PolicyQualifiers": "AWS::ACMPCA::Certificate/PolicyQualifierInfoList"
+      },
+      "required": [
+        "CertPolicyId"
+      ]
+    },
+    "AWS::ACMPCA::Certificate/PolicyQualifierInfo": {
+      "type": "structure",
+      "members": {
+        "PolicyQualifierId": "String",
+        "Qualifier": "AWS::ACMPCA::Certificate/Qualifier"
+      },
+      "required": [
+        "PolicyQualifierId",
+        "Qualifier"
+      ]
+    },
+    "AWS::ACMPCA::Certificate/PolicyQualifierInfoList": {
+      "type": "list",
+      "member": "AWS::ACMPCA::Certificate/PolicyQualifierInfo"
+    },
+    "AWS::ACMPCA::Certificate/Qualifier": {
+      "type": "structure",
+      "members": {
+        "CpsUri": "String"
+      },
+      "required": [
+        "CpsUri"
+      ]
+    },
+    "AWS::ACMPCA::Certificate/Rfc822Name": {
+      "type": "string"
+    },
+    "AWS::ACMPCA::Certificate/Subject": {
+      "type": "structure",
+      "members": {
+        "Country": "String",
+        "Organization": "String",
+        "OrganizationalUnit": "String",
+        "DistinguishedNameQualifier": "String",
+        "State": "String",
+        "CommonName": "String",
+        "SerialNumber": "String",
+        "Locality": "String",
+        "Title": "String",
+        "Surname": "String",
+        "GivenName": "String",
+        "Initials": "String",
+        "Pseudonym": "String",
+        "GenerationQualifier": "String",
+        "CustomAttributes": "AWS::ACMPCA::Certificate/CustomAttributeList"
+      }
+    },
+    "AWS::ACMPCA::Certificate/UniformResourceIdentifier": {
+      "type": "string"
+    },
+    "AWS::ACMPCA::Certificate/Validity": {
+      "type": "structure",
+      "members": {
+        "Value": "Double",
+        "Type": "String"
+      },
+      "required": [
+        "Value",
+        "Type"
+      ]
+    },
+    "AWS::ACMPCA::CertificateAuthorityActivation": {
+      "type": "structure",
+      "members": {
+        "CertificateAuthorityArn": "String",
+        "Certificate": "String",
+        "CertificateChain": "String",
+        "Status": "String",
+        "CompleteCertificateChain": "String"
+      },
+      "required": [
+        "CertificateAuthorityArn",
+        "Certificate"
+      ]
+    },
     "AWS::APS::AnomalyDetector": {
       "type": "structure",
       "members": {

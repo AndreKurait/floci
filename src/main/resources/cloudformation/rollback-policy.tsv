@@ -1,4 +1,6 @@
+AWS::ACMPCA::Certificate	own
 AWS::ACMPCA::CertificateAuthority	own
+AWS::ACMPCA::CertificateAuthorityActivation	own
 AWS::ACMPCA::Permission	own
 AWS::APS::AnomalyDetector	own
 AWS::APS::ResourcePolicy	own
