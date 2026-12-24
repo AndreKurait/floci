@@ -29,4 +29,12 @@ public interface DnsForwardingRuleSource {
     default Optional<DnsAnswer> blocked(String accountId, String region, String vpcId, String name, int type) {
         return Optional.empty();
     }
+
+    /**
+     * Whether {@link #blocked} decides on the VPC's queries, so that one with a question nobody can read may not go
+     * on. A source that throws here fails the query.
+     */
+    default boolean hasFirewall(String accountId, String region, String vpcId) {
+        return false;
+    }
 }

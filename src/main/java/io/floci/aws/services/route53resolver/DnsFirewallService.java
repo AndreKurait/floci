@@ -761,9 +761,7 @@ public class DnsFirewallService {
      */
     public Optional<DnsAnswer> blocked(String accountId, String region, String vpcId, String name, int type) {
         try {
-            List<ObjectNode> groups = AccountAwareStorageBackend.scanInAccount(resolver.firewallAssociations(),
-                            accountId, key -> true).stream()
-                    .filter(held -> vpcId.equals(resolver.text(held, "VpcId")) && resolver.arnNamesRegion(held, region))
+            List<ObjectNode> groups = groupsOf(accountId, region, vpcId)
                     .sorted(Comparator.comparing(DnsFirewallService::byPriority)).toList();
             for (ObjectNode group : groups) {
                 List<ObjectNode> rules = AccountAwareStorageBackend.getInAccount(ruleStore, accountId,
@@ -784,6 +782,17 @@ public class DnsFirewallService {
             }
             throw e;
         }
+    }
+
+    /** Whether a rule group is associated with the VPC, whatever is in it. */
+    public boolean isAssociatedWith(String accountId, String region, String vpcId) {
+        return groupsOf(accountId, region, vpcId).findAny().isPresent();
+    }
+
+    private Stream<ObjectNode> groupsOf(String accountId, String region, String vpcId) {
+        return AccountAwareStorageBackend.scanInAccount(resolver.firewallAssociations(), accountId, key -> true)
+                .stream().filter(held -> vpcId.equals(resolver.text(held, "VpcId"))
+                        && resolver.arnNamesRegion(held, region));
     }
 
     private boolean matches(ObjectNode rule, String accountId, String name, int type) {

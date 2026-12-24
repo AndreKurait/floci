@@ -68,6 +68,11 @@ public class Route53ResolverDnsForwardingRules implements DnsForwardingRuleSourc
                 ? firewall.blocked(accountId, region, vpcId, name, type) : Optional.empty();
     }
 
+    @Override
+    public boolean hasFirewall(String accountId, String region, String vpcId) {
+        return config.services().route53resolver().enabled() && firewall.isAssociatedWith(accountId, region, vpcId);
+    }
+
     private static Optional<DnsForwardingRule> forwardingRuleFor(ObjectNode rule) {
         String domainName = text(rule, "DomainName");
         if (domainName == null || domainName.isBlank()) {

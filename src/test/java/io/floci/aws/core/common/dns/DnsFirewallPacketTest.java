@@ -116,6 +116,58 @@ class DnsFirewallPacketTest {
         }
     }
 
+    /** The resolver behind Floci might read a blocked name where the firewall reads none. */
+    @Test
+    void aQueryTheFirewallCannotReadGoesOnOnlyWithoutOne() throws Exception {
+        String vpc = vpc();
+        String group = group(vpc, 200);
+        rule(group, list("bad.example"), 10, BLOCK + "\"NXDOMAIN\"");
+        byte[] bad = DnsTestQuery.query("bad.example", 1, 1234);
+        byte[] twoQuestions = join(DnsTestQuery.query("good.example", 1, 1234),
+                Arrays.copyOfRange(bad, 12, bad.length));
+        twoQuestions[5] = 2;
+        byte[] unknownLabel = DnsTestQuery.query("a.example", 1, 1234);
+        unknownLabel[12] = 0x41;
+        List<byte[]> unreadable = List.of(twoQuestions, pointers(17), unknownLabel);
+
+        DatagramSocket server = listen(vpc);
+        try {
+            for (byte[] query : unreadable) {
+                byte[] answer = DnsTestQuery.ask(server, query);
+                assertEquals(1, rcode(answer));
+                assertEquals(12, answer.length);
+                assertEquals(1234, ByteBuffer.wrap(answer).getShort());
+            }
+            assertEquals(3, rcode(DnsTestQuery.ask(server, pointers(16))));
+        } finally {
+            close(server);
+        }
+        DatagramSocket elsewhere = listen(vpc());
+        try {
+            assertAddress(DnsTestQuery.ask(elsewhere, twoQuestions), "192.0.2.9", "two questions");
+            assertAddress(DnsTestQuery.ask(elsewhere, pointers(17)), "192.0.2.9", "pointers");
+        } finally {
+            close(elsewhere);
+        }
+    }
+
+    /** A query for {@code bad.example} whose name is found over {@code count} pointers, one to the next. */
+    private static byte[] pointers(int count) {
+        ByteBuffer query = ByteBuffer.allocate(512).put(DnsTestQuery.query("bad.example", 1, 1234), 0, 12);
+        int next = 18;
+        query.putShort((short) (0xC000 | next)).putShort((short) 1).putShort((short) 1);
+        for (int i = 1; i < count; i++) {
+            next += 2;
+            query.putShort((short) (0xC000 | next));
+        }
+        query.put(DnsTestQuery.query("bad.example", 1, 1234), 12, 13);
+        return Arrays.copyOf(query.array(), query.position());
+    }
+
+    private static byte[] join(byte[] first, byte[] second) {
+        return ByteBuffer.allocate(first.length + second.length).put(first).put(second).array();
+    }
+
     /** A server on the loopback for clients in {@code vpc}, which answers every name with one address. */
     private DatagramSocket listen(String vpc) throws Exception {
         DnsRecordSource records = name -> Optional.of(DnsAnswer.records(List.of("192.0.2.9"), 60));

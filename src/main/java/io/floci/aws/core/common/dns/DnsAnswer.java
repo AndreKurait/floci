@@ -28,6 +28,7 @@ public record DnsAnswer(List<DnsRecord> records, int ttlSeconds, boolean nameExi
     /** The response code of an answer that the source owns but cannot give. */
     static final int REFUSED = 5;
     static final int SERVER_FAILURE = 2;
+    static final int FORMAT_ERROR = 1;
 
     /** What the DNS server publishes for a name whose zone declares no TTL of its own. */
     public static final int DEFAULT_TTL_SECONDS = 60;
@@ -76,6 +77,11 @@ public record DnsAnswer(List<DnsRecord> records, int ttlSeconds, boolean nameExi
     /** A query that must not be answered because what decides about it failed. */
     static DnsAnswer serverFailure() {
         return new DnsAnswer(List.of(), 0, true, null, SERVER_FAILURE);
+    }
+
+    /** A query whose question cannot be read. */
+    static DnsAnswer formatError() {
+        return new DnsAnswer(List.of(), 0, true, null, FORMAT_ERROR);
     }
 
     public boolean isPublicAuthorityAnswer() {

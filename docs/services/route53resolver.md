@@ -216,7 +216,9 @@ A rule matches when its domain list names the query's name, or a `*` entry cover
 
 The firewall comes before resolver rules, private hosted zones and AWS endpoint names. Floci's own names
 (`localhost.floci.io` and the like) are never blocked, as containers find Floci by them. When the rules of a VPC can't be
-read, its queries fail with SERVFAIL, or pass if `FirewallFailOpen` is `ENABLED`.
+read, its queries fail with SERVFAIL, or pass if `FirewallFailOpen` is `ENABLED`. A query from
+such a VPC that does not ask for exactly one name, or whose name cannot be read whole, is answered with
+FORMERR and goes to no other resolver.
 
 What is not filtered:
 

@@ -441,6 +441,26 @@ class EmbeddedDnsServerTest {
                 dns.planQuery("db.corp.internal", CLIENT, MY_IP, 1).answer().orElseThrow().responseCode());
     }
 
+    @Test
+    void anUnreadableQueryFailsWhereNothingTellsWhetherThereIsAFirewall() {
+        DnsForwardingRuleSource unreadable = new DnsForwardingRuleSource() {
+            @Override
+            public List<DnsForwardingRule> rulesFor(String accountId, String region, String vpcId) {
+                return List.of();
+            }
+
+            @Override
+            public boolean hasFirewall(String accountId, String region, String vpcId) {
+                throw new IllegalStateException("unreadable");
+            }
+        };
+        EmbeddedDnsServer dns = withRules(List.of(), unreadable, clientVpc("vpc-a"));
+
+        assertEquals(DnsAnswer.SERVER_FAILURE,
+                dns.answerToUnreadable(CLIENT).orElseThrow().responseCode());
+        assertEquals(Optional.empty(), dns.answerToUnreadable("192.0.2.1"), "a client outside every VPC");
+    }
+
     private static DnsForwardingRuleSource blocking(BiFunction<String, Integer, Optional<DnsAnswer>> firewall) {
         return new DnsForwardingRuleSource() {
             @Override

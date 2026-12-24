@@ -121,6 +121,9 @@ public class EmbeddedDnsServer {
     /** Whether Floci's own listener addresses go on the bridge side: all but an operator's listen-address. */
     private volatile boolean guardsListeners = true;
     static final int DNS_PORT = 53;
+    /** RFC 1035: "names 255 octets or less", the root's included. */
+    private static final int MAX_NAME_OCTETS = 255;
+    private static final int MAX_NAME_POINTERS = 16;
     static final String LOOPBACK = "127.0.0.1";
     static final String INSTANCE_METADATA_ADDRESS = "169.254.169.254";
     /** The first label of that address's private DNS name. */
@@ -724,6 +727,28 @@ public class EmbeddedDnsServer {
             }
 
             int questionOffset = buf.position(); // always 12 for a standard query
+            if (qdCount == 1 && namesOneName(data, questionOffset)) {
+                return answerQuestion(vertx, data, senderHost, myIp, tcp, forwardsUnknownNames);
+            }
+            return vertx.<Optional<DnsAnswer>>executeBlocking(() -> answerToUnreadable(senderHost), false)
+                    .compose(answer -> answer.isPresent()
+                            ? Future.succeededFuture(buildQuestionlessResponse(txId, answer.get().responseCode()))
+                            : answerQuestion(vertx, data, senderHost, myIp, tcp, forwardsUnknownNames));
+        } catch (Exception e) {
+            LOG.debugv("DNS packet error: {0}", e.getMessage());
+            return Future.succeededFuture();
+        }
+    }
+
+    private Future<byte[]> answerQuestion(Vertx vertx, byte[] data, String senderHost, String myIp, boolean tcp,
+                                          boolean forwardsUnknownNames) {
+        try {
+            ByteBuffer buf = ByteBuffer.wrap(data);
+            short txId = buf.getShort();
+            short flags = buf.getShort();
+            short qdCount = buf.getShort();
+            int questionOffset = 12;
+            buf.position(questionOffset);
             String qname = readName(buf, data);
             short qtype = buf.getShort();
             short qclass = buf.getShort();
@@ -1358,6 +1383,28 @@ public class EmbeddedDnsServer {
         }
     }
 
+    /**
+     * The answer to a query whose question can't be read as one name, from a client in a VPC with a DNS Firewall. The
+     * resolver it would be passed on to might read a name the firewall blocks. Empty for any other client.
+     */
+    Optional<DnsAnswer> answerToUnreadable(String clientAddress) {
+        DnsClientVpcSource.ClientVpc origin = originForClient(clientAddress).vpc();
+        if (forwardingRuleSources == null || origin == null) {
+            return Optional.empty();
+        }
+        try {
+            for (DnsForwardingRuleSource source : forwardingRuleSources) {
+                if (source.hasFirewall(origin.accountId(), origin.region(), origin.vpcId())) {
+                    return Optional.of(DnsAnswer.formatError());
+                }
+            }
+            return Optional.empty();
+        } catch (RuntimeException e) {
+            LOG.warnv("DNS Firewall failed for an unreadable query, so it fails: {0}", e.getMessage());
+            return Optional.of(DnsAnswer.serverFailure());
+        }
+    }
+
     private ClientVpcs.Origin originForClient(String clientAddress) {
         return ClientVpcs.origin(clientVpcSources, clientAddress);
     }
@@ -1461,6 +1508,11 @@ public class EmbeddedDnsServer {
         return buildAnswerlessResponse(query, txId, questionOffset, questionEnd, (short) 0x8182);
     }
 
+    /** A failure without the question, which could not be read. */
+    private static byte[] buildQuestionlessResponse(short txId, int responseCode) {
+        return ByteBuffer.allocate(12).putShort(txId).putShort((short) (0x8180 | responseCode)).array();
+    }
+
     private static byte[] buildAnswerlessResponse(byte[] query, short txId, int questionOffset,
                                                   int questionEnd, short flags) {
         UdpPayload payload = udpPayload(query, questionEnd);
@@ -1529,12 +1581,43 @@ public class EmbeddedDnsServer {
         return Optional.of(address.toString());
     }
 
+    /**
+     * Whether the name at {@code position} is whole and {@link #readName} reads all of it: plain labels up to the root,
+     * at most 255 octets, and no more pointers than that follows.
+     */
+    static boolean namesOneName(byte[] data, int position) {
+        int octets = 0;
+        int pointers = 0;
+        int at = position;
+        while (at < data.length) {
+            int length = data[at] & 0xFF;
+            if (length == 0) {
+                return octets < MAX_NAME_OCTETS;
+            }
+            if ((length & 0xC0) == 0xC0) {
+                if (at + 1 >= data.length || ++pointers > MAX_NAME_POINTERS) {
+                    return false;
+                }
+                at = (length & 0x3F) << 8 | data[at + 1] & 0xFF;
+            } else if ((length & 0xC0) != 0) {
+                return false;
+            } else {
+                octets += length + 1;
+                at += length + 1;
+            }
+            if (octets >= MAX_NAME_OCTETS) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     static String readName(ByteBuffer buf, byte[] data) {
         return readName(buf, data, 0);
     }
 
     private static String readName(ByteBuffer buf, byte[] data, int depth) {
-        if (depth > 16) {
+        if (depth > MAX_NAME_POINTERS) {
             return "";
         }
         StringBuilder sb = new StringBuilder();
