@@ -555,6 +555,11 @@ PAGES = {
     ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
+    # "NetworkAclId": "The ID of the new network ACL to associate with the subnet", which for a delete is the default one
+    # and not that of the template.
+    ("AWS::EC2::SubnetNetworkAclAssociation", DELETE): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReplaceNetworkAclAssociation.html",
+        "alone": "AssociationId"},
     ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
     ("AWS::ApiGateway::DomainName", CREATE): DOMAIN_CERTIFICATES,

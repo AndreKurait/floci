@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -22,11 +23,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -53,8 +57,8 @@ import java.util.stream.Stream;
 public final class CfnHandlerAccess {
 
     /**
-     * What the template said of the primary identifier of the resource where its attributes do not, a JSON object: the
-     * user pool of a client, which the request that deletes the client names and no template gives any more.
+     * What the template said of the properties that the request to delete the resource names it by, a JSON object: the
+     * user pool of a client, which no template gives any more then.
      */
     public static final String IDENTIFIER_ATTR = "__FlociHandlerIdentifier";
 
@@ -202,7 +206,21 @@ public final class CfnHandlerAccess {
      */
     public Optional<String> refusal(String resourceType, Work work, String physicalId, Map<String, String> attributes,
                                     String region) {
-        return refusal(resourceType, needs(resourceType, work), physicalId, attributes, property -> null, region);
+        List<Need> needs = needs(resourceType, work);
+        if (work == Work.DELETE) {
+            JsonNode kept = kept(attributes);
+            Predicate<Need> told = need -> need.members().values().stream().allMatch(kept::has);
+            // An attachment has one kind of gateway, so what detaches the other kind does nothing to it.
+            if (needs.stream().anyMatch(need -> !need.members().isEmpty() && told.test(need))) {
+                needs.removeIf(told.negate());
+            }
+        }
+        return refusal(resourceType, needs, physicalId, attributes, property -> null, region);
+    }
+
+    private static JsonNode kept(Map<String, String> attributes) {
+        String kept = attributes.get(IDENTIFIER_ATTR);
+        return kept == null ? MissingNode.getInstance() : JacksonConfig.jsonMapper().readTree(kept);
     }
 
     private static List<Need> needs(String resourceType, Work work) {
@@ -220,10 +238,7 @@ public final class CfnHandlerAccess {
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return Optional.empty();
         }
-        String kept = attributes.get(IDENTIFIER_ATTR);
-        JsonNode identifiers = kept == null ? MissingNode.getInstance() : JacksonConfig.jsonMapper().readTree(kept);
-        Function<String, JsonNode> properties = property -> Optional.ofNullable(template.apply(property))
-                .orElseGet(() -> identifiers.get(property));
+        JsonNode kept = kept(attributes);
         ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();
         attributes.forEach((name, value) -> {
             if (!name.startsWith(HIDDEN_PREFIX)) {
@@ -232,7 +247,8 @@ public final class CfnHandlerAccess {
         });
         List<String> identifier = CfnHandlerRequests.identifier(resourceType);
         Map<String, String> identified = physicalId == null ? Map.of()
-                : identified(identifier, physicalId, model, properties);
+                : identified(identifier, physicalId, model, property -> Optional.ofNullable(template.apply(property))
+                        .orElseGet(() -> kept.get(property)));
         // A physical ID of several parts may have the ARN of what the resource is part of as one of them.
         Stream<String> parts = physicalId == null ? Stream.empty() : identifier.size() == 1 ? Stream.of(physicalId)
                 : Arrays.stream(physicalId.split("\\|"));
@@ -241,9 +257,10 @@ public final class CfnHandlerAccess {
                 .filter(AwsArnUtils::isArn).distinct().toList();
         Function<String, JsonNode> known = property -> identified.containsKey(property)
                 ? JsonNodeFactory.instance.stringNode(identified.get(property))
-                : Optional.ofNullable(properties.apply(property)).orElseGet(() -> model.get(property));
-        needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.parse(arn).service()
-                .equals(need.action().substring(0, need.action().indexOf(':')))).isPresent());
+                : Stream.of(template, model::get, kept::get).map(told -> told.apply(property)).filter(Objects::nonNull)
+                        .findFirst().orElse(null);
+        needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.isArnFor(arn, service(need.action())))
+                .isPresent());
         return anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null,
                 on(need, known).orElse(null), need.apart() ? List.of() : arns, Map.of(), ANY_TAGS),
                 bodiesOfHeld(need, known), region));
@@ -287,22 +304,50 @@ public final class CfnHandlerAccess {
     }
 
     /**
-     * What {@code properties} say of the primary identifier of a resource of the type, to be kept with one that is made
-     * as {@link #IDENTIFIER_ATTR}, or null where that is one property, which the physical ID tells.
+     * What {@code properties} say of what the request to delete a resource of the type names it by, for {@link #keep}:
+     * empty where the physical ID tells that.
      */
-    public static String identifier(String resourceType, JsonNode properties, UnaryOperator<JsonNode> resolve) {
+    public static ObjectNode told(String resourceType, JsonNode properties, UnaryOperator<JsonNode> resolve) {
+        Set<String> named = CfnHandlerRequests.needs(resourceType, Work.DELETE).stream()
+                .flatMap(need -> need.members().values().stream()).collect(Collectors.toCollection(TreeSet::new));
         List<String> identifier = CfnHandlerRequests.identifier(resourceType);
-        if (identifier.size() < 2) {
-            return null;
+        named.addAll(identifier);
+        if (identifier.size() == 1) {
+            named.removeAll(identifier);
         }
-        ObjectNode found = JacksonConfig.jsonMapper().createObjectNode();
-        for (String property : identifier) {
+        ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
+        for (String property : named) {
             JsonNode value = given(properties, resolve).apply(property);
             if (value != null && value.isString()) {
-                found.set(property, value);
+                told.set(property, value);
             }
         }
-        return found.isEmpty() ? null : found.toString();
+        return told;
+    }
+
+    /**
+     * Keeps with {@code resource} what its template {@code told}, as {@link #IDENTIFIER_ATTR}. A resource with an ARN
+     * of the service that deletes it is named by that, and what its template named may be only what it is part of, as
+     * the function of a version is: then no more than its identifier is kept.
+     */
+    public static void keep(StackResource resource, ObjectNode told) {
+        Map<String, String> attributes = resource.getAttributes();
+        List<String> services = CfnHandlerRequests.needs(resource.getResourceType(), Work.DELETE).stream()
+                .map(need -> service(need.action())).toList();
+        Stream<String> names = Stream.concat(Stream.ofNullable(resource.getPhysicalId()), attributes.entrySet().stream()
+                .filter(attribute -> !attribute.getKey().startsWith(HIDDEN_PREFIX)).map(Map.Entry::getValue));
+        if (names.anyMatch(name -> services.stream().anyMatch(service -> AwsArnUtils.isArnFor(name, service)))) {
+            told.retain(CfnHandlerRequests.identifier(resource.getResourceType()));
+        }
+        if (told.isEmpty()) {
+            attributes.remove(IDENTIFIER_ATTR);
+        } else {
+            attributes.put(IDENTIFIER_ATTR, told.toString());
+        }
+    }
+
+    private static String service(String action) {
+        return action.substring(0, action.indexOf(':'));
     }
 
     /** The ARN the property {@link Need#on} names gives. */

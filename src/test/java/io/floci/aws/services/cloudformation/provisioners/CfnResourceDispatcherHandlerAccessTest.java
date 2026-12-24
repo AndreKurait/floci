@@ -23,6 +23,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -483,6 +484,22 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals("CREATE_FAILED", failed.getStatus());
         assertEquals(Optional.empty(), dispatcher(office).deleteRefusal(failed, REGION));
         assertTrue(failed.getAttributes().get(CfnHandlerAccess.IDENTIFIER_ATTR).contains("office"));
+    }
+
+    /** A security group whose template drops its name gets another one. */
+    @Test
+    void whatATemplateNoLongerNamesIsNotKept() {
+        type = "AWS::EC2::SecurityGroup";
+        String named = "{\"Name\": \"one\", \"GroupName\": \"home\"}";
+
+        StackResource resource = dispatcher(CfnResourceAccesses.unchecked()).provision("Group", type,
+                mapper.readTree(named), engine(), REGION, ACCOUNT, "stack");
+        assertEquals("{\"GroupName\":\"home\"}", resource.getAttributes().get(CfnHandlerAccess.IDENTIFIER_ATTR));
+        StackResource moved = dispatcher(CfnResourceAccesses.unchecked()).provision("Group", type,
+                mapper.readTree("{\"Name\": \"one\"}"), engine(), REGION, ACCOUNT, "stack", "one",
+                resource.getAttributes(), event -> { }, mapper.readTree(named));
+        assertAllowed(moved);
+        assertFalse(moved.getAttributes().containsKey(CfnHandlerAccess.IDENTIFIER_ATTR));
     }
 
     @Test

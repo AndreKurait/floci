@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.WafV2StoredResourceArns;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,7 +28,6 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -148,14 +149,76 @@ class CfnHandlerAccessTest {
                         + ":userpool/us-east-1_office"))));
 
         for (String pool : List.of("us-east-1_office", "us-east-1_home")) {
-            String identifier = CfnHandlerAccess.identifier(client,
-                    JacksonConfig.jsonMapper().createObjectNode().put("UserPoolId", pool), UnaryOperator.identity());
-            assertEquals("{\"UserPoolId\":\"" + pool + "\"}", identifier);
-            assertEquals(pool.endsWith("home"), access.refusal(client, Work.DELETE, "c1", Map.of("ClientId", "c1",
-                    CfnHandlerAccess.IDENTIFIER_ATTR, identifier), REGION).isPresent(), pool);
+            Map<String, String> held = held(client, "c1", Map.of("ClientId", "c1"),
+                    JacksonConfig.jsonMapper().createObjectNode().put("UserPoolId", pool));
+            assertEquals("{\"UserPoolId\":\"" + pool + "\"}", held.get(CfnHandlerAccess.IDENTIFIER_ATTR));
+            assertEquals(pool.endsWith("home"),
+                    access.refusal(client, Work.DELETE, "c1", held, REGION).isPresent(), pool);
         }
-        assertNull(CfnHandlerAccess.identifier(TABLE_BUCKET, JacksonConfig.jsonMapper().createObjectNode()
-                .put("TableBucketName", "sales"), UnaryOperator.identity()));
+        assertEquals(Map.of(), held(TABLE_BUCKET, "sales", Map.of(), JacksonConfig.jsonMapper().createObjectNode()
+                .put("TableBucketName", "sales")));
+    }
+
+    /** What the stack keeps with a resource whose template is {@code template}. */
+    private static Map<String, String> held(String type, String physicalId, Map<String, String> attributes,
+                                            ObjectNode template) {
+        StackResource resource = new StackResource();
+        resource.setResourceType(type);
+        resource.setPhysicalId(physicalId);
+        resource.getAttributes().putAll(attributes);
+        CfnHandlerAccess.keep(resource, CfnHandlerAccess.told(type, template, UnaryOperator.identity()));
+        return resource.getAttributes();
+    }
+
+    /** Of what detaches a gateway, the action for the other kind does nothing to the one the template named. */
+    @Test
+    void aGatewayIsDetachedOnlyByWhoMayDetachThatOne() {
+        String igw = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":internet-gateway/igw-";
+        String vpc = on("Allow", "ec2:Detach*", "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":vpc/vpc-1");
+        String type = "AWS::EC2::VPCGatewayAttachment";
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode().put("VpcId", "vpc-1")
+                .put("InternetGatewayId", "igw-1");
+
+        assertEquals(Optional.empty(), delete(type, template, vpc, on("Allow", "ec2:DetachInternetGateway", igw + 1)));
+        assertTrue(delete(type, template, vpc, on("Allow", "ec2:DetachInternetGateway", igw + 2)).isPresent());
+        assertTrue(delete(type, template, statement("Allow", "ec2:DetachVpnGateway")).isPresent());
+        // A stack an older Floci made kept neither.
+        assertEquals(Optional.empty(), delete(type, JacksonConfig.jsonMapper().createObjectNode(),
+                statement("Allow", "ec2:DetachVpnGateway")));
+    }
+
+    /** What the request names beside the identifier is known from the template too. */
+    @Test
+    void aSelectionIsDeletedOnlyFromThePlanItsTemplateNamed() {
+        String plan = "arn:aws:backup:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":backup-plan:";
+        String type = "AWS::Backup::BackupSelection";
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode().put("BackupPlanId", "plan-1");
+
+        assertEquals(Optional.empty(), delete(type, template, on("Allow", "backup:*", plan + "plan-1")));
+        assertTrue(delete(type, template, on("Allow", "backup:*", plan + "plan-2")).isPresent());
+    }
+
+    private static Optional<String> delete(String type, ObjectNode template, String... statements) {
+        return new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(String.join(",", statements)))).refusal(type,
+                Work.DELETE, "one", held(type, "one", Map.of(), template), REGION);
+    }
+
+    /** The template of a version names its function, which the right to delete the version is none for. */
+    @Test
+    void aResourceWithAnArnIsDeletedByThatAndNotByWhatItIsPartOf() {
+        String type = "AWS::Lambda::Version";
+        String function = "arn:aws:lambda:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":function:web";
+        Map<String, String> held = held(type, function + ":1", Map.of("Version", "1"),
+                JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", "web"));
+
+        assertEquals(Map.of("Version", "1"), held);
+        assertEquals(Optional.empty(), delete(type, function + ":1", held, function + ":1"));
+        assertTrue(delete(type, function + ":1", held, function).isPresent());
+    }
+
+    private static Optional<String> delete(String type, String physicalId, Map<String, String> held, String allowed) {
+        return new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(on("Allow", "lambda:*", allowed)))).refusal(
+                type, Work.DELETE, physicalId, held, REGION);
     }
 
     /** A delete does not say which cluster, group or function the resource is part of; the stack holds its ARN. */

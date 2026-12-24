@@ -728,7 +728,8 @@ are all it may need, more than one request takes, so Floci asks for less:
   [`CreateTableBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_CreateTableBucket.html) does.
 - A refusal comes before the resource is touched.
 - Deleting a resource that is part of another one, as a client is of a user pool, is decided on the one its template named
-  when it was last changed. For a stack an older Floci made, any one that the caller may delete from will do until then.
+  when it was last changed, and so is what detaches a gateway: `ec2:DetachInternetGateway` on the internet gateway it
+  named. For a stack an older Floci made, any one that the caller may delete from will do until then.
 - A resource none of whose properties the update changes needs nothing, and nothing is done to it: one that was deleted
   outside the stack is not made again. The encryption, the tags and the other settings are each written only when the
   update changes them.
