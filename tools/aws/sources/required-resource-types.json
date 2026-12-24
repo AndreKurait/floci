@@ -1,14 +1,181 @@
 {
   "_source": {
     "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html"
     ],
     "fetcher": "tools/aws/fetch_required_resource_types.py",
-    "retrieved": "2026-12-14",
+    "retrieved": "2026-12-24",
     "note": "Each action of each page's actions table with its resource type cells, an asterisk marking a required type, and each of its scenarios' by the scenario's name, copied as they stand."
   },
   "namespaces": {
+    "budgets": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
+      "actions": {
+        "CreateBudgetAction": [
+          "budgetAction*"
+        ],
+        "DeleteBudgetAction": [
+          "budgetAction*"
+        ],
+        "DescribeBudgetAction": [
+          "budgetAction*"
+        ],
+        "DescribeBudgetActionHistories": [
+          "budgetAction*"
+        ],
+        "DescribeBudgetActionsForAccount": [],
+        "DescribeBudgetActionsForBudget": [
+          "budget*"
+        ],
+        "ExecuteBudgetAction": [
+          "budgetAction*"
+        ],
+        "ListTagsForResource": [
+          "budget",
+          "budgetAction"
+        ],
+        "ModifyBudget": [
+          "budget*"
+        ],
+        "TagResource": [
+          "budget",
+          "budgetAction"
+        ],
+        "UntagResource": [
+          "budget",
+          "budgetAction"
+        ],
+        "UpdateBudgetAction": [
+          "budgetAction*"
+        ],
+        "ViewBudget": [
+          "budget*"
+        ]
+      },
+      "scenarios": {}
+    },
+    "codepipeline": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
+      "actions": {
+        "AcknowledgeJob": [],
+        "AcknowledgeThirdPartyJob": [],
+        "CreateCustomActionType": [
+          "actiontype*"
+        ],
+        "CreatePipeline": [
+          "pipeline*"
+        ],
+        "DeleteCustomActionType": [
+          "actiontype*"
+        ],
+        "DeletePipeline": [
+          "pipeline*"
+        ],
+        "DeleteWebhook": [
+          "webhook*"
+        ],
+        "DeregisterWebhookWithThirdParty": [
+          "webhook*"
+        ],
+        "DisableStageTransition": [
+          "stage*"
+        ],
+        "EnableStageTransition": [
+          "stage*"
+        ],
+        "GetActionType": [],
+        "GetJobDetails": [],
+        "GetPipeline": [
+          "pipeline*"
+        ],
+        "GetPipelineExecution": [
+          "pipeline*"
+        ],
+        "GetPipelineState": [
+          "pipeline*"
+        ],
+        "GetThirdPartyJobDetails": [],
+        "ListActionExecutions": [
+          "pipeline*"
+        ],
+        "ListActionTypes": [],
+        "ListDeployActionExecutionTargets": [
+          "pipeline*"
+        ],
+        "ListPipelineExecutions": [
+          "pipeline*"
+        ],
+        "ListPipelines": [],
+        "ListRuleExecutions": [
+          "pipeline*"
+        ],
+        "ListRuleTypes": [],
+        "ListTagsForResource": [
+          "actiontype",
+          "pipeline",
+          "webhook"
+        ],
+        "ListWebhooks": [
+          "webhook*"
+        ],
+        "OverrideStageCondition": [
+          "stage*"
+        ],
+        "PollForJobs": [
+          "actiontype*"
+        ],
+        "PollForThirdPartyJobs": [],
+        "PutActionRevision": [
+          "action*"
+        ],
+        "PutApprovalResult": [
+          "action*"
+        ],
+        "PutJobFailureResult": [],
+        "PutJobSuccessResult": [],
+        "PutThirdPartyJobFailureResult": [],
+        "PutThirdPartyJobSuccessResult": [],
+        "PutWebhook": [
+          "pipeline*",
+          "webhook*"
+        ],
+        "RegisterWebhookWithThirdParty": [
+          "webhook*"
+        ],
+        "RetryStageExecution": [
+          "stage*"
+        ],
+        "RollbackStage": [
+          "stage*"
+        ],
+        "StartPipelineExecution": [
+          "pipeline*"
+        ],
+        "StopPipelineExecution": [
+          "pipeline*"
+        ],
+        "TagResource": [
+          "actiontype",
+          "pipeline",
+          "webhook"
+        ],
+        "UntagResource": [
+          "actiontype",
+          "pipeline",
+          "webhook"
+        ],
+        "UpdateActionType": [
+          "actiontype*"
+        ],
+        "UpdatePipeline": [
+          "pipeline*"
+        ]
+      },
+      "scenarios": {}
+    },
     "ec2": {
       "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
       "actions": {

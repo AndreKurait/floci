@@ -393,9 +393,10 @@ resource's ARN names the resource by it (`with_same_as_arn`: TagMFADevice's `Ser
 member's identifier names is named through that member (`with_formats`: GetServiceLinkedRoleDeletionStatus's
 `DeletionTaskId`, the role the task deleted).
 Which types an action always acts on, which neither botocore nor the Service Reference says, comes from one more
-source, granted for Identity Store and EC2: their pages of the Service Authorization Reference, whose actions table
-marks each required type with an asterisk, which its own script vendors as it stands (`REQUIRED_TYPE_SOURCE`). A
-required type no member names is named through the id of the resource the request names, whose botocore record holds it
+source, granted for the services of its script's `PAGES`: their pages of the Service Authorization Reference, whose
+actions table marks each required type with an asterisk, which that script vendors as it stands
+(`REQUIRED_TYPE_SOURCE`). A required type no member names is named through the id of the resource the request names,
+whose botocore record holds it
 (`with_record_through`: DeleteGroupMembership's group and user, through its `MembershipId`), or found by the members
 of a lookup returning its id, each way the request may give them apart (`with_lookup_find`: GetUserId's user, by its
 `IdentityStoreId` and its `AlternateIdentifier`'s `ExternalId` or `UniqueAttribute`), which the reader asks the
@@ -464,9 +465,10 @@ the approval team associated with the `Action` of Payment Cryptography's Disasso
 A request checked as another operation's action, giving a list of what that operation names one of, names each of them
 (`with_batched`: Marketplace Catalog's BatchDescribeEntities). One naming nothing, whose action acts on a type that is
 every resource of another, its format ending in `*` for the other's variable, names that type (`with_every_one`:
-Marketplace Discovery's SearchListings, on `AllListings`). A variable that no member fills, of a thing botocore documents
-with the one value it takes ("Fixed value: AWSMarketplace"), is that value (`fixed`, `with_single_values`: the catalog of
-a Discovery request).
+Marketplace Discovery's SearchListings, on `AllListings`), and one listing what an account has, whose action requires a
+type (`REQUIRED_TYPE_SOURCE`), names every one of it (`with_every_required`: Budgets' DescribeBudgets, on `budget/*`).
+A variable that no member fills, of a thing botocore documents with the one value it takes ("Fixed value:
+AWSMarketplace"), is that value (`fixed`, `with_single_values`: the catalog of a Discovery request).
 
 DeleteDeliverySource retains the fork's source-scoped authorization. The API refuses deletion while deliveries
 exist, and the CloudWatch Logs guide grants deletion on scoped delivery/source/destination ARNs, without `*`.
@@ -1128,7 +1130,7 @@ _MEMBER_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 # Service Authorization Reference marks them ("Resource types (*required)": DeleteGroupMembership's `Group*`,
 # `GroupMembership*`, `Identitystore*` and `User*`), which neither botocore nor the Service Reference says.
 #
-# Granted for Identity Store and EC2 (tools/aws/fetch_required_resource_types.py's `PAGES`). Its file is written by
+# Granted for the services of `PAGES` in tools/aws/fetch_required_resource_types.py. Its file is written by
 # its own script from those pages, unchanged, and the generator only reads it (`required_types`, `scenario_types`): a
 # required type no member names is one the service finds from what it holds, through the record of the resource the
 # request names (`with_record_through`) or by the members a lookup names it by (`with_lookup_find`), and one a
@@ -6307,11 +6309,14 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     if uses is not None and not (uses and all("action" in use for use in uses)):
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
-    resources = with_required_made(resources, operation, required_types(upstream["action"], types))
+    required = required_types(upstream["action"], types)
+    resources = with_required_made(resources, operation, required)
     resources = with_used(resources, scenario_types(upstream["action"], types)
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
     resources = with_batched(resources, operation, upstream["action"], types, formats, models)
     resources = with_every_one(resources, types, formats)
+    resources = with_every_required(resources, operation, formats, required,
+                                    account_members(models, operation.split(":", 1)[1]))
     resources = with_single_values(resources, formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
@@ -6402,6 +6407,38 @@ def with_every_one(resources: list[dict], types: list[str], formats: dict[str, s
         return resources
     each = {re.sub(r"\$\{\w+}$", "*", format_) for format_ in formats.values() if format_.endswith("}")}
     return [{"type": kind, "fill": {}} for kind in types if formats.get(kind) in each]
+
+
+# The name of an operation answering what an account has, by the things it lists: `DescribeBudgets`, `SearchDashboards`,
+# Elastic Beanstalk's `ListAvailableSolutionStacks`.
+LISTING_RE = re.compile(r"^(?:Describe|List|Search)(?:All|Available)?(?P<things>[A-Z]\w*?)(?:V\d+)?$")
+
+
+def lists_every(name: str, kind: str) -> bool:
+    """Whether the operation is named as listing every resource of the type, in the plural (`ListWebhooks` a `webhook`),
+    or as answering for the whole account (`DescribeBudgetNotificationsForAccount`). One naming other things of a
+    resource is not: QuickSight's `ListUserGroups` lists the groups of the one `user` its request names."""
+    if name.endswith("ForAccount"):
+        return True
+    listed = LISTING_RE.match(name)
+    thing = re.sub(r"[^a-z0-9]", "", kind.lower())
+    plural = thing[:-1] + "ies" if thing.endswith("y") else thing[:-3] + "ses" if thing.endswith("sis") else thing + "s"
+    return listed is not None and listed.group("things").lower() == plural
+
+
+def with_every_required(resources: list[dict], operation: str, formats: dict[str, str], required: set[str],
+                        accounts: list[str]) -> list[dict]:
+    """The resources, or, for a request naming none that lists what the account has (`lists_every`), every one of each
+    type the vendored Service Authorization Reference marks its action as requiring (`required_types`), in the account
+    the request names. The reference: "If you specify a resource-level permission ARN in a statement using this action,
+    then it must be of this type", so such a grant covers the list too, and AWS refuses Budgets' DescribeBudgets on
+    `budget/*`. A type it lists without the asterisk is not one a list is checked on: AWS's refusals of CloudWatch's
+    ListMetrics, with its `dataset`, name no resource, and SES checks a ListRecommendations naming no `identity` on
+    `*`."""
+    name = operation.split(":", 1)[1]
+    if resources or not required <= set(formats) or not all(lists_every(name, kind) for kind in required):
+        return resources
+    return with_account([{"type": kind, "fill": {}} for kind in sorted(required)], formats, accounts)
 
 
 # A member documented with the one value it takes: Marketplace Catalog's `Catalog`, "The catalog related to the request.

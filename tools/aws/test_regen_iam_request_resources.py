@@ -10436,6 +10436,38 @@ def test_a_search_acts_on_every_resource_its_types_format_ends_open_for():
     assert r.with_every_one([], ["AllListings"], {"AllListings": ENTITY_FORMATS["AllListings"]}) == []
 
 
+def test_a_list_of_what_an_account_has_acts_on_every_one_of_the_type_its_action_requires():
+    formats = {"budget": "arn:${Partition}:budgets::${Account}:budget/${BudgetName}",
+               "policy": "arn:${Partition}:svc:${Region}:${Account}:policy/${PolicyName}"}
+    every = [{"type": "budget", "fill": {}, "account": "AccountId"}]
+
+    def listed(operation: str, required: str = "budget", resources=()) -> list[dict]:
+        return r.with_every_required(list(resources), operation, formats, {required}, ["AccountId"])
+
+    assert listed("budgets:DescribeBudgets") == listed("budgets:DescribeBudgetNotificationsForAccount") == every
+    assert listed("svc:ListAllPoliciesV2", "policy") == [dict(every[0], type="policy")]
+    # What one of them has, a request naming one already and a type not required are no list of them all.
+    assert listed("budgets:ListBudgetGroups") == listed("budgets:UpdateBudget") == []
+    named = [{"type": "budget", "fill": {"BudgetName": "BudgetName"}}]
+    assert listed("budgets:DescribeBudgets", resources=named) == named
+    assert r.with_every_required([], "budgets:DescribeBudgets", formats, set(), ["AccountId"]) == []
+
+
+def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+
+    def acts_on(operation: str) -> list[tuple]:
+        return [(row.get("type"), row.get("fill")) for row in table[operation]["resources"]]
+
+    for operation, kind in (("budgets:DescribeBudgets", "budget"),
+                            ("budgets:DescribeBudgetNotificationsForAccount", "budget"),
+                            ("codepipeline:ListWebhooks", "webhook")):
+        assert acts_on(operation) == [(kind, {})], operation
+    # The reference lists this type too, and does not require it.
+    for operation in ("cloudwatch:ListMetrics", "cloudwatch:GetMetricData"):
+        assert acts_on(operation) == [], operation
+
+
 def test_a_variable_no_member_fills_takes_the_one_value_its_thing_is_documented_with():
     values = r.single_values({"svc": entity_catalog_model()})
     assert values == {r.stem("Catalog"): "TheMarket"}

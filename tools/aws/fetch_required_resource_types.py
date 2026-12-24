@@ -40,6 +40,8 @@ import http_fetch
 
 # The namespaces the source is granted for, each with its page of the Service Authorization Reference.
 PAGES = {
+    "budgets": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
+    "codepipeline": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
     "ec2": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
     "identitystore": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
 }

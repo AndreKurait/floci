@@ -3831,6 +3831,41 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(200);
     }
 
+    /** A list of the account's webhooks is checked on every webhook of the Region, {@code webhook:*}. */
+    @Test
+    void aListOfWebhooksIsCheckedOnEveryWebhook() {
+        String every = "arn:aws:codepipeline:" + REGION + ":" + ACCOUNT + ":webhook:*";
+        String action = "codepipeline:ListWebhooks";
+        User user = user("res-webhooks");
+
+        user.policy(allowOn(action, every));
+        send(user, "codepipeline", "CodePipeline_20150709.ListWebhooks", "1.1", "{}").statusCode(200);
+        user.policy(allowOn(action, every.replace("*", "source")));
+        refusedJson(send(user, "codepipeline", "CodePipeline_20150709.ListWebhooks", "1.1", "{}"),
+                action + " on resource: " + every);
+        user.policy(allowOn("codepipeline:*", "*") + "," + denyOn(action, every));
+        refusedJson(send(user, "codepipeline", "CodePipeline_20150709.ListWebhooks", "1.1", "{}"),
+                action + " on resource: " + every);
+    }
+
+    /** A list of the account's budgets, or of their notifications, is checked on every budget, {@code budget/*}. */
+    @Test
+    void aListOfBudgetsIsCheckedOnEveryBudget() {
+        String arn = createdBudget("res-budget-listed-" + suffix(), null);
+        String every = "arn:aws:budgets::" + ACCOUNT + ":budget/*";
+        String account = "{\"AccountId\":\"" + ACCOUNT + "\"}";
+        User user = user("res-budget-list");
+
+        for (String operation : List.of("DescribeBudgets", "DescribeBudgetNotificationsForAccount")) {
+            user.policy(allowOn("budgets:ViewBudget", every));
+            budgets(user, operation, account).statusCode(200);
+            user.policy(allowOn("budgets:ViewBudget", arn));
+            refusedJson(budgets(user, operation, account), "budgets:ViewBudget on resource: " + every);
+            user.policy(allowOn("budgets:ViewBudget", "*") + "," + denyOn("budgets:ViewBudget", every));
+            refusedJson(budgets(user, operation, account), "budgets:ViewBudget on resource: " + every);
+        }
+    }
+
     /**
      * An {@code aws:ResourceTag} condition reads the tags Budgets holds on the budget a request names, as TagResource
      * leaves them, so an allow on one team's tag lets the caller read that team's budget and not another's.

@@ -3178,7 +3178,10 @@ a type no other member names and the request does not make: `RunInstances`, `Req
 launch specification attaches, and an application status check on the subnet and security group of each path's source
 and of each of its destinations. A type more than one such field names is checked on the resource each one names.
 `CreateImage`, which makes a snapshot of each of its instance's volumes, is
-checked on `snapshot/*` alone. Every other request is checked on `*`, as is an
+checked on `snapshot/*` alone. A list of everything an account has is checked on every resource of the type its action
+requires in the Service Authorization Reference: Budgets' `DescribeBudgets` on `budget/*`, CodePipeline's `ListWebhooks`
+on `webhook:*`. A type the reference lists without requiring it is not one a list
+is checked on, as `dataset` for CloudWatch's `ListMetrics`. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make
 iam-request-resources-check` re-derives the table from the pinned botocore, `make
 iam-request-resources-verify` checks it against AWS, and the namespaces it does not read yet are
