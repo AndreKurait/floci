@@ -7029,6 +7029,41 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(200).body("FailedEntryCount", equalTo(1));
     }
 
+    /** An entry's source is checked on the bus that entry goes to, not on the bus of another entry. */
+    @Test
+    void anEventIsCheckedWithItsSourceOnTheBusItGoesTo() {
+        String bus = "res-bus-" + suffix();
+        admin("events").header("X-Amz-Target", "AWSEvents.CreateEventBus").contentType("application/x-amz-json-1.1")
+                .body("{\"Name\":\"" + bus + "\"}").post("/").then().statusCode(200);
+        cleanup.register(() -> admin("events").header("X-Amz-Target", "AWSEvents.DeleteEventBus")
+                .contentType("application/x-amz-json-1.1").body("{\"Name\":\"" + bus + "\"}").post("/"));
+        User user = user("events-each-bus");
+        user.policy(allowSource("event-bus/" + bus, "com.example.store") + ","
+                + allowSource("event-bus/default", "com.example.other"));
+
+        String own = event("com.example.store", bus);
+        String byDefault = "{\"Source\":\"com.example.other\",\"DetailType\":\"made\",\"Detail\":\"{}\"}";
+        putEntries(user, own, byDefault).statusCode(200).body("FailedEntryCount", equalTo(0));
+        putEntries(user, byDefault, own).statusCode(200).body("FailedEntryCount", equalTo(0));
+        refusedJson(putEntries(user, own, event("com.example.other", bus)), "events:PutEvents");
+        refusedJson(putEntries(user, byDefault, own, event("com.example.store", "default")), "events:PutEvents");
+    }
+
+    private static String allowSource(String bus, String source) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"events:PutEvents\",\"Resource\":\"" + EVENTS + bus
+                + "\",\"Condition\":{\"StringEquals\":{\"events:source\":\"" + source + "\"}}}";
+    }
+
+    private static String event(String source, String bus) {
+        return "{\"Source\":\"" + source + "\",\"DetailType\":\"made\",\"Detail\":\"{}\",\"EventBusName\":\"" + bus
+                + "\"}";
+    }
+
+    private static ValidatableResponse putEntries(User user, String... entries) {
+        return user.json("events", "AWSEvents.PutEvents", "1.1")
+                .body("{\"Entries\":[" + String.join(",", entries) + "]}").post("/").then();
+    }
+
     /** {@code PutEvents} of an entry on the default bus for each source and detail type pair, as {@code user}. */
     private static ValidatableResponse publish(User user, String... pairs) {
         StringBuilder entries = new StringBuilder();

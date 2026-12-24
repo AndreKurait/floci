@@ -146,8 +146,8 @@ to the list of resources."
 - A change that names no entity yet, with no `Identifier` or with `@1`, is checked on every entity of its type
   (`AWSMarketplace/AmiProduct/*`). A later change of the request that names it by the change
   (`$CreateProductChange.Entity.Identifier`) needs the same.
-- Every change's type must be allowed on every entity the request names. A policy that allows one change type on one
-  entity and another type on another refuses a request with both changes, so send them apart.
+- Each change's type must be allowed on the entity that change names, and every change's type on
+  `AWSMarketplace/ChangeSet/*`.
 - The `ChangeSetTags` need `aws-marketplace:TagResource` on `AWSMarketplace/ChangeSet/*`. A change's `EntityTags` are
   not kept on its entity, and are not checked.
 - `aws:ResourceTag` gives the tags of an entity Floci holds. The new change set and a new entity have none there, so an

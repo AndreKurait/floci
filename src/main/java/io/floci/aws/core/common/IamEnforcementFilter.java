@@ -2136,7 +2136,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
             List<Map<String, List<String>>> batchContexts = "dynamodb".equals(credentialScope)
                     ? conditionContextResolver.dynamoDbBatchConditionContexts(action, ctx, resource) : null;
-            List<Map<String, List<String>>> resourceContexts = targetContexts;
+            // An entry AWS authorizes on its own gives its keys to what it names alone.
+            List<Map<String, List<String>>> resourceContexts = action.equals(operationAction)
+                    ? IamConditionContextResolver.ofEntriesNaming(resource, action, ctx, targetContexts)
+                    : targetContexts;
             boolean target = RequestResources.isTarget(operationAction, resource);
             int ownContext = target ? targetIndex++ : -1;
             if (target && !"*".equals(resource) && targets == targetContexts.size()) {

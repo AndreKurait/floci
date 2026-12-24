@@ -113,6 +113,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -2287,7 +2288,10 @@ public class IamConditionContextResolver {
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
                     filled, has, named, found, spelling), Map.of()));
         }
-        ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each)));
+        List<Set<String>> resources = RequestResources.ofEntries(operation == null ? action : operation, list, ctx,
+                regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
+                storedResourceFinder(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
+        ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each), resources));
         return each.getFirst().isEmpty() ? null : each.getFirst();
     }
 
@@ -2445,13 +2449,45 @@ public class IamConditionContextResolver {
         }
         if (metrics.size() > 1) {
             Set<String> keys = metrics.stream().flatMap(metric -> metric.keySet().stream()).collect(Collectors.toSet());
-            ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(keys, metrics));
+            ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(keys, metrics, List.of()));
         }
         return metrics.getFirst();
     }
 
-    /** The keys read from each entry's fields and every entry's own reading, as a request's are kept on it. */
-    private record EntryConditions(Set<String> keys, List<Map<String, List<String>>> each) {
+    /**
+     * Those of {@code contexts} the request {@code ctx} carries for {@code action} that {@code resource} is checked
+     * with, where AWS authorizes the request's entries one by one ({@link #entryContexts}): the ones holding the keys
+     * of an entry naming it, as each entry sent alone would be checked. An event bus is checked with the source of
+     * each event sent to it, not of one sent to another bus. All of them for any other request, and for a resource no
+     * entry is read to name.
+     */
+    public static List<Map<String, List<String>>> ofEntriesNaming(String resource, String action,
+                                                                  ContainerRequestContext ctx,
+                                                                  List<Map<String, List<String>>> contexts) {
+        return ctx.getProperty(ENTRY_CONDITIONS + action) instanceof EntryConditions entries
+                ? entries.naming(resource, contexts) : contexts;
+    }
+
+    /**
+     * The keys read from each entry's fields, every entry's own reading and the resources each names
+     * ({@link RequestResources#ofEntries}), as a request's are kept on it.
+     */
+    private record EntryConditions(Set<String> keys, List<Map<String, List<String>>> each,
+                                   List<Set<String>> resources) {
+        /** Those of {@code contexts} holding the keys of an entry naming {@code resource}; all where none does. */
+        List<Map<String, List<String>>> naming(String resource, List<Map<String, List<String>>> contexts) {
+            if (resources.size() != each.size() || resources.stream().noneMatch(named -> named.contains(resource))) {
+                return contexts;
+            }
+            return contexts.stream().filter(context -> IntStream.range(0, each.size())
+                    .anyMatch(entry -> resources.get(entry).contains(resource) && holdsKeysOf(context, entry)))
+                    .toList();
+        }
+
+        private boolean holdsKeysOf(Map<String, List<String>> context, int entry) {
+            return keys.stream().allMatch(key -> Objects.equals(context == null ? null : context.get(key),
+                    each.get(entry).get(key)));
+        }
     }
 
     /**
@@ -5110,11 +5146,11 @@ public class IamConditionContextResolver {
      * {@code dynamodb:Select} and {@code dynamodb:ReturnValues}: one set for each return mode a write asks for, and a
      * batch's those of its entries for the table {@code resource} names. The table is found in {@code region} of
      * {@code accountId}, the caller's. A request whose entries AWS authorizes one by one gives a set for each entry
-     * ({@link #entryConditions}). One empty set when the request gives none.
+     * naming {@code resource} ({@link #entryConditions}). One empty set when the request gives none.
      */
     public List<Map<String, List<String>>> requestContexts(String action, SentRequest request, String resource,
                                                            String region, String accountId) {
-        List<Map<String, List<String>>> carried = entryConditions(action, request, region, accountId);
+        List<Map<String, List<String>>> carried = entryConditions(action, request, resource, region, accountId);
         JsonNode body = request.body();
         List<Map<String, List<String>>> own = List.of(Map.of());
         if (action.startsWith("dynamodb:") && body != null && body.isObject()) {
@@ -5139,11 +5175,12 @@ public class IamConditionContextResolver {
     /**
      * The keys a request for {@code action} carries ({@link #requestConditions(String, SentRequest, String, String)}):
      * for a JSON request of several entries AWS authorizes one by one ({@link RequestConditionKeys#entryList}:
-     * PutEvents' {@code Entries}), one set for each entry, the keys read from its fields holding its values alone, as
-     * {@link #entryContexts} gives the same request made directly; for any other, one set, empty where it carries none.
+     * PutEvents' {@code Entries}), one set for each entry naming {@code resource}, or for each where none is read to,
+     * the keys read from its fields holding its values alone, as {@link #entryContexts} and {@link #ofEntriesNaming}
+     * give the same request made directly; for any other, one set, empty where it carries none.
      */
-    private List<Map<String, List<String>>> entryConditions(String action, SentRequest request, String region,
-                                                            String accountId) {
+    private List<Map<String, List<String>>> entryConditions(String action, SentRequest request, String resource,
+                                                            String region, String accountId) {
         String list = RequestConditionKeys.entryList(action);
         JsonNode body = request.body();
         JsonNode entries = list == null || body == null ? null : body.path(list);
@@ -5157,6 +5194,13 @@ public class IamConditionContextResolver {
             ObjectNode alone = ((ObjectNode) body).deepCopy();
             alone.putArray(list).add(entry);
             each.add(Objects.requireNonNullElse(jsonRequestConditions(action, alone, region, accountId), Map.of()));
+        }
+        List<Set<String>> resources = RequestResources.ofEntries(action, list, request,
+                regionResolver.partitionForRegion(region), region, accountId,
+                storedResourceFinder(action.substring(0, action.indexOf(':'))));
+        if (resources.size() == each.size() && resources.stream().anyMatch(named -> named.contains(resource))) {
+            return IntStream.range(0, each.size()).filter(entry -> resources.get(entry).contains(resource))
+                    .mapToObj(each::get).toList();
         }
         return each;
     }

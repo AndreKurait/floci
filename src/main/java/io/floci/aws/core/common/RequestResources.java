@@ -1099,6 +1099,45 @@ public final class RequestResources {
         return ofRequest(operation, SentRequest.json(body), partition, region, accountId, stored);
     }
 
+    /**
+     * What each entry of {@code list} names, of a JSON request whose entries AWS authorizes one by one
+     * ({@link RequestConditionKeys#entryList}), in their order: the resources {@link #of} reads from the request with
+     * that entry alone in its list, so the bus one of PutEvents' {@code Entries} goes to, and what the request names or
+     * makes whichever its entries are (a Marketplace change set) with each. Empty for a request without the list, or an
+     * operation the table does not read.
+     */
+    static List<Set<String>> ofEntries(String operation, String list, ContainerRequestContext ctx, String partition,
+                                       String region, String accountId, StoredResourceArns stored,
+                                       Map<String, String> labels) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        List<RequestResourceMembers.Resource> resources = operation == null || !readable(table, operation) ? null
+                : served(operation, table.operations().get(operation), ctx);
+        if (resources == null || !IamConditionContextResolver.formParameters(ctx).isEmpty()) {
+            return List.of();
+        }
+        JsonNode body = located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels);
+        return eachAlone(body, list, alone -> named(operation, resources, formats(table, operation), Map.of(), alone,
+                partition, region, accountId, stored));
+    }
+
+    /** As above, for a request that is not an HTTP request of its own, read as {@link #ofRequest} reads it. */
+    static List<Set<String>> ofEntries(String operation, String list, SentRequest request, String partition,
+                                       String region, String accountId, StoredResourceArns stored) {
+        return eachAlone(request.body(), list, alone -> ofRequest(operation, SentRequest.json(alone), partition, region,
+                accountId, stored));
+    }
+
+    private static List<Set<String>> eachAlone(JsonNode body, String list, Function<JsonNode, List<String>> named) {
+        if (body == null || !body.path(list).isArray()) {
+            return List.of();
+        }
+        List<Set<String>> each = new ArrayList<>();
+        for (JsonNode entry : body.path(list)) {
+            each.add(Set.copyOf(named.apply(alone(body, list, entry))));
+        }
+        return List.copyOf(each);
+    }
+
     /** The resources a Query request names, using its original parameter names and list structure. */
     public static List<String> ofForm(String operation, Map<String, String> form, String partition, String region,
                                       String accountId, StoredResourceArns stored) {

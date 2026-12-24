@@ -82,6 +82,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -3865,6 +3866,39 @@ class IamConditionContextResolverTest {
                 contexts.stream().map(context -> context.get("events:source")).toList());
         assertEquals(List.of(List.of("first"), List.of("second")),
                 contexts.stream().map(context -> context.get("events:detail-type")).toList());
+    }
+
+    /** A bus is checked with the source of each entry sent to it alone, one no entry names with every entry's. */
+    @Test
+    void aJsonPutEventsGivesABusTheSourceOfTheEntriesSentToIt() {
+        SentRequest putEvents = SentRequest.json(json("""
+                {"Entries":[{"Source":"own.source","EventBusName":"own"},{"Source":"default.source"},
+                            {"Source":"own.second","EventBusName":"arn:aws:events:us-east-1:000000000000:event-bus/own"}]}
+                """));
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "events";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findDefault(String type, String region) {
+                return Optional.of("arn:aws:events:us-east-1:000000000000:event-bus/default");
+            }
+        });
+        Function<String, List<List<String>>> sources = bus -> reading.requestContexts("events:PutEvents", putEvents,
+                "arn:aws:events:us-east-1:000000000000:event-bus/" + bus, "us-east-1", "000000000000").stream()
+                .map(context -> context.get("events:source")).toList();
+
+        assertEquals(List.of(List.of("own.source"), List.of("own.second")), sources.apply("own"));
+        assertEquals(List.of(List.of("default.source")), sources.apply("default"));
+        assertEquals(List.of(List.of("own.source"), List.of("default.source"), List.of("own.second")),
+                sources.apply("another"));
     }
 
     /**

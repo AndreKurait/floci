@@ -154,6 +154,33 @@ class MarketplaceRequestResourceIamIntegrationTest {
         change(caller, named, later).statusCode(403);
     }
 
+    /** Each change is checked on its own entity with its own type, and the change set with the type of every change. */
+    @Test
+    void aChangeIsCheckedOnItsOwnEntityWithItsOwnType() {
+        String stored = entity();
+        String user = uniqueName("marketplace-each");
+        String caller = user(user);
+        String offers = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/Offer/*";
+        String offer = "{\"ChangeType\":\"CreateOffer\",\"Entity\":{\"Type\":\"Offer@1.0\"},\"DetailsDocument\":{}}";
+        String both = allowOf(stored, "UpdateInformation") + "," + allowOf(offers, "CreateOffer");
+
+        policy(user, both + "," + statement("Allow", START, CHANGE_SETS));
+        change(caller, on(stored), offer).statusCode(200);
+        change(caller, offer, on(stored)).statusCode(200);
+        change(caller, on(stored).replace("UpdateInformation", "AddDimensions"), offer).statusCode(403);
+        change(caller, offer, on(stored), on(stored).replace("UpdateInformation", "AddDimensions")).statusCode(403);
+
+        policy(user, both + "," + allowOf(CHANGE_SETS, "UpdateInformation"));
+        change(caller, on(stored)).statusCode(200);
+        change(caller, on(stored), offer).statusCode(403);
+        change(caller, offer, on(stored)).statusCode(403);
+    }
+
+    private static String allowOf(String resource, String changeType) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"" + START + "\",\"Resource\":\"" + resource
+                + "\",\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"" + changeType + "\"}}}";
+    }
+
     /** An entity's type is part of its ARN, so a change giving another one than it is stored with finds no entity. */
     @Test
     void aChangeGivingAnotherTypeThanItsEntityHasFindsNone() {
