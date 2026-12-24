@@ -6921,7 +6921,9 @@ returns `ecsServiceArn`, that service's ARN; every other response omits it. Toke
 signing keys are never returned. Inline `Policy` or any supplied managed `PolicyArns` marks restrictions
 present; this flag does not claim those policies were evaluated. `Verify` also returns them, to whoever proves the
 session: `sessionPolicy` is the inline policy document as a string, just as the AssumeRole request gave it, and
-`sessionPolicyArns` the list of managed policy ARNs, whose documents IAM's own API returns. Each is omitted when the
+`sessionPolicyArns` the list of managed policy ARNs, whose documents IAM's own API returns. `sessionTags` is an object
+with the session's tags, those that came along from the session that assumed the role included, for a consumer that
+decides on `aws:PrincipalTag`; the tags of the role itself are read from IAM. Each is omitted when the
 session has none, and `Lookup` never returns them. Consumers must
 apply their own authorization and inspect current public IAM policies and
 permissions boundaries.

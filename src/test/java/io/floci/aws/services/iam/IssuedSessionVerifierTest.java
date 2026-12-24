@@ -90,6 +90,21 @@ class IssuedSessionVerifierTest {
     }
 
     @Test
+    void namesTheTagsOfAVerifiedSessionWithTheTransitiveOnesOfTheSessionBeforeIt() throws Exception {
+        assertEquals(Map.of(), verifier.verify(proof()).sessionTags());
+
+        sessions.delete(KEY);
+        iam.registerAssumeRoleSession(KEY, "dummy-secret", "dummy-token", role.getArn(), NOW.plusSeconds(3600), null,
+                ACCOUNT, "session", role.getRoleId() + ":session", false, null, Map.of("team", "blue"),
+                Map.of("client", "a1"));
+
+        Identity identity = verifier.verify(proof());
+        assertEquals(Map.of("team", "blue", "client", "a1"), identity.sessionTags());
+        assertEquals(Map.of(), verifier.lookup(Map.of("correlationId", "test-1",
+                "principalArn", identity.principalArn())).sessionTags(), "only the session's own proof gets them");
+    }
+
+    @Test
     void verifiesOriginalProofAndReturnsOnlySafeCurrentIdentity() throws Exception {
         Identity identity = verifier.verify(proof());
         assertEquals("Verify", identity.operation());
