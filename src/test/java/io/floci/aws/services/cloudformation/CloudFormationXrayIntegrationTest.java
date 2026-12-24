@@ -46,7 +46,7 @@ class CloudFormationXrayIntegrationTest {
         String failing = CfnStackWaits.failingResourceAfter("Rule");
         stack.update(template(name, "new", 20, failing), "UPDATE_ROLLBACK_COMPLETE");
         assertRule(name, "old", 10);
-        String other = name.substring(0, name.length() - 1) + "x";
+        String other = name.substring(0, name.length() - 1) + (name.endsWith("x") ? "y" : "x");
         stack.update(template(other, "new", 20, failing), "UPDATE_ROLLBACK_COMPLETE");
         assertRule(name, "old", 10);
         assertNull(rule(other));
