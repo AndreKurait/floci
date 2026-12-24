@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -145,6 +146,71 @@ class ElastiCacheMemcachedContainerManagerTest {
                     eq("floci-aws-memcached-my-cluster"), eq(true), any());
             verify(lifecycleManager, never()).removeIfExists(anyString());
         }
+    }
+
+    /**
+     * A container that exited before its port binding was read is handed another server's address, and that
+     * server answers the readiness probe. Its answer must not make the start a success.
+     */
+    @Test
+    void aStartIsNotReadyOnTheAnswerOfAnotherServerWhenItsContainerHasExited() throws IOException {
+        try (ServerSocket other = versionBackend()) {
+            ElastiCacheMemcachedContainerManager manager = managerOver(mock(ContainerLifecycleManager.class),
+                    other.getLocalPort(), ContainerLiveness.NOT_RUNNING);
+
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> manager.start("my-cluster", "memcached:1.6", "us-east-1"));
+
+            assertTrue(failure.getMessage().contains("exited before it was ready"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void aStartOnARunningContainerThatAnswersIsReady() throws IOException {
+        try (ServerSocket backend = versionBackend()) {
+            ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+            ElastiCacheMemcachedContainerManager manager = managerOver(lifecycleManager, backend.getLocalPort(),
+                    ContainerLiveness.RUNNING);
+
+            ElastiCacheContainerHandle handle = manager.start("my-cluster", "memcached:1.6", "us-east-1");
+
+            assertEquals(backend.getLocalPort(), handle.getPort());
+            verify(lifecycleManager, Mockito.atLeastOnce()).probeContainer("container-id");
+        }
+    }
+
+    /** A loopback server that answers one {@code version} probe like a Memcached. */
+    private static ServerSocket versionBackend() throws IOException {
+        ServerSocket serverSocket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        Thread acceptor = new Thread(() -> {
+            try (Socket socket = serverSocket.accept()) {
+                socket.getInputStream().read(new byte[1024]);
+                socket.getOutputStream().write("VERSION 1.6.0\r\n".getBytes(StandardCharsets.UTF_8));
+                socket.getOutputStream().flush();
+            } catch (IOException e) {
+                LOG.debugv(e, "Acceptor socket closed during test teardown");
+            }
+        });
+        acceptor.setDaemon(true);
+        acceptor.start();
+        return serverSocket;
+    }
+
+    /** The manager over a mocked daemon whose container, {@code container-id}, is reached at {@code port}. */
+    private static ElastiCacheMemcachedContainerManager managerOver(ContainerLifecycleManager lifecycleManager,
+                                                                    int port, ContainerLiveness liveness) {
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(11211, new ContainerLifecycleManager.EndpointInfo("127.0.0.1", port))));
+        when(lifecycleManager.probeContainer("container-id")).thenReturn(liveness);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().elasticache().dockerNetwork()).thenReturn(Optional.empty());
+        return new ElastiCacheMemcachedContainerManager(containerBuilder, lifecycleManager,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"));
     }
 
     @ParameterizedTest

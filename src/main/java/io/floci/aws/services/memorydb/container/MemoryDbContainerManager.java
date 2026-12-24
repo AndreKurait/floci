@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
+import io.floci.aws.core.common.docker.BackendReadiness;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -23,7 +24,6 @@ import org.jboss.logging.Logger;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -54,9 +54,8 @@ public class MemoryDbContainerManager implements ShutdownHook {
     private static final int BACKEND_PORT = 6379;
     static final String SERVICE = "memorydb";
 
-    private static final int BACKEND_READY_DEADLINE_MS = 60_000;
+    private static final int BACKEND_READY_DEADLINE_MS = BackendReadiness.DEADLINE_MS;
     private static final int BACKEND_READY_RETRY_MS = 100;
-    private static final int BACKEND_PROBE_CONNECT_MS = 2_000;
     private static final byte[] RESP_PING = "*1\r\n$4\r\nPING\r\n".getBytes(StandardCharsets.UTF_8);
 
     private final ContainerBuilder containerBuilder;
@@ -221,7 +220,7 @@ public class MemoryDbContainerManager implements ShutdownHook {
                 info.containerId(), logGroup, logStream, region, "memorydb:" + clusterName);
         handle.setLogStream(logHandle);
 
-        waitForBackendReady(clusterName, endpoint.host(), endpoint.port());
+        waitForBackendReady(clusterName, endpoint.host(), endpoint.port(), info.containerId());
         if (stopping) {
             stop(handle);
             throw new IllegalStateException("MemoryDB shut down while the backend was starting");
@@ -237,43 +236,16 @@ public class MemoryDbContainerManager implements ShutdownHook {
         }
     }
 
-    private static void waitForBackendReady(String clusterName, String host, int port) {
-        long deadline = System.currentTimeMillis() + BACKEND_READY_DEADLINE_MS;
-        int attempt = 0;
-        while (System.currentTimeMillis() < deadline) {
-            attempt++;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), BACKEND_PROBE_CONNECT_MS);
-                s.setTcpNoDelay(true);
-                s.setSoTimeout(BACKEND_PROBE_CONNECT_MS);
-                OutputStream out = s.getOutputStream();
-                out.write(RESP_PING);
-                out.flush();
-                String line = RespLineReader.readAsciiLineCrLf(s.getInputStream());
-                if (line.startsWith("+PONG")) {
-                    if (attempt > 1) {
-                        LOG.infov("MemoryDB backend ready for cluster {0} after {1} probe attempt(s)", clusterName, attempt);
-                    }
-                    return;
-                }
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("MemoryDB backend probe for cluster {0}: unexpected line {1}", clusterName, line);
-                }
-            } catch (IOException e) {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("MemoryDB backend probe for cluster {0} attempt {1}: {2}", clusterName, attempt, e.getMessage());
-                }
-            }
-            try {
-                Thread.sleep(BACKEND_READY_RETRY_MS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while waiting for MemoryDB backend " + clusterName, ie);
-            }
-        }
-        throw new RuntimeException(
-                "MemoryDB backend for cluster " + clusterName + " did not become ready on " + host + ":" + port
-                        + " within " + BACKEND_READY_DEADLINE_MS + "ms");
+    private void waitForBackendReady(String clusterName, String host, int port, String containerId) {
+        BackendReadiness.await("MemoryDB backend for cluster " + clusterName, host, port, BACKEND_READY_RETRY_MS,
+                MemoryDbContainerManager::answersPing, BackendReadiness.exitedCheck(lifecycleManager, containerId));
+    }
+
+    private static boolean answersPing(Socket socket) throws IOException {
+        OutputStream out = socket.getOutputStream();
+        out.write(RESP_PING);
+        out.flush();
+        return RespLineReader.readAsciiLineCrLf(socket.getInputStream()).startsWith("+PONG");
     }
 
     /**

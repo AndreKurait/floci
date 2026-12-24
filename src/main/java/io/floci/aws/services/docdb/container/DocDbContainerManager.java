@@ -4,6 +4,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendReadiness;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -22,9 +23,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.Closeable;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -38,9 +36,7 @@ public class DocDbContainerManager implements ShutdownHook {
     private static final Logger LOG = Logger.getLogger(DocDbContainerManager.class);
     private static final int MONGO_PORT = 27017;
     private static final String DATA_PATH = "/data/db";
-    private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 200;
-    private static final int BACKEND_PROBE_CONNECT_MS = 2_000;
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -183,7 +179,7 @@ public class DocDbContainerManager implements ShutdownHook {
                     info.containerId(), logGroup, logStream, region, "docdb:" + clusterId);
             handle.setLogStream(logHandle);
 
-            waitForBackendReady(clusterId, endpoint.host(), endpoint.port());
+            waitForBackendReady(clusterId, endpoint.host(), endpoint.port(), info.containerId());
             if (shuttingDown) {
                 throw new IllegalStateException("DocumentDB shut down while the container for cluster "
                         + clusterId + " was starting");
@@ -421,34 +417,9 @@ public class DocDbContainerManager implements ShutdownHook {
         }
     }
 
-    private static void waitForBackendReady(String clusterId, String host, int port) {
-        long deadline = System.currentTimeMillis() + BACKEND_READY_DEADLINE_MS;
-        int attempt = 0;
-        while (System.currentTimeMillis() < deadline) {
-            attempt++;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), BACKEND_PROBE_CONNECT_MS);
-                if (attempt > 1) {
-                    LOG.infov("MongoDB backend ready for cluster {0} after {1} probe attempt(s)",
-                            clusterId, attempt);
-                }
-                return;
-            } catch (IOException e) {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("MongoDB probe for cluster {0} attempt {1}: {2}",
-                            clusterId, attempt, e.getMessage());
-                }
-            }
-            try {
-                Thread.sleep(BACKEND_READY_RETRY_MS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException(
-                        "Interrupted while waiting for MongoDB backend " + clusterId, ie);
-            }
-        }
-        throw new RuntimeException(
-                "MongoDB backend for cluster " + clusterId + " did not become ready on "
-                        + host + ":" + port + " within " + BACKEND_READY_DEADLINE_MS + "ms");
+    /** The server accepts connections; another server's accept does not count, which the exit check rules out. */
+    private void waitForBackendReady(String clusterId, String host, int port, String containerId) {
+        BackendReadiness.await("MongoDB backend for cluster " + clusterId, host, port, BACKEND_READY_RETRY_MS,
+                socket -> true, BackendReadiness.exitedCheck(lifecycleManager, containerId));
     }
 }

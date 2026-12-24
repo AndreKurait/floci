@@ -3,6 +3,7 @@ package io.floci.aws.services.elasticache.container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BackendReadiness;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -21,7 +22,6 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -41,9 +41,7 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
     private static final Logger LOG = Logger.getLogger(ElastiCacheMemcachedContainerManager.class);
     private static final int BACKEND_PORT = 11211;
 
-    private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 100;
-    private static final int BACKEND_PROBE_CONNECT_MS = 2_000;
     private static final byte[] TEXT_VERSION = "version\r\n".getBytes(StandardCharsets.UTF_8);
 
     private final ContainerBuilder containerBuilder;
@@ -161,7 +159,7 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
                 info.containerId(), logGroup, logStream, effectiveRegion, "elasticache-memcached:" + clusterId);
         handle.setLogStream(logHandle);
 
-        waitForBackendReady(clusterId, endpoint.host(), endpoint.port());
+        waitForBackendReady(clusterId, endpoint.host(), endpoint.port(), info.containerId());
 
         return handle;
     }
@@ -174,39 +172,17 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         return containerDetector.isRunningInContainer();
     }
 
-    private static void waitForBackendReady(String clusterId, String host, int port) {
-        long deadline = System.currentTimeMillis() + BACKEND_READY_DEADLINE_MS;
-        int attempt = 0;
-        while (System.currentTimeMillis() < deadline) {
-            attempt++;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), BACKEND_PROBE_CONNECT_MS);
-                s.setSoTimeout(BACKEND_PROBE_CONNECT_MS);
-                OutputStream out = s.getOutputStream();
-                out.write(TEXT_VERSION);
-                out.flush();
-                String line = readLine(s.getInputStream());
-                if (line.startsWith("VERSION")) {
-                    if (attempt > 1) {
-                        LOG.infov("Memcached backend ready for cluster {0} after {1} probe attempt(s)", clusterId, attempt);
-                    }
-                    return;
-                }
-            } catch (IOException e) {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("Memcached probe for cluster {0} attempt {1}: {2}", clusterId, attempt, e.getMessage());
-                }
-            }
-            try {
-                Thread.sleep(BACKEND_READY_RETRY_MS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while waiting for Memcached backend " + clusterId, ie);
-            }
-        }
-        throw new RuntimeException(
-                "Memcached backend for cluster " + clusterId + " did not become ready on " + host + ":" + port
-                        + " within " + BACKEND_READY_DEADLINE_MS + "ms");
+    private void waitForBackendReady(String clusterId, String host, int port, String containerId) {
+        BackendReadiness.await("Memcached backend for cluster " + clusterId, host, port, BACKEND_READY_RETRY_MS,
+                ElastiCacheMemcachedContainerManager::answersVersion,
+                BackendReadiness.exitedCheck(lifecycleManager, containerId));
+    }
+
+    private static boolean answersVersion(Socket socket) throws IOException {
+        OutputStream out = socket.getOutputStream();
+        out.write(TEXT_VERSION);
+        out.flush();
+        return readLine(socket.getInputStream()).startsWith("VERSION");
     }
 
     private static String readLine(InputStream in) throws IOException {

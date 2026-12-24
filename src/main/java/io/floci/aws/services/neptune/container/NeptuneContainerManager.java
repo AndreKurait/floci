@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
+import io.floci.aws.core.common.docker.BackendReadiness;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerFiles;
@@ -26,7 +27,6 @@ import org.jboss.logging.Logger;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -56,9 +56,7 @@ public class NeptuneContainerManager implements ShutdownHook {
 
     static final String SERVICE = "neptune";
     private static final Logger LOG = Logger.getLogger(NeptuneContainerManager.class);
-    private static final int BACKEND_READY_DEADLINE_MS = 60_000;
     private static final int BACKEND_READY_RETRY_MS = 200;
-    private static final int BACKEND_PROBE_CONNECT_MS = 2_000;
     /**
      * Seconds a container has to stop before Docker kills it. Gremlin Server saves its graph only once its network
      * threads have shut down gracefully, a few seconds after the stop signal, and Neo4j flushes its store on the way
@@ -245,7 +243,7 @@ public class NeptuneContainerManager implements ShutdownHook {
                 info.containerId(), logGroup, logStream, region, "neptune:" + identity);
         handle.setLogStream(logHandle);
 
-        waitForBackendReady(clusterId, dbType, endpoint.host(), endpoint.port());
+        waitForBackendReady(clusterId, dbType, endpoint.host(), endpoint.port(), info.containerId());
         if (shuttingDown) {
             throw new IllegalStateException("Neptune shut down while the container for cluster " + clusterId
                     + " was starting");
@@ -597,47 +595,24 @@ public class NeptuneContainerManager implements ShutdownHook {
      *   <li>Neo4j replies to the Bolt handshake with a 4-byte agreed version.</li>
      * </ul>
      */
-    private static void waitForBackendReady(String clusterId, NeptuneDbType dbType, String host, int port) {
+    private void waitForBackendReady(String clusterId, NeptuneDbType dbType, String host, int port,
+                                     String containerId) {
         byte[] probe = switch (dbType) {
             case GREMLIN -> "GET /gremlin HTTP/1.1\r\nHost: floci\r\n\r\n".getBytes(StandardCharsets.UTF_8);
             case NEO4J -> BOLT_HANDSHAKE;
         };
-        long deadline = System.currentTimeMillis() + BACKEND_READY_DEADLINE_MS;
-        int attempt = 0;
-        while (System.currentTimeMillis() < deadline) {
-            attempt++;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(host, port), BACKEND_PROBE_CONNECT_MS);
-                s.setSoTimeout(BACKEND_PROBE_CONNECT_MS);
-                OutputStream out = s.getOutputStream();
-                out.write(probe);
-                out.flush();
-                byte[] buf = new byte[32];
-                int n = s.getInputStream().read(buf);
-                if (probeIndicatesReady(dbType, buf, n)) {
-                    if (attempt > 1) {
-                        LOG.infov("Neptune {0} backend ready for cluster {1} after {2} probe attempt(s)",
-                                dbType, clusterId, attempt);
-                    }
-                    return;
-                }
-            } catch (IOException e) {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debugv("Neptune {0} probe for cluster {1} attempt {2}: {3}",
-                            dbType, clusterId, attempt, e.getMessage());
-                }
-            }
-            try {
-                Thread.sleep(BACKEND_READY_RETRY_MS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException(
-                        "Interrupted while waiting for Neptune " + dbType + " backend " + clusterId, ie);
-            }
-        }
-        throw new RuntimeException(
-                "Neptune " + dbType + " backend for cluster " + clusterId + " did not become ready on "
-                        + host + ":" + port + " within " + BACKEND_READY_DEADLINE_MS + "ms");
+        BackendReadiness.await("Neptune " + dbType + " backend for cluster " + clusterId, host, port,
+                BACKEND_READY_RETRY_MS, socket -> answers(socket, dbType, probe),
+                BackendReadiness.exitedCheck(lifecycleManager, containerId));
+    }
+
+    private static boolean answers(Socket socket, NeptuneDbType dbType, byte[] probe) throws IOException {
+        OutputStream out = socket.getOutputStream();
+        out.write(probe);
+        out.flush();
+        byte[] buf = new byte[32];
+        int n = socket.getInputStream().read(buf);
+        return probeIndicatesReady(dbType, buf, n);
     }
 
     /**

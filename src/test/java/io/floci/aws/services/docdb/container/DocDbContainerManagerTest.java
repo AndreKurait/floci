@@ -9,6 +9,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -521,6 +522,39 @@ class DocDbContainerManagerTest {
             manager.removeContainersForReset();
 
             verify(lifecycle, times(2)).stopAndRemoveStrict(eq("container-id"), any(), eq(5), eq(true));
+        }
+    }
+
+    /**
+     * A container that exited before its port binding was read is handed another server's address, and that
+     * server accepts the readiness probe's connection. Its accept must not make the start a success.
+     */
+    @Test
+    void aStartIsNotReadyOnTheAcceptOfAnotherServerWhenItsContainerHasExited() throws IOException {
+        try (ServerSocket other = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            ContainerLifecycleManager lifecycle = backedBy(other);
+            when(lifecycle.probeContainer("container-id")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            DocDbContainerManager manager = newManager(lifecycle);
+
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1", null));
+
+            assertTrue(failure.getMessage().contains("exited before it was ready"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void aStartOnARunningContainerThatAcceptsIsReady() throws IOException {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            ContainerLifecycleManager lifecycle = backedBy(backend);
+            when(lifecycle.probeContainer("container-id")).thenReturn(ContainerLiveness.RUNNING);
+            DocDbContainerManager manager = newManager(lifecycle);
+
+            DocDbContainerHandle handle = manager.start("cluster1", "mongo:7.0", "admin", "secret", "us-east-1",
+                    null);
+
+            assertEquals(backend.getLocalPort(), handle.getPort());
+            verify(lifecycle, Mockito.atLeastOnce()).probeContainer("container-id");
         }
     }
 

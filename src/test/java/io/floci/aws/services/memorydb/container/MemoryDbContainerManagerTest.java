@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -546,6 +547,40 @@ class MemoryDbContainerManagerTest {
             verify(lifecycle).ownContainerId(eq(name), any());
         }
         verify(lifecycle, Mockito.never()).removeIfExistsStrict(anyString(), anyBoolean());
+    }
+
+    /**
+     * A container that exited before its port binding was read is handed another server's address, and that
+     * server answers the readiness probe. Its answer must not make the start a success.
+     */
+    @Test
+    void aStartIsNotReadyOnTheAnswerOfAnotherServerWhenItsContainerHasExited() throws Exception {
+        try (ServerSocket other = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            startPongResponder(other, 1);
+            ContainerLifecycleManager lifecycle = lifecycleAnswering(other);
+            when(lifecycle.probeContainer("container-id")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            MemoryDbContainerManager manager = newManager(lifecycle);
+
+            RuntimeException failure = assertThrows(RuntimeException.class,
+                    () -> manager.start("cluster1", "valkey/valkey:8"));
+
+            assertTrue(failure.getMessage().contains("exited before it was ready"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void aStartOnARunningContainerThatAnswersIsReady() throws Exception {
+        try (ServerSocket backend = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            startPongResponder(backend, 1);
+            ContainerLifecycleManager lifecycle = lifecycleAnswering(backend);
+            when(lifecycle.probeContainer("container-id")).thenReturn(ContainerLiveness.RUNNING);
+            MemoryDbContainerManager manager = newManager(lifecycle);
+
+            MemoryDbContainerHandle handle = manager.start("cluster1", "valkey/valkey:8");
+
+            assertEquals(backend.getLocalPort(), handle.getPort());
+            verify(lifecycle, Mockito.atLeastOnce()).probeContainer("container-id");
+        }
     }
 
     private static CompletableFuture<Void> startPongResponder(ServerSocket backend, int connections) {

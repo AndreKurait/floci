@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -698,6 +699,41 @@ class NeptuneContainerManagerTest {
 
         verify(lifecycle).removeOwnedVolume("floci-aws-neptune-vol-1");
         verify(lifecycle, times(1)).removeOwnedVolume(anyString());
+    }
+
+    /**
+     * A container that exited before its port binding was read is handed another server's address, and that
+     * server answers the readiness probe. Its answer must not make the start a success.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"GREMLIN", "NEO4J"})
+    void aStartIsNotReadyOnTheAnswerOfAnotherServerWhenItsContainerHasExited(String type) throws IOException {
+        NeptuneDbType dbType = NeptuneDbType.valueOf(type);
+        try (ServerSocket other = backend(dbType == NeptuneDbType.GREMLIN ? GREMLIN_REPLY : BOLT_REPLY)) {
+            ContainerLifecycleManager lifecycle = startsOn(other, dbType == NeptuneDbType.GREMLIN ? 8182 : 7687);
+            when(lifecycle.probeContainer("container-id")).thenReturn(ContainerLiveness.NOT_RUNNING);
+            NeptuneContainerManager manager = newManager(lifecycle);
+
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> manager.start("cluster1",
+                    "image:1", dbType, "000000000000", "us-east-1", null));
+
+            assertTrue(failure.getMessage().contains("exited before it was ready"), failure.getMessage());
+        }
+    }
+
+    @Test
+    void aStartOnARunningContainerThatAnswersIsReady() throws IOException {
+        try (ServerSocket backend = backend(BOLT_REPLY)) {
+            ContainerLifecycleManager lifecycle = startsOn(backend, 7687);
+            when(lifecycle.probeContainer("container-id")).thenReturn(ContainerLiveness.RUNNING);
+            NeptuneContainerManager manager = newManager(lifecycle);
+
+            NeptuneContainerHandle handle = manager.start("cluster1", "neo4j:5-community", NeptuneDbType.NEO4J,
+                    "000000000000", "us-east-1", null);
+
+            assertEquals(backend.getLocalPort(), handle.getPort());
+            verify(lifecycle, Mockito.atLeastOnce()).probeContainer("container-id");
+        }
     }
 
     private static final byte[] GREMLIN_REPLY = "HTTP/1.1 400 Bad Request\r\n\r\n".getBytes(StandardCharsets.UTF_8);
