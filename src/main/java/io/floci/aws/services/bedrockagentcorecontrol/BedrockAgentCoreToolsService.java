@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -18,6 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -26,6 +28,12 @@ import java.util.regex.Pattern;
 public class BedrockAgentCoreToolsService {
 
     private static final Pattern TOOL_NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9_]{0,47}");
+
+    /** What the ARN of a tool names, to what the tool is stored as. */
+    private static final Map<BedrockAgentCoreResourceType, BedrockAgentCoreResourceType> STORED_AS = Map.of(
+            BedrockAgentCoreResourceType.BROWSER_CUSTOM, BedrockAgentCoreResourceType.BROWSER,
+            BedrockAgentCoreResourceType.BROWSER_PROFILE, BedrockAgentCoreResourceType.BROWSER_PROFILE,
+            BedrockAgentCoreResourceType.CODE_INTERPRETER_CUSTOM, BedrockAgentCoreResourceType.CODE_INTERPRETER);
 
     private final StorageBackend<String, ObjectNode> storage;
     private final RegionResolver regionResolver;
@@ -217,7 +225,7 @@ public class BedrockAgentCoreToolsService {
                 100, 100, "ValidationException");
     }
 
-    public ObjectNode deleteCodeInterpreter(String codeInterpreterId, String clientToken, String region) {
+    public synchronized ObjectNode deleteCodeInterpreter(String codeInterpreterId, String clientToken, String region) {
         if ("aws.codeinterpreter.v1".equals(codeInterpreterId)) {
             throw new AwsException("ValidationException", "System code interpreter cannot be deleted", 400);
         }
@@ -266,7 +274,7 @@ public class BedrockAgentCoreToolsService {
                 100, 100, "ValidationException");
     }
 
-    public ObjectNode deleteBrowserProfile(String profileId, String clientToken, String region) {
+    public synchronized ObjectNode deleteBrowserProfile(String profileId, String clientToken, String region) {
         if (clientToken != null && !clientToken.isBlank()
                 && (clientToken.length() < 33 || clientToken.length() > 256
                 || !clientToken.matches("[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}"))) {
@@ -287,7 +295,7 @@ public class BedrockAgentCoreToolsService {
         return profile;
     }
 
-    public ObjectNode deleteBrowser(String browserId, String clientToken, String region) {
+    public synchronized ObjectNode deleteBrowser(String browserId, String clientToken, String region) {
         if ("aws.browser.v1".equals(browserId)) {
             throw new AwsException("ValidationException", "System browser cannot be deleted", 400);
         }
@@ -327,6 +335,53 @@ public class BedrockAgentCoreToolsService {
         return Pagination.paginate(browsers,
                 node -> JsonNodes.asText(node.path("browserId")), maxResults, nextToken,
                 100, 100, "ValidationException");
+    }
+
+    /** Whether {@code arn} names a kind of tool that takes tags; AWS's own browser and code interpreter take none. */
+    static boolean isTaggable(String arn) {
+        return STORED_AS.keySet().stream().anyMatch(type -> BedrockAgentCoreArns.named(arn, type).isPresent());
+    }
+
+    public Map<String, String> getTagsByArn(String region, String arn) {
+        return tagsOf(byKey(keyByArn(region, arn), arn));
+    }
+
+    public synchronized void tagByArn(String region, String arn, Map<String, String> tags) {
+        String key = keyByArn(region, arn);
+        ObjectNode tool = byKey(key, arn);
+        storeTags(key, tool, TagCommits.with(tagsOf(tool), tags));
+    }
+
+    public synchronized void untagByArn(String region, String arn, List<String> tagKeys) {
+        String key = keyByArn(region, arn);
+        ObjectNode tool = byKey(key, arn);
+        storeTags(key, tool, TagCommits.without(tagsOf(tool), tagKeys));
+    }
+
+    private static String keyByArn(String region, String arn) {
+        return STORED_AS.entrySet().stream()
+                .flatMap(stored -> BedrockAgentCoreArns.named(arn, stored.getKey()).stream()
+                        .map(tool -> key(stored.getValue(), region, tool.id())))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ValidationException", "Unsupported resource ARN: " + arn, 400));
+    }
+
+    private ObjectNode byKey(String key, String arn) {
+        return storage.get(key)
+                .map(ObjectNode::deepCopy)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "AgentCore resource not found: " + arn, 404));
+    }
+
+    private static Map<String, String> tagsOf(ObjectNode tool) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        tool.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+        return tags;
+    }
+
+    private void storeTags(String key, ObjectNode tool, Map<String, String> tags) {
+        tags.forEach(tool.putObject("tags")::put);
+        storage.put(key, tool);
     }
 
     private ObjectNode findByClientToken(BedrockAgentCoreResourceType family, String region, String clientToken) {

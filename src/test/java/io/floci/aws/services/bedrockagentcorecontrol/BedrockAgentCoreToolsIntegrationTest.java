@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -89,6 +90,25 @@ class BedrockAgentCoreToolsIntegrationTest {
                 // The controller strips clientToken and tags from the get response.
                 .body("clientToken", nullValue())
                 .body("tags", nullValue());
+    }
+
+    @Test
+    @Order(3)
+    void aToolIsTaggedThroughItsArn() {
+        String browser = "arn:aws:bedrock-agentcore:us-east-1:000000000000:browser-custom/" + browserId;
+        given().contentType("application/json").body("{\"tags\":{\"team\":\"web\"}}")
+                .when().post("/tags/{arn}", browser).then().statusCode(204);
+        given().when().get("/tags/{arn}", browser)
+                .then().statusCode(200).body("tags", equalTo(Map.of("env", "test", "team", "web")));
+        given().queryParam("tagKeys", "env")
+                .when().delete("/tags/{arn}", browser).then().statusCode(204);
+        given().when().get("/tags/{arn}", browser)
+                .then().statusCode(200).body("tags", equalTo(Map.of("team", "web")));
+
+        given().when().get("/tags/{arn}", browser.replace(browserId, UNKNOWN_ID))
+                .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+        given().when().get("/tags/{arn}", browser.replace("browser-custom/" + browserId, "browser/aws.browser.v1"))
+                .then().statusCode(400).body("__type", equalTo("ValidationException"));
     }
 
     @Test

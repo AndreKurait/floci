@@ -13,10 +13,11 @@ import java.util.Map;
 /**
  * Tagging for AgentCore resources, dispatched from the shared {@code /tags/{resourceArn}}
  * route. All AgentCore resources share the ARN service segment {@code bedrock-agentcore},
- * so this handler further dispatches by the resource type in the ARN. AWS supports tagging
- * for runtimes, runtime endpoints, gateways, memories and harnesses, each named by the ARN its
- * own format writes, so the {@code agent/<uuid>} and {@code agentEndpoint/<uuid>} forms Floci
- * minted before it wrote AgentCore's own are refused, as no AWS resource is named that way.
+ * so this handler further dispatches by the resource type in the ARN. It serves the tags of
+ * runtimes, runtime endpoints, gateways, memories, harnesses, custom browsers, browser profiles
+ * and custom code interpreters, each named by the ARN its own format writes, so the
+ * {@code agent/<uuid>} and {@code agentEndpoint/<uuid>} forms Floci minted before it wrote
+ * AgentCore's own are refused, as no AWS resource is named that way.
  */
 @ApplicationScoped
 public class BedrockAgentCoreTagHandler implements TagHandler {
@@ -25,6 +26,7 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
     private final BedrockAgentCoreGatewayService gatewayService;
     private final BedrockAgentCoreMemoryService memoryService;
     private final BedrockAgentCoreHarnessRegistry harnessRegistry;
+    private final BedrockAgentCoreToolsService toolsService;
     private final RegionResolver regionResolver;
 
     @Inject
@@ -32,11 +34,13 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
                                       BedrockAgentCoreGatewayService gatewayService,
                                       BedrockAgentCoreMemoryService memoryService,
                                       BedrockAgentCoreHarnessRegistry harnessRegistry,
+                                      BedrockAgentCoreToolsService toolsService,
                                       RegionResolver regionResolver) {
         this.runtimeService = runtimeService;
         this.gatewayService = gatewayService;
         this.memoryService = memoryService;
         this.harnessRegistry = harnessRegistry;
+        this.toolsService = toolsService;
         this.regionResolver = regionResolver;
     }
 
@@ -63,6 +67,7 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
             case RUNTIME -> runtimeService.getTagsByArn(region, arn);
             case ENDPOINT -> runtimeService.getEndpointTagsByArn(region, arn);
             case HARNESS -> harnessRegistry.getTagsByArn(region, arn);
+            case TOOL -> toolsService.getTagsByArn(region, arn);
         };
     }
 
@@ -76,6 +81,7 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
             case RUNTIME -> runtimeService.tagByArn(region, arn, tags);
             case ENDPOINT -> runtimeService.tagEndpointByArn(region, arn, tags);
             case HARNESS -> harnessRegistry.tagByArn(region, arn, tags);
+            case TOOL -> toolsService.tagByArn(region, arn, tags);
         }
     }
 
@@ -87,10 +93,11 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
             case RUNTIME -> runtimeService.untagByArn(region, arn, tagKeys);
             case ENDPOINT -> runtimeService.untagEndpointByArn(region, arn, tagKeys);
             case HARNESS -> harnessRegistry.untagByArn(region, arn, tagKeys);
+            case TOOL -> toolsService.untagByArn(region, arn, tagKeys);
         }
     }
 
-    private enum ResourceKind { RUNTIME, ENDPOINT, GATEWAY, MEMORY, HARNESS }
+    private enum ResourceKind { RUNTIME, ENDPOINT, GATEWAY, MEMORY, HARNESS, TOOL }
 
     private ResourceKind kind(String region, String arn) {
         String resource = BedrockAgentCoreArns.resource(arn);
@@ -112,7 +119,9 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
         if (resource.startsWith(BedrockAgentCoreResourceType.HARNESS.prefix())) {
             return ResourceKind.HARNESS;
         }
-        // Not a runtime, gateway, memory or harness → not a taggable AgentCore resource.
+        if (BedrockAgentCoreToolsService.isTaggable(arn)) {
+            return ResourceKind.TOOL;
+        }
         throw new AwsException("ValidationException",
                 "Tagging is not supported for this AgentCore resource: " + arn, 400);
     }

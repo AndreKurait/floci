@@ -3,8 +3,6 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -30,8 +28,8 @@ class BedrockAgentCoreStoredResourceArnsTest {
     private final BedrockAgentCoreToolsService tools = mock(BedrockAgentCoreToolsService.class);
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
     private final BedrockAgentCoreStoredResourceArns stored = new BedrockAgentCoreStoredResourceArns(
-            new BedrockAgentCoreTagHandler(runtimeService, gatewayService, memoryService, harnessRegistry, resolver),
-            tools, resolver);
+            new BedrockAgentCoreTagHandler(runtimeService, gatewayService, memoryService, harnessRegistry, tools,
+                    resolver), resolver);
 
     /**
      * A runtime, a runtime endpoint, a gateway, a memory or a harness answers the tags the tag routes act on for the
@@ -62,9 +60,11 @@ class BedrockAgentCoreStoredResourceArnsTest {
     /** A custom browser, a custom code interpreter or a browser profile answers the tags its tool holds. */
     @Test
     void eachToolAnswersTheTagsItHolds() {
-        when(tools.getBrowser("web-AbCdEfGhIj", REGION)).thenReturn(tagged("team", "browser"));
-        when(tools.getCodeInterpreter("calc-AbCdEfGhIj", REGION)).thenReturn(tagged("team", "interpreter"));
-        when(tools.getBrowserProfile("prof-AbCdEfGhIj", REGION)).thenReturn(JsonNodeFactory.instance.objectNode());
+        when(tools.getTagsByArn(REGION, PREFIX + "browser-custom/web-AbCdEfGhIj"))
+                .thenReturn(Map.of("team", "browser"));
+        when(tools.getTagsByArn(REGION, PREFIX + "code-interpreter-custom/calc-AbCdEfGhIj"))
+                .thenReturn(Map.of("team", "interpreter"));
+        when(tools.getTagsByArn(REGION, PREFIX + "browser-profile/prof-AbCdEfGhIj")).thenReturn(Map.of());
 
         assertEquals(Map.of("team", "browser"), stored.storedTags(PREFIX + "browser-custom/web-AbCdEfGhIj"));
         assertEquals(Map.of("team", "interpreter"),
@@ -91,7 +91,7 @@ class BedrockAgentCoreStoredResourceArnsTest {
     void aResourceTheCallerDoesNotHaveAnswersNoTags() {
         when(gatewayService.getTagsByArn(REGION, PREFIX + "gateway/gone"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Gateway not found: gone", 404));
-        when(tools.getBrowser("gone-AbCdEfGhIj", REGION))
+        when(tools.getTagsByArn(REGION, PREFIX + "browser-custom/gone-AbCdEfGhIj"))
                 .thenThrow(new AwsException("ResourceNotFoundException", "Browser not found", 404));
 
         assertEquals(Map.of(), stored.storedTags(PREFIX + "gateway/gone"));
@@ -113,11 +113,5 @@ class BedrockAgentCoreStoredResourceArnsTest {
         assertEquals(Optional.of(PREFIX + "workload-identity-directory/default/workload-identity/w-1"),
                 stored.find("workload-identity", List.of("w-1"), REGION));
         assertEquals(Optional.empty(), stored.find("configuration-bundle", List.of("b-1"), REGION));
-    }
-
-    private static ObjectNode tagged(String key, String value) {
-        ObjectNode tool = JsonNodeFactory.instance.objectNode();
-        tool.putObject("tags").put(key, value);
-        return tool;
     }
 }

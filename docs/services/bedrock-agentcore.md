@@ -103,6 +103,10 @@ with `ValidationException` and, with runtime existence validation enabled, an in
 With runtime existence validation enabled, a harness runtime ARN is valid while its harness remains
 registered; unknown and deleted runtime ARNs return `ResourceNotFoundException`.
 
+Runtimes, runtime endpoints, gateways, memories, harnesses, custom browsers, browser profiles and custom
+code interpreters take tags through `/tags/{resourceArn}`. AWS's own `aws.browser.v1` and
+`aws.codeinterpreter.v1` take none.
+
 ## Memory events
 
 The event data plane is backed by real storage, so what a read returns is what was written rather
