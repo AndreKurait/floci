@@ -3,12 +3,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpnGatewayService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,18 +19,18 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * CloudFormation provisioning for {@code AWS::EC2::VPCGatewayAttachment} (issue #1970).
  *
- * <p>The physical id is {@code igw|<vpcId>|<gatewayId>}. The leading kind tag records how the
- * attachment was declared rather than inferring it from the gateway id's prefix, so a template
- * that puts an {@code igw-*} value in {@code VpnGatewayId} can never make {@link #delete} tear
- * down an internet-gateway attachment this stack never created.
+ * <p>The physical id is {@code igw|<vpcId>|<gatewayId>}, or {@code vgw|<vpcId>|<gatewayId>} for a virtual
+ * private gateway. The leading kind tag records how the attachment was declared rather than inferring it
+ * from the gateway id's prefix, so a template that puts an {@code igw-*} value in {@code VpnGatewayId} can
+ * never make {@link #delete} tear down an internet-gateway attachment this stack never created.
  */
 @ApplicationScoped
 public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(Ec2VpcGatewayAttachmentCfnProvisioner.class);
 
-    /** Kind tag for the internet-gateway form — the only form with a backing model. */
     private static final String IGW_KIND = "igw";
+    private static final String VGW_KIND = "vgw";
 
     /** Says whether a replacement a failed rollback left owed still has its detach owed. */
     private static final String DETACH_OWED_NOTE = "detachOwed";
@@ -36,10 +38,12 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
     private static final String DETACH_DONE = "false";
 
     private final Ec2Service ec2Service;
+    private final Ec2VpnGatewayService vpnGateways;
 
     @Inject
-    public Ec2VpcGatewayAttachmentCfnProvisioner(Ec2Service ec2Service) {
+    public Ec2VpcGatewayAttachmentCfnProvisioner(Ec2Service ec2Service, Ec2VpnGatewayService vpnGateways) {
         this.ec2Service = ec2Service;
+        this.vpnGateways = vpnGateways;
     }
 
     @Override
@@ -67,21 +71,18 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
                     "AWS::EC2::VPCGatewayAttachment requires exactly one of "
                     + "InternetGatewayId or VpnGatewayId", 400);
         }
-        if (hasVgw) {
-            // There is no VPN gateway model to attach to and nothing DescribeVpnGateways
-            // could report afterwards, so recording a physical id would report
-            // CREATE_COMPLETE for an attachment that does not exist. Fail instead.
-            throw new AwsException("ValidationError",
-                    "AWS::EC2::VPCGatewayAttachment with VpnGatewayId is not supported: "
-                    + "this emulator has no VPN gateway model", 400);
-        }
-
-        String physicalId = IGW_KIND + "|" + vpcId + "|" + igwId;
+        String physicalId = hasIgw ? IGW_KIND + "|" + vpcId + "|" + igwId : VGW_KIND + "|" + vpcId + "|" + vgwId;
         String prior = r.getPhysicalId();
         if (physicalId.equals(prior)) {
             // Unchanged on update — re-attaching would duplicate the attachment.
             ReplacementCleanup.record(r, ctx, attributesBefore);
             return;
+        }
+
+        if (hasVgw && vpnGateways.describe(ctx.region(), List.of(vgwId)).stream()
+                .anyMatch(gateway -> vpcId.equals(gateway.vpcId()))) {
+            // AttachVpnGateway answers it as done, though the attachment is not this stack's.
+            throw CfnExceptions.alreadyExists("AWS::EC2::VPCGatewayAttachment", physicalId);
         }
 
         // Detach first: attach rejects a VPC that already has a gateway, and a gateway that is
@@ -91,7 +92,7 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         }
         detachAttachment(prior, ctx.region());
         try {
-            ec2Service.attachInternetGateway(ctx.region(), igwId, vpcId);
+            attachPair(physicalId, ctx.region());
         } catch (RuntimeException e) {
             reattachAttachment(prior, ctx.region());
             throw e;
@@ -172,11 +173,15 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
 
     /** Attaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */
     private void attachPair(String physicalId, String region) {
-        String[] parts = physicalId == null ? new String[0] : physicalId.split("\\|", 3);
-        if (parts.length != 3 || !IGW_KIND.equals(parts[0])) {
+        if (!isPair(physicalId)) {
             return;
         }
-        ec2Service.attachInternetGateway(region, parts[2], parts[1]);
+        String[] parts = physicalId.split("\\|", 3);
+        if (VGW_KIND.equals(parts[0])) {
+            vpnGateways.attach(region, parts[2], parts[1]);
+        } else {
+            ec2Service.attachInternetGateway(region, parts[2], parts[1]);
+        }
     }
 
     /** Whether the physical id names a pair this provisioner attached. */
@@ -185,7 +190,7 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
             return false;
         }
         String[] parts = physicalId.split("\\|", 3);
-        return parts.length == 3 && IGW_KIND.equals(parts[0]);
+        return parts.length == 3 && (IGW_KIND.equals(parts[0]) || VGW_KIND.equals(parts[0]));
     }
 
     /**
@@ -196,10 +201,9 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         if (!isPair(physicalId)) {
             return;
         }
-        String[] parts = physicalId.split("\\|", 3);
-        CfnDeletes.safeDelete("VPC gateway attachment", physicalId,
-                () -> ec2Service.detachInternetGateway(region, parts[2], parts[1]),
-                "Gateway.NotAttached", "InvalidInternetGatewayID.NotFound", "InvalidVpcID.NotFound");
+        CfnDeletes.safeDelete("VPC gateway attachment", physicalId, () -> detachPair(physicalId, region),
+                "Gateway.NotAttached", "InvalidInternetGatewayID.NotFound", "InvalidVpcID.NotFound",
+                "InvalidVpnGatewayAttachment.NotFound", "InvalidVpnGatewayID.NotFound");
     }
 
     /** Detaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */
@@ -207,11 +211,19 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         if (!isPair(physicalId)) {
             return;
         }
-        String[] parts = physicalId.split("\\|", 3);
         try {
-            ec2Service.detachInternetGateway(region, parts[2], parts[1]);
+            detachPair(physicalId, region);
         } catch (Exception e) {
             LOG.debugv("Could not detach VPC gateway attachment {0}: {1}", physicalId, e.getMessage());
+        }
+    }
+
+    private void detachPair(String physicalId, String region) {
+        String[] parts = physicalId.split("\\|", 3);
+        if (VGW_KIND.equals(parts[0])) {
+            vpnGateways.detach(region, parts[2], parts[1]);
+        } else {
+            ec2Service.detachInternetGateway(region, parts[2], parts[1]);
         }
     }
 }

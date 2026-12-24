@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpnGatewayService;
 import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
@@ -19,13 +20,14 @@ import java.util.Set;
 
 /**
  * Provisions the EC2 types of which an update changes nothing but {@code Tags} in place:
- * {@code AWS::EC2::CustomerGateway}, {@code AWS::EC2::InstanceConnectEndpoint} and
+ * {@code AWS::EC2::CustomerGateway}, {@code AWS::EC2::VPNGateway}, {@code AWS::EC2::InstanceConnectEndpoint} and
  * {@code AWS::EC2::TransitGatewayPeeringAttachment}.
  */
 @ApplicationScoped
 public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String CUSTOMER_GATEWAY = "AWS::EC2::CustomerGateway";
+    private static final String VPN_GATEWAY = "AWS::EC2::VPNGateway";
     private static final String CONNECT_ENDPOINT = "AWS::EC2::InstanceConnectEndpoint";
     private static final String GATEWAY_PEERING = "AWS::EC2::TransitGatewayPeeringAttachment";
     private static final String SNAPSHOT_ATTR = "__FlociEc2TaggedResourceUpdateSnapshot";
@@ -34,15 +36,18 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
 
     private final Ec2Service ec2;
     private final Ec2CustomerGatewayService customerGateways;
+    private final Ec2VpnGatewayService vpnGateways;
 
-    public Ec2TaggedResourceCfnProvisioner(Ec2Service ec2, Ec2CustomerGatewayService customerGateways) {
+    public Ec2TaggedResourceCfnProvisioner(Ec2Service ec2, Ec2CustomerGatewayService customerGateways,
+                                           Ec2VpnGatewayService vpnGateways) {
         this.ec2 = ec2;
         this.customerGateways = customerGateways;
+        this.vpnGateways = vpnGateways;
     }
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(CUSTOMER_GATEWAY, CONNECT_ENDPOINT, GATEWAY_PEERING);
+        return Set.of(CUSTOMER_GATEWAY, VPN_GATEWAY, CONNECT_ENDPOINT, GATEWAY_PEERING);
     }
 
     @Override
@@ -68,6 +73,7 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
             Ec2Service.validateNewResourceTags(newTags);
             switch (r.getResourceType()) {
                 case CUSTOMER_GATEWAY -> createCustomerGateway(r, props, ctx, newTags);
+                case VPN_GATEWAY -> createVpnGateway(r, props, ctx, newTags);
                 case CONNECT_ENDPOINT -> createConnectEndpoint(r, props, ctx, newTags);
                 case GATEWAY_PEERING -> createGatewayPeering(r, props, ctx, newTags);
                 default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
@@ -86,6 +92,14 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
                 .customerGatewayId();
         r.setPhysicalId(id);
         r.getAttributes().put("CustomerGatewayId", id);
+    }
+
+    private void createVpnGateway(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
+        BigInteger asn = ctx.resolveOptionalBigInteger(props, "AmazonSideAsn");
+        String id = vpnGateways.create(ctx.region(), ctx.resolveOptional(props, "Type"),
+                asn == null ? null : asn.longValueExact(), null, tags).vpnGatewayId();
+        r.setPhysicalId(id);
+        r.getAttributes().put("VPNGatewayId", id);
     }
 
     private void createConnectEndpoint(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
@@ -144,6 +158,8 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
         switch (resourceType) {
             case CUSTOMER_GATEWAY -> CfnDeletes.safeDelete("customer gateway", physicalId,
                     () -> customerGateways.delete(region, physicalId), "InvalidCustomerGatewayID.NotFound");
+            case VPN_GATEWAY -> CfnDeletes.safeDelete("VPN gateway", physicalId,
+                    () -> vpnGateways.delete(region, physicalId), "InvalidVpnGatewayID.NotFound");
             case GATEWAY_PEERING -> CfnDeletes.safeDelete("transit gateway peering attachment", physicalId,
                     () -> ec2.deleteTransitGatewayPeeringAttachment(region, physicalId),
                     "InvalidTransitGatewayAttachmentID.NotFound");

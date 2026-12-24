@@ -232,6 +232,10 @@ AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource
 AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
 AWS::EC2::VPCGatewayAttachment	provisioner
 AWS::EC2::VPCPeeringConnection	engine
+AWS::EC2::VPNConnection	engine
+AWS::EC2::VPNConnectionRoute	engine
+AWS::EC2::VPNGateway	engine
+AWS::EC2::VPNGatewayRoutePropagation	engine
 AWS::EC2::Volume	engine
 AWS::EC2::VolumeAttachment	engine
 AWS::ECR::PullThroughCacheRule	engine

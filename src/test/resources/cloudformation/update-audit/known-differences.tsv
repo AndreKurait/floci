@@ -120,3 +120,8 @@ UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty in
 Volume	both	ec2-volume-modifications	EC2 keeps the last modification of a volume
 Volume	both	ec2-volumes.requestParameters[]	what the volume was created with
 VpcPeeringConnection	both	ec2-vpc-peering-connections.tags[]	what the connection was created with; its tags are in the tag store
+VpnConnection	both	ec2-vpn-connections.tunnels[].outsideIpAddress	each connection gets outside addresses of its own
+VpnConnection	ba	ec2-vpn-connections.tunnels[].logging	open: no AWS page says what dropping it does
+VpnConnection	ba	ec2-vpn-connections.tunnels[].permitted	open: no AWS page says what dropping it does
+VpnConnectionRoute	both	ec2-vpn-connections.tunnels[].outsideIpAddress	each connection gets outside addresses of its own
+VpnConnectionRoute	both	ec2-vpn-connections.tunnels[].preSharedKey	a tunnel without a key is given one of its own

@@ -79,6 +79,7 @@ AWS::EC2::VPC	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCDHCPOptionsAssociation	reconciles the VPC association directly and snapshots the prior options for rollback
 AWS::EC2::VPCEndpointServicePermissions	replaces the allowed-principal set; a changed ServiceId revokes the prior service permissions
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
+AWS::EC2::VPNGatewayRoutePropagation	compares the gateway and route tables with those its physical ID names
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
 AWS::ECS::TaskDefinition	update not yet on the engine's changes (#6606)
 AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)

@@ -1022,6 +1022,29 @@
     "PeerVpcId",
     "VpcId"
   ],
+  "AWS::EC2::VPNConnection": [
+    "EnableAcceleration",
+    "LocalIpv4NetworkCidr",
+    "LocalIpv6NetworkCidr",
+    "OutsideIpAddressType",
+    "PreSharedKeyStorage",
+    "RemoteIpv4NetworkCidr",
+    "RemoteIpv6NetworkCidr",
+    "StaticRoutesOnly",
+    "TransportTransitGatewayAttachmentId",
+    "TunnelInsideIpVersion",
+    "Type",
+    "VpnConcentratorId"
+  ],
+  "AWS::EC2::VPNConnectionRoute": [
+    "DestinationCidrBlock",
+    "VpnConnectionId"
+  ],
+  "AWS::EC2::VPNGateway": [
+    "AmazonSideAsn",
+    "Type"
+  ],
+  "AWS::EC2::VPNGatewayRoutePropagation": [],
   "AWS::EC2::Volume": [],
   "AWS::EC2::VolumeAttachment": [
     "Device",

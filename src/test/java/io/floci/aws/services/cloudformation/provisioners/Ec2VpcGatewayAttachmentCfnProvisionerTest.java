@@ -6,6 +6,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpnGatewayService;
+import io.floci.aws.services.ec2.model.VpnGateway;
 import io.floci.aws.testing.InlineMocks;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -14,9 +16,11 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,9 +36,9 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * The failure modes the internet-gateway happy path does not reach: a missing VpcId, the
- * unbacked VPN form, an update that would orphan the previous pair, and a physical id whose
- * gateway id looks like an internet gateway but was never declared as one.
+ * What the internet-gateway happy path does not reach: a missing VpcId, the VPN form, an update that
+ * would orphan the previous pair, and a physical id whose gateway id looks like an internet gateway
+ * but was never declared as one.
  */
 class Ec2VpcGatewayAttachmentCfnProvisionerTest {
 
@@ -42,8 +46,9 @@ class Ec2VpcGatewayAttachmentCfnProvisionerTest {
     private static final String OLD_PAIR = "igw|vpc-old|igw-old";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final Ec2VpnGatewayService vpnGateways = mock(Ec2VpnGatewayService.class);
     private final Ec2VpcGatewayAttachmentCfnProvisioner provisioner =
-            new Ec2VpcGatewayAttachmentCfnProvisioner(ec2);
+            new Ec2VpcGatewayAttachmentCfnProvisioner(ec2, vpnGateways);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
@@ -75,22 +80,45 @@ class Ec2VpcGatewayAttachmentCfnProvisionerTest {
     }
 
     @Test
-    void vpnGatewayAttachmentFailsRatherThanReportingSuccess() {
+    void aVpnGatewayIsAttachedMovedAndDetached() {
+        StackResource r = resource();
+
+        provisioner.provision(r, props("vpc-1", null, "vgw-1"), ctx());
+
+        verify(vpnGateways).attach(REGION, "vgw-1", "vpc-1");
+        assertEquals("vgw|vpc-1|vgw-1", r.getPhysicalId());
+        provisioner.provision(r, props("vpc-1", "igw-1", null), ctx());
+
+        verify(vpnGateways).detach(REGION, "vgw-1", "vpc-1");
+        verify(ec2).attachInternetGateway(REGION, "igw-1", "vpc-1");
+        provisioner.delete("AWS::EC2::VPCGatewayAttachment", "vgw|vpc-2|vgw-2", REGION);
+
+        verify(vpnGateways).detach(REGION, "vgw-2", "vpc-2");
+    }
+
+    @Test
+    void aVpnGatewayThatIsAttachedToTheVpcAlreadyIsNotTheStacks() {
+        // Catches: AttachVpnGateway answering a repeated attach as done, and the stack's delete then detaching
+        // a gateway that something else attached.
+        when(vpnGateways.describe(REGION, List.of("vgw-1"))).thenReturn(List.of(
+                new VpnGateway("vgw-1", VpnGateway.AVAILABLE, 64512, null, "vpc-1")));
         StackResource r = resource();
 
         AwsException e = assertThrows(AwsException.class,
                 () -> provisioner.provision(r, props("vpc-1", null, "vgw-1"), ctx()));
 
-        assertTrue(e.getMessage().contains("VpnGatewayId"), e.getMessage());
-        // No physical id, so nothing for delete to act on later.
-        assertEquals(null, r.getPhysicalId());
-        verifyNoInteractions(ec2);
+        assertEquals("AlreadyExists", e.getErrorCode());
+        assertNull(r.getPhysicalId());
+        verify(vpnGateways, never()).attach(any(), any(), any());
     }
 
     @Test
     void anInternetGatewayIdDeclaredAsAVpnGatewayNeverReachesDetach() {
         // The template is malformed, but the danger is the delete path treating
         // the value as an internet gateway and detaching one this stack never attached.
+        AwsException unknown = new AwsException("InvalidVpnGatewayID.NotFound", "no such gateway", 400);
+        when(vpnGateways.describe(REGION, List.of("igw-existing"))).thenThrow(unknown);
+        doThrow(unknown).when(vpnGateways).detach(REGION, "igw-existing", "vpc-1");
         assertThrows(AwsException.class,
                 () -> provisioner.provision(resource(), props("vpc-1", null, "igw-existing"), ctx()));
 

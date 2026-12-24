@@ -232,6 +232,10 @@ AWS::EC2::VPCEndpointService	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCEndpointServicePermissions	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
 AWS::EC2::VPCPeeringConnection	Ec2VpcPeeringConnectionCfnProvisioner
+AWS::EC2::VPNConnection	Ec2VpnConnectionCfnProvisioner
+AWS::EC2::VPNConnectionRoute	Ec2VpnRoutingCfnProvisioner
+AWS::EC2::VPNGateway	Ec2TaggedResourceCfnProvisioner
+AWS::EC2::VPNGatewayRoutePropagation	Ec2VpnRoutingCfnProvisioner
 AWS::EC2::Volume	Ec2VolumeCfnProvisioner
 AWS::EC2::VolumeAttachment	Ec2VolumeCfnProvisioner
 AWS::ECR::PullThroughCacheRule	EcrRegistryCfnProvisioner

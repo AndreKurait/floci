@@ -272,6 +272,7 @@ public class CloudControlService {
             "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
             "AWS::Backup::LogicallyAirGappedBackupVault", "AWS::ECS::PrimaryTaskSet",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization",
+            "AWS::EC2::VPNConnectionRoute",
             "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
             "AWS::IoT::PolicyPrincipalAttachment", "AWS::IoT::ThingPrincipalAttachment",
@@ -883,6 +884,8 @@ public class CloudControlService {
             case "AWS::Lightsail::KeyPair" -> "KeyPairName";
             case "AWS::Lightsail::StaticIp" -> "StaticIpName";
             case "AWS::ResourceGroups::Group" -> "Name";
+            case "AWS::EC2::VPNGateway" -> "VPNGatewayId";
+            case "AWS::EC2::VPNConnection" -> "VpnConnectionId";
             default -> "Id";
         };
     }

@@ -13225,6 +13225,191 @@
         ]
       }
     },
+    "AWS::EC2::VPNConnection": {
+      "identifier": [
+        "VpnConnectionId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpnConnection",
+            "call": "ec2:CreateVpnConnection",
+            "members": {
+              "CustomerGatewayId": "CustomerGatewayId",
+              "TransitGatewayId": "TransitGatewayId",
+              "VpnConcentratorId": "VpnConcentratorId",
+              "VpnGatewayId": "VpnGatewayId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVpnConnection",
+            "call": "ec2:ModifyVpnConnection",
+            "members": {
+              "VpnConnectionId": "VpnConnectionId"
+            }
+          },
+          {
+            "action": "ec2:ModifyVpnConnectionOptions",
+            "call": "ec2:ModifyVpnConnectionOptions",
+            "members": {
+              "VpnConnectionId": "VpnConnectionId"
+            }
+          },
+          {
+            "action": "ec2:ModifyVpnTunnelOptions",
+            "call": "ec2:ModifyVpnTunnelOptions",
+            "members": {
+              "VpnConnectionId": "VpnConnectionId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpnConnection",
+            "call": "ec2:DeleteVpnConnection",
+            "members": {
+              "VpnConnectionId": "VpnConnectionId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "VpnConnectionId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "VpnConnectionId"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "ec2:ModifyVpnConnection": [
+          "CustomerGatewayId",
+          "TransitGatewayId",
+          "VpnGatewayId"
+        ],
+        "ec2:ModifyVpnConnectionOptions": [
+          "LocalIpv4NetworkCidr",
+          "LocalIpv6NetworkCidr",
+          "RemoteIpv4NetworkCidr",
+          "RemoteIpv6NetworkCidr",
+          "TunnelBandwidth"
+        ],
+        "ec2:ModifyVpnTunnelOptions": [
+          "PreSharedKeyStorage"
+        ]
+      }
+    },
+    "AWS::EC2::VPNConnectionRoute": {
+      "identifier": [
+        "DestinationCidrBlock",
+        "VpnConnectionId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpnConnectionRoute",
+            "call": "ec2:CreateVpnConnectionRoute",
+            "members": {
+              "VpnConnectionId": "VpnConnectionId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpnConnectionRoute",
+            "call": "ec2:DeleteVpnConnectionRoute",
+            "members": {
+              "VpnConnectionId": "VpnConnectionId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPNGateway": {
+      "identifier": [
+        "VPNGatewayId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpnGateway",
+            "call": "ec2:CreateVpnGateway",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpnGateway",
+            "call": "ec2:DeleteVpnGateway",
+            "members": {
+              "VpnGatewayId": "VPNGatewayId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "VPNGatewayId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "VPNGatewayId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPNGatewayRoutePropagation": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:EnableVgwRoutePropagation",
+            "call": "ec2:EnableVgwRoutePropagation",
+            "members": {
+              "GatewayId": "VpnGatewayId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:EnableVgwRoutePropagation",
+            "call": "ec2:EnableVgwRoutePropagation",
+            "members": {
+              "GatewayId": "VpnGatewayId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisableVgwRoutePropagation",
+            "call": "ec2:DisableVgwRoutePropagation"
+          }
+        ]
+      }
+    },
     "AWS::EC2::Volume": {
       "identifier": [
         "VolumeId"
@@ -33737,6 +33922,7 @@
     "AWS::EC2::TransitGatewayPeeringAttachment update": "its handler lists ec2:ModifyTransitGatewayPeeringAttachment, which is no IAM action",
     "AWS::EC2::TransitGatewayRouteTable update": "its handler lists no action that changes something",
     "AWS::EC2::VPCPeeringConnection update": "its handler may make the change as a role the template names",
+    "AWS::EC2::VPNGateway update": "its handler lists no action that changes something",
     "AWS::ECS::PrimaryTaskSet delete": "its handler lists no action that changes something",
     "AWS::ECS::TaskDefinition update": "its handler lists no action that changes something",
     "AWS::EFS::AccessPoint update": "its handler lists no action that changes something",

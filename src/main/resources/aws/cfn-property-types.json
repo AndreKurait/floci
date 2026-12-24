@@ -100,6 +100,10 @@
     "AWS::EC2::LaunchTemplate": "AWS::EC2::LaunchTemplate",
     "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
     "AWS::EC2::SnapshotBlockPublicAccess": "AWS::EC2::SnapshotBlockPublicAccess",
+    "AWS::EC2::VPNConnection": "AWS::EC2::VPNConnection",
+    "AWS::EC2::VPNConnectionRoute": "AWS::EC2::VPNConnectionRoute",
+    "AWS::EC2::VPNGateway": "AWS::EC2::VPNGateway",
+    "AWS::EC2::VPNGatewayRoutePropagation": "AWS::EC2::VPNGatewayRoutePropagation",
     "AWS::ECR::PullTimeUpdateExclusion": "AWS::ECR::PullTimeUpdateExclusion",
     "AWS::ECS::PrimaryTaskSet": "AWS::ECS::PrimaryTaskSet",
     "AWS::ECS::TaskDefinition": "AWS::ECS::TaskDefinition",
@@ -9947,6 +9951,242 @@
       "required": [
         "State"
       ]
+    },
+    "AWS::EC2::VPNConnection": {
+      "type": "structure",
+      "members": {
+        "RemoteIpv6NetworkCidr": "String",
+        "RemoteIpv4NetworkCidr": "String",
+        "VpnTunnelOptionsSpecifications": "AWS::EC2::VPNConnection.VpnTunnelOptionsSpecifications",
+        "CustomerGatewayId": "String",
+        "OutsideIpAddressType": "String",
+        "StaticRoutesOnly": "Boolean",
+        "EnableAcceleration": "Boolean",
+        "TransitGatewayId": "String",
+        "Type": "String",
+        "TunnelBandwidth": "String",
+        "LocalIpv4NetworkCidr": "String",
+        "VpnGatewayId": "String",
+        "VpnConcentratorId": "String",
+        "PreSharedKeyStorage": "String",
+        "TransportTransitGatewayAttachmentId": "String",
+        "LocalIpv6NetworkCidr": "String",
+        "VpnConnectionId": "String",
+        "TunnelInsideIpVersion": "String",
+        "Tags": "AWS::EC2::VPNConnection.Tags"
+      },
+      "required": [
+        "Type",
+        "CustomerGatewayId"
+      ]
+    },
+    "AWS::EC2::VPNConnection.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection.VpnTunnelOptionsSpecifications": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/CloudwatchLogOptionsSpecification": {
+      "type": "structure",
+      "members": {
+        "BgpLogEnabled": "Boolean",
+        "LogEnabled": "Boolean",
+        "LogOutputFormat": "String",
+        "BgpLogGroupArn": "String",
+        "LogGroupArn": "String",
+        "BgpLogOutputFormat": "String"
+      }
+    },
+    "AWS::EC2::VPNConnection/IKEVersionsRequestListValue": {
+      "type": "structure",
+      "members": {
+        "Value": "String"
+      }
+    },
+    "AWS::EC2::VPNConnection/Phase1DHGroupNumbersRequestListValue": {
+      "type": "structure",
+      "members": {
+        "Value": "Integer"
+      }
+    },
+    "AWS::EC2::VPNConnection/Phase1EncryptionAlgorithmsRequestListValue": {
+      "type": "structure",
+      "members": {
+        "Value": "String"
+      }
+    },
+    "AWS::EC2::VPNConnection/Phase1IntegrityAlgorithmsRequestListValue": {
+      "type": "structure",
+      "members": {
+        "Value": "String"
+      }
+    },
+    "AWS::EC2::VPNConnection/Phase2DHGroupNumbersRequestListValue": {
+      "type": "structure",
+      "members": {
+        "Value": "Integer"
+      }
+    },
+    "AWS::EC2::VPNConnection/Phase2EncryptionAlgorithmsRequestListValue": {
+      "type": "structure",
+      "members": {
+        "Value": "String"
+      }
+    },
+    "AWS::EC2::VPNConnection/Phase2IntegrityAlgorithmsRequestListValue": {
+      "type": "structure",
+      "members": {
+        "Value": "String"
+      }
+    },
+    "AWS::EC2::VPNConnection/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelLogOptionsSpecification": {
+      "type": "structure",
+      "members": {
+        "CloudwatchLogOptions": "AWS::EC2::VPNConnection/CloudwatchLogOptionsSpecification"
+      }
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification": {
+      "type": "structure",
+      "members": {
+        "Phase2EncryptionAlgorithms": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2EncryptionAlgorithms",
+        "Phase2DHGroupNumbers": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2DHGroupNumbers",
+        "TunnelInsideIpv6Cidr": "String",
+        "StartupAction": "String",
+        "Phase2AdditionalKeyExchanges": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2AdditionalKeyExchanges",
+        "TunnelInsideCidr": "String",
+        "IKEVersions": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.IKEVersions",
+        "LogOptions": "AWS::EC2::VPNConnection/VpnTunnelLogOptionsSpecification",
+        "Phase1DHGroupNumbers": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1DHGroupNumbers",
+        "ReplayWindowSize": "Integer",
+        "EnableTunnelLifecycleControl": "Boolean",
+        "RekeyMarginTimeSeconds": "Integer",
+        "DPDTimeoutAction": "String",
+        "Phase1AdditionalKeyExchanges": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1AdditionalKeyExchanges",
+        "Phase2LifetimeSeconds": "Integer",
+        "Phase2IntegrityAlgorithms": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2IntegrityAlgorithms",
+        "Phase1IntegrityAlgorithms": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1IntegrityAlgorithms",
+        "PreSharedKey": "String",
+        "Phase1LifetimeSeconds": "Integer",
+        "RekeyFuzzPercentage": "Integer",
+        "Phase1EncryptionAlgorithms": "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1EncryptionAlgorithms",
+        "DPDTimeoutSeconds": "Integer"
+      }
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.IKEVersions": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/IKEVersionsRequestListValue",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1AdditionalKeyExchanges": {
+      "type": "list",
+      "member": "Json",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1DHGroupNumbers": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/Phase1DHGroupNumbersRequestListValue",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1EncryptionAlgorithms": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/Phase1EncryptionAlgorithmsRequestListValue",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase1IntegrityAlgorithms": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/Phase1IntegrityAlgorithmsRequestListValue",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2AdditionalKeyExchanges": {
+      "type": "list",
+      "member": "Json",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2DHGroupNumbers": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/Phase2DHGroupNumbersRequestListValue",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2EncryptionAlgorithms": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/Phase2EncryptionAlgorithmsRequestListValue",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnection/VpnTunnelOptionsSpecification.Phase2IntegrityAlgorithms": {
+      "type": "list",
+      "member": "AWS::EC2::VPNConnection/Phase2IntegrityAlgorithmsRequestListValue",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNConnectionRoute": {
+      "type": "structure",
+      "members": {
+        "DestinationCidrBlock": "String",
+        "VpnConnectionId": "String"
+      },
+      "required": [
+        "DestinationCidrBlock",
+        "VpnConnectionId"
+      ]
+    },
+    "AWS::EC2::VPNGateway": {
+      "type": "structure",
+      "members": {
+        "VPNGatewayId": "String",
+        "AmazonSideAsn": "Integer",
+        "Tags": "AWS::EC2::VPNGateway.Tags",
+        "Type": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::EC2::VPNGateway.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::VPNGateway/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPNGateway/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::VPNGatewayRoutePropagation": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "RouteTableIds": "AWS::EC2::VPNGatewayRoutePropagation.RouteTableIds",
+        "VpnGatewayId": "String"
+      },
+      "required": [
+        "RouteTableIds",
+        "VpnGatewayId"
+      ]
+    },
+    "AWS::EC2::VPNGatewayRoutePropagation.RouteTableIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
     },
     "AWS::ECR::PullTimeUpdateExclusion": {
       "type": "structure",

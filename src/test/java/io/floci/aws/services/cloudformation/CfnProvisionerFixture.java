@@ -150,6 +150,8 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcPeeringConnectionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2VpnConnectionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2VpnRoutingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcrRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
@@ -367,6 +369,8 @@ import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpnConnectionService;
+import io.floci.aws.services.ec2.Ec2VpnGatewayService;
 import io.floci.aws.services.ec2.FlowLogService;
 import io.floci.aws.services.ecr.EcrJsonHandler;
 import io.floci.aws.services.ecr.EcrService;
@@ -1136,11 +1140,15 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2EipAssociationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VolumeCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2VpcEndpointCfnProvisioner(ec2Service));
-                discovered.add(new Ec2VpcGatewayAttachmentCfnProvisioner(ec2Service));
+                discovered.add(new Ec2VpcGatewayAttachmentCfnProvisioner(ec2Service, mock(Ec2VpnGatewayService.class)));
                 discovered.add(new Ec2VpcPeeringConnectionCfnProvisioner(ec2Service, access));
                 discovered.add(new Ec2TransitGatewayCfnProvisioner(ec2Service));
                 discovered.add(new Ec2TransitGatewayRouteCfnProvisioner(ec2Service));
-                discovered.add(new Ec2TaggedResourceCfnProvisioner(ec2Service, mock(Ec2CustomerGatewayService.class)));
+                discovered.add(new Ec2TaggedResourceCfnProvisioner(ec2Service, mock(Ec2CustomerGatewayService.class),
+                        mock(Ec2VpnGatewayService.class)));
+                discovered.add(new Ec2VpnConnectionCfnProvisioner(mock(Ec2VpnConnectionService.class), ec2Service));
+                discovered.add(new Ec2VpnRoutingCfnProvisioner(mock(Ec2VpnConnectionService.class),
+                        mock(Ec2VpnGatewayService.class), CfnResourceAccesses.unchecked()));
                 discovered.add(new Ec2PlacementGroupCfnProvisioner(mock(Ec2PlacementGroupService.class)));
                 discovered.add(new Ec2NetworkAclCfnProvisioner(ec2Service));
                 discovered.add(new Ec2SecurityGroupCfnProvisioner(ec2Service));
