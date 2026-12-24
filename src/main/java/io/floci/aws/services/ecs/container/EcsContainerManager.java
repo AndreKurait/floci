@@ -3601,8 +3601,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return false;
         }
         try {
-            String host = URI.create(endpoint.strip()).getHost();
-            return host != null && !INSTANCE_METADATA_HOSTS.contains(host);
+            URI url = URI.create(endpoint.strip());
+            // A container's name can have an underscore, with which a URI has an authority and no host.
+            String host = url.getHost();
+            return url.getRawAuthority() != null && (host == null || !INSTANCE_METADATA_HOSTS.contains(host));
         } catch (IllegalArgumentException noUrl) {
             return false;
         }
