@@ -24,6 +24,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMap
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
+import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
@@ -116,6 +117,10 @@ public class AutoScalingQueryHandler {
                 case "PutLifecycleHook"             -> handlePutLifecycleHook(p, region);
                 case "DeleteLifecycleHook"          -> handleDeleteLifecycleHook(p, region);
                 case "DescribeLifecycleHooks"       -> handleDescribeLifecycleHooks(p, region);
+                // Notification configurations
+                case "PutNotificationConfiguration" -> handlePutNotificationConfiguration(p, region);
+                case "DeleteNotificationConfiguration" -> handleDeleteNotificationConfiguration(p, region);
+                case "DescribeNotificationConfigurations" -> handleDescribeNotificationConfigurations(p, region);
                 case "CompleteLifecycleAction"      -> handleCompleteLifecycleAction(p, region);
                 case "RecordLifecycleActionHeartbeat" -> handleRecordLifecycleActionHeartbeat(p, region);
                 // Scaling policies
@@ -1228,6 +1233,50 @@ public class AutoScalingQueryHandler {
            .end("DescribeLifecycleHooksResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeLifecycleHooksResponse");
+        return ok(xml.build());
+    }
+
+    // ── Notification configurations ────────────────────────────────────────────
+
+    private Response handlePutNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
+        service.putNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
+                p.getFirst("TopicARN"), memberList(p, "NotificationTypes"));
+        return ok(new XmlBuilder()
+                .start("PutNotificationConfigurationResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("PutNotificationConfigurationResponse").build());
+    }
+
+    private Response handleDeleteNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
+        service.deleteNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
+                p.getFirst("TopicARN"));
+        return ok(new XmlBuilder()
+                .start("DeleteNotificationConfigurationResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DeleteNotificationConfigurationResponse").build());
+    }
+
+    private Response handleDescribeNotificationConfigurations(MultivaluedMap<String, String> p, String region) {
+        PaginatedResult<NotificationConfiguration> page = service.describeNotificationConfigurations(region,
+                memberList(p, "AutoScalingGroupNames"), nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeNotificationConfigurationsResponse", NS)
+                  .start("DescribeNotificationConfigurationsResult")
+                    .start("NotificationConfigurations");
+        for (NotificationConfiguration configuration : page.items()) {
+            xml.start("member")
+               .elem("AutoScalingGroupName", configuration.getAutoScalingGroupName())
+               .elem("TopicARN", configuration.getTopicArn())
+               .elem("NotificationType", configuration.getNotificationType())
+               .end("member");
+        }
+        xml.end("NotificationConfigurations");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
+        xml.end("DescribeNotificationConfigurationsResult")
+           .raw(AwsQueryResponse.responseMetadata())
+           .end("DescribeNotificationConfigurationsResponse");
         return ok(xml.build());
     }
 

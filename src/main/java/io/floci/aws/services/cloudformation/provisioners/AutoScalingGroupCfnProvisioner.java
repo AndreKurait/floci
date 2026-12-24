@@ -18,6 +18,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMap
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
+import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -32,6 +33,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -72,6 +74,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static final int DEFAULT_COOLDOWN = 300;
     private static final int DEFAULT_HEARTBEAT_TIMEOUT = 3600;
     private static final String DEFAULT_HOOK_RESULT = "ABANDON";
+    private static final String NOTIFICATION_CONFIGURATIONS = "NotificationConfigurations";
 
     private final AutoScalingService autoScalingService;
 
@@ -201,6 +204,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     if (snapshot.touchedLifecycleHooks() != null && snapshot.lifecycleHooks() != null) {
                         restoreLifecycleHooks(snapshot);
                     }
+                    if (snapshot.touchedNotificationTopics() != null && snapshot.notificationConfigurations() != null) {
+                        restoreNotificationConfigurations(snapshot);
+                    }
                     return true;
                 } catch (Exception e) {
                     LOG.errorv("Could not restore Auto Scaling group update snapshot for {0}: {1}",
@@ -258,8 +264,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             String context,
             List<String> availabilityZoneIds,
             AvailabilityZoneImpairmentPolicy availabilityZoneImpairmentPolicy,
-            InstanceLifecyclePolicy instanceLifecyclePolicy
+            InstanceLifecyclePolicy instanceLifecyclePolicy,
+            List<NotificationSnapshot> notificationConfigurations,
+            List<String> touchedNotificationTopics
     ) {}
+
+    /** What a group sent to one topic before an update, for the update to put it back if it fails. */
+    @RegisterForReflection
+    public record NotificationSnapshot(String topicArn, List<String> notificationTypes) {}
 
     /** A lifecycle hook as it stood before an update, for the update to put it back if it fails. */
     @RegisterForReflection
@@ -536,6 +548,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         String instanceId = blankToNull(ctx.resolveOptional(props, "InstanceId"));
         List<TrafficSourceIdentifier> trafficSources = resolveTrafficSources(props, engine);
         List<LifecycleHookSpec> lifecycleHooks = resolveLifecycleHooks(props, engine);
+        Map<String, List<String>> notifications = resolveNotificationConfigurations(props, engine);
 
         // provision() re-runs on every UpdateStack, so a same-named group already on file must be
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
@@ -555,6 +568,11 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             List<TrafficSourceIdentifier> priorTrafficSources = resolveTrafficSources(priorProps, ctx.priorEngine());
             List<LifecycleHookSpec> priorHooks = resolveLifecycleHooks(priorProps, ctx.priorEngine());
             List<String> touchedHooks = touchedHookNames(priorHooks, lifecycleHooks);
+            // Only a changed NotificationConfigurations acts, so what was changed outside the stack stays.
+            boolean notifies = !ctx.leaves(GROUP, props, NOTIFICATION_CONFIGURATIONS);
+            Map<String, List<String>> priorNotifications = notifies
+                    ? resolveNotificationConfigurations(priorProps, ctx.priorEngine()) : Map.of();
+            List<String> touchedTopics = notifies ? touchedTopics(priorNotifications, notifications) : List.of();
             AsgSnapshot snapshot = new AsgSnapshot(
                     region,
                     name,
@@ -594,7 +612,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     existing.getContext(),
                     existing.getAvailabilityZoneIds() != null ? List.copyOf(existing.getAvailabilityZoneIds()) : null,
                     existing.getAvailabilityZoneImpairmentPolicy(),
-                    existing.getInstanceLifecyclePolicy()
+                    existing.getInstanceLifecyclePolicy(),
+                    notificationSnapshots(region, name, touchedTopics),
+                    touchedTopics
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
@@ -621,6 +641,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     tags, tagPropagation);
             reconcileTrafficSources(region, name, priorTrafficSources, trafficSources);
             reconcileLifecycleHooks(region, name, priorHooks, lifecycleHooks);
+            if (notifies) {
+                reconcileNotificationConfigurations(region, name, priorNotifications, notifications);
+            }
             asg = requireAutoScalingGroup(region, name);
         } else {
             ctx.requireCreate(r, props);
@@ -638,7 +661,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
             }
-            attachCreatedGroupExtras(region, name, trafficSources, lifecycleHooks);
+            attachCreatedGroupExtras(region, name, trafficSources, lifecycleHooks, notifications);
             r.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         }
         // Ref returns the Auto Scaling group name.
@@ -766,17 +789,19 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Sets up what a group created by CloudFormation carries beyond the create call: its traffic sources and its
-     * lifecycle hooks. A group that cannot take them is deleted again, since a create that fails leaves the stack no
-     * physical id to delete it by.
+     * Sets up what a group created by CloudFormation carries beyond the create call: its traffic sources, its
+     * lifecycle hooks and its notification configurations. A group that cannot take them is deleted again, since a
+     * create that fails leaves the stack no physical id to delete it by.
      */
     private void attachCreatedGroupExtras(String region, String name, List<TrafficSourceIdentifier> trafficSources,
-                                          List<LifecycleHookSpec> lifecycleHooks) {
+                                          List<LifecycleHookSpec> lifecycleHooks,
+                                          Map<String, List<String>> notifications) {
         try {
             if (!trafficSources.isEmpty()) {
                 autoScalingService.attachTrafficSources(region, name, trafficSources);
             }
             reconcileLifecycleHooks(region, name, List.of(), lifecycleHooks);
+            reconcileNotificationConfigurations(region, name, Map.of(), notifications);
         } catch (RuntimeException failure) {
             deleteAutoScalingGroup(region, name);
             throw failure;
@@ -827,6 +852,91 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         hook.roleArn(), hook.notificationMetadata(), hook.heartbeatTimeout(), hook.defaultResult());
             }
         }
+    }
+
+    /**
+     * The {@code NotificationConfigurations} the template declares: the event types of each topic, in the order the
+     * template gives them. The service takes no topic without an event type, so an entry that names no
+     * {@code TopicARN} or no {@code NotificationTypes} is a template error; a topic named twice keeps its last entry.
+     */
+    private Map<String, List<String>> resolveNotificationConfigurations(JsonNode props,
+                                                                        CloudFormationTemplateEngine engine) {
+        Map<String, List<String>> topics = new LinkedHashMap<>();
+        JsonNode node = props != null ? engine.resolveNode(props.get(NOTIFICATION_CONFIGURATIONS)) : null;
+        if (node == null || !node.isArray()) {
+            return topics;
+        }
+        for (JsonNode entry : node) {
+            String topicArn = blankToNull(engine.resolve(entry.path("TopicARN")));
+            List<String> types = new ArrayList<>();
+            JsonNode declared = engine.resolveNode(entry.get("NotificationTypes"));
+            if (declared != null && declared.isArray()) {
+                for (JsonNode declaredType : declared) {
+                    String type = blankToNull(engine.resolve(declaredType));
+                    if (type != null && !types.contains(type)) {
+                        types.add(type);
+                    }
+                }
+            }
+            if (topicArn == null || types.isEmpty()) {
+                throw new AwsException("ValidationError",
+                        "NotificationConfigurations requires TopicARN and NotificationTypes.", 400);
+            }
+            topics.put(topicArn, types);
+        }
+        return topics;
+    }
+
+    /**
+     * Sends the declared topics what the template names for them, and stops sending to the ones that only the
+     * previous template declared. A topic whose event types are as the previous template gave them is left alone.
+     */
+    private void reconcileNotificationConfigurations(String region, String name, Map<String, List<String>> prior,
+                                                     Map<String, List<String>> desired) {
+        for (String topicArn : prior.keySet()) {
+            if (!desired.containsKey(topicArn)) {
+                autoScalingService.deleteNotificationConfiguration(region, name, topicArn);
+            }
+        }
+        desired.forEach((topicArn, types) -> {
+            List<String> before = prior.get(topicArn);
+            if (before == null || !Set.copyOf(before).equals(Set.copyOf(types))) {
+                autoScalingService.putNotificationConfiguration(region, name, topicArn, types);
+            }
+        });
+    }
+
+    private static List<String> touchedTopics(Map<String, List<String>> prior, Map<String, List<String>> desired) {
+        Set<String> topics = new LinkedHashSet<>(prior.keySet());
+        topics.addAll(desired.keySet());
+        return List.copyOf(topics);
+    }
+
+    /** The stored form of what the group sends to the topics this update can change. */
+    private List<NotificationSnapshot> notificationSnapshots(String region, String name, List<String> topics) {
+        Map<String, List<String>> typesByTopic = new LinkedHashMap<>();
+        for (NotificationConfiguration configuration : autoScalingService.notificationsOf(region, name)) {
+            if (topics.contains(configuration.getTopicArn())) {
+                typesByTopic.computeIfAbsent(configuration.getTopicArn(), topic -> new ArrayList<>())
+                        .add(configuration.getNotificationType());
+            }
+        }
+        List<NotificationSnapshot> snapshots = new ArrayList<>();
+        typesByTopic.forEach((topicArn, types) -> snapshots.add(new NotificationSnapshot(topicArn, types)));
+        return snapshots;
+    }
+
+    /** Puts back what the update could change: the topics that were sent to as they were, the ones it added gone. */
+    private void restoreNotificationConfigurations(AsgSnapshot snapshot) {
+        Map<String, List<String>> before = new LinkedHashMap<>();
+        snapshot.notificationConfigurations().forEach(entry -> before.put(entry.topicArn(), entry.notificationTypes()));
+        for (String topicArn : snapshot.touchedNotificationTopics()) {
+            if (!before.containsKey(topicArn)) {
+                autoScalingService.deleteNotificationConfiguration(snapshot.region(), snapshot.name(), topicArn);
+            }
+        }
+        before.forEach((topicArn, types) ->
+                autoScalingService.putNotificationConfiguration(snapshot.region(), snapshot.name(), topicArn, types));
     }
 
     /** Attaches the desired target groups and load balancers, and detaches the ones that only the prior lists name. */

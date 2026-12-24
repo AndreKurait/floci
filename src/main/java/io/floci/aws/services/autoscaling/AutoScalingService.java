@@ -28,6 +28,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LaunchLifecycleAction;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
+import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
@@ -328,6 +329,7 @@ public class AutoScalingService implements PassedRoleLookup {
     private final Map<String, Object> groupLocks = new ConcurrentHashMap<>();
     private AccountAwareStorageBackend<AutoScalingGroup> groupsStore;
     private Map<String, LifecycleHook> hooks = new ConcurrentHashMap<>();
+    private Map<String, NotificationConfiguration> notificationConfigurations = new ConcurrentHashMap<>();
     Map<String, ScalingPolicy> policies = new ConcurrentHashMap<>();
     private Map<String, ScalingActivity> activities = new ConcurrentHashMap<>();
     private Map<String, InstanceRefresh> instanceRefreshes = new ConcurrentHashMap<>();
@@ -350,6 +352,8 @@ public class AutoScalingService implements PassedRoleLookup {
                 new TypeReference<Map<String, AutoScalingGroup>>() {});
         this.groups = new StorageBackedMap<>(groupsStore);
         this.hooks = storageBacked("autoscaling-lifecycle-hooks.json", new TypeReference<Map<String, LifecycleHook>>() {});
+        this.notificationConfigurations = storageBacked("autoscaling-notification-configurations.json",
+                new TypeReference<Map<String, NotificationConfiguration>>() {});
         this.policies = storageBacked("autoscaling-policies.json", new TypeReference<Map<String, ScalingPolicy>>() {});
         this.activities = storageBacked("autoscaling-activities.json", new TypeReference<Map<String, ScalingActivity>>() {});
         this.instanceRefreshes = storageBacked("autoscaling-instance-refreshes.json", new TypeReference<Map<String, InstanceRefresh>>() {});
@@ -1094,6 +1098,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     && name.equals(e.getValue().getAutoScalingGroupName()));
             hooks.entrySet().removeIf(e -> e.getKey().startsWith(region + "::")
                     && name.equals(e.getValue().getAutoScalingGroupName()));
+            removeNotificationConfigurations(region, name, null);
             synchronized (groupItemsLock) {
                 policies.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
                         && name.equals(e.getValue().getAutoScalingGroupName()));
@@ -2664,6 +2669,108 @@ public class AutoScalingService implements PassedRoleLookup {
             result = result.stream().filter(h -> names.contains(h.getLifecycleHookName())).collect(Collectors.toList());
         }
         return result;
+    }
+
+    // ── Notification configurations ────────────────────────────────────────────
+
+    /** The event types PutNotificationConfiguration takes, as the Amazon EC2 Auto Scaling API Reference lists them. */
+    static final Set<String> NOTIFICATION_TYPES = Set.of(
+            "autoscaling:EC2_INSTANCE_LAUNCH", "autoscaling:EC2_INSTANCE_LAUNCH_ERROR",
+            "autoscaling:EC2_INSTANCE_TERMINATE", "autoscaling:EC2_INSTANCE_TERMINATE_ERROR",
+            "autoscaling:TEST_NOTIFICATION");
+    /** A group sends to at most this many topics. */
+    static final int MAX_NOTIFICATION_TOPICS = 10;
+
+    /** Makes {@code types} the event types the group sends to {@code topicArn}, whatever it sent there before. */
+    public void putNotificationConfiguration(String region, String asgName, String topicArn, List<String> types) {
+        List<String> violations = new ArrayList<>();
+        if (topicArn == null) {
+            violations.add(SmithyValidationErrors.notNull("topicARN"));
+        } else if (SmithyValidationErrors.lengthOutOfRange("topicARN", topicArn, 1, 255) != null) {
+            violations.add(SmithyValidationErrors.lengthOutOfRange("topicARN", topicArn, 1, 255));
+        }
+        if (types == null || types.isEmpty()) {
+            violations.add(SmithyValidationErrors.notNull("notificationTypes"));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+        for (String type : types) {
+            if (!NOTIFICATION_TYPES.contains(type)) {
+                throw new AwsException("ValidationError", "Invalid notification type: " + type, 400);
+            }
+        }
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireGroup(region, asgName);
+            Set<String> topics = notificationsOf(region, asgName).stream()
+                    .map(NotificationConfiguration::getTopicArn)
+                    .collect(Collectors.toSet());
+            if (!topics.contains(topicArn) && topics.size() >= MAX_NOTIFICATION_TOPICS) {
+                throw new AwsException("LimitExceeded", "You have already reached a limit for your Auto Scaling "
+                        + "resources (e.g., groups, launch configurations, or lifecycle hooks).", 400);
+            }
+            removeNotificationConfigurations(region, asgName, topicArn);
+            for (String type : new LinkedHashSet<>(types)) {
+                NotificationConfiguration configuration = new NotificationConfiguration();
+                configuration.setAutoScalingGroupName(asgName);
+                configuration.setTopicArn(topicArn);
+                configuration.setNotificationType(type);
+                notificationConfigurations.put(notificationKey(region, asgName, topicArn, type), configuration);
+            }
+        }
+    }
+
+    /** Stops the group sending to {@code topicArn}; a topic it does not send to is not an error. */
+    public void deleteNotificationConfiguration(String region, String asgName, String topicArn) {
+        if (topicArn == null) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("topicARN"));
+        }
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireGroup(region, asgName);
+            removeNotificationConfigurations(region, asgName, topicArn);
+        }
+    }
+
+    /** What the named groups send where, one entry per group, topic and event type; every group when none is named. */
+    public PaginatedResult<NotificationConfiguration> describeNotificationConfigurations(String region,
+            List<String> asgNames, Integer maxRecords, String nextToken) {
+        int limit = checkMaxRecords(maxRecords);
+        Set<String> names = asgNames == null ? Set.of() : new HashSet<>(asgNames);
+        List<NotificationConfiguration> matches = notificationConfigurations.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::") && e.getValue() != null)
+                .map(Map.Entry::getValue)
+                .filter(c -> names.isEmpty() || names.contains(c.getAutoScalingGroupName()))
+                .sorted(Comparator.comparing(AutoScalingService::notificationCursor))
+                .toList();
+        return Pagination.paginate(matches, AutoScalingService::notificationCursor, limit, nextToken,
+                "autoscaling-notification-configurations",
+                token -> new AwsException("InvalidNextToken", "The token '" + token + "' was invalid", 400));
+    }
+
+    /** Drops what the group sends to {@code topicArn}, or everything it sends when no topic is named. */
+    private void removeNotificationConfigurations(String region, String asgName, String topicArn) {
+        notificationConfigurations.entrySet().removeIf(e -> e.getKey().startsWith(region + "::")
+                && e.getValue() != null && asgName.equals(e.getValue().getAutoScalingGroupName())
+                && (topicArn == null || topicArn.equals(e.getValue().getTopicArn())));
+    }
+
+    /** What one group sends where, without the paging of the Describe call, as the CloudFormation path reads it. */
+    public List<NotificationConfiguration> notificationsOf(String region, String asgName) {
+        return notificationConfigurations.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::") && e.getValue() != null
+                        && asgName.equals(e.getValue().getAutoScalingGroupName()))
+                .map(Map.Entry::getValue)
+                .sorted(Comparator.comparing(AutoScalingService::notificationCursor))
+                .toList();
+    }
+
+    private static String notificationKey(String region, String asgName, String topicArn, String type) {
+        return region + "::" + asgName + "::" + topicArn + "::" + type;
+    }
+
+    private static String notificationCursor(NotificationConfiguration configuration) {
+        return configuration.getAutoScalingGroupName() + "::" + configuration.getTopicArn() + "::"
+                + configuration.getNotificationType();
     }
 
     public void completeLifecycleAction(String region, String asgName, String hookName,

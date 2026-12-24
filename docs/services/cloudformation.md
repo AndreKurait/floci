@@ -1408,6 +1408,17 @@ association or a filter can therefore select a stack's instances by
 removed comes back. Resources of other types do not get these tags, and only nested stacks get the
 tags of the stack itself.
 
+## Notification configurations of Auto Scaling groups
+
+An `AWS::AutoScaling::AutoScalingGroup` puts each of its `NotificationConfigurations` with
+[`PutNotificationConfiguration`](autoscaling.md#notification-configurations), so
+`DescribeNotificationConfigurations` returns them. An entry names a `TopicARN` and at least one of
+`NotificationTypes`; one without either is refused with `ValidationError` before anything changes. A
+topic named twice keeps its last entry. An update acts only when the property changed: it deletes the
+topics the previous template declared and this one does not, and puts the ones whose event types
+differ, so a topic set up outside the stack stays. A failed update puts the topics it touched back.
+Floci publishes nothing to the topic.
+
 ## Auto Scaling Launch Template Resolution
 
 `AWS::AutoScaling::AutoScalingGroup` resolves its launch template through any of the shapes AWS

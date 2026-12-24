@@ -17,7 +17,7 @@ A scaling policy's or scheduled action's id is minted when it is created and kep
 updated, so a CloudWatch alarm or a stack naming its ARN keeps naming it. One stored before this
 format was used keeps its earlier ARN.
 
-## Supported Operations (55 total)
+## Supported Operations (58 total)
 
 ### Launch Configurations
 
@@ -419,6 +419,18 @@ Its only resource is the group's ARN, and its detail holds `LifecycleActionToken
 [Auto Scaling event reference](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-event-reference.html)
 shows them. It is delivered best effort like the success events above. A termination hook
 is stored but never acted on, so it sends no message and no event.
+
+### Notification Configurations
+
+| Operation | Notes |
+|---|---|
+| `PutNotificationConfiguration` | Makes the given `NotificationTypes` the event types the group sends to the `TopicARN`, replacing any it had for that topic. A group has at most 10 topics, and one more answers `LimitExceeded`. A type outside the five Auto Scaling names (`autoscaling:EC2_INSTANCE_LAUNCH`, `autoscaling:EC2_INSTANCE_LAUNCH_ERROR`, `autoscaling:EC2_INSTANCE_TERMINATE`, `autoscaling:EC2_INSTANCE_TERMINATE_ERROR`, `autoscaling:TEST_NOTIFICATION`) answers `ValidationError` |
+| `DescribeNotificationConfigurations` | Lists one entry per group, topic and event type, for the named groups or for every group in the Region, in pages of at most 100 |
+| `DeleteNotificationConfiguration` | Stops the group sending to a topic; a topic it does not send to is not an error |
+
+Floci stores and returns the configuration, and removes a group's with the group. It sends
+nothing to the topic: no scaling event and no `autoscaling:TEST_NOTIFICATION` is published, and
+the topic is not checked, so it can name a topic that does not exist.
 
 ### Scaling Policies
 
