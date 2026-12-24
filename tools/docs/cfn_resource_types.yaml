@@ -16,6 +16,7 @@ order:
   - AWS::S3Vectors
   - AWS::SQS
   - AWS::AmazonMQ
+  - AWS::MSK
   - AWS::SNS
   - AWS::SES
   - AWS::DynamoDB
@@ -206,6 +207,7 @@ service_labels:
   AWS::Route53Resolver: Route 53 Resolver
   AWS::CodeArtifact: CodeArtifact
   AWS::AmazonMQ: Amazon MQ
+  AWS::MSK: Amazon MSK
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -241,6 +243,10 @@ notes:
   AWS::CodeArtifact::Repository: '`Ref` returns the ARN; an update takes away the upstreams, external connection and policy that the template drops and leaves a dropped `Description`; a `DomainOwner` other than the stack''s account fails'
   AWS::AmazonMQ::Broker: '`Ref` returns the ID; the stack waits until the broker is `RUNNING`; only RabbitMQ in one instance; an update leaves the administrator in `Users` and what the template drops'
   AWS::AmazonMQ::Configuration: '`Ref` returns the ID; other `Data` is another revision, and `Description` is kept with it; an update leaves the data that the template drops'
+  AWS::MSK::BatchScramSecret: '`Ref` returns the cluster''s ARN; an update leaves the cluster exactly the secrets in `SecretArnList`, and a delete none'
+  AWS::MSK::Cluster: 'the stack waits until the cluster is `ACTIVE`; a change of a setting restarts its broker, which keeps its topics; an update leaves what the template drops'
+  AWS::MSK::Configuration: 'other `ServerProperties` or another `Description` is another revision'
+  AWS::MSK::ServerlessCluster: 'the stack waits until the cluster is `ACTIVE`'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region

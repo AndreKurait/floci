@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.msk.iam.MskIamListeners;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClientAuthentication;
+import io.floci.aws.services.msk.model.ClusterSettings;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.ConfigurationInfo;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
@@ -254,6 +255,71 @@ class MskServiceTest {
         assertEquals("localhost:9092", cluster.getBootstrapBrokers());
         assertEquals("no-docker-cluster",
                 mskService.describeCluster(cluster.getClusterArn()).getClusterName());
+    }
+
+    @Test
+    void otherAuthenticationIsStoredOnlyOnceTheBrokerWithTheOldOneIsGone() {
+        when(config.services().msk().mock()).thenReturn(false);
+        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(true);
+        MskCluster cluster = mskService.createCluster("auth-cluster");
+        String arn = cluster.getClusterArn();
+        String version = cluster.getCurrentVersion();
+        ClientAuthentication scramOnly = scramOnly();
+        Mockito.doAnswer(stopped -> {
+            assertNull(mskService.describeCluster(arn).getClientAuthentication());
+            return null;
+        }).when(redpandaManager).requireStopped(Mockito.any());
+        when(redpandaManager.tryStartContainer(Mockito.any())).thenAnswer(started -> {
+            assertSame(scramOnly, started.<MskCluster>getArgument(0).getClientAuthentication());
+            return true;
+        });
+
+        mskService.changeSettings(arn, withAuthentication(cluster, scramOnly));
+
+        InOrder order = Mockito.inOrder(brokerAddresses, redpandaManager);
+        order.verify(brokerAddresses).discard(Mockito.any());
+        order.verify(redpandaManager).requireStopped(Mockito.any());
+        order.verify(redpandaManager).tryStartContainer(Mockito.any());
+        MskCluster changed = mskService.describeCluster(arn);
+        assertEquals(ClusterState.REBOOTING_BROKER, changed.getState());
+        assertSame(scramOnly, changed.getClientAuthentication());
+        assertNotEquals(version, changed.getCurrentVersion());
+    }
+
+    @Test
+    void settingsStayWhileTheBrokerCannotBeStoppedAndABrokerThatDoesNotStartFailsTheCluster() {
+        when(config.services().msk().mock()).thenReturn(false);
+        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(true);
+        MskCluster cluster = mskService.createCluster("stuck-cluster");
+        String arn = cluster.getClusterArn();
+        ClusterSettings wanted = withAuthentication(cluster, scramOnly());
+        Mockito.doThrow(new IllegalStateException("still there")).when(redpandaManager).requireStopped(Mockito.any());
+
+        assertThrows(IllegalStateException.class, () -> mskService.changeSettings(arn, wanted));
+        assertNull(mskService.describeCluster(arn).getClientAuthentication());
+        Mockito.verify(redpandaManager).tryStartContainer(Mockito.any());
+
+        Mockito.doNothing().when(redpandaManager).requireStopped(Mockito.any());
+        when(redpandaManager.tryStartContainer(Mockito.any())).thenThrow(new IllegalStateException("no start"));
+        assertThrows(IllegalStateException.class, () -> mskService.changeSettings(arn, wanted));
+        assertEquals(ClusterState.FAILED, mskService.describeCluster(arn).getState());
+    }
+
+    private static ClientAuthentication scramOnly() {
+        Scram scram = new Scram();
+        scram.setEnabled(true);
+        Sasl sasl = new Sasl();
+        sasl.setScram(scram);
+        ClientAuthentication authentication = new ClientAuthentication();
+        authentication.setSasl(sasl);
+        return authentication;
+    }
+
+    private static ClusterSettings withAuthentication(MskCluster cluster, ClientAuthentication authentication) {
+        ClusterSettings held = ClusterSettings.of(cluster);
+        return new ClusterSettings(held.currentBrokerSoftwareInfo(), held.numberOfBrokerNodes(),
+                held.brokerNodeGroupInfo(), held.encryptionInfo(), authentication, held.enhancedMonitoring(),
+                held.loggingInfo(), held.openMonitoring(), held.storageMode(), held.rebalancing());
     }
 
     @Test

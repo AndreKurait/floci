@@ -299,6 +299,14 @@ public class MskScramSecretsService {
         }
     }
 
+    /** The ARNs of every secret associated with the cluster. */
+    public List<String> associatedSecrets(String clusterArn) {
+        synchronized (clusterLock(clusterArn)) {
+            scramCluster(clusterArn);
+            return List.copyOf(associationsFor(clusterArn).getAssociations().keySet());
+        }
+    }
+
     public List<Map<String, String>> batchDisassociateScramSecret(String clusterArn, List<String> secretArns) {
         synchronized (clusterLock(clusterArn)) {
             MskCluster cluster = scramCluster(clusterArn);

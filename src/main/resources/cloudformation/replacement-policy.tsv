@@ -300,6 +300,10 @@ AWS::Logs::MetricFilter	unchecked:not read yet
 AWS::Logs::QueryDefinition	engine
 AWS::Logs::ResourcePolicy	engine
 AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
+AWS::MSK::BatchScramSecret	engine
+AWS::MSK::Cluster	engine
+AWS::MSK::Configuration	engine
+AWS::MSK::ServerlessCluster	engine
 AWS::MWAA::Environment	engine
 AWS::Neptune::DBCluster	engine
 AWS::Neptune::DBClusterParameterGroup	engine

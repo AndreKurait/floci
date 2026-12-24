@@ -711,6 +711,8 @@ public class CloudControlService {
             case "AWS::Route53Resolver::ResolverRuleAssociation" -> "ResolverRuleAssociationId";
             case "AWS::Route53Resolver::ResolverRule" -> "ResolverRuleId";
             case "AWS::CodeArtifact::Domain", "AWS::CodeArtifact::PackageGroup", "AWS::CodeArtifact::Repository" -> "Arn";
+            case "AWS::MSK::Cluster", "AWS::MSK::Configuration", "AWS::MSK::ServerlessCluster" -> "Arn";
+            case "AWS::MSK::BatchScramSecret" -> "ClusterArn";
             default -> "Id";
         };
     }

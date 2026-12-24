@@ -84,6 +84,10 @@
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
+    "AWS::MSK::BatchScramSecret": "AWS::MSK::BatchScramSecret",
+    "AWS::MSK::Cluster": "AWS::MSK::Cluster",
+    "AWS::MSK::Configuration": "AWS::MSK::Configuration",
+    "AWS::MSK::ServerlessCluster": "AWS::MSK::ServerlessCluster",
     "AWS::MWAA::Environment": "AWS::MWAA::Environment",
     "AWS::Neptune::DBCluster": "AWS::Neptune::DBCluster",
     "AWS::Neptune::DBClusterParameterGroup": "AWS::Neptune::DBClusterParameterGroup",
@@ -10037,6 +10041,490 @@
       "type": "string",
       "minLength": 12,
       "maxLength": 1024
+    },
+    "AWS::MSK::BatchScramSecret": {
+      "type": "structure",
+      "members": {
+        "ClusterArn": "String",
+        "SecretArnList": "AWS::MSK::BatchScramSecret/SecretArnList"
+      },
+      "required": [
+        "ClusterArn"
+      ]
+    },
+    "AWS::MSK::BatchScramSecret/SecretArnList": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::MSK::Cluster": {
+      "type": "structure",
+      "members": {
+        "BrokerNodeGroupInfo": "AWS::MSK::Cluster/BrokerNodeGroupInfo",
+        "EnhancedMonitoring": "AWS::MSK::Cluster.EnhancedMonitoring",
+        "KafkaVersion": "AWS::MSK::Cluster.KafkaVersion",
+        "NumberOfBrokerNodes": "Integer",
+        "EncryptionInfo": "AWS::MSK::Cluster/EncryptionInfo",
+        "OpenMonitoring": "AWS::MSK::Cluster/OpenMonitoring",
+        "ClusterName": "AWS::MSK::Cluster.ClusterName",
+        "Arn": "String",
+        "CurrentVersion": "String",
+        "ClientAuthentication": "AWS::MSK::Cluster/ClientAuthentication",
+        "LoggingInfo": "AWS::MSK::Cluster/LoggingInfo",
+        "Tags": "AWS::MSK::Cluster.Tags",
+        "ConfigurationInfo": "AWS::MSK::Cluster/ConfigurationInfo",
+        "StorageMode": "AWS::MSK::Cluster.StorageMode",
+        "Rebalancing": "AWS::MSK::Cluster/Rebalancing",
+        "ZookeeperAccess": "AWS::MSK::Cluster/ZookeeperAccess"
+      },
+      "required": [
+        "BrokerNodeGroupInfo",
+        "KafkaVersion",
+        "NumberOfBrokerNodes",
+        "ClusterName"
+      ]
+    },
+    "AWS::MSK::Cluster.ClusterName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::MSK::Cluster.EnhancedMonitoring": {
+      "type": "string",
+      "minLength": 7,
+      "maxLength": 23
+    },
+    "AWS::MSK::Cluster.KafkaVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::MSK::Cluster.StorageMode": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 6
+    },
+    "AWS::MSK::Cluster.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::MSK::Cluster/AuthorizerLogs": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::MSK::Cluster/S3",
+        "CloudWatchLogs": "AWS::MSK::Cluster/CloudWatchLogs",
+        "Firehose": "AWS::MSK::Cluster/Firehose"
+      }
+    },
+    "AWS::MSK::Cluster/BrokerLogs": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::MSK::Cluster/S3",
+        "CloudWatchLogs": "AWS::MSK::Cluster/CloudWatchLogs",
+        "Firehose": "AWS::MSK::Cluster/Firehose"
+      }
+    },
+    "AWS::MSK::Cluster/BrokerNodeGroupInfo": {
+      "type": "structure",
+      "members": {
+        "StorageInfo": "AWS::MSK::Cluster/StorageInfo",
+        "ConnectivityInfo": "AWS::MSK::Cluster/ConnectivityInfo",
+        "SecurityGroups": "AWS::MSK::Cluster/BrokerNodeGroupInfo.SecurityGroups",
+        "BrokerAZDistribution": "AWS::MSK::Cluster/BrokerNodeGroupInfo.BrokerAZDistribution",
+        "ClientSubnets": "AWS::MSK::Cluster/BrokerNodeGroupInfo.ClientSubnets",
+        "InstanceType": "AWS::MSK::Cluster/BrokerNodeGroupInfo.InstanceType",
+        "TopicReassignment": "String"
+      },
+      "required": [
+        "ClientSubnets",
+        "InstanceType"
+      ]
+    },
+    "AWS::MSK::Cluster/BrokerNodeGroupInfo.BrokerAZDistribution": {
+      "type": "string",
+      "minLength": 6,
+      "maxLength": 9
+    },
+    "AWS::MSK::Cluster/BrokerNodeGroupInfo.ClientSubnets": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::MSK::Cluster/BrokerNodeGroupInfo.InstanceType": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 64
+    },
+    "AWS::MSK::Cluster/BrokerNodeGroupInfo.SecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::MSK::Cluster/ClientAuthentication": {
+      "type": "structure",
+      "members": {
+        "Tls": "AWS::MSK::Cluster/Tls",
+        "Sasl": "AWS::MSK::Cluster/Sasl",
+        "Unauthenticated": "AWS::MSK::Cluster/Unauthenticated"
+      }
+    },
+    "AWS::MSK::Cluster/CloudWatchLogs": {
+      "type": "structure",
+      "members": {
+        "LogGroup": "String",
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/ConfigurationInfo": {
+      "type": "structure",
+      "members": {
+        "Revision": "Integer",
+        "Arn": "String"
+      },
+      "required": [
+        "Revision",
+        "Arn"
+      ]
+    },
+    "AWS::MSK::Cluster/ConnectivityInfo": {
+      "type": "structure",
+      "members": {
+        "PublicAccess": "AWS::MSK::Cluster/PublicAccess",
+        "VpcConnectivity": "AWS::MSK::Cluster/VpcConnectivity",
+        "NetworkType": "AWS::MSK::Cluster/NetworkType"
+      }
+    },
+    "AWS::MSK::Cluster/EBSStorageInfo": {
+      "type": "structure",
+      "members": {
+        "VolumeSize": "Integer",
+        "ProvisionedThroughput": "AWS::MSK::Cluster/ProvisionedThroughput"
+      }
+    },
+    "AWS::MSK::Cluster/EncryptionAtRest": {
+      "type": "structure",
+      "members": {
+        "DataVolumeKMSKeyId": "String"
+      },
+      "required": [
+        "DataVolumeKMSKeyId"
+      ]
+    },
+    "AWS::MSK::Cluster/EncryptionInTransit": {
+      "type": "structure",
+      "members": {
+        "InCluster": "Boolean",
+        "ClientBroker": "String"
+      }
+    },
+    "AWS::MSK::Cluster/EncryptionInfo": {
+      "type": "structure",
+      "members": {
+        "EncryptionAtRest": "AWS::MSK::Cluster/EncryptionAtRest",
+        "EncryptionInTransit": "AWS::MSK::Cluster/EncryptionInTransit"
+      }
+    },
+    "AWS::MSK::Cluster/Firehose": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "DeliveryStream": "String"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/Iam": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/JmxExporter": {
+      "type": "structure",
+      "members": {
+        "EnabledInBroker": "Boolean"
+      },
+      "required": [
+        "EnabledInBroker"
+      ]
+    },
+    "AWS::MSK::Cluster/LoggingInfo": {
+      "type": "structure",
+      "members": {
+        "BrokerLogs": "AWS::MSK::Cluster/BrokerLogs",
+        "AuthorizerLogs": "AWS::MSK::Cluster/AuthorizerLogs"
+      }
+    },
+    "AWS::MSK::Cluster/NetworkType": {
+      "type": "string"
+    },
+    "AWS::MSK::Cluster/NodeExporter": {
+      "type": "structure",
+      "members": {
+        "EnabledInBroker": "Boolean"
+      },
+      "required": [
+        "EnabledInBroker"
+      ]
+    },
+    "AWS::MSK::Cluster/OpenMonitoring": {
+      "type": "structure",
+      "members": {
+        "Prometheus": "AWS::MSK::Cluster/Prometheus"
+      },
+      "required": [
+        "Prometheus"
+      ]
+    },
+    "AWS::MSK::Cluster/Prometheus": {
+      "type": "structure",
+      "members": {
+        "JmxExporter": "AWS::MSK::Cluster/JmxExporter",
+        "NodeExporter": "AWS::MSK::Cluster/NodeExporter"
+      }
+    },
+    "AWS::MSK::Cluster/ProvisionedThroughput": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "VolumeThroughput": "Integer"
+      }
+    },
+    "AWS::MSK::Cluster/PublicAccess": {
+      "type": "structure",
+      "members": {
+        "Type": "AWS::MSK::Cluster/PublicAccess.Type"
+      }
+    },
+    "AWS::MSK::Cluster/PublicAccess.Type": {
+      "type": "string",
+      "minLength": 7,
+      "maxLength": 23
+    },
+    "AWS::MSK::Cluster/Rebalancing": {
+      "type": "structure",
+      "members": {
+        "Status": "String"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::MSK::Cluster/S3": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "Prefix": "String",
+        "Bucket": "String"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/Sasl": {
+      "type": "structure",
+      "members": {
+        "Scram": "AWS::MSK::Cluster/Scram",
+        "Iam": "AWS::MSK::Cluster/Iam"
+      }
+    },
+    "AWS::MSK::Cluster/Scram": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/StorageInfo": {
+      "type": "structure",
+      "members": {
+        "EBSStorageInfo": "AWS::MSK::Cluster/EBSStorageInfo"
+      }
+    },
+    "AWS::MSK::Cluster/Tls": {
+      "type": "structure",
+      "members": {
+        "CertificateAuthorityArnList": "AWS::MSK::Cluster/Tls.CertificateAuthorityArnList",
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::MSK::Cluster/Tls.CertificateAuthorityArnList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::MSK::Cluster/Unauthenticated": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/VpcConnectivity": {
+      "type": "structure",
+      "members": {
+        "ClientAuthentication": "AWS::MSK::Cluster/VpcConnectivityClientAuthentication"
+      }
+    },
+    "AWS::MSK::Cluster/VpcConnectivityClientAuthentication": {
+      "type": "structure",
+      "members": {
+        "Tls": "AWS::MSK::Cluster/VpcConnectivityTls",
+        "Sasl": "AWS::MSK::Cluster/VpcConnectivitySasl"
+      }
+    },
+    "AWS::MSK::Cluster/VpcConnectivityIam": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/VpcConnectivitySasl": {
+      "type": "structure",
+      "members": {
+        "Scram": "AWS::MSK::Cluster/VpcConnectivityScram",
+        "Iam": "AWS::MSK::Cluster/VpcConnectivityIam"
+      }
+    },
+    "AWS::MSK::Cluster/VpcConnectivityScram": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/VpcConnectivityTls": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::Cluster/ZookeeperAccess": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      }
+    },
+    "AWS::MSK::Configuration": {
+      "type": "structure",
+      "members": {
+        "Name": "String",
+        "Description": "String",
+        "ServerProperties": "String",
+        "KafkaVersionsList": "AWS::MSK::Configuration/KafkaVersionsList",
+        "Arn": "String",
+        "LatestRevision": "AWS::MSK::Configuration/LatestRevision"
+      },
+      "required": [
+        "ServerProperties",
+        "Name"
+      ]
+    },
+    "AWS::MSK::Configuration/KafkaVersionsList": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::MSK::Configuration/LatestRevision": {
+      "type": "structure",
+      "members": {
+        "CreationTime": "String",
+        "Description": "String",
+        "Revision": "Integer"
+      }
+    },
+    "AWS::MSK::ServerlessCluster": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "ClusterName": "AWS::MSK::ServerlessCluster.ClusterName",
+        "VpcConfigs": "AWS::MSK::ServerlessCluster.VpcConfigs",
+        "ClientAuthentication": "AWS::MSK::ServerlessCluster/ClientAuthentication",
+        "Tags": "AWS::MSK::ServerlessCluster.Tags"
+      },
+      "required": [
+        "ClusterName",
+        "VpcConfigs",
+        "ClientAuthentication"
+      ]
+    },
+    "AWS::MSK::ServerlessCluster.ClusterName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::MSK::ServerlessCluster.Tags": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::MSK::ServerlessCluster.VpcConfigs": {
+      "type": "list",
+      "member": "AWS::MSK::ServerlessCluster/VpcConfig",
+      "uniqueItems": true
+    },
+    "AWS::MSK::ServerlessCluster/ClientAuthentication": {
+      "type": "structure",
+      "members": {
+        "Sasl": "AWS::MSK::ServerlessCluster/Sasl"
+      },
+      "required": [
+        "Sasl"
+      ]
+    },
+    "AWS::MSK::ServerlessCluster/Iam": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      },
+      "required": [
+        "Enabled"
+      ]
+    },
+    "AWS::MSK::ServerlessCluster/Sasl": {
+      "type": "structure",
+      "members": {
+        "Iam": "AWS::MSK::ServerlessCluster/Iam"
+      },
+      "required": [
+        "Iam"
+      ]
+    },
+    "AWS::MSK::ServerlessCluster/VpcConfig": {
+      "type": "structure",
+      "members": {
+        "SecurityGroups": "AWS::MSK::ServerlessCluster/VpcConfig.SecurityGroups",
+        "SubnetIds": "AWS::MSK::ServerlessCluster/VpcConfig.SubnetIds"
+      },
+      "required": [
+        "SubnetIds"
+      ]
+    },
+    "AWS::MSK::ServerlessCluster/VpcConfig.SecurityGroups": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::MSK::ServerlessCluster/VpcConfig.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
     },
     "AWS::MWAA::Environment": {
       "type": "structure",

@@ -19,6 +19,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
+import io.floci.aws.services.msk.model.ClusterSettings;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.ConfigurationInfo;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
@@ -45,6 +46,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -755,6 +757,37 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     }
 
     /**
+     * Gives a provisioned cluster {@code settings}. Its broker reads how clients authenticate as it starts, so it is
+     * stopped before they are stored, and starts with them on the volume it kept, with its topics: no client is taken
+     * by rules the cluster no longer has. The cluster is {@code REBOOTING_BROKER} until its broker answers, and
+     * {@code FAILED} when it does not start.
+     */
+    public void changeSettings(String clusterArn, ClusterSettings settings) {
+        validateCreateRequest(settings.asRequest(describeClusterV1(clusterArn).getClusterName()));
+        if (!restoringClusters.add(clusterArn)) {
+            throw badRequest("clusterArn", "The brokers of cluster " + clusterArn + " are starting.");
+        }
+        try {
+            synchronized (clusterLocks.lockFor(clusterArn)) {
+                MskCluster cluster = describeCluster(clusterArn);
+                if (!config.services().msk().mock()) {
+                    brokerAddresses.discard(cluster);
+                    redpandaManager.requireStopped(cluster);
+                }
+                settings.applyTo(cluster);
+                // "A successful operation will then generate a new version", says each update operation of a cluster.
+                cluster.setCurrentVersion("K" + UUID.randomUUID().toString().replace("-", "").substring(0, 13)
+                        .toUpperCase(Locale.ROOT));
+                cluster.setState(ClusterState.REBOOTING_BROKER);
+                putCluster(cluster);
+                restoreCluster(clusterArn);
+            }
+        } finally {
+            restoringClusters.remove(clusterArn);
+        }
+    }
+
+    /**
      * ListNodes: the cluster's brokers, by broker id, a page of them. A serverless cluster has none to list, and is
      * refused as the v1 API refuses it ({@link #describeClusterV1}).
      */
@@ -869,6 +902,10 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
                         "Configuration ARN does not exist: " + arn, 400));
     }
 
+    public boolean hasConfiguration(String arn) {
+        return configurationStorage.get(arn).filter(this::isCurrentRegion).isPresent();
+    }
+
     public PaginatedResult<MskConfiguration> listConfigurations(Integer maxResults, String nextToken) {
         List<MskConfiguration> all = configurationStorage.scan(k -> true).stream().filter(this::isCurrentRegion).toList();
         return Pagination.paginate(all, MskConfiguration::getArn, maxResults, nextToken, MAX_PAGE, "BadRequestException");
@@ -920,6 +957,14 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
             configurationStorage.put(arn, configuration);
             LOG.infov("Updated MSK configuration {0} to revision {1}", configuration.getName(), newRevisionNumber);
             return configuration;
+        }
+    }
+
+    /** Puts back a configuration as it was read before an update, without the revisions made since. */
+    public void restoreConfiguration(MskConfiguration held) {
+        synchronized (configurationUpdateLock) {
+            held.setTags(describeConfiguration(held.getArn()).getTags());
+            configurationStorage.put(held.getArn(), held);
         }
     }
 

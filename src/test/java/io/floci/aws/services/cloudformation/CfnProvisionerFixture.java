@@ -185,6 +185,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsLogStreamCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsQueryDefinitionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsSubscriptionFilterCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.MskCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.MwaaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.NeptuneCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
@@ -320,6 +321,8 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
+import io.floci.aws.services.msk.MskScramSecretsService;
+import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.neptune.NeptuneService;
@@ -676,6 +679,8 @@ final class CfnProvisionerFixture {
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
+            discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
+                    mock(CfnResourceAccess.class)));
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),
                     mock(AmazonMqConfigurationService.class)));
             discovered.add(new CodeArtifactCfnProvisioner(mock(CodeArtifactService.class),

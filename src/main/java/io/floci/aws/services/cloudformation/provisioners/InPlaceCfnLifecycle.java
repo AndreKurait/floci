@@ -124,15 +124,30 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         });
     }
 
-    /** As {@link #change}, for a create that finds the resource there: the stack has given it none of its tags yet. */
+    /**
+     * As {@link #change}, for a create that finds the resource there: the stack has given it none of its tags yet. One
+     * that fails and is undone made nothing, so there is no resource for the rollback to delete.
+     */
     void takeOver(StackResource r, String arn, Map<String, String> tags, ProvisionContext ctx, Runnable write) {
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, Map.of());
-        change(r, arn, tags, ctx, write);
+        try {
+            change(r, arn, tags, ctx, write);
+        } catch (RuntimeException e) {
+            if (!changedInPlace(r)) {
+                r.setPhysicalId(ctx.priorPhysicalId());
+            }
+            throw e;
+        }
+    }
+
+    /** Whether the resource was there before the provision, which left what {@link #undo} puts back. */
+    static boolean changedInPlace(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
     }
 
     @Override
     public boolean undoTakeover(StackResource resource, String region) {
-        boolean tookOver = resource.getAttributes().containsKey(SNAPSHOT_ATTR);
+        boolean tookOver = changedInPlace(resource);
         undo(resource);
         return tookOver;
     }
@@ -166,7 +181,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     /** What a provisioner's {@code rollbackUpdate} does: undoes a replacement, or puts back what an update found. */
     boolean undoUpdate(StackResource resource) {
         SettledValues.forget(resource);
-        // First what a replacement took over: its deletion leaves that as it is.
+        // First what a replacement took over, which is not deleted after that.
         undo(resource);
         ReplacementCleanup.rollback(resource, this::delete);
         return true;

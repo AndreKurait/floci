@@ -1149,6 +1149,18 @@
     "a": {"Data": "Y29uc3VtZXJfdGltZW91dCA9IDE4MDAwMDAK", "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Data": "Y29uc3VtZXJfdGltZW91dCA9IDI4MDAwMDAK", "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "MskCluster": {
+    "type": "AWS::MSK::Cluster",
+    "fixed": {"ClusterName": "{S}"},
+    "a": {"KafkaVersion": "3.6.0", "NumberOfBrokerNodes": 2, "BrokerNodeGroupInfo": {"ClientSubnets": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroups": ["@{SgA}"], "InstanceType": "kafka.t3.small", "StorageInfo": {"EBSStorageInfo": {"VolumeSize": 10}}, "ConnectivityInfo": {"PublicAccess": {"Type": "DISABLED"}}}, "EncryptionInfo": {"EncryptionInTransit": {"ClientBroker": "TLS"}}, "EnhancedMonitoring": "DEFAULT", "ClientAuthentication": {"Sasl": {"Scram": {"Enabled": true}}}, "StorageMode": "LOCAL", "LoggingInfo": {"BrokerLogs": {"CloudWatchLogs": {"Enabled": true, "LogGroup": "@{LogA}"}}}, "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"KafkaVersion": "3.7.x", "NumberOfBrokerNodes": 4, "BrokerNodeGroupInfo": {"ClientSubnets": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroups": ["@{SgA}"], "InstanceType": "kafka.m5.large", "StorageInfo": {"EBSStorageInfo": {"VolumeSize": 20}}, "ConnectivityInfo": {"PublicAccess": {"Type": "SERVICE_PROVIDED_EIPS"}}}, "EncryptionInfo": {"EncryptionInTransit": {"ClientBroker": "TLS_PLAINTEXT"}}, "EnhancedMonitoring": "PER_BROKER", "ClientAuthentication": {"Sasl": {"Iam": {"Enabled": true}}}, "StorageMode": "TIERED", "LoggingInfo": {"BrokerLogs": {"S3": {"Enabled": true, "Bucket": "@{BucketA}"}}}, "ConfigurationInfo": {"Arn": "@{MskConfiguration}", "Revision": 1}, "OpenMonitoring": {"Prometheus": {"JmxExporter": {"EnabledInBroker": true}}}, "Rebalancing": {"Status": "ACTIVE"}, "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "MskConfiguration": {
+    "type": "AWS::MSK::Configuration",
+    "fixed": {"Name": "{S}", "KafkaVersionsList": ["3.6.0"]},
+    "a": {"ServerProperties": "auto.create.topics.enable=true\n", "Description": "one"},
+    "b": {"ServerProperties": "auto.create.topics.enable=false\n", "Description": "two"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

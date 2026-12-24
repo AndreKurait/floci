@@ -300,6 +300,10 @@ AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner
 AWS::Logs::QueryDefinition	LogsQueryDefinitionCfnProvisioner
 AWS::Logs::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::Logs::SubscriptionFilter	LogsSubscriptionFilterCfnProvisioner
+AWS::MSK::BatchScramSecret	MskCfnProvisioner
+AWS::MSK::Cluster	MskCfnProvisioner
+AWS::MSK::Configuration	MskCfnProvisioner
+AWS::MSK::ServerlessCluster	MskCfnProvisioner
 AWS::MWAA::Environment	MwaaCfnProvisioner
 AWS::Neptune::DBCluster	NeptuneCfnProvisioner
 AWS::Neptune::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner

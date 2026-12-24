@@ -708,6 +708,15 @@ public class RedpandaManager {
         releaseKafkaHostPort(cluster);
     }
 
+    /** As {@link #stopContainer}, and fails while Docker does not confirm the broker removed. */
+    public void requireStopped(MskCluster cluster) {
+        boolean started = cluster.getContainerId() != null;
+        stopContainer(cluster);
+        if (started) {
+            lifecycleManager.removeIfExistsStrict(containerName(cluster));
+        }
+    }
+
     /**
      * As {@link #stopContainer} and {@link #removeClusterStorage}, for a cluster whose record is about to go with its
      * closed account: fails while Docker does not confirm its containers gone, or keeps its volume.

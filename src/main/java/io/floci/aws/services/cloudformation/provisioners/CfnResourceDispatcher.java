@@ -324,7 +324,9 @@ public class CfnResourceDispatcher {
                 // changed nothing but __Floci keys before its own snapshot; ReplacementCleanup restores
                 // none of those except __FlociUses* and *TagKeys.
                 if (engineRecords) {
-                    ReplacementCleanup.record(resource, ctx, existingAttributes);
+                    ReplacementCleanup.record(resource, ctx, existingAttributes,
+                            !existingPhysicalId.equals(resource.getPhysicalId()),
+                            !InPlaceCfnLifecycle.changedInPlace(resource));
                 }
                 if (!ignored.isEmpty()) {
                     // Warn and give a status reason, as for a stub: the resource reports success while

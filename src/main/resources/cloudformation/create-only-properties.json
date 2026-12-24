@@ -1402,6 +1402,27 @@
     "FilterName",
     "LogGroupName"
   ],
+  "AWS::MSK::BatchScramSecret": [
+    "ClusterArn"
+  ],
+  "AWS::MSK::Cluster": [
+    "BrokerNodeGroupInfo/BrokerAZDistribution",
+    "BrokerNodeGroupInfo/ClientSubnets",
+    "BrokerNodeGroupInfo/SecurityGroups",
+    "ClusterName",
+    "EncryptionInfo/EncryptionAtRest",
+    "EncryptionInfo/EncryptionInTransit/InCluster"
+  ],
+  "AWS::MSK::Configuration": [
+    "KafkaVersionsList",
+    "Name"
+  ],
+  "AWS::MSK::ServerlessCluster": [
+    "ClientAuthentication",
+    "ClusterName",
+    "Tags",
+    "VpcConfigs"
+  ],
   "AWS::MWAA::Environment": [
     "Name",
     "KmsKey",

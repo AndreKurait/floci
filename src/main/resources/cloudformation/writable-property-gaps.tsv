@@ -161,6 +161,8 @@ AWS::Logs::SubscriptionFilter	ApplyOnTransformedLogs	explicitly rejected; native
 AWS::Logs::SubscriptionFilter	EmitSystemFields	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	RoleArn	explicitly rejected; native subscription filters do not support this property
+AWS::MSK::Cluster	ZookeeperAccess	accepted and ignored: the brokers Floci runs have no ZooKeeper
+AWS::MSK::Configuration	LatestRevision	accepted and ignored: AWS makes its members read-only
 AWS::Neptune::DBCluster	DBInstanceParameterGroupName	accepted and ignored
 AWS::Neptune::DBCluster	GlobalClusterIdentifier	accepted and ignored: Floci has no Neptune global clusters
 AWS::Neptune::DBCluster	NetworkType	accepted and ignored

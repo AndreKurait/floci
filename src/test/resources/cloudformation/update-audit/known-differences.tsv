@@ -51,6 +51,10 @@ LaunchTemplate	both	ec2-launch-templates.versionDescriptions	an update makes a n
 LoadBalancer	ba	elbv2-load-balancers.<R>.attributes	open: no AWS page says what dropping it does
 LogsDestination	both	kinesis-streams	each write of a destination sends its stream a control message
 ManagedPolicy	both	iam-policies.versions	an update makes a new version
+MskCluster	ba	msk-clusters.currentBrokerSoftwareInfo.configurationArn	open: no AWS page says what dropping it does
+MskCluster	ba	msk-clusters.openMonitoring	open: no AWS page says what dropping it does
+MskCluster	ba	msk-clusters.rebalancing	open: no AWS page says what dropping it does
+MskConfiguration	both	msk-configurations.description	an update describes the new revision, not the configuration
 Pipe	ba	pipes	open: no AWS page says what dropping it does
 PrefixList	both	ec2-managed-prefix-lists	an update makes new versions
 PrefixListSize	both	ec2-managed-prefix-lists.state	the state names the last change

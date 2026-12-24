@@ -141,6 +141,8 @@ AWS::Lambda::WebFunction
 AWS::Lambda::WebFunctionEndpoint
 AWS::Lambda::WebFunctionRevision
 AWS::Logs::LogStream
+AWS::MSK::BatchScramSecret
+AWS::MSK::ServerlessCluster
 AWS::MWAA::Environment
 AWS::ObservabilityAdmin::TelemetryEnrichment
 AWS::OpenSearchService::Domain

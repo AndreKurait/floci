@@ -300,6 +300,10 @@ AWS::Logs::MetricFilter	own
 AWS::Logs::QueryDefinition	own
 AWS::Logs::ResourcePolicy	own
 AWS::Logs::SubscriptionFilter	own
+AWS::MSK::BatchScramSecret	own
+AWS::MSK::Cluster	own
+AWS::MSK::Configuration	own
+AWS::MSK::ServerlessCluster	own
 AWS::MWAA::Environment	own
 AWS::Neptune::DBCluster	own
 AWS::Neptune::DBClusterParameterGroup	own
