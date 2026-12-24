@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm.session;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
  * session", one holding "the ID of the managed node", the other a value that "matches the aws:userid policy variable".
  * A policy reads each as {@code ssm:resourceTag/<tag key>}.
  */
-final class SessionTags {
+public final class SessionTags {
 
     private static final String RESOURCE = "aws/ssm-request-shapes.json";
     private static final String DESCRIPTION = "Session Manager session tags";
@@ -33,6 +34,13 @@ final class SessionTags {
             in -> table(JacksonConfig.jsonMapper().readTree(in).path("sessionTags")));
 
     private SessionTags() {
+    }
+
+    /** The tags of a session {@code caller} starts on the managed node {@code target}. */
+    public static Map<String, String> of(String target, CallerArns caller) {
+        Map<String, List<String>> callerKeys = new LinkedHashMap<>();
+        caller.putPrincipalKeys(callerKeys);
+        return of(Map.of("Target", target), callerKeys);
     }
 
     /**

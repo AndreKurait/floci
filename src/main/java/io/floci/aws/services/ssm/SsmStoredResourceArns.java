@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import io.floci.aws.services.ssm.session.SsmSessionService;
@@ -22,11 +23,15 @@ public class SsmStoredResourceArns implements StoredResourceArns {
 
     private final SsmService ssm;
     private final SsmSessionService sessions;
+    /** The sessions of agents on this service's own message channels, stored beside the message gateway's. */
+    private final io.floci.aws.services.ssm.SsmSessionService agentSessions;
 
     @Inject
-    public SsmStoredResourceArns(SsmService ssm, SsmSessionService sessions) {
+    public SsmStoredResourceArns(SsmService ssm, SsmSessionService sessions,
+                                 io.floci.aws.services.ssm.SsmSessionService agentSessions) {
         this.ssm = ssm;
         this.sessions = sessions;
+        this.agentSessions = agentSessions;
     }
 
     @Override
@@ -37,6 +42,11 @@ public class SsmStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return ssm.find(type, names, region);
+    }
+
+    @Override
+    public Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
+        return ssm.resolveNamedForOperation(operation, type, name, region);
     }
 
     @Override
@@ -57,8 +67,13 @@ public class SsmStoredResourceArns implements StoredResourceArns {
     /** The tags held on the resource {@code arn} names; a session's are those Session Manager applied to it. */
     @Override
     public Map<String, String> storedTags(String arn) {
-        Map<String, String> session = ssm.resourceArn(arn).map(sessions::storedTags).orElse(Map.of());
+        Map<String, String> session = ssm.resourceArn(arn).map(this::sessionTags).orElse(Map.of());
         return session.isEmpty() ? ssm.storedTags(arn) : session;
+    }
+
+    private Map<String, String> sessionTags(AwsArnUtils.Arn arn) {
+        Map<String, String> tags = sessions.storedTags(arn);
+        return tags.isEmpty() ? agentSessions.storedTags(arn) : tags;
     }
 
     /**
