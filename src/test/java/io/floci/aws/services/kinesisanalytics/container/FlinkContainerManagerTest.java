@@ -5,6 +5,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -18,9 +19,10 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ForeignVolumeException;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.SideBySideStops;
@@ -102,7 +104,7 @@ class FlinkContainerManagerTest {
     private EmulatorConfig.StorageConfig storage;
     private EmulatorConfig.DockerConfig dockerConfig;
     private LaunchedContainerAwsEnv awsEnv;
-    private S3Service s3Service;
+    private ServiceRoleS3Access s3Access;
     private FlinkRestClient flinkRest;
     private ContainerLogStreamer logStreamer;
     private ContainerBuilder containerBuilder;
@@ -150,7 +152,7 @@ class FlinkContainerManagerTest {
         // copy to land on by default.
         when(lifecycleManager.getDockerClient()).thenReturn(mock(DockerClient.class, RETURNS_DEEP_STUBS));
         logStreamer = mock(ContainerLogStreamer.class);
-        s3Service = mock(S3Service.class);
+        s3Access = mock(ServiceRoleS3Access.class);
         awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(eq("us-west-2"), eq(Optional.empty()), any())).thenReturn(AWS_ENV);
         flinkRest = mock(FlinkRestClient.class);
@@ -167,7 +169,7 @@ class FlinkContainerManagerTest {
                 config,
                 mock(RegionResolver.class),
                 awsEnv,
-                s3Service,
+                s3Access,
                 flinkRest,
                 MAPPER);
     }
@@ -398,7 +400,7 @@ class FlinkContainerManagerTest {
         FlinkApplication restored = application("removed");
         restored.setCodeS3Bucket("code-bucket");
         restored.setCodeS3Key("jobs/demo.jar");
-        when(s3Service.getObject("code-bucket", "jobs/demo.jar", null))
+        when(s3Access.read(roleOf(restored), "us-west-2", "code-bucket", "jobs/demo.jar", null))
                 .thenReturn(new S3Object("code-bucket", "jobs/demo.jar", new byte[]{1}, "application/java-archive"));
         when(lifecycleManager.create(any())).thenReturn("jm-id").thenReturn("tm-id");
         when(lifecycleManager.startCreated(any(), any()))
@@ -520,7 +522,7 @@ class FlinkContainerManagerTest {
         FlinkApplication app = application("overtaken-tm");
         app.setCodeS3Bucket("code-bucket");
         app.setCodeS3Key("jobs/demo.jar");
-        when(s3Service.getObject("code-bucket", "jobs/demo.jar", null))
+        when(s3Access.read(roleOf(app), "us-west-2", "code-bucket", "jobs/demo.jar", null))
                 .thenReturn(new S3Object("code-bucket", "jobs/demo.jar", new byte[]{1}, "application/java-archive"));
         when(lifecycleManager.create(any())).thenReturn("jm-id").thenReturn("tm-id");
         when(lifecycleManager.startCreated(eq("jm-id"), any()))
@@ -675,6 +677,45 @@ class FlinkContainerManagerTest {
         return container;
     }
 
+    // Catches: the code read as nobody in particular, so that a role without access to the bucket runs it.
+    @Test
+    void codeTheExecutionRoleMayNotReadStartsNoCluster() {
+        FlinkApplication app = application("refused");
+        app.setCodeS3Bucket("code-bucket");
+        app.setCodeS3Key("jobs/demo.jar");
+        when(s3Access.read(roleOf(app), "us-west-2", "code-bucket", "jobs/demo.jar", null))
+                .thenThrow(new AwsException("AccessDenied", "The role may not read it", 403));
+
+        AwsException refused = assertThrows(AwsException.class, () -> manager.startCluster(app));
+
+        assertEquals("InvalidArgumentException", refused.getErrorCode());
+        assertEquals("Unable to fetch application code from s3://code-bucket/jobs/demo.jar: The role may not read it",
+                refused.getMessage());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void codeTheExecutionRoleMayNotReadLeavesTheRunningJobAlone() {
+        FlinkApplication app = application("running");
+        app.setCodeS3Bucket("code-bucket");
+        app.setCodeS3Key("jobs/demo.jar");
+        app.setRestEndpoint("http://jm:8081");
+        app.setFlinkJobId("job");
+        when(s3Access.read(roleOf(app), "us-west-2", "code-bucket", "jobs/demo.jar", null))
+                .thenThrow(new AwsException("AccessDenied", "The role may not read it", 403));
+
+        assertThrows(AwsException.class, () -> manager.redeployCode(app));
+
+        verify(flinkRest, never()).cancelJob(any(), any());
+        assertEquals("job", app.getFlinkJobId());
+    }
+
+    /** The application's service execution role as Managed Service for Apache Flink assumes it. */
+    private static ServiceRole roleOf(FlinkApplication app) {
+        return new ServiceRole("arn:aws:iam::000000000000:role/x", "000000000000", "kinesisanalytics.amazonaws.com",
+                app.getApplicationArn());
+    }
+
     private FlinkApplication application(String name) {
         return new FlinkApplication(name,
                 "arn:aws:kinesisanalytics:us-west-2:000000000000:application/" + name,
@@ -717,7 +758,7 @@ class FlinkContainerManagerTest {
 
         FlinkContainerManager manager = new FlinkContainerManager(containerBuilder, lifecycleManager,
                 Mockito.mock(ContainerLogStreamer.class), Mockito.mock(ContainerDetector.class), config,
-                regionResolver, Mockito.mock(LaunchedContainerAwsEnv.class), Mockito.mock(S3Service.class),
+                regionResolver, Mockito.mock(LaunchedContainerAwsEnv.class), Mockito.mock(ServiceRoleS3Access.class),
                 Mockito.mock(FlinkRestClient.class), MAPPER);
 
         FlinkApplication app = new FlinkApplication();
@@ -949,7 +990,7 @@ class FlinkContainerManagerTest {
         app.setCodeS3Bucket("code-bucket");
         app.setCodeS3Key("jobs/demo.jar");
         app.setParallelism(3);
-        when(s3Service.getObject("code-bucket", "jobs/demo.jar", null))
+        when(s3Access.read(roleOf(app), "us-west-2", "code-bucket", "jobs/demo.jar", null))
                 .thenReturn(new S3Object("code-bucket", "jobs/demo.jar", new byte[]{1}, "application/java-archive"));
         when(lifecycleManager.create(any())).thenReturn("jm-id").thenReturn("tm-id");
         when(lifecycleManager.startCreated(any(), any()))
@@ -999,7 +1040,7 @@ class FlinkContainerManagerTest {
         FlinkApplication app = application("tm-failure");
         app.setCodeS3Bucket("code-bucket");
         app.setCodeS3Key("jobs/demo.jar");
-        when(s3Service.getObject("code-bucket", "jobs/demo.jar", null))
+        when(s3Access.read(roleOf(app), "us-west-2", "code-bucket", "jobs/demo.jar", null))
                 .thenReturn(new S3Object("code-bucket", "jobs/demo.jar", new byte[]{1}, "application/java-archive"));
         when(lifecycleManager.create(any())).thenReturn("jm-id")
                 .thenThrow(new RuntimeException("taskmanager failed"));

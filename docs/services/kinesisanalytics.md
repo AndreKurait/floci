@@ -276,6 +276,14 @@ them under emulation. `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` replaces 
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_MOCK` | `false` | Skip the Flink container; `StartApplication` comes up `RUNNING` immediately (useful without a Docker daemon) |
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` | _(unset)_ | Optional override pinning **every** application to one image regardless of `RuntimeEnvironment`. When unset, the image is chosen from the runtime (see above) |
 
+With IAM enforcement on, the application's code is read from S3 as its `ServiceExecutionRole`, which
+[needs `s3:GetObject`](https://docs.aws.amazon.com/managed-flink/latest/java/get-started-exercise.html) on it, and
+`s3:GetObjectVersion` for an `ObjectVersion`. The role has to trust `kinesisanalytics.amazonaws.com`, with the
+application's ARN as
+[`aws:SourceArn`](https://docs.aws.amazon.com/managed-flink/latest/java/iam-cross-service-confused-deputy-prevention.html).
+Without, `StartApplication` and an `UpdateApplication` that replaces the code fail with `InvalidArgumentException`
+naming what is missing, and a running job is left alone.
+
 The application's `ServiceExecutionRole` is not vended: with IAM enforcement on, its Flink containers get no AWS
 credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 

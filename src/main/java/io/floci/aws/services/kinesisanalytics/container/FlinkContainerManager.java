@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -19,12 +20,13 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsResourceType;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsRuntimes;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.docker.ContainerDetector;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -77,7 +79,7 @@ public class FlinkContainerManager implements ShutdownHook {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final LaunchedContainerAwsEnv awsEnv;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final FlinkRestClient flinkRest;
     private final ObjectMapper objectMapper;
 
@@ -107,7 +109,7 @@ public class FlinkContainerManager implements ShutdownHook {
                                  EmulatorConfig config,
                                  RegionResolver regionResolver,
                                  LaunchedContainerAwsEnv awsEnv,
-                                 S3Service s3Service,
+                                 ServiceRoleS3Access s3Access,
                                  FlinkRestClient flinkRest,
                                  ObjectMapper objectMapper) {
         this.containerBuilder = containerBuilder;
@@ -118,7 +120,7 @@ public class FlinkContainerManager implements ShutdownHook {
         this.regionResolver = regionResolver;
         this.awsEnv = awsEnv;
         this.objectMapper = objectMapper;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.flinkRest = flinkRest;
     }
 
@@ -428,9 +430,13 @@ public class FlinkContainerManager implements ShutdownHook {
         }
     }
 
+    /** The application's code, read as its service execution role. */
     private byte[] readJar(FlinkApplication app) {
+        ServiceRole role = new ServiceRole(app.getServiceExecutionRole(),
+                AwsArnUtils.accountOrDefault(app.getApplicationArn(), regionResolver.getAccountId()),
+                ServicePrincipals.of(SERVICE), app.getApplicationArn());
         try {
-            S3Object obj = s3Service.getObject(app.getCodeS3Bucket(), app.getCodeS3Key(),
+            S3Object obj = s3Access.read(role, regionOf(app), app.getCodeS3Bucket(), app.getCodeS3Key(),
                     app.getCodeS3ObjectVersion());
             byte[] data = obj != null ? obj.getData() : null;
             if (data == null || data.length == 0) {
@@ -440,7 +446,13 @@ public class FlinkContainerManager implements ShutdownHook {
             }
             return data;
         } catch (AwsException e) {
-            throw e;
+            if (!"AccessDenied".equals(e.getErrorCode())) {
+                throw e;
+            }
+            // S3's own code, which no operation of this API answers.
+            throw new AwsException("InvalidArgumentException",
+                    "Unable to fetch application code from s3://" + app.getCodeS3Bucket() + "/"
+                            + app.getCodeS3Key() + ": " + e.getMessage(), 400);
         } catch (Exception e) {
             throw new AwsException("InvalidArgumentException",
                     "Unable to fetch application code from s3://" + app.getCodeS3Bucket() + "/"
@@ -499,6 +511,8 @@ public class FlinkContainerManager implements ShutdownHook {
      * code to a bare cluster for the first time is not supported here.
      */
     public void redeployCode(FlinkApplication app) {
+        // Read first: code that cannot be read leaves the running job alone.
+        byte[] jar = readJar(app);
         String rest = app.getRestEndpoint();
         if (rest != null && app.getFlinkJobId() != null) {
             flinkRest.cancelJob(rest, app.getFlinkJobId());
@@ -508,7 +522,7 @@ public class FlinkContainerManager implements ShutdownHook {
         copyFileIntoContainer(app.getContainerId(), "/etc", "flink/application_properties.json", propertiesJson);
         copyFileIntoContainer(app.getTaskManagerContainerId(), "/etc", "flink/application_properties.json",
                 propertiesJson);
-        pendingJars.put(runtimeKey(app), readJar(app));
+        pendingJars.put(runtimeKey(app), jar);
         submissionFailed.remove(runtimeKey(app));
         LOG.infov("Redeployed code for Kinesis Analytics V2 application {0}", app.getApplicationName());
     }
