@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -24,6 +25,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.stubbing.OngoingStubbing;
 import tools.jackson.databind.JsonNode;
@@ -66,7 +68,9 @@ class EventsCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EventBusKeyAuthorizer busKeys = AllowingAuthorizers.allowBusKeys();
     private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
-    private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events, busKeys, operationCaller);
+    private final CfnResourceAccess access = mock(CfnResourceAccess.class);
+    private final EventsCfnProvisioner provisioner =
+            new EventsCfnProvisioner(events, busKeys, operationCaller, access);
 
     private ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -640,6 +644,69 @@ class EventsCfnProvisionerTest {
 
         assertEquals("ValidationException", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("StatementId"));
+    }
+
+    // ── a statement is put on a bus or taken off it only where the stack's role or caller may ──
+
+    @Test
+    void aStatementIsAskedForBeforeItIsPutOnTheBus() {
+        provisioner.provision(resource("AWS::Events::EventBusPolicy", "Policy"), policyProps("sid-1"), ctx(null));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require("events:PutPermission", statementAsk("sid-1"), REGION);
+        order.verify(events).putPermission("orders-bus", "events:PutEvents", "111122223333", "sid-1", null, null,
+                REGION);
+    }
+
+    @Test
+    void aStatementOfTheStatementFormIsAskedForBeforeItIsPutOnTheBus() {
+        ObjectNode props = mapper.createObjectNode().put("EventBusName", "orders-bus").put("StatementId", "sid-1");
+        props.set("Statement", mapper.createObjectNode().put("Effect", "Allow").put("Principal", "*"));
+
+        provisioner.provision(resource("AWS::Events::EventBusPolicy", "Policy"), props, ctx(null));
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require("events:PutPermission", statementAsk("sid-1"), REGION);
+        order.verify(events).putPolicyStatement(eq("orders-bus"), eq("sid-1"), any(ObjectNode.class), eq(REGION));
+    }
+
+    @Test
+    void aRefusedPutTouchesNeitherTheBusNorItsPolicy() {
+        AwsException refused = new AwsException("AccessDenied", "may not put", 403);
+        doThrow(refused).when(access).require(eq("events:PutPermission"), any(), any());
+        StackResource policy = resource("AWS::Events::EventBusPolicy", "Policy");
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.provision(policy, policyProps("sid-1"), ctx(null)));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+        assertNull(policy.getPhysicalId());
+    }
+
+    @Test
+    void aStatementIsAskedForBeforeItIsTakenOffTheBus() {
+        provisioner.delete("AWS::Events::EventBusPolicy", "orders-bus|sid-1", REGION);
+
+        InOrder order = Mockito.inOrder(access, events);
+        order.verify(access).require("events:RemovePermission", statementAsk("sid-1"), REGION);
+        order.verify(events).removePermission("orders-bus", "sid-1", false, REGION);
+    }
+
+    @Test
+    void aRefusedRemovalLeavesTheStatementOnTheBus() {
+        AwsException refused = new AwsException("AccessDenied", "may not remove", 403);
+        doThrow(refused).when(access).require(eq("events:RemovePermission"), any(), any());
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> provisioner.delete("AWS::Events::EventBusPolicy", "orders-bus|sid-1", REGION));
+
+        assertSame(refused, thrown);
+        verifyNoInteractions(events);
+    }
+
+    private ObjectNode statementAsk(String statementId) {
+        return mapper.createObjectNode().put("EventBusName", "orders-bus").put("StatementId", statementId);
     }
 
     @ParameterizedTest

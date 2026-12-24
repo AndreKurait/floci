@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -49,7 +50,7 @@ class EventsConnectionCfnProvisionerTest {
     private final EventBridgeService events = mock(EventBridgeService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EventsCfnProvisioner provisioner = new EventsCfnProvisioner(events,
-            AllowingAuthorizers.allowBusKeys(), mock(CfnOperationCaller.class));
+            AllowingAuthorizers.allowBusKeys(), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class));
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);

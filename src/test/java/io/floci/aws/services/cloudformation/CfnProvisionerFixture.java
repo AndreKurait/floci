@@ -864,7 +864,7 @@ final class CfnProvisionerFixture {
             }
             if (eventBridgeService != null) {
                 discovered.add(new EventsCfnProvisioner(eventBridgeService, AllowingAuthorizers.allowBusKeys(),
-                        mock(CfnOperationCaller.class)));
+                        mock(CfnOperationCaller.class), CfnResourceAccesses.unchecked()));
                 discovered.add(new EventsArchiveCfnProvisioner(eventBridgeService));
             }
             if (batchService != null) {

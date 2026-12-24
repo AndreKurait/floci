@@ -6,6 +6,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -106,13 +107,15 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private final EventBridgeService eventBridgeService;
     private final EventBusKeyAuthorizer busKeys;
     private final CfnOperationCaller operationCaller;
+    private final CfnResourceAccess access;
 
     @Inject
     public EventsCfnProvisioner(EventBridgeService eventBridgeService, EventBusKeyAuthorizer busKeys,
-                                CfnOperationCaller operationCaller) {
+                                CfnOperationCaller operationCaller, CfnResourceAccess access) {
         this.eventBridgeService = eventBridgeService;
         this.busKeys = Objects.requireNonNull(busKeys, "busKeys");
         this.operationCaller = Objects.requireNonNull(operationCaller, "operationCaller");
+        this.access = Objects.requireNonNull(access, "access");
     }
 
     @Override
@@ -1098,6 +1101,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationException", "EventBusPolicy StatementId is required.", 400);
         }
         validateStatementId(statementId);
+        requireStatementAccess("PutPermission", busName, statementId, ctx.region());
 
         if (props != null && props.has("Statement") && props.get("Statement").isObject()) {
             // Statement form: merge the full statement into the bus policy, keyed by Sid,
@@ -1155,10 +1159,23 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * Requires that the stack's service role, or the caller of the operation, may put a statement on the bus or take
+     * one off it, before the bus or its policy is read or changed.
+     *
+     * @param operation {@code PutPermission} or {@code RemovePermission}
+     * @throws AwsException {@code AccessDenied} when it may not
+     */
+    private void requireStatementAccess(String operation, String busName, String statementId, String region) {
+        access.require("events:" + operation,
+                MAPPER.createObjectNode().put("EventBusName", busName).put("StatementId", statementId), region);
+    }
+
     private void removeEventBusPolicySafe(String physicalId, String region) {
         int sep = physicalId.lastIndexOf('|');
         String busName = sep >= 0 ? physicalId.substring(0, sep) : "default";
         String statementId = sep >= 0 ? physicalId.substring(sep + 1) : physicalId;
+        requireStatementAccess("RemovePermission", busName, statementId, region);
         // Only an already-gone bus or statement means "done"; RemovePermission raises
         // ResourceNotFoundException for both. Anything else is a real failure and must reach the
         // stack as DELETE_FAILED rather than being logged away, which is what the previous
