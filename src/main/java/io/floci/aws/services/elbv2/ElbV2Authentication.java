@@ -54,9 +54,10 @@ import java.util.regex.Pattern;
  * <p>A request carrying the session cookie of a live session, made for this listener, this rule and these action
  * settings, is admitted with the user's identity in {@code x-amzn-oidc-identity}, {@code x-amzn-oidc-accesstoken}
  * and {@code x-amzn-oidc-data}. Any other request is handled as {@code OnUnauthenticatedRequest} says: {@code deny}
- * answers 401, {@code allow} lets it through with no identity, and {@code authenticate} (the default, and what any
- * other value means) redirects to the identity provider's authorization endpoint with a {@code state} and a nonce
- * cookie. The provider comes back to {@code /oauth2/idpresponse}, where the {@code state} and the nonce cookie of
+ * answers 401, unless the cookie shows a session this rule opened, which has ended; {@code allow} lets it through with
+ * no identity; and {@code authenticate} (the default, and what any other value means) redirects to the identity
+ * provider's authorization endpoint with a {@code state} and a nonce cookie, as does {@code deny} for a session that
+ * has ended. The provider comes back to {@code /oauth2/idpresponse}, where the {@code state} and the nonce cookie of
  * the same browser are both required before the authorization code is redeemed, with the user pool's own token and
  * user-info code for {@code authenticate-cognito} and with the provider's endpoints for {@code authenticate-oidc}.
  *
@@ -177,7 +178,8 @@ public class ElbV2Authentication {
         ElbV2AuthSessions.Session session = sessions.findSession(key);
         if (session == null || !session.listenerArn().equals(listener.arn()) || !session.ruleArn().equals(ruleArn)
                 || !session.binding().equals(settings.binding())) {
-            withoutSession(req, listener, ruleArn, settings, next);
+            withoutSession(req, listener, ruleArn, settings,
+                    sessions.opened(key, listener.arn(), ruleArn, settings.binding()), next);
             return;
         }
         if (accessLasts(session)) {
@@ -193,7 +195,7 @@ public class ElbV2Authentication {
             // Resumed before the rule's action reads the request: what was held back is delivered on a later turn.
             req.resume();
             if (renewed == null) {
-                withoutSession(req, listener, ruleArn, settings, next);
+                withoutSession(req, listener, ruleArn, settings, true, next);
             } else {
                 withSession(req, listener, ruleArn, settings, renewed, next);
             }
@@ -205,16 +207,23 @@ public class ElbV2Authentication {
         if (setIdentity(req, listener, settings, session.identity())) {
             next.run();
         } else {
-            withoutSession(req, listener, ruleArn, settings, next);
+            withoutSession(req, listener, ruleArn, settings, false, next);
         }
     }
 
+    /**
+     * Handles a request nobody is signed in for, {@code ended} when the client's session has. AWS says of
+     * {@code deny}: "But if the user has expired authentication information, it redirects the client to the IdP
+     * authorization endpoint."
+     */
     private void withoutSession(HttpServerRequest req, ListenerRef listener, String ruleArn, Settings settings,
-                                Runnable next) {
-        switch (settings.onUnauthenticated()) {
-            case "allow" -> next.run();
-            case "deny" -> respond(req, 401, "Unauthorized");
-            default -> redirectToProvider(req, listener, ruleArn, settings);
+                                boolean ended, Runnable next) {
+        if ("allow".equals(settings.onUnauthenticated())) {
+            next.run();
+        } else if ("deny".equals(settings.onUnauthenticated()) && !ended) {
+            respond(req, 401, "Unauthorized");
+        } else {
+            redirectToProvider(req, listener, ruleArn, settings);
         }
     }
 
@@ -493,8 +502,9 @@ public class ElbV2Authentication {
                 .putHeader("Cache-Control", "no-store")
                 .putHeader("Content-Length", "0")
                 .headers()
+                // Kept past the end of a shorter session, so that the client can show that it had one.
                 .add("Set-Cookie", settings.cookieName() + "-0=" + key + "; Path=/; Max-Age="
-                        + settings.lifetimeSeconds() + "; Secure; HttpOnly; SameSite=Lax")
+                        + MAX_SESSION_SECONDS + "; Secure; HttpOnly; SameSite=Lax")
                 .add("Set-Cookie", NONCE_COOKIE + "=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax");
         req.response().end();
     }

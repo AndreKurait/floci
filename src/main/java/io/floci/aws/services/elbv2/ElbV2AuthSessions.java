@@ -14,9 +14,10 @@ import java.util.function.Predicate;
 /**
  * The users a load balancer signs in. A sign-in it has sent to an identity provider is carried by the client in its
  * {@code state}, sealed, so the client can neither read nor change it, and however many are started, none takes the
- * place of another. The sessions it opened for the ones that came back are held in memory only, each found by an opaque
- * random key; their table is bounded, and the oldest entry goes first. Both name the listener, the rule and the action
- * settings they were made for, so one is never honoured by another listener, rule or identity provider.
+ * place of another. The sessions it opened for the ones that came back are held in memory only, each found by the value
+ * of its cookie, sealed as well; their table is bounded, and the oldest entry goes first. Both name the listener, the
+ * rule and the action settings they were made for, so one is never honoured by another listener, rule or identity
+ * provider.
  */
 final class ElbV2AuthSessions {
 
@@ -88,14 +89,30 @@ final class ElbV2AuthSessions {
         }
     }
 
-    /** Opens a session lasting {@code lifetime} and returns the key its cookie carries. */
+    /**
+     * Opens a session lasting {@code lifetime} and returns the key its cookie carries, which is a new one each time and
+     * says what the session was opened for ({@link #opened}).
+     */
     String addSession(String listenerArn, String ruleArn, String binding, Identity identity, Duration lifetime) {
-        String key = newKey();
+        String key = seal.seal(sessionScope(listenerArn), ruleArn + "\n" + binding);
         Session entry = new Session(listenerArn, ruleArn, binding, identity, clock.instant().plus(lifetime));
         synchronized (sessions) {
             sessions.put(key, entry);
         }
         return key;
+    }
+
+    /**
+     * Whether {@code key} is that of a session opened for the listener, rule and settings, one that has ended included:
+     * it tells a user who has to sign in again from a client that never did.
+     */
+    boolean opened(String key, String listenerArn, String ruleArn, String binding) {
+        return key != null && (ruleArn + "\n" + binding).equals(seal.open(sessionScope(listenerArn), key));
+    }
+
+    /** Keeps the key of a session apart from a {@code state} of the same listener. */
+    private static String sessionScope(String listenerArn) {
+        return "session\n" + listenerArn;
     }
 
     /** The session {@code key} names, or null for a key not issued or one whose session has ended. */

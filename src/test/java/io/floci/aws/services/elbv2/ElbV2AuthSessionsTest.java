@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -72,6 +73,22 @@ class ElbV2AuthSessionsTest {
         now.set(now.get().plusSeconds(61));
 
         assertNull(sessions.findSession(key));
+        assertTrue(sessions.opened(key, "listener", "rule", "binding"));
+    }
+
+    @Test
+    void aKeyShowsASessionOfItsOwnListenerRuleAndSettingsAlone() {
+        String key = sessions.addSession("listener", "rule", "binding", IDENTITY, Duration.ofSeconds(60));
+        String changed = (key.charAt(0) == 'A' ? 'B' : 'A') + key.substring(1);
+        String state = sessions.sealPending("listener", PENDING);
+
+        assertFalse(sessions.opened(key, "other", "rule", "binding"));
+        assertFalse(sessions.opened(key, "listener", "other", "binding"));
+        assertFalse(sessions.opened(key, "listener", "rule", "other"));
+        assertFalse(new ElbV2AuthSessions(clock).opened(key, "listener", "rule", "binding"));
+        for (String notASession : Arrays.asList(changed, state, "never-issued", null)) {
+            assertFalse(sessions.opened(notASession, "listener", "rule", "binding"), notASession);
+        }
     }
 
     @Test

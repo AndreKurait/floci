@@ -370,16 +370,44 @@ class ElbV2AuthenticateSignInIntegrationTest {
             Reply ended = send(gateway.dns(), "/app", "Cookie: " + cookie + session);
 
             switch (onUnauthenticated) {
-                case "authenticate" -> assertEquals(302, ended.status());
-                case "deny" -> assertEquals(401, ended.status());
-                default -> {
+                case "allow" -> {
                     assertEquals(200, ended.status());
                     assertFalse(ended.body().contains("x-amzn-oidc-"), ended.body());
                 }
+                default -> assertEquals(302, ended.status(), onUnauthenticated);
             }
             assertEquals("allow".equals(onUnauthenticated) ? hits + 1 : hits, TARGET_HITS.get(), onUnauthenticated);
             assertNull(authentication.sessions().findSession(session), onUnauthenticated);
         }
+    }
+
+    @Test
+    void denySendsAUserWhoseSessionEndedToSignInAgainAndNobodyElse() throws Exception {
+        Gateway gateway = gateway("signin-deny");
+        AuthenticateOidcActionConfig config = oidc("client-a", "authenticate", providerUrl("/token")).toBuilder()
+                .sessionTimeout(3600L).build();
+        addRule(gateway, 10, "/app*", config);
+        Reply back = signIn(gateway, "/app");
+        String session = back.cookie(SESSION_COOKIE);
+        changeRule(gateway, config.toBuilder().onUnauthenticatedRequest("deny").build());
+        addRule(gateway, 20, "/other*", config.toBuilder().onUnauthenticatedRequest("deny").build());
+        authentication.sessions().endSession(session, authentication.sessions().findSession(session));
+        int hits = TARGET_HITS.get();
+
+        Reply otherRule = send(gateway.dns(), "/other", "Cookie: " + SESSION_COOKIE + "=" + session);
+        Reply forged = send(gateway.dns(), "/app", "Cookie: " + SESSION_COOKIE + "=x" + session);
+        Reply ended = send(gateway.dns(), "/app", "Cookie: " + SESSION_COOKIE + "=" + session);
+
+        assertTrue(back.setCookie(SESSION_COOKIE).contains("; Max-Age=604800;"), back.setCookie(SESSION_COOKIE));
+        assertEquals(401, otherRule.status());
+        assertEquals(401, forged.status());
+        assertEquals(302, ended.status());
+        assertEquals(hits, TARGET_HITS.get());
+        Reply again = send(gateway.dns(), CALLBACK + "?code=" + CODE + "&state="
+                        + encode(query(ended.header("location")).get("state")),
+                "Cookie: AWSALBAuthNonce=" + ended.cookie("AWSALBAuthNonce"));
+        assertEquals(200, send(gateway.dns(), "/app", "Cookie: " + SESSION_COOKIE + "="
+                + again.cookie(SESSION_COOKIE)).status());
     }
 
     @Test
