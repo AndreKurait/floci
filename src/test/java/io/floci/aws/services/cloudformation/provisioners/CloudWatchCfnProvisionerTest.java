@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
+import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -505,6 +506,45 @@ class CloudWatchCfnProvisionerTest {
         assertEquals("AlreadyExists", refused.getErrorCode());
         assertEquals(1.0, stored(real, "taken").getThreshold());
         assertEquals(1, real.describeAlarms(List.of("first"), null, REGION).size());
+    }
+
+    @Test
+    void aCreateNamingACompositeAlarmThatExistsIsRefusedAndLeavesItAlone() {
+        CloudWatchMetricsService real = realMetrics();
+        putComposite(real, "tagged");
+
+        // Catches: a create onto a composite alarm's name answered differently from one onto a metric alarm's name
+        // (the store's ValidationError), or written to before the refusal.
+        AwsException refused = assertThrows(AwsException.class, () -> deploy(real, BASE));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals(1, real.describeCompositeAlarms(List.of("tagged"), null, REGION).size());
+        assertTrue(real.describeAlarms(List.of("tagged"), null, REGION).isEmpty());
+    }
+
+    @Test
+    void aMoveOntoACompositeAlarmThatExistsIsRefusedAndLeavesBothAlarms() {
+        CloudWatchMetricsService real = realMetrics();
+        StackResource moving = deploy(real, BASE.replace("tagged", "first"));
+        putComposite(real, "taken");
+
+        // Catches: a rename onto a composite alarm's name answered differently from one onto a metric alarm's name
+        // (the store's ValidationError), or written to before the refusal.
+        AwsException refused = assertThrows(AwsException.class, () -> update(real, moving,
+                BASE.replace("tagged", "first"), BASE.replace("tagged", "taken")));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals(1, real.describeCompositeAlarms(List.of("taken"), null, REGION).size());
+        assertTrue(real.describeAlarms(List.of("taken"), null, REGION).isEmpty());
+        assertEquals(1, real.describeAlarms(List.of("first"), null, REGION).size());
+    }
+
+    private void putComposite(CloudWatchMetricsService real, String name) {
+        CompositeAlarm composite = new CompositeAlarm();
+        composite.setAlarmName(name);
+        composite.setActionsEnabled(true);
+        composite.setAlarmRule("TRUE");
+        real.putCompositeAlarm(composite, REGION);
     }
 
     @Test

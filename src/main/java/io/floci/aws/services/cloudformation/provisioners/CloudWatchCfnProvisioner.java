@@ -114,10 +114,12 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         // AWS::NoValue by now.
         Set<String> members = CloudWatchMetricsService.PROMQL_EXCLUDED_MEMBERS.stream()
                 .filter(member -> props != null && props.hasNonNull(member)).collect(Collectors.toSet());
-        // PutMetricAlarm overwrites an alarm of that name, and a delete or a rollback would then remove it as
-        // the stack's own: a name the resource does not already hold is refused while an alarm has it.
+        // PutMetricAlarm overwrites a metric alarm of that name, and a delete or a rollback would then remove it as
+        // the stack's own: a name the resource does not already hold is refused while an alarm, metric or composite,
+        // has it, with the same error for both.
         boolean holdsName = ctx.isUpdate() && name.equals(ctx.priorPhysicalId());
-        if (!holdsName && !cloudWatchMetricsService.describeAlarms(List.of(name), null, ctx.region()).isEmpty()) {
+        if (!holdsName && (!cloudWatchMetricsService.describeAlarms(List.of(name), null, ctx.region()).isEmpty()
+                || !cloudWatchMetricsService.describeCompositeAlarms(List.of(name), null, ctx.region()).isEmpty())) {
             throw CfnExceptions.alreadyExists("AWS::CloudWatch::Alarm", name);
         }
         cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
