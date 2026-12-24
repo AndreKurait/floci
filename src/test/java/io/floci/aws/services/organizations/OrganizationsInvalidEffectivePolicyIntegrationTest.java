@@ -28,7 +28,7 @@ class OrganizationsInvalidEffectivePolicyIntegrationTest {
 
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String TARGET_PREFIX = "AWSOrganizationsV20161128.";
-    private static final String MANAGEMENT_ACCOUNT = "666666666666";
+    private static final String MANAGEMENT_ACCOUNT = "731000000214";
 
     private String memberAccountId;
 
