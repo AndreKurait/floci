@@ -18,12 +18,11 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.SubscriptionFilter;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
-import software.amazon.awssdk.services.rds.RdsClient;
-import software.amazon.awssdk.services.rds.model.DBParameterGroup;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 
@@ -227,17 +226,16 @@ class CloudFormationDataStoreAccessIntegrationTest {
     /** Floci deletes the replaced group before the update is through, where CloudFormation does it afterwards. */
     @Test
     void aReplacementThatDeletesAtOnceNeedsBothActions() {
-        String name = uniqueName("group-");
-        CfnStackWaits.createStack(root, stack, parameterGroup(name), "CREATE_COMPLETE");
+        CfnStackWaits.createStack(root, stack, subscriptionFilter("first"), "CREATE_COMPLETE");
 
-        grant("rds:CreateDBParameterGroup");
-        CfnStackWaits.updateStack(deployer, stack, parameterGroup(name + "-renamed"), "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("UPDATE_FAILED", "rds:DeleteDBParameterGroup");
-        assertEquals(List.of(name), groupNames(name));
+        grant("logs:PutSubscriptionFilter");
+        CfnStackWaits.updateStack(deployer, stack, subscriptionFilter("second"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "logs:DeleteSubscriptionFilter");
+        assertEquals(List.of("first"), filterNames());
 
-        grant("rds:CreateDBParameterGroup", "rds:DeleteDBParameterGroup");
-        CfnStackWaits.updateStack(deployer, stack, parameterGroup(name + "-renamed"), "UPDATE_COMPLETE");
-        assertEquals(List.of(name + "-renamed"), groupNames(name));
+        grant("logs:PutSubscriptionFilter", "logs:DeleteSubscriptionFilter");
+        CfnStackWaits.updateStack(deployer, stack, subscriptionFilter("second"), "UPDATE_COMPLETE");
+        assertEquals(List.of("second"), filterNames());
     }
 
     /** Any other of the many actions an update may take would let its caller open what it may not. */
@@ -302,16 +300,31 @@ class CloudFormationDataStoreAccessIntegrationTest {
         CfnStackWaits.updateStack(deployer, stack, template(type, after), "UPDATE_COMPLETE");
     }
 
-    private static List<String> groupNames(String prefix) {
-        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", Region.US_EAST_1)) {
-            return rds.describeDBParameterGroups().dbParameterGroups().stream()
-                    .map(DBParameterGroup::dbParameterGroupName).filter(name -> name.startsWith(prefix)).toList();
+    private List<String> filterNames() {
+        String group = root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Group"))
+                .stackResourceDetail().physicalResourceId();
+        try (CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), "test",
+                Region.US_EAST_1)) {
+            return logs.describeSubscriptionFilters(request -> request.logGroupName(group)).subscriptionFilters()
+                    .stream().map(SubscriptionFilter::filterName).toList();
         }
     }
 
-    private static String parameterGroup(String name) {
-        return template("AWS::RDS::DBParameterGroup", """
-                "DBParameterGroupName": "%s", "Family": "postgres16", "Description": "d\"""".formatted(name));
+    private static String subscriptionFilter(String name) {
+        return """
+                {"Resources": {
+                  "Group": {"Type": "AWS::Logs::LogGroup"},
+                  "Role": {"Type": "AWS::IAM::Role", "Properties": {
+                    "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                      "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]}}},
+                  "Reader": {"Type": "AWS::Lambda::Function", "Properties": {
+                    "Runtime": "python3.13", "Handler": "index.handler", "Role": {"Fn::GetAtt": ["Role", "Arn"]},
+                    "Code": {"ZipFile": "def handler(event, context): pass"}}},
+                  "Invoke": {"Type": "AWS::Lambda::Permission", "Properties": {"Action": "lambda:InvokeFunction",
+                    "FunctionName": {"Ref": "Reader"}, "Principal": "logs.amazonaws.com"}},
+                  "Store": {"Type": "AWS::Logs::SubscriptionFilter", "DependsOn": "Invoke", "Properties": {
+                    "FilterName": "%s", "FilterPattern": "", "LogGroupName": {"Ref": "Group"},
+                    "DestinationArn": {"Fn::GetAtt": ["Reader", "Arn"]}}}}}""".formatted(name);
     }
 
     private static String template(String type, String properties) {
