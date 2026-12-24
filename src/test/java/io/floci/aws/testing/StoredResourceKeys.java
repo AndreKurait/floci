@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import jakarta.enterprise.inject.Instance;
 
 import java.util.List;
@@ -38,7 +39,9 @@ public final class StoredResourceKeys {
         Instance<RequestConditionSpelling> spellings = mock(Instance.class);
         when(spellings.isUnsatisfied()).thenReturn(true);
         when(spellings.iterator()).thenAnswer(call -> List.<RequestConditionSpelling>of().iterator());
-        return new IamConditionContextResolver(null, null, null, null, null, spellings, stored, requestContext,
+        // No DynamoDB either: a table's keys are those a store names.
+        Instance<DynamoDbFacade> tables = mock(Instance.class);
+        return new IamConditionContextResolver(tables, null, null, null, null, spellings, stored, requestContext,
                 new RegionResolver(region, account), config, null, mock(ResolvedServiceCatalog.class));
     }
 

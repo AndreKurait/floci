@@ -8,6 +8,8 @@ import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -19,11 +21,13 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -38,7 +42,8 @@ class DynamoDbDataSourceInvokerTest {
 
     private final DynamoDbJsonHandler handler = mock(DynamoDbJsonHandler.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final DynamoDbDataSourceInvoker invoker = new DynamoDbDataSourceInvoker(handler, mapper);
+    private final AppSyncDataSourceAuthorizer authorizer = mock(AppSyncDataSourceAuthorizer.class);
+    private final DynamoDbDataSourceInvoker invoker = new DynamoDbDataSourceInvoker(handler, authorizer, mapper);
 
     private DataSource dataSource() {
         DataSource ds = new DataSource();
@@ -66,6 +71,32 @@ class DynamoDbDataSourceInvokerTest {
         } catch (Exception e) {
             throw new IllegalArgumentException(e);
         }
+    }
+
+    // Catches: a role checked on anything but the request DynamoDB gets, and a request sent before its check.
+    @ParameterizedTest
+    @ValueSource(strings = {"GetItem", "PutItem", "UpdateItem", "DeleteItem", "Query", "Scan"})
+    void theRoleIsCheckedOnTheRequestThatIsSent(String operation) throws Exception {
+        DataSource source = dataSource();
+        Map<String, Object> request = request("""
+                {"operation": "%s", "key": {"regNo": {"S": "556677"}}, "index": "byOwner",
+                 "attributeValues": {"calls": {"N": "1"}}, "projection": {"expression": "calls"},
+                 "update": {"expression": "SET calls = :c", "expressionValues": {":c": {"N": "1"}}},
+                 "query": {"expression": "regNo = :r", "expressionValues": {":r": {"S": "556677"}}}}
+                """.formatted(operation));
+        answers("{}");
+
+        invoker.invoke(source, request, "eu-west-1");
+
+        ArgumentCaptor<JsonNode> checked = ArgumentCaptor.forClass(JsonNode.class);
+        Mockito.verify(authorizer).authorizeDynamoDb(eq(source), eq(operation), checked.capture(), eq("eu-west-1"));
+        assertSame(captureRequest(operation), checked.getValue());
+
+        AwsException refused = new AwsException("DynamoDB:DynamoDbException", "refused", 403);
+        doThrow(refused).when(authorizer).authorizeDynamoDb(any(), anyString(), any(), anyString());
+        Mockito.clearInvocations(handler);
+        assertSame(refused, assertThrows(AwsException.class, () -> invoker.invoke(source, request, "eu-west-1")));
+        Mockito.verifyNoInteractions(handler);
     }
 
     @Test

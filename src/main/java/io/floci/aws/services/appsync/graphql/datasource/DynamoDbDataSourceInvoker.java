@@ -39,11 +39,14 @@ import java.util.Map;
 public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
 
     private final DynamoDbJsonHandler dynamoDbJsonHandler;
+    private final AppSyncDataSourceAuthorizer authorizer;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public DynamoDbDataSourceInvoker(DynamoDbJsonHandler dynamoDbJsonHandler, ObjectMapper objectMapper) {
+    public DynamoDbDataSourceInvoker(DynamoDbJsonHandler dynamoDbJsonHandler, AppSyncDataSourceAuthorizer authorizer,
+                                     ObjectMapper objectMapper) {
         this.dynamoDbJsonHandler = dynamoDbJsonHandler;
+        this.authorizer = authorizer;
         this.objectMapper = objectMapper;
     }
 
@@ -56,15 +59,14 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
     public Object invoke(DataSource dataSource, Object request, String region) {
         JsonNode appSyncRequest = objectMapper.valueToTree(request == null ? Map.of() : request);
         String tableName = tableName(dataSource, appSyncRequest);
-        String roleArn = dataSource.getServiceRoleArn();
         String operation = JsonNodes.asText(appSyncRequest.path("operation"), "");
         return switch (operation) {
-            case "GetItem" -> getItem(tableName, appSyncRequest, region, roleArn);
-            case "PutItem" -> putItem(tableName, appSyncRequest, region, roleArn);
-            case "UpdateItem" -> updateItem(tableName, appSyncRequest, region, roleArn);
-            case "DeleteItem" -> deleteItem(tableName, appSyncRequest, region, roleArn);
-            case "Query" -> queryOrScan("Query", tableName, appSyncRequest, region, roleArn);
-            case "Scan" -> queryOrScan("Scan", tableName, appSyncRequest, region, roleArn);
+            case "GetItem" -> getItem(dataSource, tableName, appSyncRequest, region);
+            case "PutItem" -> putItem(dataSource, tableName, appSyncRequest, region);
+            case "UpdateItem" -> updateItem(dataSource, tableName, appSyncRequest, region);
+            case "DeleteItem" -> deleteItem(dataSource, tableName, appSyncRequest, region);
+            case "Query" -> queryOrScan(dataSource, "Query", tableName, appSyncRequest, region);
+            case "Scan" -> queryOrScan(dataSource, "Scan", tableName, appSyncRequest, region);
             case "" -> throw new AwsException("InternalFailureException",
                     "The resolver's DynamoDB request has no \"operation\"", 500);
             default -> throw new AwsException("InternalFailureException",
@@ -75,31 +77,31 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
 
     // ── Operations ───────────────────────────────────────────────────────────
 
-    private Object getItem(String tableName, JsonNode request, String region, String roleArn) {
+    private Object getItem(DataSource dataSource, String tableName, JsonNode request, String region) {
         ObjectNode native0 = base(tableName);
         native0.set("Key", request.path("key"));
         if (JsonNodes.asBoolean(request.path("consistentRead"), false)) {
             native0.put("ConsistentRead", true);
         }
         applyProjection(native0, request.path("projection"));
-        JsonNode response = call("GetItem", native0, region, roleArn);
+        JsonNode response = call(dataSource, "GetItem", native0, region);
         // A miss is a null field, not an error: AppSync resolves the field to null.
         return unmarshalItem(response.get("Item"));
     }
 
-    private Object putItem(String tableName, JsonNode request, String region, String roleArn) {
+    private Object putItem(DataSource dataSource, String tableName, JsonNode request, String region) {
         ObjectNode item = objectMapper.createObjectNode();
         item.setAll((ObjectNode) objectMapper.valueToTree(fields(request.path("attributeValues"))));
         item.setAll((ObjectNode) objectMapper.valueToTree(fields(request.path("key"))));
         ObjectNode native0 = base(tableName);
         native0.set("Item", item);
         applyCondition(native0, request.path("condition"));
-        call("PutItem", native0, region, roleArn);
+        call(dataSource, "PutItem", native0, region);
         // AppSync answers with the item as written, which is the merged key and attributes.
         return unmarshalItem(item);
     }
 
-    private Object updateItem(String tableName, JsonNode request, String region, String roleArn) {
+    private Object updateItem(DataSource dataSource, String tableName, JsonNode request, String region) {
         JsonNode update = request.path("update");
         if (!update.hasNonNull("expression")) {
             throw new AwsException("InternalFailureException",
@@ -111,21 +113,22 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
         applyExpressionMaps(native0, update);
         applyCondition(native0, request.path("condition"));
         native0.put("ReturnValues", "ALL_NEW");
-        JsonNode response = call("UpdateItem", native0, region, roleArn);
+        JsonNode response = call(dataSource, "UpdateItem", native0, region);
         return unmarshalItem(response.get("Attributes"));
     }
 
-    private Object deleteItem(String tableName, JsonNode request, String region, String roleArn) {
+    private Object deleteItem(DataSource dataSource, String tableName, JsonNode request, String region) {
         ObjectNode native0 = base(tableName);
         native0.set("Key", request.path("key"));
         applyCondition(native0, request.path("condition"));
         native0.put("ReturnValues", "ALL_OLD");
-        JsonNode response = call("DeleteItem", native0, region, roleArn);
+        JsonNode response = call(dataSource, "DeleteItem", native0, region);
         // The deleted item, as AppSync reports it, so a mutation can return what it removed.
         return unmarshalItem(response.get("Attributes"));
     }
 
-    private Object queryOrScan(String action, String tableName, JsonNode request, String region, String roleArn) {
+    private Object queryOrScan(DataSource dataSource, String action, String tableName, JsonNode request,
+                               String region) {
         ObjectNode native0 = base(tableName);
         if ("Query".equals(action)) {
             JsonNode query = request.path("query");
@@ -154,7 +157,7 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
         }
         applyProjection(native0, request.path("projection"));
 
-        JsonNode response = call(action, native0, region, roleArn);
+        JsonNode response = call(dataSource, action, native0, region);
         List<Object> items = new ArrayList<>();
         for (JsonNode item : response.path("Items")) {
             items.add(unmarshalItem(item));
@@ -244,9 +247,12 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
 
     // ── Response translation ─────────────────────────────────────────────────
 
-    private JsonNode call(String action, ObjectNode request, String region, String roleArn) {
+    /** Sends {@code request}, once the data source's role is checked on that very request. */
+    private JsonNode call(DataSource dataSource, String action, ObjectNode request, String region) {
+        authorizer.authorizeDynamoDb(dataSource, action, request, region);
         try {
-            Response response = dynamoDbJsonHandler.handle(action, request, region, Caller.role(roleArn));
+            Response response = dynamoDbJsonHandler.handle(action, request, region,
+                    Caller.role(dataSource.getServiceRoleArn()));
             Object entity = response.getEntity();
             if (entity == null) {
                 return objectMapper.createObjectNode();

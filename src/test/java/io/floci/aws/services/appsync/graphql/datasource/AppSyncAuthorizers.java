@@ -38,6 +38,6 @@ final class AppSyncAuthorizers {
                 new ResourceArnBuilder(), StoredResourceKeys.resolver("000000000000", "us-east-1", stores),
                 new PassedRoleLookups(iam, List.of()));
         return new AppSyncDataSourceAuthorizer(iam, new AssumeRolePolicyEvaluator(mapper, evaluator), access,
-                regions, mapper, config);
+                regions, config);
     }
 }

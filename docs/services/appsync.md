@@ -327,7 +327,9 @@ IAM store and belong to the data source's account and partition; a role that is 
 denied, because a role Floci cannot find cannot be checked. The role must trust
 the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have permission for the requested operation and resource under the
 same rules a direct request meets: its identity policies, the resource's own policy and tags, and
-any Deny in them refuses the call. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks
+any Deny in them refuses the call. A DynamoDB resolver is checked on the request DynamoDB gets, made from the
+resolver's: on the table `tableName` names, by name or ARN, or the index of an indexed Query or Scan, with the
+condition keys the request carries, such as `dynamodb:LeadingKeys` and `dynamodb:Attributes`. RDS execution checks
 `rds-data:ExecuteStatement` on the cluster, and the Data API then checks the role for `secretsmanager:GetSecretValue`
 on the secret and for [its KMS key](secrets-manager.md#the-secrets-kms-key), answering `SecretsErrorException`.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling
@@ -338,7 +340,7 @@ A missing role, missing trust and an RDS refusal answer `AccessDeniedException`;
 `Unauthorized` when a DynamoDB data source's role does not trust AppSync. IAM condition support here is limited to what Floci's trust and policy
 evaluators implement. `aws:SourceArn` and `aws:SourceAccount` trust conditions are checked for
 the calling API; identity-policy checks include `aws:RequestedRegion` for the resolver invocation.
-Unsupported trust conditions and unmapped DynamoDB operations fail closed. This is not a complete
+Unsupported trust conditions fail closed, and a DynamoDB operation Floci does not implement sends nothing. This is not a complete
 emulation of AWS STS AssumeRole credentials.
 
 The GraphQL engine runs in the `floci-sidecar-graphql` container, so the sidecar walks the query and

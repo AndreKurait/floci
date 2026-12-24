@@ -41,6 +41,10 @@ class AppSyncDataSourceAuthorizerTest {
               "Principal":{"Service":"appsync.amazonaws.com"}}}
             """;
 
+    private static final String GET = """
+            {"TableName": "Products", "Key": {"id": {"S": "7"}}}
+            """;
+
     private final IamService iam = mock(IamService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -74,8 +78,6 @@ class AppSyncDataSourceAuthorizerTest {
         when(iamConfig.enforcementEnabled()).thenReturn(true);
     }
 
-    private record DynamoDbRequest(String operation, String index) {}
-
     private DataSource dataSource(DataSourceType type) {
         DataSource source = new DataSource();
         source.setName("Products");
@@ -104,28 +106,35 @@ class AppSyncDataSourceAuthorizerTest {
                 """.formatted(action, resource);
     }
 
-    private static AwsException denied(AppSyncDataSourceAuthorizer authorizer, DataSource source,
-                                       Object request) {
-        AwsException error = assertThrows(AwsException.class,
-                () -> authorizer.authorize(source, request, "us-east-1"));
+    private AwsException denied(DataSource source) {
+        AwsException error = assertThrows(AwsException.class, () -> authorizer.authorize(source, "us-east-1"));
         assertEquals("AccessDeniedException", error.getErrorCode());
         return error;
     }
 
     /** A role the backing service refuses: the field fails under the service's own error type. */
-    private static AwsException refused(AppSyncDataSourceAuthorizer authorizer, DataSource source,
-                                        Object request, String errorType) {
-        AwsException error = assertThrows(AwsException.class,
-                () -> authorizer.authorize(source, request, "us-east-1"));
-        assertEquals(errorType, error.getErrorCode());
+    private AwsException lambdaRefused(DataSource source) {
+        AwsException error = assertThrows(AwsException.class, () -> authorizer.authorize(source, "us-east-1"));
+        assertEquals("Lambda:IllegalArgument", error.getErrorCode());
         return error;
+    }
+
+    private AwsException dynamoDbRefused(DataSource source, String operation, String request) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> authorizeDynamoDb(source, operation, request));
+        assertEquals(DYNAMODB_REFUSAL, error.getErrorCode());
+        return error;
+    }
+
+    private void authorizeDynamoDb(DataSource source, String operation, String request) {
+        authorizer.authorizeDynamoDb(source, operation, mapper.readTree(request), "us-east-1");
     }
 
     @Test
     void noneNeedsNoRoleOrIamCall() {
         DataSource source = dataSource(DataSourceType.NONE);
         source.setServiceRoleArn(null);
-        authorizer.authorize(source, Map.of(), "us-east-1");
+        authorizer.authorize(source, "us-east-1");
         verifyNoInteractions(iam);
     }
 
@@ -136,8 +145,11 @@ class AppSyncDataSourceAuthorizerTest {
                 DataSourceType.AWS_LAMBDA, DataSourceType.RELATIONAL_DATABASE)) {
             DataSource source = dataSource(type);
             source.setServiceRoleArn(null);
-            authorizer.authorize(source, Map.of(), "us-east-1");
+            authorizer.authorize(source, "us-east-1");
         }
+        DataSource table = dataSource(DataSourceType.AMAZON_DYNAMODB);
+        table.setServiceRoleArn(null);
+        authorizeDynamoDb(table, "GetItem", GET);
         verifyNoInteractions(iam);
     }
 
@@ -145,9 +157,9 @@ class AppSyncDataSourceAuthorizerTest {
     void missingRoleAndCrossAccountRoleDenyBeforeDispatch() {
         DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
         source.setServiceRoleArn(null);
-        denied(authorizer, source, Map.of("operation", "GetItem"));
+        denied(source);
         source.setServiceRoleArn("arn:aws:iam::111111111111:role/Resolver");
-        denied(authorizer, source, Map.of("operation", "GetItem"));
+        denied(source);
         verifyNoInteractions(iam);
     }
 
@@ -163,7 +175,7 @@ class AppSyncDataSourceAuthorizerTest {
                 """);
         when(iam.findRole("000000000000", "Resolver")).thenReturn(Optional.of(role));
         AwsException error = assertThrows(AwsException.class,
-                () -> authorizer.authorize(source, Map.of("operation", "Invoke"), "cn-north-1"));
+                () -> authorizer.authorize(source, "cn-north-1"));
         assertEquals("AccessDeniedException", error.getErrorCode());
         assertEquals("AppSync data source Products: service role does not trust appsync.amazonaws.com",
                 error.getMessage());
@@ -176,7 +188,7 @@ class AppSyncDataSourceAuthorizerTest {
                 {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
                   "Principal":{"Service":"lambda.amazonaws.com"}}}
                 """, allow("lambda:InvokeFunction", "*"));
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
     }
 
     @Test
@@ -184,7 +196,7 @@ class AppSyncDataSourceAuthorizerTest {
         DataSource source = dataSource(DataSourceType.AWS_LAMBDA);
         when(iam.findRole("000000000000", "Resolver")).thenReturn(Optional.empty());
 
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
 
         verify(iam).findRole("000000000000", "Resolver");
         verify(iam, never()).resolvePrincipalContext(ROLE_ARN);
@@ -199,9 +211,9 @@ class AppSyncDataSourceAuthorizerTest {
                    "Condition":{"StringEquals":{"aws:ResourceTag/team":"blue"}}}]}
                 """.formatted(TABLE_ARN));
         tableTags = Map.of("team", "blue");
-        refused(authorizer, source, Map.of("operation", "GetItem"), DYNAMODB_REFUSAL);
+        dynamoDbRefused(source, "GetItem", GET);
         tableTags = Map.of("team", "red");
-        authorizer.authorize(source, Map.of("operation", "GetItem"), "us-east-1");
+        authorizeDynamoDb(source, "GetItem", GET);
     }
 
     @Test
@@ -211,7 +223,7 @@ class AppSyncDataSourceAuthorizerTest {
                 {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
                   "Principal":{"Service":"appsync.*"}}}
                 """, allow("lambda:InvokeFunction", "*"));
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
     }
 
     @Test
@@ -224,10 +236,10 @@ class AppSyncDataSourceAuthorizerTest {
                   "Condition":{"StringEquals":{"aws:SourceAccount":"000000000000"},
                                "ArnEquals":{"aws:SourceArn":"arn:aws:appsync:us-east-1:000000000000:apis/example"}}}}
                 """, policy);
-        authorizer.authorize(source, Map.of("operation", "Invoke"), "us-east-1");
+        authorizer.authorize(source, "us-east-1");
         source.setDataSourceArn(
                 "arn:aws:appsync:us-east-1:000000000000:apis/another/datasources/Products");
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
     }
 
     @Test
@@ -238,7 +250,7 @@ class AppSyncDataSourceAuthorizerTest {
                   "Principal":{"Service":"appsync.amazonaws.com"},
                   "Condition":{"StringEquals":{"aws:PrincipalTag/team":"admin"}}}}
                 """, allow("lambda:InvokeFunction", "*"));
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
     }
 
     @Test
@@ -249,7 +261,7 @@ class AppSyncDataSourceAuthorizerTest {
                   "Principal":{"Service":"appsync.amazonaws.com"},
                   "Condition":{"ArnLike":{"aws:SourceArn":"arn:aws:appsync:us-east-1:000000000000:apis/EXAMPLE"}}}}
                 """, allow("lambda:InvokeFunction", "*"));
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
     }
 
     @Test
@@ -259,7 +271,7 @@ class AppSyncDataSourceAuthorizerTest {
                 {"Statement":{"Action":"sts:AssumeRole",
                   "Principal":{"Service":"appsync.amazonaws.com"}}}
                 """, allow("lambda:InvokeFunction", "*"));
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
     }
 
     @Test
@@ -269,16 +281,9 @@ class AppSyncDataSourceAuthorizerTest {
                 {"Statement":{"Effect":"Allow","Action":"lambda:InvokeFunction",
                   "Resource":"*","Condition":{"StringEquals":{"aws:RequestedRegion":"us-east-1"}}}}
                 """);
-        authorizer.authorize(source, Map.of("operation", "Invoke"), "us-east-1");
+        authorizer.authorize(source, "us-east-1");
         assertThrows(AwsException.class,
-                () -> authorizer.authorize(source, Map.of("operation", "Invoke"), "eu-west-1"));
-    }
-
-    @Test
-    void unsupportedOperationCannotSkipPolicyEvaluation() {
-        DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
-        role(TRUST, allow("dynamodb:GetItem", "*"));
-        denied(authorizer, source, Map.of("operation", "BatchGetItem"));
+                () -> authorizer.authorize(source, "eu-west-1"));
     }
 
     @Test
@@ -293,7 +298,7 @@ class AppSyncDataSourceAuthorizerTest {
                    "Condition":{"StringEquals":{"aws:SourceAccount":"111111111111"}}}
                 ]}
                 """, allow("lambda:InvokeFunction", "*"));
-        authorizer.authorize(source, Map.of("operation", "Invoke"), "us-east-1");
+        authorizer.authorize(source, "us-east-1");
     }
 
     @Test
@@ -301,7 +306,7 @@ class AppSyncDataSourceAuthorizerTest {
         DataSource source = dataSource(DataSourceType.AWS_LAMBDA);
         source.setDataSourceArn(null);
         role(TRUST, allow("lambda:InvokeFunction", "*"));
-        denied(authorizer, source, Map.of("operation", "Invoke"));
+        denied(source);
     }
 
     @Test
@@ -309,10 +314,10 @@ class AppSyncDataSourceAuthorizerTest {
         DataSource source = dataSource(DataSourceType.AWS_LAMBDA);
         role(TRUST, allow("lambda:InvokeFunction",
                 "arn:aws:lambda:us-east-1:000000000000:function:products"));
-        authorizer.authorize(source, Map.of("operation", "Invoke"), "us-east-1");
+        authorizer.authorize(source, "us-east-1");
         role(TRUST, allow("lambda:InvokeFunction",
                 "arn:aws:lambda:us-east-1:000000000000:function:other"));
-        refused(authorizer, source, Map.of("operation", "Invoke"), "Lambda:IllegalArgument");
+        lambdaRefused(source);
     }
 
     // Catches: a role without lambda:InvokeFunction failing with AccessDeniedException, where AppSync
@@ -335,7 +340,7 @@ class AppSyncDataSourceAuthorizerTest {
                 allow("logs:PutLogEvents", "*"))));
 
         AwsException error = assertThrows(AwsException.class,
-                () -> authorizer.authorize(source, Map.of("operation", "Invoke"), region));
+                () -> authorizer.authorize(source, region));
 
         assertEquals("Lambda:IllegalArgument", error.getErrorCode());
         assertEquals(403, error.getHttpStatus());
@@ -359,7 +364,7 @@ class AppSyncDataSourceAuthorizerTest {
         when(iam.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of(
                 allow("lambda:InvokeFunction", "*"))).withBoundaryPolicy(boundary));
 
-        AwsException error = refused(authorizer, source, Map.of("operation", "Invoke"), "Lambda:IllegalArgument");
+        AwsException error = lambdaRefused(source);
 
         assertTrue(error.getMessage().contains(
                 " because no permissions boundary allows the lambda:InvokeFunction action"), error.getMessage());
@@ -372,7 +377,9 @@ class AppSyncDataSourceAuthorizerTest {
         DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
         role(TRUST, allow("dynamodb:GetItem", TABLE_ARN));
 
-        AwsException error = refused(authorizer, source, Map.of("operation", "PutItem"), DYNAMODB_REFUSAL);
+        AwsException error = dynamoDbRefused(source, "PutItem", """
+                {"TableName": "Products", "Item": {"id": {"S": "7"}}}
+                """);
 
         assertTrue(error.getMessage().startsWith(
                 "User: arn:aws:sts::000000000000:assumed-role/Resolver/APPSYNC_ASSUME_ROLE "
@@ -384,41 +391,50 @@ class AppSyncDataSourceAuthorizerTest {
     @Test
     void dynamoDbIndexQueryUsesIndexArnAndItsOwnAction() {
         DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
-        role(TRUST, allow("dynamodb:Query",
-                "arn:aws:dynamodb:us-east-1:000000000000:table/Products/index/byCategory"));
-        authorizer.authorize(source, Map.of("operation", "Query", "index", "byCategory"), "us-east-1");
-        refused(authorizer, source, Map.of("operation", "Scan", "index", "byCategory"), DYNAMODB_REFUSAL);
-        refused(authorizer, source, Map.of("operation", "Query", "index", "other"), DYNAMODB_REFUSAL);
+        String byCategory = """
+                {"TableName": "Products", "IndexName": "byCategory"}
+                """;
+        role(TRUST, allow("dynamodb:Query", TABLE_ARN + "/index/byCategory"));
+        authorizeDynamoDb(source, "Query", byCategory);
+        dynamoDbRefused(source, "Scan", byCategory);
+        dynamoDbRefused(source, "Query", """
+                {"TableName": "Products", "IndexName": "other"}
+                """);
+        role(TRUST, allow("dynamodb:Query", TABLE_ARN));
+        dynamoDbRefused(source, "Query", byCategory);
     }
 
+    // Catches: the role checked on a table of the account called like the ARN, where DynamoDB reads the ARN's table.
     @Test
-    void jsonNodeDynamoDbRequestsCannotBypassOperationAndIndexPermissions() throws Exception {
+    void aTableNamedByItsArnIsTheTableTheRoleIsCheckedOn() {
         DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
-        role(TRUST, allow("dynamodb:GetItem", "*"));
-        refused(authorizer, source, mapper.readTree("""
-                {"operation":"PutItem","key":{"id":{"S":"7"}}}
-                """), DYNAMODB_REFUSAL);
-
-        role(TRUST, allow("dynamodb:Query",
-                "arn:aws:dynamodb:us-east-1:000000000000:table/Products"));
-        refused(authorizer, source, mapper.readTree("""
-                {"operation":"Query","index":"byCategory"}
-                """), DYNAMODB_REFUSAL);
-        role(TRUST, allow("dynamodb:Query",
-                "arn:aws:dynamodb:us-east-1:000000000000:table/Products/index/byCategory"));
-        authorizer.authorize(source, mapper.readTree("""
-                {"operation":"Query","index":"byCategory"}
-                """), "us-east-1");
+        String byArn = """
+                {"TableName": "%s", "Key": {"id": {"S": "7"}}}
+                """.formatted(TABLE_ARN);
+        role(TRUST, allow("dynamodb:GetItem", TABLE_ARN));
+        authorizeDynamoDb(source, "GetItem", byArn);
+        role(TRUST, """
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"dynamodb:GetItem","Resource":"%s"}]}
+                """.formatted(TABLE_ARN));
+        dynamoDbRefused(source, "GetItem", byArn);
     }
 
+    // Catches: a role kept to some items or attributes of a table, checked without the keys the request carries.
     @Test
-    void serializableDynamoDbRequestsUseTheSameAuthorizationShapeAsTheInvoker() {
+    void theRequestsConditionKeysDecideWhatTheRoleReads() {
         DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
-        role(TRUST, allow("dynamodb:GetItem", "*"));
-        refused(authorizer, source, new DynamoDbRequest("PutItem", null), DYNAMODB_REFUSAL);
-        role(TRUST, allow("dynamodb:Query",
-                "arn:aws:dynamodb:us-east-1:000000000000:table/Products"));
-        refused(authorizer, source, new DynamoDbRequest("Query", "byCategory"), DYNAMODB_REFUSAL);
+        role(TRUST, """
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"%s"},
+                  {"Effect":"Deny","Action":"dynamodb:GetItem","Resource":"*",
+                   "Condition":{"ForAnyValue:StringEquals":{"dynamodb:Attributes":["secret"]}}}]}
+                """.formatted(TABLE_ARN));
+        authorizeDynamoDb(source, "GetItem", """
+                {"TableName": "Products", "Key": {"id": {"S": "7"}}, "ProjectionExpression": "price"}
+                """);
+        dynamoDbRefused(source, "GetItem", """
+                {"TableName": "Products", "Key": {"id": {"S": "7"}}, "ProjectionExpression": "price, secret"}
+                """);
     }
 
     /** The secret is decided where the Data API reads it as the role. */
@@ -429,9 +445,9 @@ class AppSyncDataSourceAuthorizerTest {
         String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:products";
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:products";
         role(TRUST, allow("secretsmanager:GetSecretValue", secret));
-        denied(authorizer, source, "select 1");
+        denied(source);
         role(TRUST, allow("rds-data:ExecuteStatement", cluster));
-        authorizer.authorize(source, "select 1", "us-east-1");
+        authorizer.authorize(source, "us-east-1");
     }
 
     @Test
@@ -445,6 +461,6 @@ class AppSyncDataSourceAuthorizerTest {
                   {"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":"*"}
                 ]}
                 """);
-        denied(authorizer, source, "select 1");
+        denied(source);
     }
 }
