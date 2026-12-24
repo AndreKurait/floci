@@ -111,6 +111,19 @@ class CloudFormationTopicPolicyOfAnotherAccountIntegrationTest extends CloudForm
         assertThat(policy(own, ownTopic), containsString("first"));
     }
 
+    /** The owner deleted the topic the update drops: it has no policy to reset, so the update asks nothing for it. */
+    @Test
+    void anUpdateThatDropsATopicTheOwnerDeletedSucceeds() {
+        Map<String, String> caller = caller(EVERYTHING);
+        grant();
+        deploy("CreateStack", caller, template("first", true, ownTopic, theirTopic), "CREATE_COMPLETE");
+        theirs.deleteTopic(request -> request.topicArn(theirTopic));
+
+        deploy("UpdateStack", caller, template("second", true, ownTopic), "UPDATE_COMPLETE");
+
+        assertThat(policy(own, ownTopic), containsString("second"));
+    }
+
     @Test
     void deletingTheStackIsRefusedOnceTheGrantIsGone() {
         Map<String, String> caller = caller(EVERYTHING);

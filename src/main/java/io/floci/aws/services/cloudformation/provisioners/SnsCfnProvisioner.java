@@ -768,9 +768,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires, before the update reads or writes anything, the right to set the policy of every topic it reaches:
-     * the listed ones to {@code policy} and the ones that left the list to the default. The stack's role, or the
-     * caller without one, needs it, and so does the topic's own policy in the account its ARN names: a topic is
-     * that account's, whatever account the stack is in.
+     * the listed ones to {@code policy} and the ones that left the list to the default, unless the topic that left is
+     * gone. The stack's role, or the caller without one, needs it, and so does the topic's own policy in the account
+     * its ARN names: a topic is that account's, whatever account the stack is in.
      */
     private void requireTopicPolicyWrites(List<String> topics, List<String> priorTopics, String policy,
                                           String region) {
@@ -779,7 +779,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         for (String topicArn : priorTopics) {
             if (!topics.contains(topicArn)) {
-                requireTopicPolicy(topicArn, "", region);
+                requireTopicPolicyWhileItExists(topicArn, "", region);
             }
         }
     }

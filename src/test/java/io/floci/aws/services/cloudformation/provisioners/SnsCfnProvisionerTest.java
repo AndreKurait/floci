@@ -1727,6 +1727,7 @@ class SnsCfnProvisionerTest {
         String template = "{\"Topics\": [\"%s\"], \"PolicyDocument\": {\"Version\": \"2012-10-17\", \"Statement\": []}}";
         StackResource r = provision("AWS::SNS::TopicPolicy", template.formatted(a));
         clearInvocations(sns);
+        when(sns.topicExists(a, REGION)).thenReturn(true);
         doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), resetOf(a), eq(REGION));
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props(template.formatted(b)),
@@ -1734,7 +1735,30 @@ class SnsCfnProvisionerTest {
 
         assertEquals("AccessDenied", e.getErrorCode());
         verify(access).require(eq(SET_TOPIC_ATTRIBUTES), policyOf(b), eq(REGION));
+        verify(sns).topicExists(a, REGION);
         verifyNoMoreInteractions(sns);
+    }
+
+    /** The owner deleted a topic the update drops: there is no policy to reset, so the update asks nothing for it. */
+    @Test
+    void anUpdateThatDropsATopicThatIsGoneAsksNothingForItAndStillAsksForTheOthers() {
+        String a = "arn:aws:sns:us-east-1:000000000000:a";
+        String b = "arn:aws:sns:us-east-1:111111111111:b";
+        String template = "{\"Topics\": [\"%s\"], "
+                + "\"PolicyDocument\": {\"Version\": \"2012-10-17\", \"Statement\": []}}";
+        topicPolicyStore();
+        StackResource r = provision("AWS::SNS::TopicPolicy", template.formatted(a));
+        when(sns.topicExists(a, REGION)).thenReturn(false);
+        when(sns.getTopicAttributes(a, REGION)).thenThrow(new AwsException("NotFound", "Topic does not exist.", 404));
+        reset(access);
+        doThrow(denied()).when(access).require(eq(SET_TOPIC_ATTRIBUTES), resetOf(a), eq(REGION));
+
+        provisioner.provision(r, props(template.formatted(b)),
+                new ProvisionContext(engine, REGION, "000000000000", "my-stack", r.getPhysicalId()));
+
+        verify(access).require(eq(SET_TOPIC_ATTRIBUTES), policyOf(b), eq(REGION));
+        verifyNoMoreInteractions(access);
+        verify(sns).setTopicAttributes(eq(b), eq("Policy"), anyString(), eq(REGION));
     }
 
     @Test
