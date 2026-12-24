@@ -189,6 +189,7 @@ floci:
       runtime-images:                         # Optional per-runtime image references
         "python3.12": "registry.example/lambda-python:3.12"
       honour-architectures: false             # true = select the declared Lambda Docker architecture
+      # host-architecture-runtimes: java17,java21  # these run on the host architecture all the same
       default-memory-mb: 128
       default-timeout-seconds: 3
       runtime-api-base-port: 12000            # Port range for Lambda Runtime API
@@ -431,6 +432,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 | `FLOCI_SERVICES_SES_SMTP_PASS`                     | *(unset)*        | SMTP authentication password                                  |
 | `FLOCI_SERVICES_SES_SMTP_STARTTLS`                 | `DISABLED`       | STARTTLS mode: `DISABLED`, `OPTIONAL`, or `REQUIRED`          |
 | `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES`       | `false`          | Select the declared Lambda architecture for Docker image pulls and containers |
+| `FLOCI_SERVICES_LAMBDA_HOST_ARCHITECTURE_RUNTIMES` | *(unset)*        | Runtimes, such as `java17,java21`, that run on the host architecture all the same |
 | `FLOCI_SERVICES_LAMBDA_ZIP_MAX_ENTRIES`            | `100000`         | Maximum number of entries accepted in a Lambda ZIP archive |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED`         | `false`          | Enable bind-mount hot-reload mode (`S3Bucket=hot-reload`)     |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`   | *(unset)*        | Comma-separated list of host paths allowed as bind-mount roots; required with hot-reload on, unset = every path refused |
