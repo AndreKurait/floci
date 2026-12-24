@@ -145,9 +145,47 @@ change replaces the permission, and a change that keeps its authority, principal
 account is refused as on AWS (the update rolls back and the permission keeps its actions).
 A permission is recorded and listed but nothing consults it: Floci's certificate renewal is
 not gated by it, and `ListPermissions` accepts `MaxResults` and `NextToken` without paging.
-Deleting an authority for good removes its permissions. `AWS::ACMPCA::Certificate` and
-`AWS::ACMPCA::CertificateAuthorityActivation` are not provisioned: activate the
-authority with the API calls above.
+Deleting an authority for good removes its permissions.
+
+`AWS::ACMPCA::Certificate` issues a certificate with `IssueCertificate`, and
+`AWS::ACMPCA::CertificateAuthorityActivation` installs one with
+`ImportCertificateAuthorityCertificate`, so a template can take an authority from its CSR
+to `ACTIVE`:
+
+```yaml
+Resources:
+  Root:
+    Type: AWS::ACMPCA::CertificateAuthority
+    Properties:
+      Type: ROOT
+      KeyAlgorithm: RSA_2048
+      SigningAlgorithm: SHA256WITHRSA
+      Subject: {CommonName: Example Root CA}
+  RootCertificate:
+    Type: AWS::ACMPCA::Certificate
+    Properties:
+      CertificateAuthorityArn: !Ref Root
+      CertificateSigningRequest: !GetAtt Root.CertificateSigningRequest
+      SigningAlgorithm: SHA256WITHRSA
+      TemplateArn: !Sub arn:${AWS::Partition}:acm-pca:::template/RootCACertificate/V1
+      Validity: {Type: YEARS, Value: 10}
+  RootActivation:
+    Type: AWS::ACMPCA::CertificateAuthorityActivation
+    Properties:
+      CertificateAuthorityArn: !Ref Root
+      Certificate: !GetAtt RootCertificate.Certificate
+```
+
+- A certificate's `Fn::GetAtt` attributes are `Arn` and `Certificate`, the PEM without its
+  chain. Every property is create-only, so a change issues another certificate. Deleting the
+  resource revokes nothing.
+- An activation's `Ref` is the ARN of its authority. A certificate that names its issuer by the
+  issuer's activation (`CertificateAuthorityArn: !Ref RootActivation`) waits for it. `Fn::GetAtt`
+  `CompleteCertificateChain` is the authority's certificate followed by its chain, which is the
+  `CertificateChain` of an authority below it. `Status` is `ACTIVE` unless the template says
+  `DISABLED`, and updates in place. Another `Certificate` or `CertificateChain` for an authority
+  that has one is refused, as `ImportCertificateAuthorityCertificate` is here. Deleting the
+  resource disables an `ACTIVE` authority.
 
 ## Configuration
 

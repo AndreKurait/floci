@@ -38,6 +38,7 @@ import io.floci.aws.services.budgets.BudgetsService;
 import io.floci.aws.services.ce.CostAnomalyService;
 import io.floci.aws.services.cloudformation.provisioners.AccessAnalyzerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AcmPcaCertificateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmazonMqCfnProvisioner;
@@ -1024,6 +1025,7 @@ final class CfnProvisionerFixture {
             if (acmPcaService != null) {
                 discovered.add(new AcmPcaCfnProvisioner(acmPcaService, config));
                 discovered.add(new AcmPcaPermissionCfnProvisioner(acmPcaService, config));
+                discovered.add(new AcmPcaCertificateCfnProvisioner(acmPcaService, config));
             }
             if (appSyncService != null) {
                 discovered.add(new AppSyncCfnProvisioner(appSyncService,
