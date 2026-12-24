@@ -303,16 +303,17 @@ class EcsContainerManagerInstanceRoleTest {
     }
 
     // Catches: a stand-in for the metadata service in the same task that the SDK of its neighbour never asks.
-    @Test
-    void aContainerWhoseTaskDefinitionNamesAMetadataServiceIsNotKeptFromAskingIt() {
+    @ParameterizedTest
+    @ValueSource(strings = {"http://127.0.0.1:1080", "http://metadata_stand_in:1080"})
+    void aContainerWhoseTaskDefinitionNamesAMetadataServiceIsNotKeptFromAskingIt(String endpoint) {
         when(awsEnv.sdkBaselineEnv(anyString(), any(), any()))
                 .thenReturn(List.of("AWS_REGION=eu-west-1", LaunchedContainerAwsEnv.NO_INSTANCE_METADATA));
-        KeyValuePair standIn = new KeyValuePair("AWS_EC2_METADATA_SERVICE_ENDPOINT", "http://127.0.0.1:1080");
+        KeyValuePair standIn = new KeyValuePair("AWS_EC2_METADATA_SERVICE_ENDPOINT", endpoint);
 
         assertTrue(envWithoutAnInstance().contains("AWS_EC2_METADATA_DISABLED=true"));
 
         List<String> named = envWithoutAnInstance(standIn);
-        assertTrue(named.contains("AWS_EC2_METADATA_SERVICE_ENDPOINT=http://127.0.0.1:1080"), named.toString());
+        assertTrue(named.contains("AWS_EC2_METADATA_SERVICE_ENDPOINT=" + endpoint), named.toString());
         assertTrue(named.stream().noneMatch(kv -> kv.startsWith("AWS_EC2_METADATA_DISABLED=")), named.toString());
 
         List<String> refused = envWithoutAnInstance(standIn, new KeyValuePair("AWS_EC2_METADATA_DISABLED", "true"));
