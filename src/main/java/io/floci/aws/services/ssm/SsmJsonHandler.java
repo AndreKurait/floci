@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -38,6 +39,7 @@ import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
@@ -2209,6 +2211,7 @@ public class SsmJsonHandler {
                                 .put("Status", SsmCommandService.toInvocationStatus(plugin.path("status").asText("Pending")))
                                 .put("ResponseCode", plugin.path("code").asInt(plugin.path("returnCode").asInt(-1)));
                         detail.put("StatusDetails", plugin.path("statusDetails").asText(detail.path("Status").asText()));
+                        putOutputUrls(detail, plugin, inv.getRegion());
                         detail.put("Output", SsmCommandService.truncateOutput(
                                 plugin.path("output").asText(plugin.path("standardOutput").asText("")),
                                 SsmCommandService.MAX_STDOUT_CHARS));
@@ -2296,8 +2299,26 @@ public class SsmJsonHandler {
         synchronized (inv) {
             node.put("Status", inv.getStatus());
             node.put("StatusDetails", inv.getStatusDetails());
+            // "For an invocation, StandardOutputUrl is populated if there is just one plugin defined for the command."
+            putOutputUrls(node, inv.getPluginResults().size() == 1
+                    ? inv.getPluginResults().values().iterator().next() : MissingNode.getInstance(), inv.getRegion());
         }
         return node;
+    }
+
+    /**
+     * Names the objects in S3 that the agent wrote a step's output to, by what its reply says: a folder for the action
+     * and in it one for the step. Empty for a command without a bucket, as on AWS, and until the agent has replied.
+     */
+    private static void putOutputUrls(ObjectNode node, JsonNode plugin, String region) {
+        String bucket = plugin.path("outputS3BucketName").asText("");
+        String step = plugin.path("stepName").asText("");
+        // A step of a document of schema 1.2 has no name.
+        String folder = bucket.isEmpty() ? "" : "https://" + AwsEndpoints.host("s3", region) + "/" + bucket + "/"
+                + plugin.path("outputS3KeyPrefix").asText("") + "/"
+                + (step.isEmpty() ? "0." + plugin.path("name").asText("").replace(":", "") : step) + "/";
+        node.put("StandardOutputUrl", folder.isEmpty() ? "" : folder + "stdout");
+        node.put("StandardErrorUrl", folder.isEmpty() ? "" : folder + "stderr");
     }
 
     private ObjectNode invocationToDetailNode(CommandInvocation inv, String requestedPlugin) {
@@ -2322,6 +2343,7 @@ public class SsmJsonHandler {
             if (selected != null) {
                 node.put("PluginName", selected);
                 JsonNode plugin = plugins.get(selected);
+                putOutputUrls(node, plugin, inv.getRegion());
                 if (!inv.isDirectExecution() || !"Pending".equals(plugin.path("status").asText("Pending"))) {
                     String status = SsmCommandService.toInvocationStatus(plugin.path("status").asText("Pending"));
                     if ("Pending".equals(status) && plugins.size() == 1
