@@ -56,9 +56,6 @@ public class MemoryDbParameterGroupService implements Resettable, StoredResource
         this.catalog = catalog;
         this.regions = regions;
         this.mapper = mapper;
-        // Parameter groups saved before accounts sit under bare keys and go to the account their ARN names.
-        AccountAwareStorageBackend.registerLegacyOwner(groups,
-                group -> AwsArnUtils.accountOrDefault(group.arn(), null));
     }
 
     public synchronized MemoryDbParameterGroup create(String name, String family, String description,
