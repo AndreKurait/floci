@@ -47,6 +47,10 @@ public class ServiceCatalogService implements PassedRoleLookup {
     static final String CONTROL_TOWER_PRODUCT_ID = "prod-flocicontrol1";
     static final String CONTROL_TOWER_PRODUCT_NAME = "AWS Control Tower Account Factory";
     static final String CONTROL_TOWER_ARTIFACT_ID = "pa-flocicontrol1";
+    private static final String CONSTRAINT_ID = "con";
+    private static final String PLAN_ID = "plan";
+    private static final String ACTION_ID = "serv";
+    private static final String COPY_TOKEN = "copy";
 
     private final RegionScopedStorage<ObjectNode> portfolioStore;
     private final RegionScopedStorage<ObjectNode> productStore;
@@ -666,6 +670,15 @@ public class ServiceCatalogService implements PassedRoleLookup {
         return store.get(id).orElseThrow(() -> notFound(type, id));
     }
 
+    /** The record {@code id} names if it is one whose IDs {@link #id} makes of {@code prefix}: the store has others. */
+    private ObjectNode requireOfKind(String prefix, String id, String type) {
+        ObjectNode held = require(associationStore, id, type);
+        if (!id.startsWith(prefix + "-")) {
+            throw notFound(type, id);
+        }
+        return held;
+    }
+
     private void requireIdentifier(String id, String parameter) {
         if (id == null || id.isBlank()) {
             throw new AwsException("InvalidParametersException", parameter + " is required", 400);
@@ -897,7 +910,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             product.put("Name", targetName);
         }
         productStore.put(newId, product);
-        String token = id("copy");
+        String token = id(COPY_TOKEN);
         ObjectNode status = objectMapper.createObjectNode();
         status.put("Status", "SUCCEEDED");
         status.put("TargetProductId", newId);
@@ -1098,7 +1111,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         requireText(request, "IdempotencyToken");
         require(portfolioStore, portfolioId, "portfolio");
         requireProduct(productId);
-        String constraintId = id("con");
+        String constraintId = id(CONSTRAINT_ID);
         ObjectNode constraint = objectMapper.createObjectNode();
         constraint.put("ConstraintId", constraintId);
         constraint.put("PortfolioId", portfolioId);
@@ -1135,7 +1148,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             throw new AwsException("ResourceNotFoundException",
                     "Unknown provisioning artifact: " + artifactId, 400);
         }
-        String planId = id("plan");
+        String planId = id(PLAN_ID);
         ObjectNode plan = objectMapper.createObjectNode();
         plan.put("Type", "PROVISIONED_PRODUCT_PLAN");
         plan.put("Id", planId);
@@ -1160,7 +1173,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (definition == null || definition.isNull() || !definition.isObject()) {
             throw new AwsException("InvalidParametersException", "Definition is required", 400);
         }
-        String id = id("serv");
+        String id = id(ACTION_ID);
         ObjectNode action = objectMapper.createObjectNode();
         action.put("Id", id);
         action.put("Name", text(request, "Name"));
@@ -1176,7 +1189,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (id == null || id.isBlank()) {
             throw new AwsException("InvalidParametersException", "Id is required", 400);
         }
-        require(associationStore, id, "constraint");
+        requireOfKind(CONSTRAINT_ID, id, "constraint");
         associationStore.delete(id);
     }
 
@@ -1184,7 +1197,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (planId == null || planId.isBlank()) {
             throw new AwsException("InvalidParametersException", "PlanId is required", 400);
         }
-        require(associationStore, planId, "provisioned product plan");
+        requireOfKind(PLAN_ID, planId, "provisioned product plan");
         associationStore.delete(planId);
     }
 
@@ -1220,7 +1233,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (id == null || id.isBlank()) {
             throw new AwsException("InvalidParametersException", "Id is required", 400);
         }
-        require(associationStore, id, "service action");
+        requireOfKind(ACTION_ID, id, "service action");
         associationStore.delete(id);
     }
 
@@ -1228,7 +1241,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (id == null || id.isBlank()) {
             throw new AwsException("InvalidParametersException", "Id is required", 400);
         }
-        return require(associationStore, id, "constraint").deepCopy();
+        return requireOfKind(CONSTRAINT_ID, id, "constraint").deepCopy();
     }
 
     /**
@@ -1260,7 +1273,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (planId == null || planId.isBlank()) {
             throw new AwsException("InvalidParametersException", "PlanId is required", 400);
         }
-        return require(associationStore, planId, "provisioned product plan").deepCopy();
+        return requireOfKind(PLAN_ID, planId, "provisioned product plan").deepCopy();
     }
 
     public ObjectNode describeProvisioningParameters(JsonNode request) {
@@ -1342,7 +1355,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public ObjectNode executeProvisionedProductPlan(JsonNode request) {
         String planId = requireText(request, "PlanId");
         requireText(request, "IdempotencyToken");
-        require(associationStore, planId, "provisioned product plan");
+        requireOfKind(PLAN_ID, planId, "provisioned product plan");
         ObjectNode record = objectMapper.createObjectNode();
         record.put("RecordId", "rec-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
         record.put("Status", "SUCCEEDED");
@@ -1621,7 +1634,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (id == null || id.isBlank()) {
             throw new AwsException("InvalidParametersException", "Id is required", 400);
         }
-        ObjectNode constraint = require(associationStore, id, "constraint");
+        ObjectNode constraint = requireOfKind(CONSTRAINT_ID, id, "constraint");
         if (request.has("Description")) {
             constraint.put("Description", JsonNodes.asText(request.get("Description")));
         }
@@ -1738,8 +1751,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (token == null || token.isBlank()) {
             throw new AwsException("InvalidParametersException", "CopyProductToken is required", 400);
         }
-        return associationStore.get(token).orElseThrow(() ->
-                new AwsException("ResourceNotFoundException", "Unknown copy product token: " + token, 400));
+        return requireOfKind(COPY_TOKEN, token, "copy product token");
     }
 
     public ObjectNode terminateProvisionedProduct(JsonNode request, String region, String accountId) {
