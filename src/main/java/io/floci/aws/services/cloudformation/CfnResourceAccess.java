@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition.GlobalEndpoint;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks.Check;
 import io.floci.aws.core.common.RequestScopes;
@@ -17,6 +19,7 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -34,6 +37,8 @@ import java.util.Optional;
 public class CfnResourceAccess {
 
     private static final String CLOUDFORMATION = ServicePrincipals.of("cloudformation");
+    /** What the name of a request member ends with that takes an ID. */
+    private static final String ID = "Id";
 
     private final IamEnforcementFilter enforcement;
     private final GetStackOutputRoleAuthorizer operationCallers;
@@ -163,13 +168,39 @@ public class CfnResourceAccess {
     Optional<String> neededRefusal(Needed needed, JsonNode body, String region) {
         String partition = AwsRegions.partitionFor(region);
         String madeIn = requestRegion(needed.action(), region);
-        SentRequest request = SentRequest.json(body);
+        String account = regionResolver.getAccountId();
+        SentRequest request = SentRequest.json(withIds(body, needed.action(), madeIn, account));
         try {
-            return roleAccess.neededRefusal(needed, request, partition, madeIn, regionResolver.getAccountId(),
+            return roleAccess.neededRefusal(needed, request, partition, madeIn, account,
                     decision(partition, madeIn, request));
         } catch (AwsException e) {
             return Optional.of(e.getMessage());
         }
+    }
+
+    /**
+     * {@code body} with the ID a request names a resource by where the template gives its ARN: {@code workspaceId} is
+     * what follows {@code workspace/} in the {@code Workspace} of a rule group. The ARN of a resource of another
+     * service, account or Region stays, as its ID alone would be that of one here.
+     */
+    private static JsonNode withIds(JsonNode body, String action, String region, String account) {
+        ObjectNode request = JacksonConfig.jsonMapper().createObjectNode();
+        for (Map.Entry<String, JsonNode> member : body.properties()) {
+            JsonNode given = member.getValue();
+            String name = member.getKey();
+            if (name.endsWith(ID) && given.isString() && AwsArnUtils.isArn(given.stringValue())) {
+                AwsArnUtils.Arn arn = AwsArnUtils.parse(given.stringValue());
+                String type = name.substring(0, name.length() - ID.length()) + "/";
+                String id = AwsArnUtils.afterLastSlash(arn.resource());
+                if (action.startsWith(arn.service() + ":") && arn.region().equals(region)
+                        && arn.accountId().equals(account) && arn.resource().equalsIgnoreCase(type + id)) {
+                    request.put(name, id);
+                    continue;
+                }
+            }
+            request.set(name, given);
+        }
+        return request;
     }
 
     /**

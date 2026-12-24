@@ -1,0 +1,153 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.amp.AmpClient;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Output;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+
+/** A stack changes and deletes a resource only as a caller may who is allowed it on the ARN of that resource. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnforcementFixture {
+
+    /** The action that changes a resource, the one that deletes it and the output that has its ARN. */
+    private record Held(String change, String delete, String output) {
+    }
+
+    @Test
+    void aMigrationIsChangedAndDeletedOnlyByWhoMayDoItToItsParts() {
+        assertEachIsAsked(migration("one"), migration("two"), List.of(
+                new Held("dms:ModifyReplicationSubnetGroup", "dms:DeleteReplicationSubnetGroup", "Group"),
+                new Held("dms:ModifyReplicationInstance", "dms:DeleteReplicationInstance", "Instance"),
+                new Held("dms:ModifyEndpoint", "dms:DeleteEndpoint", "Source"),
+                new Held("dms:ModifyReplicationTask", "dms:DeleteReplicationTask", "Task"),
+                new Held("dms:ModifyReplicationConfig", "dms:DeleteReplicationConfig", "Config")),
+                statement("Allow", "dms:DeleteEndpoint", "arn:aws:dms:us-east-1:" + account + ":endpoint:*"));
+    }
+
+    @Test
+    void aWorkspaceIsChangedAndDeletedOnlyByWhoMayDoItToItsParts() {
+        assertEachIsAsked(workspace("one", "QueryMetrics"), workspace("two", "RemoteWrite"), List.of(
+                new Held("aps:UpdateWorkspaceAlias", "aps:DeleteWorkspace", "Workspace"),
+                new Held("aps:PutResourcePolicy", "aps:DeleteResourcePolicy", "Workspace")));
+    }
+
+    @Test
+    void whatIsMadeInAWorkspaceNeedsTheRightOnThatWorkspace() {
+        try (AmpClient workspaces = AwsTestClients.create(AmpClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            String arn = workspaces.createWorkspace(request -> request.alias("one")).arn();
+            String id = arn.substring(arn.lastIndexOf('/') + 1);
+            String prefix = "arn:aws:aps:us-east-1:" + account + ":";
+            assertMadeOnlyOn("aps:PutResourcePolicy", arn, resource("AWS::APS::ResourcePolicy",
+                    "\"WorkspaceArn\":\"" + arn + "\"," + policy("QueryMetrics")));
+            assertMadeOnlyOn("aps:CreateRuleGroupsNamespace", prefix + "rulegroupsnamespace/" + id + "/rules",
+                    resource("AWS::APS::RuleGroupsNamespace", "\"Workspace\":\"" + arn
+                            + "\",\"Name\":\"rules\",\"Data\":\"groups: []\""));
+            assertMadeOnlyOn("aps:CreateAnomalyDetector", arn, resource("AWS::APS::AnomalyDetector",
+                    "\"Workspace\":\"" + arn + "\",\"Alias\":\"latency\",\"Configuration\":{\"RandomCutForest\":"
+                            + "{\"Query\":\"up\"}}"));
+        }
+    }
+
+    private void assertMadeOnlyOn(String action, String arn, String template) {
+        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", action, arn + "-other")), template, action, arn);
+        deleteStack(root);
+    }
+
+    private void assertEachIsAsked(String before, String after, List<Held> resources, String... more) {
+        deploy("CreateStack", root, before, "CREATE_COMPLETE");
+        Map<String, String> arns = outputs();
+        String others = String.join(",", more);
+        for (Held refused : resources) {
+            String arn = arns.get(refused.output());
+            String rest = resources.stream().filter(resource -> resource != refused)
+                    .map(resource -> statement("Allow", resource.change(), arns.get(resource.output())))
+                    .collect(Collectors.joining(","));
+            deploy("UpdateStack", caller(STACKS_ONLY, rest, statement("Allow", refused.change(), arn + "-other")),
+                    after, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: " + refused.change() + " on resource: " + arn));
+        }
+        deploy("UpdateStack", caller(STACKS_ONLY, resources.stream()
+                .map(resource -> statement("Allow", resource.change(), arns.get(resource.output())))
+                .collect(Collectors.joining(","))), after, "UPDATE_COMPLETE");
+        String deletes = resources.stream()
+                .map(resource -> statement("Allow", resource.delete(), arns.get(resource.output())))
+                .collect(Collectors.joining(","));
+        deleteStack(others.isEmpty() ? caller(STACKS_ONLY, deletes) : caller(STACKS_ONLY, deletes, others));
+    }
+
+    private Map<String, String> outputs() {
+        try (CloudFormationClient stacks = AwsTestClients.create(CloudFormationClient.builder(), account,
+                Region.US_EAST_1, baseUri)) {
+            return stacks.describeStacks(request -> request.stackName(stack)).stacks().getFirst().outputs().stream()
+                    .collect(Collectors.toMap(Output::outputKey, Output::outputValue));
+        }
+    }
+
+    private String migration(String step) {
+        String mappings = """
+                {\\"rules\\": [{\\"rule-type\\": \\"selection\\", \\"rule-id\\": \\"1\\", \\"rule-name\\": \\"1\\",\
+                 \\"rule-action\\": \\"include\\", \\"object-locator\\":\
+                 {\\"schema-name\\": \\"app\\", \\"table-name\\": \\"%s\\"}}]}""".formatted(step);
+        return """
+                {"Resources": {
+                  "Group": {"Type": "AWS::DMS::ReplicationSubnetGroup", "Properties": {
+                    "ReplicationSubnetGroupIdentifier": "group-%1$s", "ReplicationSubnetGroupDescription": "%2$s",
+                    "SubnetIds": ["%3$s", "%4$s"]}},
+                  "Instance": {"Type": "AWS::DMS::ReplicationInstance", "Properties": {
+                    "ReplicationInstanceClass": "dms.t3.micro", "AllocatedStorage": %5$d,
+                    "ReplicationSubnetGroupIdentifier": {"Ref": "Group"}}},
+                  "Source": {"Type": "AWS::DMS::Endpoint", "Properties": {"EndpointType": "source",
+                    "EngineName": "mysql", "ServerName": "%2$s.example.com"}},
+                  "Target": {"Type": "AWS::DMS::Endpoint", "Properties": {"EndpointType": "target",
+                    "EngineName": "kafka", "KafkaSettings": {"Broker": "b:9092"}}},
+                  "Task": {"Type": "AWS::DMS::ReplicationTask", "Properties": {"MigrationType": "full-load",
+                    "ReplicationInstanceArn": {"Ref": "Instance"}, "SourceEndpointArn": {"Ref": "Source"},
+                    "TargetEndpointArn": {"Ref": "Target"}, "TableMappings": "%6$s"}},
+                  "Config": {"Type": "AWS::DMS::ReplicationConfig", "Properties": {
+                    "ReplicationConfigIdentifier": "config-%1$s", "ReplicationType": "full-load",
+                    "SourceEndpointArn": {"Ref": "Source"}, "TargetEndpointArn": {"Ref": "Target"},
+                    "ComputeConfig": {"MaxCapacityUnits": 2}, "TableMappings": "%6$s"}}},
+                 "Outputs": {
+                  "Group": {"Value": {"Fn::Sub": "arn:aws:dms:us-east-1:%7$s:subgrp:${Group}"}},
+                  "Instance": {"Value": {"Ref": "Instance"}}, "Source": {"Value": {"Ref": "Source"}},
+                  "Task": {"Value": {"Ref": "Task"}}, "Config": {"Value": {"Ref": "Config"}}}}"""
+                .formatted(suffix, step, subnet("a"), subnet("b"), "one".equals(step) ? 50 : 60, mappings, account);
+    }
+
+    private String subnet(String zone) {
+        return Ec2Service.defaultSubnetId("us-east-1", zone, account);
+    }
+
+    private static String workspace(String alias, String action) {
+        return """
+                {"Resources": {
+                  "Workspace": {"Type": "AWS::APS::Workspace", "Properties": {"Alias": "%s"}},
+                  "Policy": {"Type": "AWS::APS::ResourcePolicy", "Properties": {
+                    "WorkspaceArn": {"Ref": "Workspace"}, %s}}},
+                 "Outputs": {"Workspace": {"Value": {"Ref": "Workspace"}}}}""".formatted(alias, policy(action));
+    }
+
+    private static String policy(String action) {
+        return """
+                "PolicyDocument": "{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{\\"Effect\\":\\"Allow\\",\
+                \\"Principal\\":{\\"AWS\\":\\"111122223333\\"},\\"Action\\":\\"aps:%s\\",\
+                \\"Resource\\":\\"*\\"}]}\"""".formatted(action);
+    }
+}

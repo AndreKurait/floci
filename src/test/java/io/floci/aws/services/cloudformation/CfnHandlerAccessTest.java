@@ -39,6 +39,7 @@ class CfnHandlerAccessTest {
     private static final String NAMESPACE = "AWS::S3Tables::Namespace";
     private static final String WEB_ACL = "AWS::WAFv2::WebACL";
     private static final String IP_SET = "AWS::WAFv2::IPSet";
+    private static final String RULES = "AWS::APS::RuleGroupsNamespace";
     private static final String UNTAGGED = "{\"Name\": \"blocked\", \"Scope\": \"REGIONAL\"}";
     private static final String BUCKET = "arn:aws:s3tables:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":bucket/";
     private static final String ACL = "arn:aws:wafv2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":regional/webacl/";
@@ -62,6 +63,22 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(on("Allow", "s3tables:CreateNamespace", BUCKET + "sales"), NAMESPACE,
                 namespace));
         assertRefused(() -> create(on("Allow", "s3tables:CreateNamespace", BUCKET + "other"), NAMESPACE, namespace));
+    }
+
+    /** The template names the workspace by its ARN and the request by its ID, which the rule group's ARN has too. */
+    @Test
+    void theIdOfWhatAResourceIsPartOfIsReadFromTheArnTheTemplateGives() {
+        String arn = "arn:aws:aps:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String rules = """
+                {"Workspace": "%sworkspace/ws-1", "Name": "rules", "Data": "groups: []"}""".formatted(arn);
+        String create = "aps:CreateRuleGroupsNamespace";
+
+        assertDoesNotThrow(() -> create(on("Allow", create, arn + "rulegroupsnamespace/ws-1/rules"), RULES, rules));
+        assertRefused(() -> create(on("Allow", create, arn + "rulegroupsnamespace/ws-2/rules"), RULES, rules));
+        assertRefused(() -> create(statement("Allow", create) + ","
+                + on("Deny", create, arn + "rulegroupsnamespace/ws-1/*"), RULES, rules));
+        String foreign = rules.replace(CfnResourceAccesses.ACCOUNT, "999999999999");
+        assertRefused(() -> create(on("Allow", create, arn + "rulegroupsnamespace/ws-1/rules"), RULES, foreign));
     }
 
     /** The ARN the stack holds of a resource decides, and where it holds none nothing is refused for it. */
