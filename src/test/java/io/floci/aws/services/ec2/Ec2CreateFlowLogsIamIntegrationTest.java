@@ -31,6 +31,9 @@ class Ec2CreateFlowLogsIamIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String PREFIX = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":";
     private static final String FLOW_LOGS = PREFIX + "vpc-flow-log/*";
+    /** What a flow log to S3 needs besides. */
+    private static final String DELIVERY =
+            "{\"Effect\":\"Allow\",\"Action\":\"logs:CreateLogDelivery\",\"Resource\":\"*\"}";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -57,9 +60,9 @@ class Ec2CreateFlowLogsIamIntegrationTest {
                 String second = networkInterface(admin, "b", "a");
                 try {
                     String bySubnet = """
-                            {"Version":"2012-10-17","Statement":[%s,%s,
+                            {"Version":"2012-10-17","Statement":[%s,%s,%s,
                             {"Effect":"Allow","Action":"ec2:CreateFlowLogs","Resource":"%s"}]}
-                            """.formatted(inSubnet(first, "a"), inSubnet(second, "b"), FLOW_LOGS);
+                            """.formatted(DELIVERY, inSubnet(first, "a"), inSubnet(second, "b"), FLOW_LOGS);
                     assertEquals("DryRunOperation", flowLogs(bySubnet, first, second));
                     assertEquals("DryRunOperation", flowLogs(bySubnet, second, first));
                 } finally {
@@ -78,12 +81,12 @@ class Ec2CreateFlowLogsIamIntegrationTest {
             try {
                 // The reference gives `vpc-flow-log*` aws:RequestTag, aws:TagKeys and ec2:Region, no resource tag.
                 assertEquals("UnauthorizedOperation", flowLogs("""
-                        {"Version":"2012-10-17","Statement":[%s]}
-                        """.formatted(onTeam("Allow", "*", "a")), eni));
+                        {"Version":"2012-10-17","Statement":[%s,%s]}
+                        """.formatted(DELIVERY, onTeam("Allow", "*", "a")), eni));
                 assertEquals("DryRunOperation", flowLogs("""
-                        {"Version":"2012-10-17","Statement":[
+                        {"Version":"2012-10-17","Statement":[%s,
                         {"Effect":"Allow","Action":"ec2:CreateFlowLogs","Resource":"*"},%s]}
-                        """.formatted(onTeam("Deny", FLOW_LOGS, "a")), eni));
+                        """.formatted(DELIVERY, onTeam("Deny", FLOW_LOGS, "a")), eni));
             } finally {
                 admin.deleteNetworkInterface(r -> r.networkInterfaceId(eni));
             }
@@ -107,8 +110,8 @@ class Ec2CreateFlowLogsIamIntegrationTest {
 
     private static String allow(String... resources) {
         return """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateFlowLogs","Resource":%s}]}
-                """.formatted(Arrays.stream(resources).map(resource -> "\"" + resource + "\"").toList());
+                {"Version":"2012-10-17","Statement":[%s,{"Effect":"Allow","Action":"ec2:CreateFlowLogs","Resource":%s}]}
+                """.formatted(DELIVERY, Arrays.stream(resources).map(resource -> "\"" + resource + "\"").toList());
     }
 
     /** A statement of {@code effect} on {@code resource} for a resource tagged {@code team} with {@code value}. */

@@ -2804,6 +2804,7 @@ public class Ec2QueryHandler {
         List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
         FlowLogExtras flowLogExtras = new FlowLogExtras(p.getFirst("DeliverCrossAccountRole"),
                 parseFlowLogTagFieldSpecifications(p));
+        flowLogService.requireMayDeliver(logDestinationType, logDestination, logGroupName);
         // A batch naming a resource that doesn't exist is refused whole, before any flow log is created, dry run or
         // not, as AWS refuses it.
         service.requireFlowLogResources(region, resourceType, resourceIds);
@@ -2910,11 +2911,12 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteFlowLogs(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
         List<String> ids = getList(p, "FlowLogId");
         if (ids.isEmpty()) {
             ids = getList(p, "FlowLogIds.member");
         }
+        flowLogService.requireMayDelete(region, ids);
+        checkDryRun(p);
         flowLogService.deleteFlowLogs(region, ids);
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteFlowLogsResponse", AwsNamespaces.EC2)

@@ -66,6 +66,22 @@ public class FlowLogBucketAccess {
         }
     }
 
+    /**
+     * Refuses the caller of the request being served, with EC2's code, when they may not perform {@code action} of
+     * CloudWatch Logs, whose log delivery carries a flow log's files.
+     */
+    void requireLogDelivery(String action) {
+        try {
+            requireOfCaller(action, "*");
+        } catch (AwsException refused) {
+            if (!"AccessDenied".equals(refused.getErrorCode())) {
+                throw refused;
+            }
+            throw new AwsException("UnauthorizedOperation",
+                    "You are not authorized to perform this operation. " + refused.getMessage(), 403);
+        }
+    }
+
     /** The caller of the request being served. */
     void requireOfCaller(String action, String resourceArn) {
         // No AWS page says what aws:CalledVia names here.

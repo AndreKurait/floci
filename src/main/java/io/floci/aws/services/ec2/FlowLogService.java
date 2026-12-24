@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -66,6 +67,9 @@ import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
 public class FlowLogService {
 
     private static final Logger LOG = Logger.getLogger(FlowLogService.class);
+
+    public static final String CREATE_LOG_DELIVERY = "logs:CreateLogDelivery";
+    static final String DELETE_LOG_DELIVERY = "logs:DeleteLogDelivery";
 
     /**
      * The format a flow log is created with when CreateFlowLogs omits LogFormat, which
@@ -370,23 +374,50 @@ public class FlowLogService {
         return value != null && patterns.stream().anyMatch(pattern -> Ec2Service.wildcardMatches(pattern, value));
     }
 
+    /**
+     * Whether a flow log that goes to {@code logDestinationType} is carried by the log delivery of CloudWatch Logs,
+     * which who creates it needs {@link #CREATE_LOG_DELIVERY} for and who deletes it {@link #DELETE_LOG_DELIVERY}: "The
+     * IAM principal that creates the flow log must be using an IAM role that has the following permissions" (Amazon VPC
+     * user guide, "Create a flow log that publishes to Amazon S3", and the same for Amazon Data Firehose). One that
+     * goes to CloudWatch Logs is delivered by its role.
+     */
+    public static boolean isLogDelivery(String logDestinationType) {
+        return !"cloud-watch-logs".equals(logDestinationType);
+    }
+
+    /** Refuses the caller of the request being served when they may not have a flow log's files delivered. */
+    void requireMayDeliver(String logDestinationType, String logDestination, String logGroupName) {
+        if (isLogDelivery(effectiveLogDestinationType(logDestinationType, logDestination, logGroupName))) {
+            bucketAccess.requireLogDelivery(CREATE_LOG_DELIVERY);
+        }
+    }
+
+    /** Refuses the caller of the request being served when they may not end the delivery of one of the flow logs. */
+    void requireMayDelete(String region, List<String> flowLogIds) {
+        if (flowLogIds.stream().map(id -> flowLogOf(region, id)).flatMap(Optional::stream)
+                .anyMatch(log -> isLogDelivery(log.getLogDestinationType()))) {
+            bucketAccess.requireLogDelivery(DELETE_LOG_DELIVERY);
+        }
+    }
+
     public List<String> deleteFlowLogs(String region, List<String> flowLogIds) {
         List<String> deleted = new ArrayList<>();
         if (flowLogIds == null) {
             return deleted;
         }
         for (String id : flowLogIds) {
-            FlowLog fl = flowLogs.get(id).orElse(null);
-            if (fl == null) {
-                continue;
-            }
-            if (region != null && fl.getRegion() != null && !region.equals(fl.getRegion())) {
+            if (flowLogOf(region, id).isEmpty()) {
                 continue;
             }
             flowLogs.delete(id);
             deleted.add(id);
         }
         return deleted;
+    }
+
+    private Optional<FlowLog> flowLogOf(String region, String id) {
+        return flowLogs.get(id)
+                .filter(log -> region == null || log.getRegion() == null || region.equals(log.getRegion()));
     }
 
     // ─── Generation ───────────────────────────────────────────────────────────

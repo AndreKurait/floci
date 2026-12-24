@@ -100,6 +100,11 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         JsonNode options = destinationOptionsBlock(props, ctx);
         String deliverLogsPermissionArn = ctx.resolveOptional(props, "DeliverLogsPermissionArn");
         ctx.requireCreate(r, props);
+        if (access.enforces() && FlowLogService.isLogDelivery(FlowLogService.effectiveLogDestinationType(
+                ctx.resolveOptional(props, "LogDestinationType"), ctx.resolveOptional(props, "LogDestination"),
+                ctx.resolveOptional(props, "LogGroupName")))) {
+            access.requireAllowed(FlowLogService.CREATE_LOG_DELIVERY, "*", Map.of(), region);
+        }
         FlowLog fl = flowLogService.createFlowLog(ctx.region(),
                 ctx.resolveOptional(props, "ResourceId"),
                 ctx.resolveOptional(props, "ResourceType"),

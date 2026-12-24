@@ -28,6 +28,7 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.query;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -98,15 +99,38 @@ class FlowLogBucketPolicyIntegrationTest {
     @Test
     void aCreatorWhoMayNotChangeThePolicyIsRefusedUntilItLetsTheFilesIn() {
         createBucket(ACCOUNT);
-        String creator = user(statement("Allow", "ec2:*", "*"), statement("Allow", "s3:GetBucketPolicy", "*"));
+        String creator = user(statement("Allow", "ec2:*", "*"), statement("Allow", "logs:CreateLogDelivery", "*"),
+                statement("Allow", "s3:GetBucketPolicy", "*"));
 
         assertRefused(create(creator, ""));
         policy().then().statusCode(404);
 
-        EnforcementFixtures.putUserPolicy(port, auth(ACCOUNT, "iam"), name, "more",
-                policyOf(statement("Allow", "s3:PutBucketPolicy", "arn:aws:s3:::" + name)));
+        allow("s3:PutBucketPolicy", "arn:aws:s3:::" + name);
         create(creator, "").body(CREATED, startsWith("fl-"));
         assertEquals(ADDED, policy().jsonPath().getList("Statement.Sid"));
+    }
+
+    @Test
+    void aFlowLogIsCreatedAndDeletedOnlyByWhoMayHaveItsFilesDelivered() {
+        createBucket(ACCOUNT);
+        putPolicy(ACCOUNT, deliveryFrom(ACCOUNT));
+        String creator = user(statement("Allow", "ec2:*", "*"));
+
+        assertUnauthorized(request(creator, ""), "logs:CreateLogDelivery");
+        assertNoFlowLog();
+        String toLogs = query(port, creator, "CreateFlowLogs", "ResourceType", "VPC", "ResourceId.1", vpc,
+                "TrafficType", "ALL", "LogGroupName", name).statusCode(200).extract().xmlPath().getString(CREATED);
+        query(port, creator, "DeleteFlowLogs", "FlowLogId.1", toLogs).statusCode(200);
+
+        allow("logs:CreateLogDelivery", "*");
+        String id = create(creator, "").body(CREATED, startsWith("fl-")).extract().xmlPath().getString(CREATED);
+        assertUnauthorized(query(port, creator, "DeleteFlowLogs", "FlowLogId.1", id), "logs:DeleteLogDelivery");
+        query(port, EC2, "DescribeFlowLogs", "FlowLogId.1", id)
+                .body("DescribeFlowLogsResponse.flowLogSet.item.flowLogId", equalTo(id));
+
+        allow("logs:DeleteLogDelivery", "*");
+        query(port, creator, "DeleteFlowLogs", "FlowLogId.1", id).statusCode(200);
+        assertNoFlowLog();
     }
 
     @Test
@@ -200,12 +224,17 @@ class FlowLogBucketPolicyIntegrationTest {
 
         deploy(deployer, name, template);
         CfnStackWaits.awaitStatus(name, "ROLLBACK_COMPLETE", root);
-        assertTrue(CfnStackWaits.failedResourceReason(name, root).contains("Access Denied for LogDestination"));
+        assertTrue(CfnStackWaits.failedResourceReason(name, root).contains("logs:CreateLogDelivery"));
 
-        EnforcementFixtures.putUserPolicy(port, auth(ACCOUNT, "iam"), name, "more",
-                policyOf(statement("Allow", "s3:PutBucketPolicy", "arn:aws:s3:::" + name)));
+        allow("logs:CreateLogDelivery", "*");
         deploy(deployer, name + "-2", template);
-        CfnStackWaits.awaitStatus(name + "-2", "CREATE_COMPLETE", root);
+        CfnStackWaits.awaitStatus(name + "-2", "ROLLBACK_COMPLETE", root);
+        assertTrue(CfnStackWaits.failedResourceReason(name + "-2", root)
+                .contains("Access Denied for LogDestination"));
+
+        allow("s3:PutBucketPolicy", "arn:aws:s3:::" + name);
+        deploy(deployer, name + "-3", template);
+        CfnStackWaits.awaitStatus(name + "-3", "CREATE_COMPLETE", root);
         assertEquals(ADDED, policy().jsonPath().getList("Statement.Sid"));
     }
 
@@ -250,9 +279,7 @@ class FlowLogBucketPolicyIntegrationTest {
 
     /** Creates a flow log of the VPC whose files go to {@code folder} of the bucket. */
     private ValidatableResponse create(String authorization, String folder) {
-        ValidatableResponse created = query(port, authorization, "CreateFlowLogs", "ResourceType", "VPC",
-                "ResourceId.1", vpc, "TrafficType", "ALL", "LogDestinationType", "s3",
-                "LogDestination", "arn:aws:s3:::" + name + folder).statusCode(200);
+        ValidatableResponse created = request(authorization, folder).statusCode(200);
         String id = created.extract().xmlPath().getString(CREATED);
         if (!id.isEmpty()) {
             cleanup.register(() -> query(port, EC2, "DeleteFlowLogs", "FlowLogId.1", id).statusCode(200));
@@ -260,9 +287,23 @@ class FlowLogBucketPolicyIntegrationTest {
         return created;
     }
 
+    private ValidatableResponse request(String authorization, String folder) {
+        return query(port, authorization, "CreateFlowLogs", "ResourceType", "VPC", "ResourceId.1", vpc,
+                "TrafficType", "ALL", "LogDestinationType", "s3", "LogDestination", "arn:aws:s3:::" + name + folder);
+    }
+
+    private static void assertUnauthorized(ValidatableResponse answer, String action) {
+        answer.statusCode(403).body("Response.Errors.Error.Code", equalTo("UnauthorizedOperation"))
+                .body("Response.Errors.Error.Message", containsString(action));
+    }
+
     private void assertRefused(ValidatableResponse created) {
         created.body(REFUSED + "error.message", startsWith("Access Denied for LogDestination"))
                 .body(REFUSED + "resourceId", equalTo(vpc)).body(CREATED + ".size()", equalTo(0));
+        assertNoFlowLog();
+    }
+
+    private void assertNoFlowLog() {
         query(port, EC2, "DescribeFlowLogs", "Filter.1.Name", "resource-id", "Filter.1.Value.1", vpc)
                 .body("DescribeFlowLogsResponse.flowLogSet.item.size()", equalTo(0));
     }
@@ -273,6 +314,12 @@ class FlowLogBucketPolicyIntegrationTest {
         EnforcementFixtures.putUserPolicy(port, auth(ACCOUNT, "iam"), name, "own",
                 policyOf(String.join(",", statements)));
         return auth(key, "ec2");
+    }
+
+    /** Allows the user {@link #user} made {@code action} on {@code resource} too. */
+    private void allow(String action, String resource) {
+        EnforcementFixtures.putUserPolicy(port, auth(ACCOUNT, "iam"), name, action.replace(':', '-'),
+                policyOf(statement("Allow", action, resource)));
     }
 
     private void createBucket(String account) {

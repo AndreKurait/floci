@@ -2866,6 +2866,14 @@ logs](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.
 S3](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html).
 With enforcement off nothing is checked and no policy is changed.
 
+With IAM enforcement on, a flow log that goes to Amazon S3 or Amazon Data Firehose also needs
+`logs:CreateLogDelivery` of who creates it, and `logs:DeleteLogDelivery` of who deletes it, each on
+`*`, as [Create a flow log that publishes to Amazon
+S3](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-create-flow-log.html) lists them.
+Without one the request is refused whole with `UnauthorizedOperation`, dry run or not; no AWS page
+says how AWS answers it. Creating an `AWS::EC2::FlowLog` asks who runs the stack operation for the
+first; deleting a stack does not ask for the second.
+
 CloudFormation `AWS::EC2::FlowLog` accepts `LogGroupName`, including a `Ref`
 to an `AWS::Logs::LogGroup`, and infers `cloud-watch-logs` when the destination
 type is omitted. A CloudWatch Logs ARN in `LogDestination` also supplies the
