@@ -8325,4 +8325,51 @@ class CognitoServiceTest {
                 CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice")), now));
         assertTrue(service.issuedToAnotherUser(pool.getId(), "alice", "another-subject", now));
     }
+
+    /**
+     * A record of a deleted user does not answer for the user a preferred username of the same name now gives: the name
+     * resolves as adminGetUser resolves it, to that user, whose sub differs from the deleted user's.
+     */
+    @Test
+    void aRecordOfADeletedUserIsNotTheUserNowNamedByAnotherUsersPreferredUsername() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "AliasReuse",
+                "AliasAttributes", List.of("preferred_username")), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!");
+        String aliceSub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice"));
+        service.adminDeleteUser(pool.getId(), "alice");
+        service.adminCreateUser(pool.getId(), "bob", Map.of(), "TempPass1!");
+        String bobSub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "bob"));
+        service.adminUpdateUserAttributes(pool.getId(), "bob", Map.of("preferred_username", "alice"));
+        assertEquals(bobSub, CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice")),
+                "the name must resolve to bob, or the check below proves nothing");
+
+        assertTrue(service.issuedToAnotherUser(pool.getId(), "alice", aliceSub, null));
+        assertFalse(service.issuedToAnotherUser(pool.getId(), "alice", bobSub, null));
+    }
+
+    /** A sign-in code issued to a deleted user does not sign in the user of the same name, and a new code does. */
+    @Test
+    void aSignInCodeOfADeletedUserIsRefusedForTheUserOfTheSameName() throws Exception {
+        MutableClock clock = new MutableClock();
+        AtomicReference<String> sentCode = new AtomicReference<>();
+        CognitoService svc = serviceWithSlowCodeStore(clock, sentCode);
+        UserPool pool = poolWithFirstFactors(svc, "EMAIL_OTP");
+        UserPoolClient client = openClient(svc, pool.getId(), "c", false);
+        createUserWithVerifiedEmail(svc, pool, null);
+        svc.initiateAuth(client.getClientId(), "USER_AUTH", Map.of("USERNAME", "alice",
+                "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        String oldCode = sentCode.get();
+
+        svc.adminDeleteUser(pool.getId(), "alice");
+        createUserWithVerifiedEmail(svc, pool, null);
+        AwsException refused = assertThrows(AwsException.class, () -> svc.consumeSignInOtp(pool.getId(), "alice",
+                VerificationCode.Purpose.EMAIL_OTP, oldCode));
+        assertEquals("CodeMismatchException", refused.getErrorCode());
+
+        clock.advance(Duration.ofSeconds(31));
+        svc.initiateAuth(client.getClientId(), "USER_AUTH", Map.of("USERNAME", "alice",
+                "PREFERRED_CHALLENGE", "EMAIL_OTP"));
+        assertEquals("alice@example.com", svc.consumeSignInOtp(pool.getId(), "alice",
+                VerificationCode.Purpose.EMAIL_OTP, sentCode.get()));
+    }
 }

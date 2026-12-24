@@ -184,6 +184,17 @@ public final class VerificationCodeService {
         }
     }
 
+    /** Records the {@code sub} of the user a code was issued to, as {@link #bindDestination} records the recipient. */
+    public void bindSubject(String userPoolId, String username, VerificationCode.Purpose purpose, String subject) {
+        String key = VerificationCode.storageKey(userPoolId, username, purpose);
+        synchronized (lockFor(key)) {
+            store.get(key).ifPresent(code -> {
+                code.setSubject(subject);
+                store.put(key, code);
+            });
+        }
+    }
+
     private String consumeUnderLock(String key, VerificationCode.Purpose purpose, String code) {
         VerificationCode vc = store.get(key).orElseThrow(() -> new VerificationCodeException(
             VerificationCodeException.Kind.NOT_FOUND,

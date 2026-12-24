@@ -3015,14 +3015,36 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * is matched by time instead: the user was created at or after the second it was issued.
      */
     boolean issuedToAnotherUser(String userPoolId, String username, String subject, Instant issuedAt) {
-        Optional<CognitoUser> user = userStore.get(userKey(userPoolId, username));
-        if (user.isEmpty()) {
+        CognitoUser user = userNamed(userPoolId, username);
+        if (user == null) {
             return false;
         }
         if (subject != null) {
-            return !subject.equals(subjectOf(user.get()));
+            return !subject.equals(subjectOf(user));
         }
-        return issuedAt != null && user.get().getCreationDate() >= issuedAt.getEpochSecond();
+        return issuedAt != null && user.getCreationDate() >= issuedAt.getEpochSecond();
+    }
+
+    /**
+     * The user {@code username} names now, as {@link #adminGetUser} resolves it, which a preferred username or alias
+     * also takes; null when no user does. A check of a record compares the subject with this user's, so a deleted
+     * user's record does not answer for the user a preferred username of the same name now gives.
+     */
+    CognitoUser userNamed(String userPoolId, String username) {
+        try {
+            return adminGetUser(userPoolId, username);
+        } catch (AwsException e) {
+            if ("UserNotFoundException".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    /** The {@code sub} a record made now is held to: that of the user {@code username} names, or null for none. */
+    String subjectNamed(String userPoolId, String username) {
+        CognitoUser user = userNamed(userPoolId, username);
+        return user == null ? null : subjectOf(user);
     }
 
     private void deleteUserRecordAndGroups(String userPoolId, CognitoUser user) {
@@ -7904,6 +7926,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         try {
             code = verificationCodeService.issue(pool.getId(), user.getUsername(), purpose, Duration.ofMinutes(5));
             verificationCodeService.bindDestination(pool.getId(), user.getUsername(), purpose, destination);
+            verificationCodeService.bindSubject(pool.getId(), user.getUsername(), purpose, subjectOf(user));
             if (!sendThroughCustomEmailSender(pool, client.getClientId(), user, deliveryMedium,
                     "CustomEmailSender_Authentication", purpose, code, null)) {
                 messageDispatcher.dispatch(pool, user, purpose, code, List.of(deliveryMedium), customMessageResponse);
@@ -7938,6 +7961,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     String consumeSignInOtp(String userPoolId, String username, VerificationCode.Purpose purpose, String code) {
         ensureVerificationWiring();
+        // A code issued to a deleted user of the same name is withdrawn, and answered as a wrong code.
+        Optional<VerificationCode> held = verificationCodeService.peek(userPoolId, username, purpose);
+        if (held.isPresent() && issuedToAnotherUser(userPoolId, username, held.get().getSubject(),
+                held.get().getIssuedAt())) {
+            verificationCodeService.invalidatePrevious(userPoolId, username, purpose);
+            throw mapVerificationCodeException(new VerificationCodeException(
+                    VerificationCodeException.Kind.MISMATCH, "unknown user"));
+        }
         try {
             return verificationCodeService.consume(userPoolId, username, purpose, code);
         } catch (VerificationCodeException e) {

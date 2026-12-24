@@ -2,6 +2,7 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -14,7 +15,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -240,5 +243,93 @@ class CognitoSignInDenialIntegrationTest {
                 {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
                 """.formatted(pool.clientId(), pool.username(), PASSWORD));
+    }
+
+    /** A user disabled while its CUSTOM_CHALLENGE is open gets no tokens once the challenge is answered. */
+    @Test
+    void aUserDisabledDuringACustomChallengeGetsNoTokens() throws Exception {
+        String id = UUID.randomUUID().toString();
+        String define = "arn:aws:lambda:us-east-1:000000000000:function:define-" + id;
+        String verify = "arn:aws:lambda:us-east-1:000000000000:function:verify-" + id;
+        String poolId = cognitoJson("CreateUserPool", MAPPER.writeValueAsString(Map.of(
+                "PoolName", "custom-disabled-" + id,
+                "LambdaConfig", Map.of("DefineAuthChallenge", define, "VerifyAuthChallengeResponse", verify))))
+                .path("UserPool").path("Id").asString();
+        String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(Map.of(
+                "UserPoolId", poolId, "ClientName", "app", "ExplicitAuthFlows", List.of("ALLOW_CUSTOM_AUTH"))))
+                .path("UserPoolClient").path("ClientId").asString();
+        String username = "custom-" + System.nanoTime();
+        cognitoAction("AdminCreateUser", MAPPER.writeValueAsString(Map.of(
+                "UserPoolId", poolId, "Username", username, "MessageAction", "SUPPRESS")))
+                .then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", MAPPER.writeValueAsString(Map.of(
+                "UserPoolId", poolId, "Username", username, "Password", PASSWORD, "Permanent", true)))
+                .then().statusCode(200);
+        when(lambdaService.invoke(anyString(), eq(define), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, null, MAPPER.writeValueAsBytes(Map.of(
+                        "response", Map.of("challengeName", "CUSTOM_CHALLENGE"))), null, "request"));
+        when(lambdaService.invoke(anyString(), eq(verify), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, null, MAPPER.writeValueAsBytes(Map.of(
+                        "response", Map.of("answerCorrect", true))), null, "request"));
+        String session = cognitoJson("InitiateAuth", MAPPER.writeValueAsString(Map.of(
+                "ClientId", clientId, "AuthFlow", "CUSTOM_AUTH", "AuthParameters", Map.of("USERNAME", username))))
+                .path("Session").asString();
+        cognitoAction("AdminDisableUser", MAPPER.writeValueAsString(Map.of(
+                "UserPoolId", poolId, "Username", username))).then().statusCode(200);
+
+        cognitoAction("RespondToAuthChallenge", MAPPER.writeValueAsString(Map.of(
+                "ClientId", clientId, "ChallengeName", "CUSTOM_CHALLENGE", "Session", session,
+                "ChallengeResponses", Map.of("USERNAME", username, "ANSWER", "blue"))))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("User is disabled."));
+    }
+
+    /**
+     * A user disabled while its NEW_PASSWORD_REQUIRED challenge is open keeps its password: the answer is refused
+     * before the new password is stored, so the temporary one still gives the same challenge once the user is enabled.
+     */
+    @Test
+    void aUserDisabledDuringTheNewPasswordChallengeKeepsItsPassword() throws Exception {
+        String poolId = cognitoJson("CreateUserPool", """
+                {"PoolName":"ChallengeKeepsPasswordPool"}
+                """).path("UserPool").path("Id").asString();
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"app",
+                 "ExplicitAuthFlows":["ALLOW_ADMIN_USER_PASSWORD_AUTH","ALLOW_USER_PASSWORD_AUTH"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
+        String username = "pending-" + System.nanoTime();
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","TemporaryPassword":"%s","MessageAction":"SUPPRESS"}
+                """.formatted(poolId, username, PASSWORD)).then().statusCode(200);
+        JsonNode challenge = cognitoJson("AdminInitiateAuth", """
+                {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"ADMIN_USER_PASSWORD_AUTH",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
+                """.formatted(poolId, clientId, username, PASSWORD));
+        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asString());
+        String session = challenge.path("Session").asString();
+        cognitoAction("AdminDisableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, username)).then().statusCode(200);
+
+        cognitoAction("RespondToAuthChallenge", """
+                {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
+                 "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"Other-Passw0rd!"}}
+                """.formatted(clientId, session, username))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("User is disabled."));
+
+        cognitoAction("AdminEnableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, username)).then().statusCode(200);
+        JsonNode again = cognitoJson("AdminInitiateAuth", """
+                {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"ADMIN_USER_PASSWORD_AUTH",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
+                """.formatted(poolId, clientId, username, PASSWORD));
+        assertEquals("NEW_PASSWORD_REQUIRED", again.path("ChallengeName").asString(),
+                "the temporary password must still be the user's: the refused answer stored nothing");
     }
 }

@@ -108,18 +108,18 @@ final class CognitoAuthFlowHandler {
     private record SrpSession(String userPoolId, String username, String clientId,
                               String aHex, String bHex, String bPublicHex,
                               String secretBlockBase64, Map<String, String> clientMetadata,
-                              Instant expiresAt, boolean recordAuthEvent, boolean userExists) {}
+                              Instant expiresAt, boolean recordAuthEvent, boolean userExists, String subject) {}
 
     /** {@code authEventId}, here and in the other challenge sessions, is the sign-in event to finish, or null. */
     private record PasswordChangeSession(String userPoolId, String username, String clientId, Instant expiresAt,
-                                         String authEventId, Instant issuedAt, String subject) {}
+                                         String authEventId, String subject) {}
 
     private enum TotpPhase { SETUP, ASSOCIATED, VERIFIED, CODE_REQUIRED }
 
     private record TotpSession(String userPoolId, String username, String clientId,
                                TotpPhase phase, Map<String, String> clientMetadata,
                                String triggerSource, Instant expiresAt, String secret,
-                               AtomicInteger failedAttempts, String authEventId) {}
+                               AtomicInteger failedAttempts, String authEventId, String subject) {}
 
     /**
      * A pending SMS_MFA, email MFA (EMAIL_OTP) or SELECT_MFA_TYPE challenge after a first factor.
@@ -127,7 +127,7 @@ final class CognitoAuthFlowHandler {
      */
     private record MfaSession(String userPoolId, String username, String clientId, String challengeName,
                               List<String> choices, Map<String, String> clientMetadata, String triggerSource,
-                              Instant expiresAt, String authEventId) {}
+                              Instant expiresAt, String authEventId, String subject) {}
 
     /**
      * Correlates a USER_AUTH challenge response back to the InitiateAuth/RespondToAuthChallenge
@@ -138,7 +138,7 @@ final class CognitoAuthFlowHandler {
      */
     private record UserAuthSession(String userPoolId, String username, String clientId, String challengeName,
                                    Instant expiresAt, boolean userExists, byte[] webAuthnChallenge,
-                                   SignUpProof signUp) {}
+                                   SignUpProof signUp, String subject) {}
 
     private record SignUpProof(String sub, String attribute, String destination) {
         String factor() {
@@ -155,6 +155,7 @@ final class CognitoAuthFlowHandler {
         Map<String, String> clientMetadata = Map.of();
         String currentChallengeName;
         SrpSession srpSession;
+        String subject;
 
         CustomAuthSession(String userPoolId, String username, String clientId) {
             this.userPoolId = userPoolId;
@@ -452,7 +453,7 @@ final class CognitoAuthFlowHandler {
         purgeExpired(totpSessions, TotpSession::expiresAt);
         String token = buildSessionToken(poolId, username, clientId);
         totpSessions.put(token, new TotpSession(poolId, username, clientId, phase, metadata, triggerSource,
-                expiresAt, secret, new AtomicInteger(), authEventId));
+                expiresAt, secret, new AtomicInteger(), authEventId, service.subjectNamed(poolId, username)));
         return token;
     }
 
@@ -465,6 +466,7 @@ final class CognitoAuthFlowHandler {
             totpSessions.remove(session, state);
             throw sessionExpiredException();
         }
+        requireSessionOfUser(state.userPoolId(), state.username(), state.subject());
         return state;
     }
 
@@ -570,6 +572,7 @@ final class CognitoAuthFlowHandler {
                 synchronized (state) {
                     requireCustomSession(pool, client, session, challengeName);
                     validateCustomUsername(pool, client, state, responses);
+                    requireEnabled(service.adminGetUser(pool.getId(), state.username));
                     changePassword(pool, responses);
                     consumeCustomSession(session, state);
                     state.history.get(state.history.size() - 1).put("challengeResult", true);
@@ -581,15 +584,18 @@ final class CognitoAuthFlowHandler {
             PasswordChangeSession pending = session == null ? null : passwordChangeSessions.get(session);
             if (pending == null || sessionExpired(pending.expiresAt())
                     || !pool.getId().equals(pending.userPoolId()) || !client.getClientId().equals(pending.clientId())
-                    || !isSessionUser(pool, username, pending.username())
-                    || service.issuedToAnotherUser(pool.getId(), pending.username(), pending.subject(),
-                            pending.issuedAt())) {
+                    || !isSessionUser(pool, username, pending.username())) {
                 throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
             }
+            requireSessionOfUser(pool.getId(), pending.username(), pending.subject());
             validateSecretHash(client, responses, username);
             synchronized (pending) {
                 if (passwordChangeSessions.get(session) != pending || sessionExpired(pending.expiresAt())) {
                     throw new AwsException("NotAuthorizedException", "Session not found", 400);
+                }
+                CognitoUser pendingUser = service.userNamed(pool.getId(), pending.username());
+                if (pendingUser != null) {
+                    requireEnabled(pendingUser);
                 }
                 changePassword(pool, responses);
                 passwordChangeSessions.remove(session, pending);
@@ -903,7 +909,7 @@ final class CognitoAuthFlowHandler {
         String session = buildSessionToken(pool.getId(), user.getUsername(), client.getClientId());
         purgeExpired(passwordChangeSessions, PasswordChangeSession::expiresAt);
         passwordChangeSessions.put(session, new PasswordChangeSession(pool.getId(), user.getUsername(),
-                client.getClientId(), sessionExpiry(client, clock.instant()), authEventId, clock.instant(),
+                client.getClientId(), sessionExpiry(client, clock.instant()), authEventId,
                 CognitoService.subjectOf(user)));
         Map<String, Object> result = new HashMap<>();
         result.put("ChallengeName", "NEW_PASSWORD_REQUIRED");
@@ -969,6 +975,16 @@ final class CognitoAuthFlowHandler {
             LOG.debugv("Could not resolve USERNAME {0} in pool {1}: {2}",
                     username, pool.getId(), e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Refuses a challenge session, or code, issued to a user its name no longer belongs to: the user the name now
+     * resolves to has another sub. A name no user has is left to the caller, which answers it as it always has.
+     */
+    private void requireSessionOfUser(String userPoolId, String username, String subject) {
+        if (service.issuedToAnotherUser(userPoolId, username, subject, null)) {
+            throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
         }
     }
 
@@ -1081,7 +1097,7 @@ final class CognitoAuthFlowHandler {
         SrpSession srp = new SrpSession(pool.getId(), username, client.getClientId(),
                 aHex, bHex, bPublicHex, secretBlockBase64,
                 clientMetadata == null ? Map.of() : clientMetadata, sessionExpiry(client, issuedAt),
-                recordAuthEvent, userExists);
+                recordAuthEvent, userExists, userExists ? service.subjectNamed(pool.getId(), username) : null);
         if (!userExists) {
             storeSimulatedSrpSession(sessionToken, srp);
         } else if (custom == null) {
@@ -1206,6 +1222,7 @@ final class CognitoAuthFlowHandler {
             throw CognitoErrors.incorrectCredentials();
         }
 
+        requireSessionOfUser(pool.getId(), srp.username(), srp.subject());
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         requireSignInEligible(user);
         if (user.getSrpVerifier() == null) {
@@ -1539,7 +1556,8 @@ final class CognitoAuthFlowHandler {
                 tokens.remove();
             }
             store.put(session, new UserAuthSession(pool.getId(), username, client.getClientId(),
-                    challengeName, sessionExpiry(client, issuedAt), userExists, webAuthnChallenge, proof));
+                    challengeName, sessionExpiry(client, issuedAt), userExists, webAuthnChallenge, proof,
+                    userExists ? service.subjectNamed(pool.getId(), username) : null));
         }
         return session;
     }
@@ -1588,6 +1606,7 @@ final class CognitoAuthFlowHandler {
         if (!state.userPoolId().equals(pool.getId()) || !state.clientId().equals(client.getClientId())) {
             throw new AwsException("NotAuthorizedException", "Session does not match client", 400);
         }
+        requireSessionOfUser(state.userPoolId(), state.username(), state.subject());
         return state;
     }
 
@@ -1812,6 +1831,7 @@ final class CognitoAuthFlowHandler {
 
         CustomAuthSession state =
                 new CustomAuthSession(pool.getId(), user.getUsername(), client.getClientId());
+        state.subject = CognitoService.subjectOf(user);
         state.clientMetadata = clientMetadata == null ? Map.of() : clientMetadata;
         boolean srpAuth = "SRP_A".equals(authParameters.get("CHALLENGE_NAME"));
         if (srpAuth) {
@@ -1880,6 +1900,7 @@ final class CognitoAuthFlowHandler {
         if (!isSessionUser(pool, suppliedUsername, user.getUsername())) {
             throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
         }
+        requireEnabled(user);
 
         consumeCustomSession(session, state);
         if (clientMetadata != null && !clientMetadata.isEmpty()) {
@@ -2013,6 +2034,7 @@ final class CognitoAuthFlowHandler {
                 || !challengeName.equals(answeredAs(state.currentChallengeName))) {
             throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
         }
+        requireSessionOfUser(pool.getId(), state.username, state.subject);
         return state;
     }
 
@@ -2865,7 +2887,8 @@ final class CognitoAuthFlowHandler {
         purgeExpired(mfaSessions, MfaSession::expiresAt);
         String token = buildSessionToken(pool.getId(), user.getUsername(), client.getClientId());
         mfaSessions.put(token, new MfaSession(pool.getId(), user.getUsername(), client.getClientId(), challengeName,
-                List.copyOf(choices), metadata, triggerSource, sessionExpiry(client, clock.instant()), authEventId));
+                List.copyOf(choices), metadata, triggerSource, sessionExpiry(client, clock.instant()), authEventId,
+                CognitoService.subjectOf(user)));
         return token;
     }
 
@@ -2886,6 +2909,7 @@ final class CognitoAuthFlowHandler {
         if (!isSessionUser(pool, username, state.username())) {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
         }
+        requireSessionOfUser(state.userPoolId(), state.username(), state.subject());
         validateMfaOrigin(client, responses, username, state.triggerSource(), managed);
         return state;
     }

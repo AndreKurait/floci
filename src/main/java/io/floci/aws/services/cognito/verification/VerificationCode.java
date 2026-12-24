@@ -41,7 +41,7 @@ public final class VerificationCode {
     private int attemptsRemaining;
     private boolean consumed;
     private String destination;
-    private final String subject;
+    private String subject;
 
     @JsonCreator
     public VerificationCode(
@@ -89,6 +89,7 @@ public final class VerificationCode {
     public Instant getExpiresAt() { return expiresAt; }
     /** The {@code sub} of the user the code was issued to, or null for a code recorded before subjects were. */
     public String getSubject() { return subject; }
+    public void setSubject(String subject) { this.subject = subject; }
     public int getAttemptsRemaining() { return attemptsRemaining; }
     public boolean isConsumed() { return consumed; }
 

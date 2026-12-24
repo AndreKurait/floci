@@ -536,4 +536,21 @@ class CognitoTotpMfaTest {
         return service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", USERNAME, "PASSWORD", PASSWORD));
     }
+
+    /** A setup session of a deleted user does not set the authenticator of the user of the same name. */
+    @Test
+    void aSetupSessionOfADeletedUserDoesNotSetTheAuthenticatorOfTheUserOfTheSameName() {
+        Map<String, Object> login = passwordLogin();
+        assertEquals("MFA_SETUP", login.get("ChallengeName"));
+        String loginSession = (String) login.get("Session");
+
+        service.adminDeleteUser(pool.getId(), USERNAME);
+        service.adminCreateUser(pool.getId(), USERNAME, Map.of("email", "new@example.com"), null);
+        service.adminSetUserPassword(pool.getId(), USERNAME, PASSWORD, true);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.associateSoftwareToken(null, loginSession));
+        assertEquals("NotAuthorizedException", refused.getErrorCode());
+        assertEquals("Invalid session for the user.", refused.getMessage());
+    }
 }

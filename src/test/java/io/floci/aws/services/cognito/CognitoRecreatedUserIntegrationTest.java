@@ -1,18 +1,32 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testutil.SesMailbox;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 
 /**
  * A user deleted and created again under the same name does not inherit the deleted user's tokens: an access token
@@ -21,6 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @QuarkusTest
 class CognitoRecreatedUserIntegrationTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    @InjectMock
+    LambdaService lambdaService;
 
     private static final String PASSWORD = "Perm1234!";
 
@@ -191,5 +210,43 @@ class CognitoRecreatedUserIntegrationTest {
         return cognitoAction("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"REFRESH_TOKEN_AUTH","AuthParameters":{"REFRESH_TOKEN":"%s"}}
                 """.formatted(clientId, refreshToken));
+    }
+
+    /** A CUSTOM_AUTH challenge session of a deleted user does not answer for a user of the same name. */
+    @Test
+    void aDeletedUsersCustomChallengeSessionDoesNotAnswerForTheNewUser() throws Exception {
+        String id = UUID.randomUUID().toString();
+        String define = "arn:aws:lambda:us-east-1:000000000000:function:define-" + id;
+        String verify = "arn:aws:lambda:us-east-1:000000000000:function:verify-" + id;
+        String poolId = cognitoJson("CreateUserPool", MAPPER.writeValueAsString(Map.of(
+                "PoolName", "RecreatedCustomPool-" + id,
+                "LambdaConfig", Map.of("DefineAuthChallenge", define, "VerifyAuthChallengeResponse", verify))))
+                .path("UserPool").path("Id").asString();
+        String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(Map.of(
+                "UserPoolId", poolId, "ClientName", "app", "ExplicitAuthFlows", List.of("ALLOW_CUSTOM_AUTH"))))
+                .path("UserPoolClient").path("ClientId").asString();
+        String username = "custom-" + System.nanoTime();
+        createUser(poolId, username);
+        when(lambdaService.invoke(anyString(), eq(define), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, null, MAPPER.writeValueAsBytes(Map.of(
+                        "response", Map.of("challengeName", "CUSTOM_CHALLENGE"))), null, "request"));
+        when(lambdaService.invoke(anyString(), eq(verify), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, null, MAPPER.writeValueAsBytes(Map.of(
+                        "response", Map.of("answerCorrect", true))), null, "request"));
+        String session = cognitoJson("InitiateAuth", MAPPER.writeValueAsString(Map.of(
+                "ClientId", clientId, "AuthFlow", "CUSTOM_AUTH", "AuthParameters", Map.of("USERNAME", username))))
+                .path("Session").asString();
+
+        cognitoAction("AdminDeleteUser", MAPPER.writeValueAsString(Map.of(
+                "UserPoolId", poolId, "Username", username))).then().statusCode(200);
+        createUser(poolId, username);
+
+        cognitoAction("RespondToAuthChallenge", MAPPER.writeValueAsString(Map.of(
+                "ClientId", clientId, "ChallengeName", "CUSTOM_CHALLENGE", "Session", session,
+                "ChallengeResponses", Map.of("USERNAME", username, "ANSWER", "blue"))))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session for the user."));
     }
 }
