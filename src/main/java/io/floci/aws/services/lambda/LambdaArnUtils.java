@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationResourceType;
 
@@ -114,12 +115,13 @@ public final class LambdaArnUtils {
     /**
      * The full function ARN a {@code FunctionName} reference names, the way an IAM policy's
      * {@code Resource} names it. The reference is read as {@link #resolve} reads it, so a malformed
-     * one is refused here. A full ARN comes back as given; a name or partial ARN is completed with
+     * one is refused here. A full ARN comes back as given, one of a partition not its Region's too,
+     * which the policies then do not allow; a name or partial ARN is completed with
      * {@code partition} and {@code region}, and with {@code defaultAccount} unless it names its own
      * account. A qualifier is kept, since Lambda authorizes a qualified call against the qualified ARN.
      */
     public static String functionArn(String reference, String partition, String region, String defaultAccount) {
-        ResolvedFunctionRef ref = resolve(reference);
+        ResolvedFunctionRef ref = read(reference);
         if (AwsArnUtils.looksLikeArn(reference)) {
             return reference;
         }
@@ -136,7 +138,7 @@ public final class LambdaArnUtils {
      * partial ARN that names none.
      */
     public static String invokeRegion(String reference, String apiRegion) {
-        String region = resolve(reference).region();
+        String region = read(reference).region();
         return region != null ? region : apiRegion;
     }
 
@@ -226,9 +228,24 @@ public final class LambdaArnUtils {
      * Parses a {@code FunctionName} path parameter. Throws {@link AwsException}, HTTP 400,
      * on any malformed input: {@code ValidationException} when the name fails the
      * {@code FunctionName} pattern or length constraint, {@code InvalidParameterValueException}
-     * for other malformed forms (bad ARN structure, mismatched qualifiers, and the like).
+     * for other malformed forms (bad ARN structure, mismatched qualifiers, and the like). An ARN whose
+     * partition is not its Region's names no function: {@code ResourceNotFoundException}, HTTP 404.
      */
     public static ResolvedFunctionRef resolve(String input) {
+        ResolvedFunctionRef ref = read(input);
+        if (AwsArnUtils.looksLikeArn(input)) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(input);
+            // A Region no partition holds is one of this deployment's own, whose partition is not known here.
+            boolean ofItsRegion = AwsPartitions.forRegion(arn.region())
+                    .map(partition -> partition.id().equals(arn.partition())).orElseGet(arn::hasPublishedPartition);
+            if (!ofItsRegion) {
+                throw new AwsException("ResourceNotFoundException", "Function not found: " + input, 404);
+            }
+        }
+        return ref;
+    }
+
+    private static ResolvedFunctionRef read(String input) {
         if (input == null || input.isBlank()) {
             throw invalid("FunctionName must not be blank");
         }

@@ -61,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -2781,6 +2782,27 @@ class ResourceArnBuilderTest {
         // A reference Lambda refuses is named as given: its handler answers it with a 400.
         assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:not:a:function:ref"),
                 lambda("POST", "/2015-03-31/functions/not:a:function:ref/invocations", "Invoke"));
+    }
+
+    /**
+     * The settings operations take a function's name behind a Region, an account or an ARN's start without {@code
+     * function:}, and are checked on the function they then act on. One colon alone also parts a name from a qualifier,
+     * so such a name is checked as both, but only where the Region or the account is the request's.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1:000000000000:my-function", "arn:aws:lambda:us-east-1:000000000000:my-function",
+            "us-east-1:function:my-function", "us-east-1:my-function", "000000000000:my-function"})
+    void aFunctionNamedBehindARegionOrAnAccountAloneIsTheOneTheCallActsOn(String name) {
+        for (String operation : List.of("GetFunctionRecursionConfig", "GetFunctionCodeSigningConfig")) {
+            String path = operation.equals("GetFunctionRecursionConfig")
+                    ? "/2024-08-31/functions/" + name + "/recursion-config"
+                    : "/2020-06-30/functions/" + name + "/code-signing-config";
+            List<String> checked = lambda("GET", path, operation);
+            assertTrue(checked.contains(FUNCTION), operation + ": " + checked);
+            assertEquals(name.indexOf(':') == name.lastIndexOf(':') ? 2 : 1, checked.size(), operation + ": " + checked);
+        }
+        assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:my-function-1:live"),
+                lambda("GET", "/2015-03-31/functions/my-function-1:live", "GetFunction"));
     }
 
     /**

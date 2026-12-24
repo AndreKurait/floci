@@ -277,8 +277,9 @@ part in authorizing calls to the function:
 - Other operations act on the caller's own function of the name the ARN gives, whatever account
   the ARN names, and are authorized against both the function the ARN names and the caller's own
   function of that name.
-- A function ARN naming another partition than the request's is also authorized as the function of
-  its account and name in the request's partition, and as the caller's of that name.
+- A function ARN whose partition is not its Region's names no function (`ResourceNotFoundException`). A name with a
+  Region or an account in front but no `function:`, as the recursion, runtime management and code
+  signing settings take it (`<region>:<account>:<name>`), is authorized as the function it names.
 - Within one account, a statement naming the caller grants on its own. One naming only the
   account, as `AddPermission --principal <account-id>` writes it, delegates to the account, so the
   caller's identity policy has to allow the call too.

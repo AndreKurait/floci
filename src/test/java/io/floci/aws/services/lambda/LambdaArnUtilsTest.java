@@ -365,6 +365,25 @@ class LambdaArnUtilsTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"arn::lambda:us-east-1:123456789012:function:fn",
+            "arn:aws-cn:lambda:us-east-1:123456789012:function:fn",
+            "arn:aws:lambda:cn-north-1:123456789012:function:fn"})
+    void anArnOfAnotherPartitionThanItsRegionsNamesNoFunction(String functionArn) {
+        assertEquals("ResourceNotFoundException",
+                assertThrows(AwsException.class, () -> LambdaArnUtils.resolve(functionArn)).getErrorCode());
+        // Named as given to the policies that decide whether a service may invoke it, none of which allow it.
+        assertEquals(functionArn, LambdaArnUtils.functionArn(functionArn, "aws", "us-east-1", "123456789012"));
+    }
+
+    @Test
+    void anArnOfARegionNoPartitionHoldsNamesAPublishedPartition() {
+        assertEquals("fn",
+                LambdaArnUtils.resolve("arn:aws-cn:lambda:xx-nowhere-9:123456789012:function:fn").name());
+        assertThrows(AwsException.class,
+                () -> LambdaArnUtils.resolve("arn::lambda:xx-nowhere-9:123456789012:function:fn"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"us-gov-west-1a:123456789012:function:fn", "eusc-de-east:123456789012:function:fn",
             "us-iso-east-12:123456789012:function:fn"})
     void malformedRegionFormsStayRefused(String partial) {

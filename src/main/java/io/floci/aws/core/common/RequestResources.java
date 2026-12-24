@@ -20,6 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -75,7 +76,12 @@ public final class RequestResources {
     /** A catalog ID: the account it may lead with, then a colon and the path of nested catalogs after it. */
     private static final Pattern CATALOG_ACCOUNT = Pattern.compile("(\\d{12})(?::(.*))?", Pattern.DOTALL);
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
-    private static final Pattern PARTIAL_ARN = Pattern.compile("(?:([a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(\\d{12}):(.+)");
+    private static final Pattern PARTIAL_ARN = Pattern.compile(
+            "(?:((?:eusc-)?[a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(\\d{12}):(.+)");
+    /** A name behind any of an ARN's parts, as Lambda's name patterns take one: {@code us-east-1:123456789012:f}. */
+    private static final Pattern SHORT_ARN = Pattern.compile(
+            "(?:arn:(?<partition>[^:]*):(?<service>[^:]+):)?" // partition-literal[arn-regex]: accepts any partition id
+            + "(?:(?<region>(?:eusc-)?[a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(?:(?<account>\\d{12}):)?(?<name>[\\w.-].*)");
     private static final String WITHOUT_LEADING_SLASH = "WithoutLeadingSlash";
     /** A variable whose value the format holds URL-encoded: API Gateway's {@code /tags/${UrlEncodedResourceARN}}. */
     private static final String URL_ENCODED = "UrlEncoded";
@@ -2381,8 +2387,8 @@ public final class RequestResources {
                     .map(value -> !variable.getKey().startsWith(ENCODED) ? value
                             : stored != null ? stored.encoded(variable.getKey(), value)
                             : StoredResourceArns.percentEncoded(value, false))
-                    .map(value -> resource.partialArn() ? completed(value, variable.getValue(), resource, formats,
-                            format, partition, region, accountId) : value)
+                    .flatMap(value -> resource.partialArn() ? completed(value, variable.getValue(), resource, formats,
+                            format, partition, region, accountId).stream() : Stream.of(value))
                     .toList();
             // An element of a list naming no resource names its service's default where the member's documentation
             // says its service uses it then ({@code defaults}): a PutEvents entry with no bus.
@@ -2560,9 +2566,12 @@ public final class RequestResources {
      * ({@code 123456789012:function:my-function}), or its Region too, completed in the request's partition and, where
      * it leaves the Region out, the request's; one giving the resource alone ({@code function:my-function}) in the
      * caller's account too; as given otherwise, a name or a whole ARN. A member that may give the ARN of another type
-     * ({@code arnOf}) is completed as that type's.
+     * ({@code arnOf}) is completed as that type's. A type whose word a colon ends may also be left out behind a Region,
+     * an account or an ARN's start ({@code us-east-1:123456789012:my-function}). One colon alone may also part a name from
+     * its qualifier ({@code my-function-1:live}), so such a value is given as it is, and as the caller's resource too
+     * where the request's Region or the caller's account precedes the colon.
      */
-    static String completed(String value, RequestResourceMembers.Member member,
+    static List<String> completed(String value, RequestResourceMembers.Member member,
                             RequestResourceMembers.Resource resource,
                             Map<String, RequestResourceMembers.ArnFormat> formats,
                             RequestResourceMembers.ArnFormat format, String partition, String region,
@@ -2572,7 +2581,7 @@ public final class RequestResources {
         String[] parts = type.format().split(":", 6); // partition-literal[arn-split]: a format template with ${Partition} placeholders, not an ARN; see the class comment
         int variable = parts.length < 6 ? -1 : parts[5].indexOf("${");
         if (variable <= 0) {
-            return value;
+            return List.of(value);
         }
         String word = parts[5].substring(0, variable);
         Matcher partial = PARTIAL_ARN.matcher(value);
@@ -2583,9 +2592,23 @@ public final class RequestResources {
         } else if (value.startsWith(word) && value.length() > word.length()) {
             arn = new AwsArnUtils.Arn(partition, parts[2], region, accountId, value).toString();
         } else {
-            return value;
+            Matcher shortened = SHORT_ARN.matcher(value);
+            if (!word.endsWith(":") || !shortened.matches() || shortened.start("name") == 0
+                    || shortened.group("service") != null && !parts[2].equals(shortened.group("service"))) {
+                return List.of(value);
+            }
+            String name = shortened.group("name");
+            arn = new AwsArnUtils.Arn(Objects.requireNonNullElse(shortened.group("partition"), partition), parts[2],
+                    Objects.requireNonNullElse(shortened.group("region"), region),
+                    Objects.requireNonNullElse(shortened.group("account"), accountId),
+                    name.startsWith(word) ? name : word + name).toString();
+            int colon = value.indexOf(':');
+            if (colon == value.lastIndexOf(':')) {
+                String before = value.substring(0, colon);
+                return before.equals(region) || before.equals(accountId) ? List.of(value, arn) : List.of(value);
+            }
         }
-        return type.pattern().matcher(arn).matches() ? arn : value;
+        return List.of(type.pattern().matcher(arn).matches() ? arn : value);
     }
 
     /**
