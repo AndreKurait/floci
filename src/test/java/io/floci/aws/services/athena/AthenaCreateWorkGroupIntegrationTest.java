@@ -74,8 +74,12 @@ class AthenaCreateWorkGroupIntegrationTest {
 
     @Test
     void listWorkGroupsIncludesCreatedWorkGroupAlongsidePrimary() {
+        // An account of the test's own: the other tests leave workgroups in the shared one.
+        String authorization =
+                "AWS4-HMAC-SHA256 Credential=731000000209/20260101/us-east-1/athena/aws4_request";
         given()
             .header("X-Amz-Target", "AmazonAthena.CreateWorkGroup")
+            .header("Authorization", authorization)
             .contentType(CONTENT_TYPE)
             .body("""
                 {
@@ -95,6 +99,7 @@ class AthenaCreateWorkGroupIntegrationTest {
 
         given()
             .header("X-Amz-Target", "AmazonAthena.ListWorkGroups")
+            .header("Authorization", authorization)
             .contentType(CONTENT_TYPE)
             .body("{}")
         .when()
