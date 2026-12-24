@@ -81,7 +81,8 @@ or the URL of (`Queues`, for `QueueUrl`), letter case aside. For a create or a d
 gives the variable named after the type (`StreamName`, of a Stream). A create reads every property. Any other operation
 has the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property
 and the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves
-out a member no property gives, and an update's reads the type's other properties too. An identifier that is an ID also
+out a member no property gives, and an update's reads the type's other properties too, a delete's those named as the
+member (`BackupPlanId`, of a BackupSelection), which a stack may hold of the resource. An identifier that is an ID also
 gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`).
 
 `conditions` are the other members of a create that condition keys read (`AlarmActions`, by `cloudwatch:AlarmActions`),
@@ -542,8 +543,7 @@ class Needs:
             return {"action": action}
         identifier = [name for name in self.permissions[resource_type]["identifier"] if "/" not in name]
         properties = self.properties[resource_type]
-        properties = properties if operation == CREATE else identifier if operation == DELETE \
-            else list(dict.fromkeys(identifier + properties))
+        properties = properties if operation == CREATE else list(dict.fromkeys(identifier + properties))
         api = self.api(resource_type)
         naming = [by_step(members) for members in map(named_by, (
             resource for resource in self.requests[call]["resources"]
@@ -557,6 +557,10 @@ class Needs:
         members = {}
         for each in naming:
             by_property, by_identifier = giving(each, properties, False), giving(each, identifier, single)
+            if operation == DELETE:
+                # Nobody gives a delete its properties: the stack may hold what a request member is named as.
+                by_property = {member: name for member, name in by_property.items()
+                               if name in identifier or name.lower() == member.removesuffix("[]").lower()}
             # A create makes the identifier, so `parentId` is the parent's there and not what the variable is named as.
             members |= by_identifier | by_property if operation == CREATE else by_property | by_identifier
         members = {member: name for member, name in members.items() if alone in (None, name)}
@@ -565,7 +569,7 @@ class Needs:
         if operation in VERBS:
             # `Name` or `Id` alone is the type's own: `StreamName` of a Stream, `SecurityGroupId` of a SecurityGroup.
             own = {noun + name.lower(): name for noun in nouns(resource_type) for name in ("Name", "Id")
-                   if name in (identifier if operation == UPDATE else properties)}
+                   if name in (properties if operation == CREATE else identifier)}
             known = {variable for each in naming for member, variable in each.items() if member in members}
             members |= {member: own[variable.lower()] for each in naming for member, variable in each.items()
                         if variable not in known and variable.lower() in own}

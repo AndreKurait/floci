@@ -364,7 +364,11 @@
         "delete": [
           {
             "action": "apigateway:DELETE",
-            "call": "apigateway:DeleteGatewayResponse"
+            "call": "apigateway:DeleteGatewayResponse",
+            "members": {
+              "restApiId": "RestApiId",
+              "responseType": "ResponseType"
+            }
           }
         ]
       }
@@ -718,6 +722,7 @@
             "action": "apigateway:DELETE",
             "call": "apigateway:DeleteUsagePlanKey",
             "members": {
+              "usagePlanId": "UsagePlanId",
               "keyId": "Id"
             }
           }
@@ -1443,7 +1448,11 @@
         "delete": [
           {
             "action": "appsync:DeleteDataSource",
-            "call": "appsync:DeleteDataSource"
+            "call": "appsync:DeleteDataSource",
+            "members": {
+              "name": "Name",
+              "apiId": "ApiId"
+            }
           }
         ]
       }
@@ -1528,7 +1537,10 @@
         "delete": [
           {
             "action": "appsync:DisassociateApi",
-            "call": "appsync:DisassociateApi"
+            "call": "appsync:DisassociateApi",
+            "members": {
+              "domainName": "DomainName"
+            }
           }
         ]
       }
@@ -1559,7 +1571,10 @@
         "delete": [
           {
             "action": "appsync:DeleteFunction",
-            "call": "appsync:DeleteFunction"
+            "call": "appsync:DeleteFunction",
+            "members": {
+              "apiId": "ApiId"
+            }
           }
         ]
       }
@@ -1675,7 +1690,10 @@
         "delete": [
           {
             "action": "appsync:DeleteResolver",
-            "call": "appsync:DeleteResolver"
+            "call": "appsync:DeleteResolver",
+            "members": {
+              "apiId": "ApiId"
+            }
           }
         ]
       }
@@ -1747,7 +1765,10 @@
         "delete": [
           {
             "action": "backup:DeleteBackupSelection",
-            "call": "backup:DeleteBackupSelection"
+            "call": "backup:DeleteBackupSelection",
+            "members": {
+              "BackupPlanId": "BackupPlanId"
+            }
           }
         ]
       }
@@ -3920,7 +3941,8 @@
             "action": "ec2:DeleteLaunchTemplate",
             "call": "ec2:DeleteLaunchTemplate",
             "members": {
-              "LaunchTemplateId": "LaunchTemplateId"
+              "LaunchTemplateId": "LaunchTemplateId",
+              "LaunchTemplateName": "LaunchTemplateName"
             }
           }
         ]
@@ -4073,7 +4095,10 @@
         "delete": [
           {
             "action": "ec2:DeleteNetworkAclEntry",
-            "call": "ec2:DeleteNetworkAclEntry"
+            "call": "ec2:DeleteNetworkAclEntry",
+            "members": {
+              "NetworkAclId": "NetworkAclId"
+            }
           }
         ]
       }
@@ -4454,6 +4479,7 @@
             "action": "ec2:DeleteSecurityGroup",
             "call": "ec2:DeleteSecurityGroup",
             "members": {
+              "GroupName": "GroupName",
               "GroupId": "Id"
             }
           }
@@ -4559,7 +4585,10 @@
         "delete": [
           {
             "action": "ec2:RevokeSecurityGroupEgress",
-            "call": "ec2:RevokeSecurityGroupEgress"
+            "call": "ec2:RevokeSecurityGroupEgress",
+            "members": {
+              "GroupId": "GroupId"
+            }
           }
         ]
       }
@@ -4593,7 +4622,11 @@
         "delete": [
           {
             "action": "ec2:RevokeSecurityGroupIngress",
-            "call": "ec2:RevokeSecurityGroupIngress"
+            "call": "ec2:RevokeSecurityGroupIngress",
+            "members": {
+              "GroupName": "GroupName",
+              "GroupId": "GroupId"
+            }
           }
         ]
       }
@@ -4686,6 +4719,7 @@
             "action": "ec2:ReplaceNetworkAclAssociation",
             "call": "ec2:ReplaceNetworkAclAssociation",
             "members": {
+              "NetworkAclId": "NetworkAclId",
               "AssociationId": "AssociationId"
             }
           }
@@ -5431,6 +5465,7 @@
             "action": "ec2:DetachInternetGateway",
             "call": "ec2:DetachInternetGateway",
             "members": {
+              "InternetGatewayId": "InternetGatewayId",
               "VpcId": "VpcId"
             }
           },
@@ -5438,7 +5473,8 @@
             "action": "ec2:DetachVpnGateway",
             "call": "ec2:DetachVpnGateway",
             "members": {
-              "VpcId": "VpcId"
+              "VpcId": "VpcId",
+              "VpnGatewayId": "VpnGatewayId"
             }
           }
         ]
@@ -6755,7 +6791,11 @@
         "delete": [
           {
             "action": "events:DeleteRule",
-            "call": "events:DeleteRule"
+            "call": "events:DeleteRule",
+            "members": {
+              "EventBusName": "EventBusName",
+              "Name": "Name"
+            }
           }
         ],
         "untag": [
@@ -6802,7 +6842,8 @@
             "action": "events:DeleteEventBus",
             "call": "events:DeleteEventBus",
             "members": {
-              "EventBusArn": "EventBusArn"
+              "EventBusArn": "EventBusArn",
+              "Name": "Name"
             }
           }
         ],
@@ -7635,7 +7676,9 @@
             "action": "kinesis:DeregisterStreamConsumer",
             "call": "kinesis:DeregisterStreamConsumer",
             "members": {
-              "ConsumerARN": "ConsumerARN"
+              "ConsumerARN": "ConsumerARN",
+              "StreamARN": "StreamARN",
+              "ConsumerName": "ConsumerName"
             }
           }
         ],
@@ -9396,7 +9439,13 @@
         "delete": [
           {
             "action": "rds:DeregisterDBProxyTargets",
-            "call": "rds:DeregisterDBProxyTargets"
+            "call": "rds:DeregisterDBProxyTargets",
+            "members": {
+              "DBClusterIdentifiers[]": "DBClusterIdentifiers",
+              "DBInstanceIdentifiers[]": "DBInstanceIdentifiers",
+              "DBProxyName": "DBProxyName",
+              "TargetGroupName": "TargetGroupName"
+            }
           }
         ],
         "tag": [
@@ -10749,7 +10798,9 @@
             "action": "s3vectors:DeleteIndex",
             "call": "s3vectors:DeleteIndex",
             "members": {
-              "indexArn": "IndexArn"
+              "indexArn": "IndexArn",
+              "vectorBucketName": "VectorBucketName",
+              "indexName": "IndexName"
             }
           }
         ],
@@ -10804,7 +10855,8 @@
             "action": "s3vectors:DeleteVectorBucket",
             "call": "s3vectors:DeleteVectorBucket",
             "members": {
-              "vectorBucketArn": "VectorBucketArn"
+              "vectorBucketArn": "VectorBucketArn",
+              "vectorBucketName": "VectorBucketName"
             }
           }
         ],
@@ -10858,7 +10910,8 @@
             "action": "s3vectors:DeleteVectorBucketPolicy",
             "call": "s3vectors:DeleteVectorBucketPolicy",
             "members": {
-              "vectorBucketArn": "VectorBucketArn"
+              "vectorBucketArn": "VectorBucketArn",
+              "vectorBucketName": "VectorBucketName"
             }
           }
         ]
@@ -11539,7 +11592,10 @@
         "delete": [
           {
             "action": "secretsmanager:DeleteResourcePolicy",
-            "call": "secretsmanager:DeleteResourcePolicy"
+            "call": "secretsmanager:DeleteResourcePolicy",
+            "members": {
+              "SecretId": "SecretId"
+            }
           }
         ]
       }
@@ -11575,7 +11631,10 @@
         "delete": [
           {
             "action": "secretsmanager:CancelRotateSecret",
-            "call": "secretsmanager:CancelRotateSecret"
+            "call": "secretsmanager:CancelRotateSecret",
+            "members": {
+              "SecretId": "SecretId"
+            }
           }
         ]
       }
@@ -11706,7 +11765,10 @@
         "delete": [
           {
             "action": "secretsmanager:PutSecretValue",
-            "call": "secretsmanager:PutSecretValue"
+            "call": "secretsmanager:PutSecretValue",
+            "members": {
+              "SecretId": "SecretId"
+            }
           }
         ]
       }

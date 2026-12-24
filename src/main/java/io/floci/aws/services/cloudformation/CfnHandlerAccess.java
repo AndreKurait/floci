@@ -191,7 +191,8 @@ public final class CfnHandlerAccess {
                         model.properties().stream().map(attribute -> attribute.getValue().asString("")))
                 .filter(AwsArnUtils::isArn).distinct().toList();
         Function<String, JsonNode> known = property -> identified.containsKey(property)
-                ? JsonNodeFactory.instance.stringNode(identified.get(property)) : properties.apply(property);
+                ? JsonNodeFactory.instance.stringNode(identified.get(property))
+                : Optional.ofNullable(properties.apply(property)).orElseGet(() -> model.get(property));
         needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.parse(arn).service()
                 .equals(need.action().substring(0, need.action().indexOf(':')))).isPresent());
         return anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null,

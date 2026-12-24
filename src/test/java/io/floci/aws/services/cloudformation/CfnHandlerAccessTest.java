@@ -76,6 +76,35 @@ class CfnHandlerAccessTest {
                 access.refusal(WEB_ACL, Work.DELETE, "portal", Map.of(), REGION));
     }
 
+    /** A backup selection's own ID does not name the plan that AWS checks its delete on. */
+    @Test
+    void aDeleteIsDecidedOnWhatTheStackHoldsBesideTheIdentifier() {
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                on("Allow", "backup:DeleteBackupSelection",
+                        "arn:aws:backup:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":backup-plan:daily"))));
+        String selection = "AWS::Backup::BackupSelection";
+
+        assertEquals(Optional.empty(), access.refusal(selection, Work.DELETE, "s1", Map.of("BackupPlanId", "daily"),
+                REGION));
+        assertTrue(access.refusal(selection, Work.DELETE, "s1", Map.of("BackupPlanId", "weekly"), REGION).isPresent());
+        assertEquals(Optional.empty(), access.refusal(selection, Work.DELETE, "s1", Map.of(), REGION));
+    }
+
+    /** API Gateway's actions are the methods of its calls: a POST makes the API and a PUT under its tags tags it. */
+    @Test
+    void anApiIsMadeWithTheMethodOfTheCallAndTaggedWithThatOfAnother() {
+        String apis = "arn:aws:apigateway:us-east-1::/";
+        String type = "AWS::ApiGateway::RestApi";
+        String made = on("Allow", "apigateway:POST", apis + "restapis");
+        String tagged = "{\"Name\": \"a\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"b\"}]}";
+
+        create(made, type, "{\"Name\": \"a\"}");
+        assertRefused(() -> create(on("Allow", "apigateway:POST", apis + "apis"), type, "{\"Name\": \"a\"}"));
+        assertTrue(assertRefused(() -> create(made, type, tagged)).getMessage().contains("apigateway:PUT"));
+        create(made + "," + on("Allow", "apigateway:PUT", apis + "tags/*"), type, tagged);
+        assertRefused(() -> create(made, type, "{\"Name\": \"a\", \"Policy\": {}}"));
+    }
+
     /** The policies the AWS WAF guide gives: only the web ACL is named, and an API's own action on it lets it go. */
     @Test
     void anAssociationNeedsWhatTheGuidesPoliciesGive() {
