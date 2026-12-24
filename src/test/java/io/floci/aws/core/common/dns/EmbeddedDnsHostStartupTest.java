@@ -47,7 +47,7 @@ class EmbeddedDnsHostStartupTest {
         Vertx vertx = Vertx.vertx();
         EmbeddedDnsServer server = null;
         try {
-            server = start(vertx, Optional.of(ADDRESS), 0);
+            server = FreePorts.startOnApplicationPort(chosen -> start(vertx, Optional.of(ADDRESS), chosen));
             int port = server.listenerPort();
             assertEquals(ADDRESS, server.getServerIp().orElseThrow());
             byte[] query = query();
@@ -114,7 +114,8 @@ class EmbeddedDnsHostStartupTest {
         try {
             IllegalStateException failure = assertThrows(IllegalStateException.class,
                     () -> new EmbeddedDnsServer(config(Optional.of(ADDRESS)), hostDetector(), vertx,
-                            List.of(), List.of(), List.of(), mock(CurrentContainerNetworkResolver.class), 0) {
+                            List.of(), List.of(), List.of(), mock(CurrentContainerNetworkResolver.class),
+                            FreePorts.loopbackIpv4Port()) {
                         @Override
                         // The Vert.x DatagramSocket clashes with the JDK fixture socket.
                         Future<io.vertx.core.datagram.DatagramSocket> bind(Vertx instance, String host, int port, boolean forwards) {
@@ -140,7 +141,8 @@ class EmbeddedDnsHostStartupTest {
     @Test
     void occupiedUdpPortFailsExplicitStartupAndReleasesTheTcpListener() throws Exception {
         Vertx vertx = Vertx.vertx();
-        try (DatagramSocket occupied = new DatagramSocket(0, InetAddress.ofLiteral(ADDRESS))) {
+        try (DatagramSocket occupied = FreePorts.startOnApplicationPort(
+                chosen -> new DatagramSocket(chosen, InetAddress.ofLiteral(ADDRESS)))) {
             int port = occupied.getLocalPort();
             IllegalStateException failure = assertThrows(IllegalStateException.class,
                     () -> start(vertx, Optional.of(ADDRESS), port));
