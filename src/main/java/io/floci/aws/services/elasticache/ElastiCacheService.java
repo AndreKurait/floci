@@ -77,7 +77,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -4681,53 +4680,17 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     /**
-     * Gives what was saved before stores kept accounts apart to the account its ARN names, and a snapshot's data to
-     * the snapshot's. A parameter group and a subnet group name no account: each goes to the one account whose caches
-     * name it and that has none of that name itself, so those caches still find it, and stays the default account's
-     * otherwise. The other ElastiCache services read these same stores after this bean's restore at startup.
+     * Gives the replication groups and users saved before stores kept accounts apart to the account their ARN names.
+     * The other stores were first created after that, so none holds a value without an account. The other ElastiCache
+     * services read these same stores after this bean's restore at startup.
      */
     private void registerLegacyOwners() {
         groups.registerLegacyOwner(group -> accountOf(group.getArn()));
-        Function<CacheCluster, String> ownerOfCluster =
-                cluster -> AwsArnUtils.accountOrDefault(cluster.getArn(), cluster.getOwnerAccountId());
-        cacheClusters.registerLegacyOwner(ownerOfCluster);
-        AccountAwareStorageBackend.registerLegacyOwner(memcachedClusters, ownerOfCluster);
         users.registerLegacyOwner(user -> accountOf(user.getArn()));
-        userGroups.registerLegacyOwner(group -> accountOf(group.getArn()));
-        serverlessCaches.registerLegacyOwner(cache ->
-                AwsArnUtils.accountOrDefault(cache.getArn(), cache.getAccountId()));
-        Function<ElastiCacheSnapshot, String> ownerOfSnapshot = snapshot -> accountOf(snapshot.getArn());
-        AccountAwareStorageBackend.moveLegacyFollowers(snapshots, ownerOfSnapshot, snapshotArchives,
-                (name, snapshot) -> name);
-        snapshots.registerLegacyOwner(ownerOfSnapshot);
-        parameterGroups.registerLegacyOwner(group -> accountMissing(parameterGroups, group.getName(),
-                ReplicationGroup::getCacheParameterGroupName, CacheCluster::getCacheParameterGroupName));
-        subnetGroups.registerLegacyOwner(group -> accountMissing(subnetGroups, group.getName(),
-                ReplicationGroup::getCacheSubnetGroupName, CacheCluster::getCacheSubnetGroupName));
     }
 
     private static String accountOf(String arn) {
         return AwsArnUtils.accountOrDefault(arn, null);
-    }
-
-    /** The one account whose caches name the group {@code name} and that has no such group of its own, or null. */
-    private String accountMissing(AccountAwareStorageBackend<?> named, String name,
-                                  Function<ReplicationGroup, String> namedByGroup,
-                                  Function<CacheCluster, String> namedByCluster) {
-        Set<String> accounts = new HashSet<>();
-        for (AccountEntry<ReplicationGroup> group : groups.scanAllAccountEntries(k -> true)) {
-            if (Objects.equals(name, namedByGroup.apply(group.value()))) {
-                accounts.add(group.accountId());
-            }
-        }
-        for (AccountEntry<CacheCluster> cluster : allCacheClusters()) {
-            if (Objects.equals(name, namedByCluster.apply(cluster.value()))) {
-                accounts.add(cluster.accountId());
-            }
-        }
-        accounts.removeIf(account -> named.keysForAccount(account).stream()
-                .anyMatch(key -> key.equals(name) || key.endsWith(PARAMETER_GROUP_KEY_SEPARATOR + name)));
-        return accounts.size() == 1 ? accounts.iterator().next() : null;
     }
 
     /** Every account's Redis, Valkey and Memcached cache clusters. */

@@ -106,6 +106,14 @@ public abstract class LegacyOwnerContract {
         return Set.of();
     }
 
+    /**
+     * The files of the stores first created after stores kept accounts apart. They never held a value under a key with
+     * no account, so the service moves nothing in them.
+     */
+    protected Set<String> createdWithAnAccount() {
+        return Set.of();
+    }
+
     /** Makes the service over {@code stores} and runs what it runs before it serves a request. */
     protected abstract void start(StorageFactory stores);
 
@@ -139,6 +147,7 @@ public abstract class LegacyOwnerContract {
         start();
 
         Set<String> listed = new TreeSet<>(ownerless());
+        listed.addAll(createdWithAnAccount());
         saved().forEach(saved -> listed.add(saved.file()));
         followers().forEach(follower -> listed.add(follower.file()));
         assertEquals(listed, new TreeSet<>(stores.files()));
