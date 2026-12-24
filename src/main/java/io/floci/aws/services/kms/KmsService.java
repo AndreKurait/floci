@@ -472,21 +472,28 @@ public class KmsService implements ResourceProvider {
         String storedKeyId = resolveStoredKeyId(keyId, primaryRegion);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey primary = resolveKey(keyId, storedKeyId, primaryRegion);
-            if (!primary.isMultiRegion() || !MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
-                throw new AwsException("UnsupportedOperationException", primary.getArn()
-                        + (primary.isMultiRegion() ? " is not a multi-Region primary key." : " is not a multi-region key."),
-                        400);
+            if (!primary.isMultiRegion()) {
+                throw new AwsException("UnsupportedOperationException",
+                        primary.getArn() + " is not a multi-region key.", 400);
+            }
+            if (!MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
+                throw new AwsException("UnsupportedOperationException",
+                        primary.getArn() + " is not a multi-Region primary key.", 400);
             }
             requireKeyCanBeReplicated(primary);
             if (!AwsRegions.partitionFor(primaryRegion).equals(AwsRegions.partitionFor(replicaRegion))) {
                 throw new AwsException("UnsupportedOperationException",
                         "The replica region must be in the same AWS partition as the primary key.", 400);
             }
+            if (replicaRegion.equals(primaryRegion)) {
+                throw new AwsException("ValidationException",
+                        replicaRegion + " cannot have a replica because it contains the primary.", 400);
+            }
 
             String storageKey = replicaRegion + "::" + primary.getKeyId();
             if (keyStore.get(storageKey).isPresent()) {
                 throw new AwsException("AlreadyExistsException",
-                        "A replica for this multi-Region key already exists in " + replicaRegion + ".", 400);
+                        "You can create only one replica of each primary key in each AWS Region.", 400);
             }
 
             KmsKey replica = new KmsKey();

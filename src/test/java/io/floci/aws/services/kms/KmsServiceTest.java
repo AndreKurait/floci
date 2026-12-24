@@ -335,6 +335,20 @@ class KmsServiceTest {
                 kmsService.replicateKey(key.getKeyId(), null, null, Map.of(), "us-west-2", REGION));
 
         assertEquals("UnsupportedOperationException", exception.getErrorCode());
+        assertEquals(key.getArn() + " is not a multi-region key.", exception.getMessage());
+    }
+
+    @Test
+    void replicateReplicaIsRejected() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        KmsKey replica = kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), "us-west-2", REGION);
+
+        AwsException exception = assertThrows(AwsException.class, () ->
+                kmsService.replicateKey(replica.getKeyId(), null, null, Map.of(), "eu-west-1", "us-west-2"));
+
+        assertEquals("UnsupportedOperationException", exception.getErrorCode());
+        assertEquals(replica.getArn() + " is not a multi-Region primary key.", exception.getMessage());
     }
 
     @Test
@@ -373,14 +387,29 @@ class KmsServiceTest {
     }
 
     @Test
-    void replicateToPrimaryRegionIsReportedAsAlreadyExisting() {
+    void replicateToPrimaryRegionIsRejected() {
         KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
                 null, Map.of(), null, true, REGION);
 
         AwsException exception = assertThrows(AwsException.class, () ->
                 kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), REGION, REGION));
 
+        assertEquals("ValidationException", exception.getErrorCode());
+        assertEquals(REGION + " cannot have a replica because it contains the primary.", exception.getMessage());
+    }
+
+    @Test
+    void replicateTwiceToOneRegionIsRejected() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), "us-west-2", REGION);
+
+        AwsException exception = assertThrows(AwsException.class, () ->
+                kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), "us-west-2", REGION));
+
         assertEquals("AlreadyExistsException", exception.getErrorCode());
+        assertEquals("You can create only one replica of each primary key in each AWS Region.",
+                exception.getMessage());
     }
 
     @Test
