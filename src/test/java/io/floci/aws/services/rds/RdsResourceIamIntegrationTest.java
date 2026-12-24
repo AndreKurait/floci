@@ -378,7 +378,7 @@ class RdsResourceIamIntegrationTest {
                 for (String one : List.of(globalArn, clusterArn)) {
                     onGlobalClusters(user, "\"" + one + "\"");
                     denied(create);
-                    promotions.forEach(this::denied);
+                    promotions.forEach(RdsResourceIamIntegrationTest::denied);
                 }
                 onGlobalClusters(user, "\"" + globalArn + "\",\"" + clusterArn + "\"");
                 create.run();

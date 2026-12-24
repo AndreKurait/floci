@@ -990,7 +990,7 @@ class OrganizationsServiceTest {
         assertFalse(service.isMemberAccount(memberArn, null));
         assertFalse(service.administersOrganizationOf(root, member));
 
-        service.enableAwsServiceAccess(MANAGEMENT_ACCOUNT, "config.amazonaws.com");
+        service.enableAWSServiceAccess(MANAGEMENT_ACCOUNT, "config.amazonaws.com");
         service.registerDelegatedAdministrator(MANAGEMENT_ACCOUNT, member, "config.amazonaws.com");
         assertTrue(service.administersOrganizationOf(root, member));
         assertFalse(service.administersOrganizationOf(root, MANAGEMENT_ACCOUNT));
