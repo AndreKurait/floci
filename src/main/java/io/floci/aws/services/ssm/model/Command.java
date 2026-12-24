@@ -19,6 +19,7 @@ public class Command {
     private Instant expiresAfter;
     private Map<String, List<String>> parameters;
     private List<String> instanceIds;
+    private List<SsmAssociation.Target> targets;
     private Instant requestedDateTime;
     private String status = "Pending";
     private String statusDetails = "Pending";
@@ -57,6 +58,10 @@ public class Command {
 
     public List<String> getInstanceIds() { return instanceIds; }
     public void setInstanceIds(List<String> instanceIds) { this.instanceIds = instanceIds; }
+
+    /** What the caller named the nodes with, or null for a command sent to {@code InstanceIds}. */
+    public List<SsmAssociation.Target> getTargets() { return targets; }
+    public void setTargets(List<SsmAssociation.Target> targets) { this.targets = targets; }
 
     public Instant getRequestedDateTime() { return requestedDateTime; }
     public void setRequestedDateTime(Instant requestedDateTime) { this.requestedDateTime = requestedDateTime; }

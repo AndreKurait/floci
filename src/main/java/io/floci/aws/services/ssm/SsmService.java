@@ -3034,4 +3034,9 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         }
         return List.of();
     }
+
+    /** Whether {@code value} is an ID for which {@link #through} names a node, so that IAM enforcement checks it. */
+    static boolean isNodeId(String value) {
+        return SsmSessionService.isEc2Target(value) || MANAGED_NODE_TARGET.matcher(value).matches();
+    }
 }

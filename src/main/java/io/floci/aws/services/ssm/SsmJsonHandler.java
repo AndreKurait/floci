@@ -1147,7 +1147,7 @@ public class SsmJsonHandler {
         return Response.ok(response).build();
     }
 
-    private List<SsmAssociation.Target> parseTargets(JsonNode request) {
+    static List<SsmAssociation.Target> parseTargets(JsonNode request) {
         if (!request.hasNonNull("Targets") || !request.path("Targets").isArray()) {
             return null;
         }
@@ -2271,8 +2271,13 @@ public class SsmJsonHandler {
         node.put("TimeoutSeconds", c.getTimeoutSeconds());
         if (c.getInstanceIds() != null) {
             ArrayNode ids = objectMapper.createArrayNode();
-            c.getInstanceIds().forEach(ids::add);
+            if (c.getTargets() == null) {
+                c.getInstanceIds().forEach(ids::add);
+            }
             node.set("InstanceIds", ids);
+        }
+        if (c.getTargets() != null) {
+            node.set("Targets", targetsToArray(c.getTargets()));
         }
         if (c.getParameters() != null) {
             ObjectNode params = objectMapper.createObjectNode();

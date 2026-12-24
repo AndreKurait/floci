@@ -24,6 +24,7 @@ import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SendCommandRequest;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.Tag;
+import software.amazon.awssdk.services.ssm.model.Target;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -96,6 +97,31 @@ class SsmCommandIamIntegrationTest {
              SsmClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
             denied(() -> send(fixture, actor, fixture.name(), fixture.instance()));
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"InstanceIds", "instanceids"})
+    void everyNodeThatATargetNamesIsAuthorized(String key) throws Exception {
+        Fixture fixture = fixture();
+        Fixture other = fixture();
+        try (SignedIamUsers.User user = user(List.of(grant("Allow", DOCUMENT + fixture.name()),
+                grant("Allow", INSTANCE + fixture.instance()), grant("Deny", INSTANCE + other.instance())));
+             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
+            assertDoesNotThrow(() -> sendToTargets(fixture, actor, target(key, fixture.instance())));
+            denied(() -> sendToTargets(fixture, actor, target(key, other.instance())));
+            denied(() -> sendToTargets(fixture, actor, target(key, fixture.instance(), other.instance())));
+            denied(() -> sendToTargets(fixture, actor, target(key, fixture.instance()), target(key, other.instance())));
+        }
+    }
+
+    private static Target target(String key, String... instances) {
+        return Target.builder().key(key).values(instances).build();
+    }
+
+    private void sendToTargets(Fixture fixture, SsmClient actor, Target... targets) {
+        String command = actor.sendCommand(request -> request.documentName(fixture.name()).targets(targets))
+                .command().commandId();
+        cleanup.register(() -> fixture.admin().cancelCommand(value -> value.commandId(command)));
     }
 
     @Test

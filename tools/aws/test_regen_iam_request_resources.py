@@ -8064,7 +8064,7 @@ def test_an_associations_instance_id_and_instance_id_targets_name_its_node() -> 
     assert resources == [
         {"types": ["instance", "managed-instance"], "through": "InstanceId"},
         {"types": ["instance", "managed-instance"], "through": "Targets[].Values[]",
-         "when": {"Targets[].Key": ["InstanceIds"]}},
+         "when": {"Targets[].Key": ["InstanceIds", "instanceids"]}},
     ]
 
 
@@ -8082,7 +8082,7 @@ def test_node_id_members_need_both_types_a_targets_example_and_leave_other_rules
     assert r.node_id_members([], "ssm:SendCommand", source, ["document", "instance", "managed-instance"],
                              node_models(), targets) == [
         {"types": ["instance", "managed-instance"], "through": "Targets[].Values[]",
-         "when": {"Targets[].Key": ["InstanceIds"]}}]
+         "when": {"Targets[].Key": ["InstanceIds", "instanceids"]}}]
 
 
 def test_start_session_requires_an_account_owned_default_in_the_policy(session_models: dict[str, dict]) -> None:
