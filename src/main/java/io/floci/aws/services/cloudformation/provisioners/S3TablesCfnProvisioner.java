@@ -99,8 +99,13 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             request.set("tags", MAPPER.valueToTree(tags));
         }
         ctx.requireCall(r, "s3tables:CreateTableBucket", request);
+        String arn = service.bucketArn(ctx.region(), name);
         if (removal != null) {
-            requireRemoval(r, service.bucketArn(ctx.region(), name), removal, ctx);
+            requireRemoval(r, arn, removal, ctx);
+        }
+        if (metrics) {
+            ctx.requireCall(r, "s3tables:PutTableBucketMetricsConfiguration",
+                    MAPPER.createObjectNode().put("tableBucketARN", arn));
         }
         TableBucket created = service.createTableBucket(name, encryption, storageClass, tags, ctx.region());
         recordBucket(r, created);
@@ -111,8 +116,6 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             service.putTableBucketMaintenance(created.getArn(), UNREFERENCED_FILE_REMOVAL, removal, ctx.region());
         }
         if (metrics) {
-            ctx.requireCall(r, "s3tables:PutTableBucketMetricsConfiguration",
-                    MAPPER.createObjectNode().put("tableBucketARN", created.getArn()));
             service.putTableBucketMetricsConfiguration(created.getArn(), ctx.region());
         }
     }

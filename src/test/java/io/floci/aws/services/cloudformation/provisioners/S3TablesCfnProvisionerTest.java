@@ -258,6 +258,7 @@ class S3TablesCfnProvisionerTest {
     // Catches: a StorageClassConfiguration or MetricsConfiguration that create accepts and drops.
     @Test
     void bucketCreatePassesTheStorageClassAndEnablesMetrics() throws Exception {
+        when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
         when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
                 .thenReturn(bucket("analytics", null, Map.of()));
 
@@ -390,14 +391,10 @@ class S3TablesCfnProvisionerTest {
         assertEquals("CREATE_COMPLETE", provisionAs(BUCKET_ARN, PLAIN, METRICS_ONLY,
                 "s3tables:DeleteTableBucketMetricsConfiguration").getStatus());
 
-        clearInvocations(service);
-        StackResource refused = provisionAs(null, METRICS_ONLY, null, "s3tables:CreateTableBucket");
-        assertEquals("CREATE_FAILED", refused.getStatus());
-        assertTrue(refused.getStatusReason().contains(
-                "not authorized to perform: s3tables:PutTableBucketMetricsConfiguration"), refused.getStatusReason());
-        verify(service, never()).putTableBucketMetricsConfiguration(anyString(), anyString());
-        assertEquals("CREATE_COMPLETE", provisionAs(null, METRICS_ONLY, null, "s3tables:CreateTableBucket",
-                "s3tables:PutTableBucketMetricsConfiguration").getStatus());
+        // A create is asked before the bucket is made, so a role without the action leaves no bucket behind.
+        when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
+        assertNeeds("s3tables:PutTableBucketMetricsConfiguration", null, METRICS_ONLY, null,
+                "s3tables:CreateTableBucket");
     }
 
     private static final String REMOVAL_TYPE = "icebergUnreferencedFileRemoval";
@@ -687,6 +684,7 @@ class S3TablesCfnProvisionerTest {
     // Catches: a bucket left behind when its metrics fail after an update created it from a stub.
     @Test
     void rollbackDeletesABucketCreatedFromAStubWhoseMetricsFailed() throws Exception {
+        when(service.bucketArn(REGION, "analytics")).thenReturn(BUCKET_ARN);
         when(service.createTableBucket(anyString(), any(), any(), anyMap(), eq(REGION)))
                 .thenReturn(bucket("analytics", null, Map.of()));
         doThrow(new AwsException("InternalServerErrorException", "no metrics", 500))
