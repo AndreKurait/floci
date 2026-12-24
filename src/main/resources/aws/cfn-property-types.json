@@ -9,7 +9,11 @@
     "AWS::AccessAnalyzer::Analyzer": "AWS::AccessAnalyzer::Analyzer",
     "AWS::AmazonMQ::Broker": "AWS::AmazonMQ::Broker",
     "AWS::AmazonMQ::Configuration": "AWS::AmazonMQ::Configuration",
+    "AWS::ApiGateway::DocumentationPart": "AWS::ApiGateway::DocumentationPart",
+    "AWS::ApiGateway::DocumentationVersion": "AWS::ApiGateway::DocumentationVersion",
     "AWS::ApiGateway::VpcLink": "AWS::ApiGateway::VpcLink",
+    "AWS::ApiGatewayV2::IntegrationResponse": "AWS::ApiGatewayV2::IntegrationResponse",
+    "AWS::ApiGatewayV2::RouteResponse": "AWS::ApiGatewayV2::RouteResponse",
     "AWS::Athena::DataCatalog": "AWS::Athena::DataCatalog",
     "AWS::Athena::NamedQuery": "AWS::Athena::NamedQuery",
     "AWS::Athena::PreparedStatement": "AWS::Athena::PreparedStatement",
@@ -31,6 +35,7 @@
     "AWS::CodeBuild::ReportGroup": "AWS::CodeBuild::ReportGroup",
     "AWS::CodeBuild::SourceCredential": "AWS::CodeBuild::SourceCredential",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
+    "AWS::Cognito::ManagedLoginBranding": "AWS::Cognito::ManagedLoginBranding",
     "AWS::Config::AggregationAuthorization": "AWS::Config::AggregationAuthorization",
     "AWS::Config::ConfigurationAggregator": "AWS::Config::ConfigurationAggregator",
     "AWS::Config::ConfigurationRecorder": "AWS::Config::ConfigurationRecorder",
@@ -582,6 +587,50 @@
         "Key"
       ]
     },
+    "AWS::ApiGateway::DocumentationPart": {
+      "type": "structure",
+      "members": {
+        "DocumentationPartId": "String",
+        "Location": "AWS::ApiGateway::DocumentationPart/Location",
+        "Properties": "String",
+        "RestApiId": "String"
+      },
+      "required": [
+        "Location",
+        "Properties",
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::DocumentationPart/Location": {
+      "type": "structure",
+      "members": {
+        "Method": "String",
+        "Name": "String",
+        "Path": "String",
+        "StatusCode": "String",
+        "Type": "String"
+      }
+    },
+    "AWS::ApiGateway::DocumentationVersion": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "DocumentationVersion": "AWS::ApiGateway::DocumentationVersion.DocumentationVersion",
+        "RestApiId": "AWS::ApiGateway::DocumentationVersion.RestApiId"
+      },
+      "required": [
+        "DocumentationVersion",
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::DocumentationVersion.DocumentationVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::ApiGateway::DocumentationVersion.RestApiId": {
+      "type": "string",
+      "minLength": 1
+    },
     "AWS::ApiGateway::VpcLink": {
       "type": "structure",
       "members": {
@@ -616,6 +665,44 @@
         "Value",
         "Key"
       ]
+    },
+    "AWS::ApiGatewayV2::IntegrationResponse": {
+      "type": "structure",
+      "members": {
+        "IntegrationResponseId": "String",
+        "ResponseTemplates": "Json",
+        "TemplateSelectionExpression": "String",
+        "ResponseParameters": "Json",
+        "ContentHandlingStrategy": "String",
+        "IntegrationId": "String",
+        "IntegrationResponseKey": "String",
+        "ApiId": "String"
+      },
+      "required": [
+        "ApiId",
+        "IntegrationId",
+        "IntegrationResponseKey"
+      ]
+    },
+    "AWS::ApiGatewayV2::RouteResponse": {
+      "type": "structure",
+      "members": {
+        "RouteResponseKey": "String",
+        "ResponseParameters": "AWS::ApiGatewayV2::RouteResponse/RouteParameters",
+        "RouteId": "String",
+        "ModelSelectionExpression": "String",
+        "ApiId": "String",
+        "ResponseModels": "Json",
+        "RouteResponseId": "String"
+      },
+      "required": [
+        "RouteResponseKey",
+        "RouteId",
+        "ApiId"
+      ]
+    },
+    "AWS::ApiGatewayV2::RouteResponse/RouteParameters": {
+      "type": "json"
     },
     "AWS::Athena::DataCatalog": {
       "type": "structure",
@@ -2572,6 +2659,63 @@
         "MonitorDurationInSeconds": "Integer",
         "MinimumHealthyHostsPerZone": "AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHostsPerZone"
       }
+    },
+    "AWS::Cognito::ManagedLoginBranding": {
+      "type": "structure",
+      "members": {
+        "UserPoolId": "String",
+        "ClientId": "String",
+        "UseCognitoProvidedValues": "Boolean",
+        "Settings": "Json",
+        "Assets": "AWS::Cognito::ManagedLoginBranding/AssetList",
+        "ManagedLoginBrandingId": "AWS::Cognito::ManagedLoginBranding/ManagedLoginBrandingIdType",
+        "ReturnMergedResources": "Boolean"
+      },
+      "required": [
+        "UserPoolId"
+      ]
+    },
+    "AWS::Cognito::ManagedLoginBranding/AssetList": {
+      "type": "list",
+      "member": "AWS::Cognito::ManagedLoginBranding/AssetType"
+    },
+    "AWS::Cognito::ManagedLoginBranding/AssetType": {
+      "type": "structure",
+      "members": {
+        "Category": "AWS::Cognito::ManagedLoginBranding/CategoryType",
+        "ColorMode": "AWS::Cognito::ManagedLoginBranding/ColorModeType",
+        "Extension": "AWS::Cognito::ManagedLoginBranding/ExtensionType",
+        "Bytes": "AWS::Cognito::ManagedLoginBranding/BytesType",
+        "ResourceId": "AWS::Cognito::ManagedLoginBranding/ResourceIdType"
+      },
+      "required": [
+        "Category",
+        "ColorMode",
+        "Extension"
+      ]
+    },
+    "AWS::Cognito::ManagedLoginBranding/BytesType": {
+      "type": "string",
+      "maxLength": 1000000
+    },
+    "AWS::Cognito::ManagedLoginBranding/CategoryType": {
+      "type": "string"
+    },
+    "AWS::Cognito::ManagedLoginBranding/ColorModeType": {
+      "type": "string"
+    },
+    "AWS::Cognito::ManagedLoginBranding/ExtensionType": {
+      "type": "string"
+    },
+    "AWS::Cognito::ManagedLoginBranding/ManagedLoginBrandingIdType": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[4][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "AWS::Cognito::ManagedLoginBranding/ResourceIdType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^[\\w\\- ]+$"
     },
     "AWS::Config::AggregationAuthorization": {
       "type": "structure",

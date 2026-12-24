@@ -3813,6 +3813,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return updated;
     }
 
+    /** Puts back a documentation version as it was, also one without a description. */
+    public synchronized void restoreDocumentationVersion(DocumentationVersion held) {
+        getDocumentationVersion(held.region(), held.apiId(), held.version());
+        stageStore.publish(held, null, null);
+    }
+
     public synchronized void deleteDocumentationVersion(String region, String apiId, String version) {
         getDocumentationVersion(region, apiId, version);
         String prefix = region + "::" + apiId + "::";
@@ -3939,6 +3945,19 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     public synchronized void deleteDocumentationPart(String region, String apiId, String partId) {
         getDocumentationPart(region, apiId, partId);
         documentationPartStore.deleteAllAtomically(Set.of(documentationPartKey(region, apiId, partId)));
+    }
+
+    /** The API that has the documentation part, which a stack knows by its id alone. */
+    public String documentationPartApi(String region, String partId) {
+        List<String[]> found = documentationPartStore.keys().stream().map(key -> key.split("::"))
+                .filter(key -> key.length == 3 && key[0].equals(region) && key[2].equals(partId)).toList();
+        if (found.size() > 1) {
+            throw new AwsException("ConflictException", "More than one API has the documentation part " + partId, 409);
+        }
+        if (found.isEmpty()) {
+            throw ApiGatewayErrors.notFound("Documentation part");
+        }
+        return found.getFirst()[1];
     }
 
     private static Map<String, String> documentationPartLocation(Object value) {

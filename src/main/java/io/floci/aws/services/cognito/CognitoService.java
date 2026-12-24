@@ -3844,13 +3844,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             UserPoolClient client = copyOf(findBrandingClient(userPoolId, brandingId));
             ManagedLoginBranding branding = client.getManagedLoginBranding();
 
-            if (useCognitoProvidedValues != null) {
-                branding.setUseCognitoProvidedValues(useCognitoProvidedValues);
-            }
-            if (settings != null) {
-                branding.setSettings(settings);
-            }
-            if (assets != null) {
+            // The one source given replaces the other: Cognito's own values leave no settings and no assets.
+            boolean cognitoValues = Boolean.TRUE.equals(useCognitoProvidedValues);
+            branding.setUseCognitoProvidedValues(cognitoValues);
+            branding.setSettings(settings);
+            if (cognitoValues || assets != null) {
                 branding.setAssets(assets);
             }
             branding.setLastModifiedDate(System.currentTimeMillis() / 1000L);
@@ -3947,9 +3945,25 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /** The branding with an id that a stack knows without its user pool, as a copy. */
+    public ManagedLoginBranding managedLoginBranding(String brandingId) {
+        return copyOf(findBrandingClient(null, brandingId)).getManagedLoginBranding();
+    }
+
+    /** Puts back a branding as it was, with the members that {@link #updateManagedLoginBranding} can't take away. */
+    public void restoreManagedLoginBranding(ManagedLoginBranding held) {
+        synchronized (poolLock(held.getUserPoolId())) {
+            UserPoolClient client =
+                    copyOf(findBrandingClient(held.getUserPoolId(), held.getManagedLoginBrandingId()));
+            client.setManagedLoginBranding(held);
+            clientStore.put(client.getClientId(), client);
+        }
+    }
+
+    /** The client that has the branding, in any pool of the account when {@code userPoolId} is null. */
     private UserPoolClient findBrandingClient(String userPoolId, String brandingId) {
         return clientStore.scan(k -> true).stream()
-                .filter(c -> userPoolId.equals(c.getUserPoolId())
+                .filter(c -> (userPoolId == null || userPoolId.equals(c.getUserPoolId()))
                         && c.getManagedLoginBranding() != null
                         && brandingId.equals(c.getManagedLoginBranding().getManagedLoginBrandingId()))
                 .findFirst()

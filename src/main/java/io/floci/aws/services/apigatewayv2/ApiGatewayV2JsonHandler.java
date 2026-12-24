@@ -847,8 +847,7 @@ public class ApiGatewayV2JsonHandler {
             rr.getResponseModels().forEach(responseModels::put);
         }
         if (rr.getResponseParameters() != null) {
-            ObjectNode responseParameters = node.putObject("ResponseParameters");
-            rr.getResponseParameters().forEach(responseParameters::put);
+            node.set("ResponseParameters", objectMapper.valueToTree(rr.getResponseParameters()));
         }
         return node;
     }

@@ -36,12 +36,14 @@ import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProv
 import io.floci.aws.services.cloudformation.provisioners.AmazonMqCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDocumentationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayGatewayResponseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayUsagePlanCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2DomainCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2ResponseCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayVpcLinkCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AppConfigDeploymentCfnProvisioner;
@@ -88,6 +90,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolCfnP
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolPrincipalTagCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolRolesCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoManagedLoginBrandingCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserCfnProvisioner;
@@ -704,6 +707,9 @@ final class CfnProvisionerFixture {
             discovered.add(new SecurityHubCfnProvisioner(mock(SecurityHubService.class), mock(RegionResolver.class),
                     mock(CfnResourceAccess.class)));
             discovered.add(new ApiGatewayVpcLinkCfnProvisioner(mock(ApiGatewayService.class)));
+            discovered.add(new ApiGatewayV2ResponseCfnProvisioner(mock(ApiGatewayV2Service.class)));
+            discovered.add(new ApiGatewayDocumentationCfnProvisioner(mock(ApiGatewayService.class)));
+            discovered.add(new CognitoManagedLoginBrandingCfnProvisioner(mock(CognitoService.class)));
             discovered.add(new CodeBuildReportGroupCfnProvisioner(mock(CodeBuildService.class),
                     mock(RegionResolver.class)));
             discovered.add(new SesContactListCfnProvisioner(mock(SesContactService.class), mock(RegionResolver.class)));

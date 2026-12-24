@@ -52,6 +52,14 @@
     "DeploymentCanarySettings",
     "RestApiId"
   ],
+  "AWS::ApiGateway::DocumentationPart": [
+    "Location",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::DocumentationVersion": [
+    "DocumentationVersion",
+    "RestApiId"
+  ],
   "AWS::ApiGateway::DomainName": [
     "DomainName"
   ],
@@ -110,8 +118,16 @@
   "AWS::ApiGatewayV2::Integration": [
     "ApiId"
   ],
+  "AWS::ApiGatewayV2::IntegrationResponse": [
+    "ApiId",
+    "IntegrationId"
+  ],
   "AWS::ApiGatewayV2::Route": [
     "ApiId"
+  ],
+  "AWS::ApiGatewayV2::RouteResponse": [
+    "ApiId",
+    "RouteId"
   ],
   "AWS::ApiGatewayV2::Stage": [
     "StageName",
@@ -438,6 +454,10 @@
   ],
   "AWS::Cognito::IdentityPoolRoleAttachment": [
     "IdentityPoolId"
+  ],
+  "AWS::Cognito::ManagedLoginBranding": [
+    "ClientId",
+    "UserPoolId"
   ],
   "AWS::Cognito::UserPool": [],
   "AWS::Cognito::UserPoolClient": [

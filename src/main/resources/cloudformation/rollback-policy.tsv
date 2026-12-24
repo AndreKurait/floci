@@ -8,6 +8,8 @@ AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own
 AWS::ApiGateway::BasePathMapping	none:the update keeps a property the template drops
 AWS::ApiGateway::Deployment	none:no property is updated in place
+AWS::ApiGateway::DocumentationPart	own
+AWS::ApiGateway::DocumentationVersion	own
 AWS::ApiGateway::DomainName	none:the update cannot clear every property
 AWS::ApiGateway::GatewayResponse	replay
 AWS::ApiGateway::Method	own
@@ -25,7 +27,9 @@ AWS::ApiGatewayV2::Authorizer	own
 AWS::ApiGatewayV2::Deployment	own
 AWS::ApiGatewayV2::DomainName	own
 AWS::ApiGatewayV2::Integration	own
+AWS::ApiGatewayV2::IntegrationResponse	own
 AWS::ApiGatewayV2::Route	own
+AWS::ApiGatewayV2::RouteResponse	own
 AWS::ApiGatewayV2::Stage	own
 AWS::ApiGatewayV2::VpcLink	own
 AWS::AppConfig::Application	own
@@ -113,6 +117,7 @@ AWS::CodePipeline::Webhook	replay
 AWS::Cognito::IdentityPool	own
 AWS::Cognito::IdentityPoolPrincipalTag	own
 AWS::Cognito::IdentityPoolRoleAttachment	own
+AWS::Cognito::ManagedLoginBranding	own
 AWS::Cognito::UserPool	own
 AWS::Cognito::UserPoolClient	own
 AWS::Cognito::UserPoolDomain	none:the update keeps a property the template drops

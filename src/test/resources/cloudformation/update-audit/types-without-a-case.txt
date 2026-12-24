@@ -57,6 +57,7 @@ AWS::CodeDeploy::DeploymentConfig
 AWS::CodePipeline::CustomActionType
 AWS::CodePipeline::Pipeline
 AWS::CodePipeline::Webhook
+AWS::Cognito::ManagedLoginBranding
 AWS::Cognito::UserPoolDomain
 AWS::Cognito::UserPoolGroup
 AWS::Cognito::UserPoolIdentityProvider

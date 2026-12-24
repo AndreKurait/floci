@@ -1207,6 +1207,32 @@
     "a": {"ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "@{BucketA}", "Path": "one", "Packaging": "ZIP", "EncryptionDisabled": true}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"ExportConfig": {"ExportConfigType": "NO_EXPORT"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "DocumentationPart": {
+    "type": "AWS::ApiGateway::DocumentationPart",
+    "fixed": {"RestApiId": "@{Api}", "Location": {"Type": "METHOD", "Path": "/{S}", "Method": "GET"}},
+    "a": {"Properties": "{\"description\": \"one\"}"},
+    "b": {"Properties": "{\"description\": \"two\"}"}
+  },
+  "DocumentationVersion": {
+    "type": "AWS::ApiGateway::DocumentationVersion",
+    "fixed": {"RestApiId": "@{Api}", "DocumentationVersion": "{S}"},
+    "a": {"Description": "one"},
+    "b": {"Description": "two"}
+  },
+  "IntegrationResponse": {
+    "type": "AWS::ApiGatewayV2::IntegrationResponse",
+    "extra": {"Ws": {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "{S}", "ProtocolType": "WEBSOCKET", "RouteSelectionExpression": "$request.body.action"}}, "WsIntegration": {"Type": "AWS::ApiGatewayV2::Integration", "Properties": {"ApiId": {"Ref": "Ws"}, "IntegrationType": "MOCK"}}},
+    "fixed": {"ApiId": {"Ref": "Ws"}, "IntegrationId": {"Ref": "WsIntegration"}},
+    "a": {"IntegrationResponseKey": "$default", "TemplateSelectionExpression": "$default", "ContentHandlingStrategy": "CONVERT_TO_TEXT", "ResponseTemplates": {"$default": "{\"one\": 1}"}, "ResponseParameters": {"integration.response.header.One": "'1'"}},
+    "b": {"IntegrationResponseKey": "/4\\d\\d/", "TemplateSelectionExpression": "$request.body.kind", "ContentHandlingStrategy": "CONVERT_TO_BINARY", "ResponseTemplates": {"$default": "{\"two\": 2}"}, "ResponseParameters": {"integration.response.header.Two": "'2'"}}
+  },
+  "RouteResponse": {
+    "type": "AWS::ApiGatewayV2::RouteResponse",
+    "extra": {"Ws": {"Type": "AWS::ApiGatewayV2::Api", "Properties": {"Name": "{S}", "ProtocolType": "WEBSOCKET", "RouteSelectionExpression": "$request.body.action"}}, "WsRoute": {"Type": "AWS::ApiGatewayV2::Route", "Properties": {"ApiId": {"Ref": "Ws"}, "RouteKey": "$default"}}},
+    "fixed": {"ApiId": {"Ref": "Ws"}, "RouteId": {"Ref": "WsRoute"}, "RouteResponseKey": "$default"},
+    "a": {"ModelSelectionExpression": "$default", "ResponseModels": {"$default": "One"}, "ResponseParameters": {"route.response.header.One": {"Required": true}}},
+    "b": {"ModelSelectionExpression": "$request.body.kind", "ResponseModels": {"$default": "Two"}, "ResponseParameters": {"route.response.header.Two": {"Required": false}}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

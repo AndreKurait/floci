@@ -3315,9 +3315,7 @@ public class ApiGatewayController {
             node.set("responseModels", models);
         }
         if (rr.getResponseParameters() != null) {
-            ObjectNode params = objectMapper.createObjectNode();
-            rr.getResponseParameters().forEach(params::put);
-            node.set("responseParameters", params);
+            node.set("responseParameters", objectMapper.valueToTree(rr.getResponseParameters()));
         }
         return node;
     }

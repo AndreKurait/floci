@@ -30,6 +30,7 @@ AWS::CodeBuild::SourceCredential	Username	accepted and ignored: builds sign in t
 AWS::Cognito::IdentityPool	CognitoEvents	accepted and ignored, as Floci has no Cognito Sync
 AWS::Cognito::IdentityPool	CognitoStreams	accepted and ignored, as Floci has no Cognito Sync
 AWS::Cognito::IdentityPool	PushSync	accepted and ignored, as Floci has no Cognito Sync
+AWS::Cognito::ManagedLoginBranding	ReturnMergedResources	accepted and ignored: it says what a read returns, not what the branding is
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored

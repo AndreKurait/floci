@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -267,11 +268,20 @@ public class CloudControlService {
                                             String model) {}
 
     /** Types identified by several of their own properties, which the desired state already names. */
-    private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of("AWS::Athena::PreparedStatement",
+    private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of(
+            "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
             "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
             "AWS::S3Tables::Namespace");
+
+    /** The properties whose values an identifier has in front of the physical id, by type. */
+    private static final Map<String, List<String>> PARENTS_IN_IDENTIFIER = Map.of(
+            "AWS::ApiGatewayV2::IntegrationResponse", List.of("ApiId", "IntegrationId"),
+            "AWS::ApiGatewayV2::RouteResponse", List.of("ApiId", "RouteId"),
+            "AWS::Cognito::ManagedLoginBranding", List.of("UserPoolId"),
+            "AWS::GuardDuty::Member", List.of("DetectorId"),
+            "AWS::GuardDuty::PublishingDestination", List.of("DetectorId"));
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -638,9 +648,19 @@ public class CloudControlService {
                 && desiredState.path("CatalogId").isString()) {
             return JsonNodes.asText(desiredState.path("CatalogId")) + "|" + physicalId;
         }
-        if (("AWS::GuardDuty::Member".equals(typeName) || "AWS::GuardDuty::PublishingDestination".equals(typeName))
-                && desiredState != null && desiredState.path("DetectorId").isString()) {
-            return JsonNodes.asText(desiredState.path("DetectorId")) + "|" + physicalId;
+        if (PARENTS_IN_IDENTIFIER.containsKey(typeName) && desiredState != null) {
+            StringJoiner identifier = new StringJoiner("|");
+            for (String parent : PARENTS_IN_IDENTIFIER.get(typeName)) {
+                if (!desiredState.path(parent).isString()) {
+                    return physicalId;
+                }
+                identifier.add(JsonNodes.asText(desiredState.path(parent)));
+            }
+            return identifier.add(physicalId).toString();
+        }
+        if ("AWS::ApiGateway::DocumentationPart".equals(typeName) && desiredState != null
+                && desiredState.path("RestApiId").isString()) {
+            return physicalId + "|" + JsonNodes.asText(desiredState.path("RestApiId"));
         }
         if (("AWS::VerifiedPermissions::Policy".equals(typeName)
                 || "AWS::VerifiedPermissions::IdentitySource".equals(typeName)) && desiredState != null
@@ -730,6 +750,10 @@ public class CloudControlService {
             case "AWS::SecurityHub::FindingAggregator" -> "FindingAggregatorArn";
             case "AWS::SecurityHub::OrganizationConfiguration" -> "OrganizationConfigurationIdentifier";
             case "AWS::SecurityHub::Standard" -> "StandardsSubscriptionArn";
+            case "AWS::ApiGateway::DocumentationPart" -> "DocumentationPartId";
+            case "AWS::ApiGatewayV2::IntegrationResponse" -> "IntegrationResponseId";
+            case "AWS::Cognito::ManagedLoginBranding" -> "ManagedLoginBrandingId";
+            case "AWS::ApiGatewayV2::RouteResponse" -> "RouteResponseId";
             default -> "Id";
         };
     }

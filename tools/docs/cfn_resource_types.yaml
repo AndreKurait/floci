@@ -278,6 +278,11 @@ notes:
   AWS::SecurityHub::OrganizationConfiguration: '`Ref` returns `<account>/<Region>/securityhub-organization-configuration`; a deleted one leaves local configuration that enables nothing in new accounts'
   AWS::SecurityHub::PolicyAssociation: '`Ref` returns `<TargetType>/<TargetId>`; it fails when the target has a policy of its own already'
   AWS::SecurityHub::Standard: '`Ref` returns the ARN of the subscription; it fails when the standard is enabled already, as those of `EnableDefaultStandards` are; `DisabledStandardsControls` is ignored'
+  AWS::ApiGateway::DocumentationPart: '`Ref` returns the ID; it fails when the API has a part for the location already'
+  AWS::ApiGateway::DocumentationVersion: '`Ref` returns `<version>|<API ID>`; an update leaves a description that the template drops, and a delete fails while a stage has the version'
+  AWS::ApiGatewayV2::IntegrationResponse: '`Ref` returns the ID; an update leaves a setting that the template drops'
+  AWS::ApiGatewayV2::RouteResponse: '`Ref` returns the ID; an update leaves a setting that the template drops'
+  AWS::Cognito::ManagedLoginBranding: '`Ref` returns the ID; it fails when the app client has a branding already; an update leaves assets that the template drops; `ReturnMergedResources` is ignored'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region

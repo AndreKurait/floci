@@ -1677,7 +1677,7 @@ public class ApiGatewayV2Service {
         rr.setResponseModels(responseModels);
 
         @SuppressWarnings("unchecked")
-        Map<String, String> responseParameters = (Map<String, String>) request.get("responseParameters");
+        Map<String, Object> responseParameters = (Map<String, Object>) request.get("responseParameters");
         rr.setResponseParameters(responseParameters);
 
         routeResponseStore.put(routeResponseKey(region, apiId, routeId, rr.getRouteResponseId()), rr);
@@ -1711,7 +1711,7 @@ public class ApiGatewayV2Service {
         }
         if (request.containsKey("responseParameters") && request.get("responseParameters") != null) {
             @SuppressWarnings("unchecked")
-            Map<String, String> responseParameters = (Map<String, String>) request.get("responseParameters");
+            Map<String, Object> responseParameters = (Map<String, Object>) request.get("responseParameters");
             rr.setResponseParameters(responseParameters);
         }
 
@@ -1722,6 +1722,33 @@ public class ApiGatewayV2Service {
     public void deleteRouteResponse(String region, String apiId, String routeId, String routeResponseId) {
         getRouteResponse(region, apiId, routeId, routeResponseId);
         routeResponseStore.delete(routeResponseKey(region, apiId, routeId, routeResponseId));
+    }
+
+    /** Where the route response is that a stack knows by its id alone. */
+    public ResponseAddress routeResponseAddress(String region, String routeResponseId) {
+        return responseAddress(routeResponseStore, region, routeResponseId, "Route response not found");
+    }
+
+    /** Puts back a route response as it was, with the fields that {@link #updateRouteResponse} can't take away. */
+    public void restoreRouteResponse(String region, String apiId, RouteResponse held) {
+        getRouteResponse(region, apiId, held.getRouteId(), held.getRouteResponseId());
+        routeResponseStore.put(routeResponseKey(region, apiId, held.getRouteId(), held.getRouteResponseId()), held);
+    }
+
+    /** The API of a response, and its route or integration. */
+    public record ResponseAddress(String apiId, String parentId) {}
+
+    private static ResponseAddress responseAddress(StorageBackend<String, ?> store, String region, String id,
+                                                   String missing) {
+        List<String[]> found = store.keys().stream().map(key -> key.split("::"))
+                .filter(key -> key.length == 4 && key[0].equals(region) && key[3].equals(id)).toList();
+        if (found.size() > 1) {
+            throw new AwsException("ConflictException", "More than one API has the response " + id, 409);
+        }
+        if (found.isEmpty()) {
+            throw new AwsException("NotFoundException", missing, 404);
+        }
+        return new ResponseAddress(found.getFirst()[1], found.getFirst()[2]);
     }
 
     // ──────────────────────────── Integration Response CRUD ────────────────────────────
@@ -1790,6 +1817,19 @@ public class ApiGatewayV2Service {
     public void deleteIntegrationResponse(String region, String apiId, String integrationId, String integrationResponseId) {
         getIntegrationResponse(region, apiId, integrationId, integrationResponseId);
         integrationResponseStore.delete(integrationResponseKey(region, apiId, integrationId, integrationResponseId));
+    }
+
+    /** Where the integration response is that a stack knows by its id alone. */
+    public ResponseAddress integrationResponseAddress(String region, String integrationResponseId) {
+        return responseAddress(integrationResponseStore, region, integrationResponseId,
+                "Integration response not found");
+    }
+
+    /** Puts back an integration response as it was, as {@link #restoreRouteResponse} does. */
+    public void restoreIntegrationResponse(String region, String apiId, IntegrationResponse held) {
+        getIntegrationResponse(region, apiId, held.getIntegrationId(), held.getIntegrationResponseId());
+        integrationResponseStore.put(integrationResponseKey(region, apiId, held.getIntegrationId(),
+                held.getIntegrationResponseId()), held);
     }
 
     // ──────────────────────────── Model CRUD ────────────────────────────

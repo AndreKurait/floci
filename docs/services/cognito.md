@@ -815,7 +815,11 @@ request with neither is rejected. One branding per app client: a second
 version 4 UUID, and a malformed one is rejected before the lookup, as AWS does.
 `Assets` holds at most 40 entries on create and on update.
 `Settings` is omitted from the response when the caller supplied none, while `Assets` is
-always returned. Members an update omits are left unchanged.
+always returned. An update that omits `Assets` leaves them unchanged. The source it names replaces the
+other one: `UseCognitoProvidedValues` removes the settings and the assets, and `Settings` turns
+`UseCognitoProvidedValues` off.
+
+A stack makes a branding with [`AWS::Cognito::ManagedLoginBranding`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cognito-managedloginbranding.html).
 
 The asset-count and branding-id checks run before the pool, client or branding is looked
 up, so an oversized request naming something that does not exist reports the request

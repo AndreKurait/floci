@@ -338,8 +338,12 @@ Associate a snapshot through `CreateDocumentationVersion.stageName`,
 The stage response includes its selected version. Stage patch operations `add`, `remove`
 and `copy` for this path are unsupported. Floci returns `ConflictException` when deleting
 a version still associated with a stage; this association conflict is a local compatibility
-policy. Deleting the stage removes the association. New CloudFormation documentation
-resources are outside this feature.
+policy. Deleting the stage removes the association.
+
+A stack makes both with [`AWS::ApiGateway::DocumentationPart`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-documentationpart.html)
+and [`AWS::ApiGateway::DocumentationVersion`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-documentationversion.html). A version takes the
+parts the API has when it is made, so it needs a `DependsOn` for those of the same template. AWS's page does not say what
+`Ref` returns for a version; Floci returns `<version>|<API ID>`, so give a stage the version's name.
 
 Creation with `stageName` publishes the snapshot and association together. Refusal of the
 storage batch leaves neither a new snapshot nor a changed association. An old, unscoped
@@ -2153,6 +2157,11 @@ them. [A target cannot be removed](https://docs.aws.amazon.com/apigatewayv2/late
 a template that drops it keeps them. With IAM enforcement on, the identity running the stack needs
 [`iam:PassRole`](cloudformation.md#permissions-for-a-stacks-resources) on `CredentialsArn` and on the roles the `Body`
 names.
+
+[`AWS::ApiGatewayV2::RouteResponse`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigatewayv2-routeresponse.html) and
+[`AWS::ApiGatewayV2::IntegrationResponse`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigatewayv2-integrationresponse.html) change in place, and another
+API, route or integration makes a new one. An update leaves a setting that the template drops, as `UpdateRouteResponse`
+and `UpdateIntegrationResponse` do.
 
 ### CloudFormation V2 child replacement
 

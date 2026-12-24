@@ -8,6 +8,8 @@ AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
 AWS::ApiGateway::BasePathMapping	inline:Provision deletes the previous mapping using its domain and base path.
 AWS::ApiGateway::Deployment	unchecked:not read yet
+AWS::ApiGateway::DocumentationPart	engine
+AWS::ApiGateway::DocumentationVersion	engine
 AWS::ApiGateway::DomainName	inline:Provision deletes the previous domain after creating its replacement.
 AWS::ApiGateway::GatewayResponse	unchecked:not read yet
 AWS::ApiGateway::Method	provisioner
@@ -25,7 +27,9 @@ AWS::ApiGatewayV2::Authorizer	unchecked:not read yet
 AWS::ApiGatewayV2::Deployment	unchecked:not read yet
 AWS::ApiGatewayV2::DomainName	provisioner
 AWS::ApiGatewayV2::Integration	unchecked:not read yet
+AWS::ApiGatewayV2::IntegrationResponse	engine
 AWS::ApiGatewayV2::Route	unchecked:not read yet
+AWS::ApiGatewayV2::RouteResponse	engine
 AWS::ApiGatewayV2::Stage	unchecked:not read yet
 AWS::ApiGatewayV2::VpcLink	provisioner
 AWS::AppConfig::Application	engine
@@ -113,6 +117,7 @@ AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rena
 AWS::Cognito::IdentityPool	engine
 AWS::Cognito::IdentityPoolPrincipalTag	engine
 AWS::Cognito::IdentityPoolRoleAttachment	engine
+AWS::Cognito::ManagedLoginBranding	engine
 AWS::Cognito::UserPool	provisioner
 AWS::Cognito::UserPoolClient	provisioner
 AWS::Cognito::UserPoolDomain	inline:Provision deletes the previous domain after creating its replacement.

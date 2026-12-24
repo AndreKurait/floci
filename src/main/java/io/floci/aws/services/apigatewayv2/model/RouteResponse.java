@@ -13,7 +13,8 @@ public class RouteResponse {
     private String routeId;
     private String modelSelectionExpression;
     private Map<String, String> responseModels;
-    private Map<String, String> responseParameters;
+    /** The constraints of each parameter, by its {@code route.response.*} name. */
+    private Map<String, Object> responseParameters;
 
     public RouteResponse() {}
 
@@ -32,6 +33,8 @@ public class RouteResponse {
     public Map<String, String> getResponseModels() { return responseModels; }
     public void setResponseModels(Map<String, String> responseModels) { this.responseModels = responseModels; }
 
-    public Map<String, String> getResponseParameters() { return responseParameters; }
-    public void setResponseParameters(Map<String, String> responseParameters) { this.responseParameters = responseParameters; }
+    public Map<String, Object> getResponseParameters() { return responseParameters; }
+    public void setResponseParameters(Map<String, Object> responseParameters) {
+        this.responseParameters = responseParameters;
+    }
 }

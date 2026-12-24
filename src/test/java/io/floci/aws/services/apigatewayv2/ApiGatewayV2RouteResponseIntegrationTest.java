@@ -62,7 +62,7 @@ class ApiGatewayV2RouteResponseIntegrationTest {
                           "routeResponseKey": "$default",
                           "modelSelectionExpression": "$default",
                           "responseModels": {"application/json": "Empty"},
-                          "responseParameters": {"method.response.header.Content-Type": "integration.response.header.Content-Type"}
+                          "responseParameters": {"route.response.header.Content-Type": {"required": true}}
                         }
                         """)
                 .when().post("/v2/apis/" + apiId + "/routes/" + routeId + "/routeresponses")
@@ -73,7 +73,7 @@ class ApiGatewayV2RouteResponseIntegrationTest {
                 .body("routeId", equalTo(routeId))
                 .body("modelSelectionExpression", equalTo("$default"))
                 .body("responseModels", notNullValue())
-                .body("responseParameters", notNullValue())
+                .body("responseParameters.'route.response.header.Content-Type'.required", equalTo(true))
                 .extract().path("routeResponseId");
     }
 
@@ -88,7 +88,7 @@ class ApiGatewayV2RouteResponseIntegrationTest {
                 .body("routeId", equalTo(routeId))
                 .body("modelSelectionExpression", equalTo("$default"))
                 .body("responseModels", notNullValue())
-                .body("responseParameters", notNullValue());
+                .body("responseParameters.'route.response.header.Content-Type'.required", equalTo(true));
     }
 
     @Test @Order(5)
