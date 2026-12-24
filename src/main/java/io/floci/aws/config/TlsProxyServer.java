@@ -10,6 +10,8 @@ import io.netty.util.NetUtil;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.AsyncResult;
+import io.vertx.core.Deployable;
+import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
@@ -53,6 +55,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
 /**
@@ -103,6 +106,12 @@ public class TlsProxyServer {
     private static final int HTTPS_BACKEND_PORT = TlsConfigSource.HTTPS_INTERNAL_PORT;
     private static final long CLIENT_HELLO_TIMEOUT_MILLIS = 5_000;
     private static final String LOOPBACK = "127.0.0.1";
+    /**
+     * How many event loops serve each port. Every byte to and from Floci passes the proxy, and a server handles all of
+     * its connections on the one event loop it listens from, so a single server let one large image push, which fills
+     * a thread, hold up every other client.
+     */
+    static final int EVENT_LOOPS = Math.clamp(Runtime.getRuntime().availableProcessors(), 2, 16);
     /** The most of a failure's message a warning repeats. */
     private static final int MAX_LOGGED_FAILURE = 200;
 
@@ -119,7 +128,7 @@ public class TlsProxyServer {
     /** The fallback's address when it is another host's, so a connection from it is known to be the fallback's own. */
     private String fallbackSource;
     private Set<String> fallbackNames = Set.of();
-    private final List<NetServer> proxyServers = new ArrayList<>();
+    private final List<NetServer> proxyServers = new CopyOnWriteArrayList<>();
     private volatile URI localApiUri;
     private final Set<String> endpointHosts = new LinkedHashSet<>();
     private final Set<String> endpointSuffixes = new LinkedHashSet<>();
@@ -490,12 +499,7 @@ public class TlsProxyServer {
         client = vertx.createNetClient();
 
         for (int port : listenPorts()) {
-            NetServerOptions options = new NetServerOptions()
-                    .setHost(host)
-                    .setPort(port);
-            NetServer server = vertx.createNetServer(options);
-            server.connectHandler(buildConnectHandler(port));
-            proxyServers.add(server);
+            NetServer server = newServer(port, port);
             Future<NetServer> bind = server.listen();
             if (port != config.port()) {
                 awsHttpsBind = bind;
@@ -505,6 +509,7 @@ public class TlsProxyServer {
                     failedPorts.remove(port);
                     LOG.infov("TLS proxy: listening on {0}:{1} (HTTP→{2}, HTTPS→{3})",
                             host, String.valueOf(port), String.valueOf(httpBackendPort), String.valueOf(httpsBackendPort));
+                    serveOnMoreEventLoops(port, ar.result().actualPort());
                 } else if (port == config.port()) {
                     LOG.errorv("TLS proxy: failed to start on public port {0}: {1}",
                             String.valueOf(port), ar.cause().getMessage());
@@ -531,6 +536,22 @@ public class TlsProxyServer {
                 }
             }
         }
+    }
+
+    private NetServer newServer(int listenPort, int bindPort) {
+        NetServer server = vertx.createNetServer(new NetServerOptions().setHost(host).setPort(bindPort));
+        server.connectHandler(buildConnectHandler(listenPort));
+        proxyServers.add(server);
+        return server;
+    }
+
+    /** Vert.x shares the bound port among servers of one address and gives each new connection to the next of them. */
+    private void serveOnMoreEventLoops(int listenPort, int boundPort) {
+        Supplier<Deployable> server = () -> context -> stopped.get()
+                ? Future.succeededFuture() : newServer(listenPort, boundPort).listen();
+        vertx.deployVerticle(server, new DeploymentOptions().setInstances(EVENT_LOOPS - 1))
+                .onFailure(error -> LOG.warnv("TLS proxy: port {0} is served by one thread only: {1}",
+                        String.valueOf(boundPort), error.getMessage()));
     }
 
     private void validateFallback() {
