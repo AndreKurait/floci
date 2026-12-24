@@ -27,6 +27,7 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
+import io.floci.aws.services.dynamodb.DynamoDbNullMembers;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -3271,7 +3272,8 @@ public class AslExecutor {
                 && !parts[4].isEmpty();
     }
 
-    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region, String roleArn) {
+    private JsonNode invokeDynamoDb(String operation, JsonNode given, String region, String roleArn) {
+        JsonNode input = DynamoDbNullMembers.drop(given);
         String tableName = JsonNodes.asText(input.path("TableName"));
         Scope scope = dynamoDb.scope(region);
         switch (operation) {

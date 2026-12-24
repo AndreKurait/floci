@@ -204,6 +204,9 @@ For legacy `Expected` conditions it also accepts `ComparisonOperator` with a sin
 number of operands returns `ValidationException` without changing the item.
 `NULL` and `NOT_NULL` take no operands.
 
+A member of a request that is null is read as one the request does not have, so a null `TableName` names no
+table, not one called `null`.
+
 These behaviors were verified against AWS in `us-east-1` on October 12, 2026:
 40 pairs of equivalent conditional writes, matching and nonmatching queries,
 and 30 operand cases for each of `PutItem`, `UpdateItem` and `DeleteItem`.

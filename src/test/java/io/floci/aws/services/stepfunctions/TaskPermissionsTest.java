@@ -235,7 +235,7 @@ class TaskPermissionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}"})
+    @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}", "{\"TableName\":null}"})
     void anOptimizedDynamoDbTaskNamingNoTableNeedsNoPermission(String request) throws Exception {
         assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()),
                 TaskPermissions.of(integration("dynamodb:putItem"), json(request), machine("aws")).orElseThrow());

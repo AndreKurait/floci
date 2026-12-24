@@ -32,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -141,6 +142,64 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertTrue(cause.contains(target.action()), cause);
         assertTrue(cause.contains(target.resourceArn()), cause);
         target.notReached().check();
+    }
+
+    /** {@code null} is a name a table can have, and a null {@code TableName} names none. */
+    @Test
+    void aNullTableNameNamesNoTable() throws Exception {
+        String table = table("null");
+        putItem(table, "kept");
+        Map<String, Object> other = Map.of("pk", Map.of("S", "other"));
+        Map<String, Object> kept = Map.of("pk", Map.of("S", "kept"));
+        Map<String, Map<String, Object>> tasks = Map.of(
+                "putItem", nullTable("Item", other),
+                "updateItem", nullTable("Key", other),
+                "getItem", nullTable("Key", kept),
+                "deleteItem", nullTable("Key", kept),
+                "scan", nullTable("Limit", 1));
+        String nothing = role(STATES_TRUST, READ_ONLY);
+        for (Map.Entry<String, Map<String, Object>> task : tasks.entrySet()) {
+            Response refused = dynamoDbTask(task.getKey(), task.getValue(), nothing);
+            assertFailed(refused, "DynamoDB.ValidationException");
+            Map<String, Object> unnamed = new HashMap<>(task.getValue());
+            unnamed.remove("TableName");
+            assertEquals(dynamoDbTask(task.getKey(), unnamed, nothing).jsonPath().getString("cause"),
+                    refused.jsonPath().getString("cause"), task.getKey());
+        }
+        String everything = role(STATES_TRUST, allow("*", "dynamodb:*"));
+        assertFailed(terminal(start(machine(sdkTask("putItem", nullTable("Item", other)), everything), "{}")),
+                "DynamoDb.ValidationException");
+        assertFailed(terminal(start(machine(sdkTask("transactWriteItems", Map.of("TransactItems",
+                List.of(Map.of("Put", nullTable("Item", other))))), everything), "{}")), "DynamoDb.ValidationException");
+
+        assertTrue(hasItem(table, "kept"));
+        assertFalse(hasItem(table, "other"));
+    }
+
+    @Test
+    void aNullConditionIsNoCondition() throws Exception {
+        String table = table();
+        Map<String, Object> arguments = new HashMap<>(Map.of("TableName", table,
+                "Item", Map.of("pk", Map.of("S", "a"))));
+        arguments.put("ConditionExpression", null);
+        String role = role(STATES_TRUST, allow(tableArn(table), "dynamodb:PutItem"));
+
+        Response completed = dynamoDbTask("putItem", arguments, role);
+
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        assertTrue(hasItem(table, "a"));
+    }
+
+    private Response dynamoDbTask(String api, Map<String, Object> arguments, String role) throws Exception {
+        return terminal(start(machine(Map.of("Type", "Task", "Resource", "arn:aws:states:::dynamodb:" + api,
+                "Parameters", arguments, "End", true), role), "{}"));
+    }
+
+    private static Map<String, Object> nullTable(String member, Object value) {
+        Map<String, Object> arguments = new HashMap<>();
+        arguments.put("TableName", null);
+        arguments.put(member, value);
+        return arguments;
     }
 
     @ParameterizedTest

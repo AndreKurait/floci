@@ -1084,7 +1084,7 @@ needs it too ([RDS Data](rds-data.md)). The permission is decided on the full AR
 `SecretArn` gives its name or leaves out the random suffix.
 
 A request whose member names nothing it can reach has only the role checks, and its service answers
-it: no `TableName` in an optimized task or no recognised item in a transaction, a transaction's table
+it: no `TableName`, or a null one, in an optimized task or no recognised item in a transaction, a transaction's table
 ARN that is malformed or in another Region, a DynamoDB `ResourceArn` or similar that is not an ARN, no
 `Bucket` or `Key`, an RDS Data `ResourceArn` that is not an ARN, or a Redshift Data request naming no
 target. An API a form does not serve keeps its existing answer: `dynamodb:query` and

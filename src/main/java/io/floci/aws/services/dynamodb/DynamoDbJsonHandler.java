@@ -64,7 +64,7 @@ public class DynamoDbJsonHandler {
     /** Serves a request of {@code caller}'s: its signer, or the role another service makes it as. */
     public Response handle(String action, JsonNode input, String region, Caller caller) throws Exception {
         return toResponse(metrics.observing(this::serve).execute(new Call(scope(region), Api.DYNAMODB, action,
-                DynamoDbLoneSurrogates.replace(input), caller)));
+                read(input), caller)));
     }
 
     private Reply serve(Call call) throws Exception {
@@ -91,7 +91,11 @@ public class DynamoDbJsonHandler {
             throws Exception {
         return toResponse(new DynamoDbLegacyProtocol(
                 metrics.observing(tableKeys.checking(operations, Caller.signer(authorization))),
-                scope(region)).execute(action, DynamoDbLoneSurrogates.replace(request)));
+                scope(region)).execute(action, read(request)));
+    }
+
+    private static JsonNode read(JsonNode request) {
+        return DynamoDbNullMembers.drop(DynamoDbLoneSurrogates.replace(request));
     }
 
     private Scope scope(String region) {
