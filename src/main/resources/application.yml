@@ -1216,6 +1216,7 @@ floci:
     ecs:
       enabled: true
       mock: false
+      cloudwatch-metrics-enabled: true         # Publish the AWS/ECS CPU and memory utilization of services once a minute
       publish-awsvpc-ports-to-host: false
       dynamic-awsvpc-host-ports: false
       host-port-bind-address: "127.0.0.1"

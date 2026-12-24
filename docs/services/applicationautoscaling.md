@@ -212,9 +212,11 @@ alarm's stored account and region.
   only means "don't let this gap change my state," not "stop trying to act."
 - Every capacity change is recorded and visible through `DescribeScalingActivities`.
 - No metric data pushed for the alarm's window means `INSUFFICIENT_DATA` and no action.
-  Floci does not synthesize ECS CPU/memory metrics itself, so an operator (or a compat
-  test) has to push them to exercise the loop, the same way a real CloudWatch agent
-  would against real AWS.
+  Floci publishes the CPU and memory utilization of ECS services itself, from what their
+  containers use ([Service utilization metrics](ecs.md#service-utilization-metrics)), so a
+  busy service scales. In mock mode, or with
+  `FLOCI_SERVICES_ECS_CLOUDWATCH_METRICS_ENABLED=false`, an operator (or a compat test)
+  has to push them to exercise the loop.
 - Other scalable dimensions such as MSK broker storage are not driven by this
   generic policy path. DynamoDB uses the separate native target-tracking path below.
 

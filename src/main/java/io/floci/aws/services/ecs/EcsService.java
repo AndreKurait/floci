@@ -3466,6 +3466,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty();
     }
 
+    /** The running tasks of every account that a service launched. */
+    List<EcsTask> runningServiceTasks() {
+        return tasks.values().stream().filter(task -> task.getOwningServiceArn() != null
+                && TaskStatus.RUNNING.name().equals(task.getLastStatus())).toList();
+    }
+
     /**
      * The task's definition, or null when it has since been deleted. It is read in the account its ARN names: a
      * container asks for its metadata, and the scheduler for a host's ports, with no account of a request's.
