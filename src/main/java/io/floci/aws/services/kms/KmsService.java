@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
@@ -293,7 +294,9 @@ public class KmsService implements ResourceProvider {
         KmsPolicyPrincipals.requireExisting(policy, principalExists);
         KmsPolicyLockout.require(policy, caller);
         String keyId = resolveKeyId(tags, multiRegion);
-        if (keyStore.get(region + "::" + keyId).isPresent()) {
+        // A stack made anew asks for the ID again while its key of before still waits for its deletion.
+        if (keyStore.get(region + "::" + keyId)
+                .filter(key -> !PENDING_DELETION.equals(key.getKeyState())).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Key already exists", 400);
         }
         String arn = regionResolver.buildArn("kms", region, KmsResourceType.KEY.prefix() + keyId);
@@ -338,8 +341,14 @@ public class KmsService implements ResourceProvider {
     private String resolveKeyId(Map<String, String> tags, boolean multiRegion) {
         String overrideId = ReservedTags.extractOverrideKeyId(tags);
         if (overrideId == null) {
-            String generatedId = UUID.randomUUID().toString();
-            return multiRegion ? "mrk-" + generatedId.replace("-", "") : generatedId;
+            String id = ChosenResourceId.orElse(multiRegion ? "mrk-" : "", () -> {
+                String generatedId = UUID.randomUUID().toString();
+                return multiRegion ? "mrk-" + generatedId.replace("-", "") : generatedId;
+            });
+            if (!KEY_ID_PATTERN.matcher(id).matches()) {
+                throw new AwsException("ValidationException", "The id '" + id + "' is not one of a KMS key", 400);
+            }
+            return id;
         }
 
         String normalized = overrideId.trim();

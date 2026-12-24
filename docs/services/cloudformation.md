@@ -1125,8 +1125,9 @@ or refusing them.
 
 ## Physical ids for literal references
 
-A template can name another stack's VPC, subnet, security group or prefix list by its id instead of an export or a
-parameter, for example a state machine that starts an ECS task in fixed subnets. So can an application's configuration.
+A template can name another stack's VPC, subnet, security group, prefix list or KMS key by its id instead of an export or
+a parameter, for example a state machine that starts an ECS task in fixed subnets, or a role that may decrypt with one
+key. So can an application's configuration.
 Those ids exist only in the account they were written for. To deploy it unchanged, give the resources of the other stack
 these ids:
 
@@ -1135,8 +1136,8 @@ FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS=111111111111/eu-west-1/network/Vpc=vp
 ```
 
 Each entry names the account, the Region, the stack and the logical id of the resource. The types are
-`AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::SecurityGroup` and `AWS::EC2::PrefixList`. The resource gets its id each
-time the stack is created. A resource that already exists keeps its id, and one that replaces another in an update gets a
+`AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::SecurityGroup`, `AWS::EC2::PrefixList` and `AWS::KMS::Key`. The resource
+gets its id each time the stack is created. A resource that already exists keeps its id, and one that replaces another in an update gets a
 generated id. A resource fails when its id is in use, does not fit its type, or is given to another type.
 
 A stream of a DynamoDB table has a setting of its own, see [Stream labels](dynamodb.md#stream-labels).
@@ -3578,7 +3579,7 @@ status from before the operation.
 | `FLOCI_SERVICES_CLOUDFORMATION_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_CLOUDFORMATION_WAIT_CONDITION_HANDLE_TRANSPORT` | `s3` | Transport for new wait handles: `s3` or `http`; existing handles keep their transport (see [Wait Conditions](#wait-conditions)) |
 | `FLOCI_SERVICES_CLOUDFORMATION_DELETED_STACK_RETENTION_SECONDS` | `30` | How long a deleted stack stays describable by its stack id and listed as `DELETE_COMPLETE` (see [Deleted Stacks](#deleted-stacks)) |
-| `FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS` | *(none)* | Physical ids for single VPCs, subnets, security groups and prefix lists of a stack, as comma-separated `ACCOUNT/REGION/STACK/LOGICAL_ID=ID` entries. See [Physical ids for literal references](#physical-ids-for-literal-references) |
+| `FLOCI_SERVICES_CLOUDFORMATION_PHYSICAL_IDS` | *(none)* | Physical ids for single VPCs, subnets, security groups, prefix lists and KMS keys of a stack, as comma-separated `ACCOUNT/REGION/STACK/LOGICAL_ID=ID` entries. See [Physical ids for literal references](#physical-ids-for-literal-references) |
 | `FLOCI_SERVICES_CLOUDFORMATION_ALLOW_IGNORED_PROPERTIES` | `true` | Create a resource that sets a property Floci does not apply, naming it in the resource's status reason; `false` fails the resource instead (see [Properties Floci does not apply](#properties-floci-does-not-apply)) |
 
 ## Examples

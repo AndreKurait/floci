@@ -36,6 +36,7 @@ class CloudFormationLiteralReferencesIntegrationTest {
     private static final String SUBNET_ID = "subnet-0b1c2d3e4f5a60718";
     private static final String GROUP_ID = "sg-0c1d2e3f4a5b60718";
     private static final String PREFIX_LIST_ID = "pl-0d1e2f3a";
+    private static final String KEY_ID = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
     private static final String STREAM_LABEL = "2024-01-04T12:39:11.252";
 
     public static class ProductionIds implements QuarkusTestProfile {
@@ -45,6 +46,8 @@ class CloudFormationLiteralReferencesIntegrationTest {
                     "floci.services.cloudformation.physical-ids", String.join(",",
                             SCOPE + NETWORK + "/Vpc=" + VPC_ID, SCOPE + NETWORK + "/Subnet=" + SUBNET_ID,
                             SCOPE + NETWORK + "/Group=" + GROUP_ID, SCOPE + NETWORK + "/Callers=" + PREFIX_LIST_ID,
+                            SCOPE + NETWORK + "/Secrets=" + KEY_ID, SCOPE + OTHER + "/TakenKey=" + KEY_ID,
+                            SCOPE + OTHER + "/OddKey=" + VPC_ID,
                             SCOPE + OTHER + "/Taken=" + VPC_ID, SCOPE + OTHER + "/TakenList=" + PREFIX_LIST_ID,
                             SCOPE + OTHER + "/Queue=" + VPC_ID),
                     "floci.services.dynamodb.stream-labels", SCOPE + "literal-orders=" + STREAM_LABEL,
@@ -62,6 +65,7 @@ class CloudFormationLiteralReferencesIntegrationTest {
               "Callers": {"Type": "AWS::EC2::PrefixList", "Properties": {
                 "PrefixListName": "callers", "AddressFamily": "IPv4", "MaxEntries": 1,
                 "Entries": [{"Cidr": "192.0.2.0/24"}]}},
+              "Secrets": {"Type": "AWS::KMS::Key", "Properties": {"Description": "of the tasks"}},
               "Orders": {"Type": "AWS::DynamoDB::Table", "Properties": {
                 "TableName": "literal-orders", "BillingMode": "PAY_PER_REQUEST",
                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
@@ -111,9 +115,10 @@ class CloudFormationLiteralReferencesIntegrationTest {
     void aTemplateWithLiteralIdsDeploysAgainstTheStackThatHasThem() {
         for (String range : List.of("10.61", "10.62")) {
             deploy("CreateStack", NETWORK, NETWORK_TEMPLATE.formatted(range), CFN_AUTH, "CREATE_COMPLETE");
-            assertEquals(List.of(VPC_ID, SUBNET_ID, GROUP_ID, PREFIX_LIST_ID), List.of(
+            assertEquals(List.of(VPC_ID, SUBNET_ID, GROUP_ID, PREFIX_LIST_ID, KEY_ID), List.of(
                     physicalId(NETWORK, "Vpc", CFN_AUTH), physicalId(NETWORK, "Subnet", CFN_AUTH),
-                    physicalId(NETWORK, "Group", CFN_AUTH), physicalId(NETWORK, "Callers", CFN_AUTH)));
+                    physicalId(NETWORK, "Group", CFN_AUTH), physicalId(NETWORK, "Callers", CFN_AUTH),
+                    physicalId(NETWORK, "Secrets", CFN_AUTH)));
 
             deploy("CreateStack", SERVICE, SERVICE_TEMPLATE, CFN_AUTH, "CREATE_COMPLETE");
 
@@ -150,6 +155,14 @@ class CloudFormationLiteralReferencesIntegrationTest {
                 """, CFN_AUTH, "ROLLBACK_COMPLETE");
         assertFailure("The id '" + PREFIX_LIST_ID + "' is already in use");
         delete(OTHER);
+
+        for (Map.Entry<String, String> key : Map.of("TakenKey", "Key already exists",
+                "OddKey", "The id '" + VPC_ID + "' is not one of a KMS key").entrySet()) {
+            deploy("CreateStack", OTHER, "{\"Resources\": {\"" + key.getKey() + "\": {\"Type\": \"AWS::KMS::Key\"}}}",
+                    CFN_AUTH, "ROLLBACK_COMPLETE");
+            assertFailure(key.getValue());
+            delete(OTHER);
+        }
 
         deploy("CreateStack", OTHER, """
                 {"Resources": {"Queue": {"Type": "AWS::SQS::Queue"}}}

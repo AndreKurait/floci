@@ -19,7 +19,8 @@ final class CfnChosenIds {
             "AWS::EC2::PrefixList", "pl-",
             "AWS::EC2::VPC", "vpc-",
             "AWS::EC2::Subnet", "subnet-",
-            "AWS::EC2::SecurityGroup", "sg-");
+            "AWS::EC2::SecurityGroup", "sg-",
+            "AWS::KMS::Key", "");
 
     private final EmulatorConfig config;
 
