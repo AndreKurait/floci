@@ -609,6 +609,28 @@ class ElbV2ServiceTest {
      * Through the SetSubnets action with neither form: the message depends on the balancer's type, so a
      * balancer that does not exist is reported first.
      */
+    /** Both refusals as AWS answers them; the load balancer keeps the groups it has. */
+    @Test
+    void setSecurityGroupsRefusesNoGroupAndANetworkLoadBalancerCreatedWithoutOne() {
+        LoadBalancer application = service.createLoadBalancer(REGION, "grouped", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of());
+        LoadBalancer network = service.createLoadBalancer(REGION, "ungrouped", "internal", "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+
+        AwsException empty = assertThrows(AwsException.class,
+                () -> service.setSecurityGroups(REGION, application.getLoadBalancerArn(), List.of()));
+        AwsException added = assertThrows(AwsException.class,
+                () -> service.setSecurityGroups(REGION, network.getLoadBalancerArn(), List.of("sg-a")));
+
+        assertEquals("ValidationError", empty.getErrorCode());
+        assertEquals("A security group must be specified", empty.getMessage());
+        assertEquals(List.of("sg-a"), application.getSecurityGroups());
+        assertEquals("InvalidConfigurationRequest", added.getErrorCode());
+        assertEquals("You cannot set security groups on a Network Load Balancer which was created without any security"
+                + " groups.", added.getMessage());
+        assertEquals(List.of(), network.getSecurityGroups());
+    }
+
     @Test
     void setSubnetsForAMissingBalancerReportsItBeforeMissingSubnets() {
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();

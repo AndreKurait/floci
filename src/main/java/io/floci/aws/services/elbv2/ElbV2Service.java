@@ -1284,10 +1284,32 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return new ProvisionedCapacity(0, "disabled", 4);
     }
 
+    /**
+     * The SetSecurityGroups action. AWS refuses it with no group, and on a Network Load Balancer created without one,
+     * which in Floci is one that has none, as no request takes the last one away.
+     */
     public void setSecurityGroups(String region, String arn, List<String> sgIds) {
+        setSecurityGroups(region, arn, sgIds, false);
+    }
+
+    /** Puts a load balancer back on the security groups CloudFormation saved, none if it had none. */
+    public void restoreSecurityGroups(String region, String arn, List<String> sgIds) {
+        setSecurityGroups(region, arn, sgIds, true);
+    }
+
+    private void setSecurityGroups(String region, String arn, List<String> sgIds, boolean restoreSnapshot) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         synchronized (lb) {
             List<String> previous = lb.getSecurityGroups();
+            if (!restoreSnapshot) {
+                if (sgIds.isEmpty()) {
+                    throw new AwsException("ValidationError", "A security group must be specified", 400);
+                }
+                if ("network".equals(lb.getType()) && (previous == null || previous.isEmpty())) {
+                    throw new AwsException("InvalidConfigurationRequest", "You cannot set security groups on a Network"
+                            + " Load Balancer which was created without any security groups.", 400);
+                }
+            }
             updateBackendNetwork(region, lb, () -> lb.setSecurityGroups(new ArrayList<>(sgIds)), () -> lb.setSecurityGroups(previous));
         }
         emulatorOriginsChanged(lb);
