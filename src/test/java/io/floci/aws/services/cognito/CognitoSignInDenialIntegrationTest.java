@@ -17,6 +17,7 @@ import java.util.Map;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -55,6 +56,59 @@ class CognitoSignInDenialIntegrationTest {
                 .statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
                 .body("message", equalTo("User is disabled."));
+    }
+
+    /**
+     * AWS refuses to renew a disabled user's tokens with "User is disabled." on InitiateAuth and AdminInitiateAuth
+     * with REFRESH_TOKEN_AUTH and on GetTokensFromRefreshToken. A refresh token issued before the disable stays revoked
+     * once the user is enabled again, and one issued after it renews.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"InitiateAuth", "AdminInitiateAuth", "GetTokensFromRefreshToken"})
+    void aDisabledUsersRefreshTokenIsRefusedAndStaysRevokedAfterReEnable(String way) throws Exception {
+        Pool pool = newPool(Map.of());
+        String before = signIn(pool, false).then().statusCode(200)
+                .extract().path("AuthenticationResult.RefreshToken");
+        cognitoAction("AdminDisableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(pool.poolId(), pool.username())).then().statusCode(200);
+
+        refresh(pool, way, before)
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("User is disabled."));
+
+        cognitoAction("AdminEnableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(pool.poolId(), pool.username())).then().statusCode(200);
+        refresh(pool, way, before)
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Refresh Token has been revoked"));
+
+        String after = signIn(pool, false).then().statusCode(200)
+                .extract().path("AuthenticationResult.RefreshToken");
+        refresh(pool, way, after)
+                .then()
+                .statusCode(200)
+                .body("AuthenticationResult.AccessToken", notNullValue());
+    }
+
+    private static Response refresh(Pool pool, String way, String refreshToken) {
+        return switch (way) {
+            case "InitiateAuth" -> cognitoAction("InitiateAuth", """
+                    {"ClientId":"%s","AuthFlow":"REFRESH_TOKEN_AUTH","AuthParameters":{"REFRESH_TOKEN":"%s"}}
+                    """.formatted(pool.clientId(), refreshToken));
+            case "AdminInitiateAuth" -> cognitoAction("AdminInitiateAuth", """
+                    {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"REFRESH_TOKEN_AUTH",
+                     "AuthParameters":{"REFRESH_TOKEN":"%s"}}
+                    """.formatted(pool.poolId(), pool.clientId(), refreshToken));
+            default -> cognitoAction("GetTokensFromRefreshToken", """
+                    {"ClientId":"%s","RefreshToken":"%s"}
+                    """.formatted(pool.clientId(), refreshToken));
+        };
     }
 
     @ParameterizedTest

@@ -868,8 +868,10 @@ final class CognitoAuthFlowHandler {
             throw new AwsException("NotAuthorizedException", "Refresh Token has expired", 400);
         }
 
+        service.requireRefreshableUser(pool.getId(), username);
         // Check revocation before issuing new tokens
         service.validateRefreshTokenNotRevoked(refreshTokenUuid, pool.getId(), username, iat);
+        service.requireNotIssuedBeforeDisable(pool.getId(), username, iat);
 
         CognitoUser user;
         try {

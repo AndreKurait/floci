@@ -39,6 +39,7 @@ import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHa
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -971,6 +972,50 @@ class CognitoOAuthTokenIntegrationTest {
             .statusCode(200)
             .body("token_type", equalTo("Bearer"));
     }
+
+    /**
+     * The token endpoint answers any refusal of a refresh grant as invalid_grant, so a disabled user's refresh is
+     * invalid_grant until the user is enabled, and the token issued before the disable is then revoked for good.
+     */
+    @Test
+    @Order(46)
+    void refreshGrantOfADisabledUserIsInvalidGrantAndStaysRevokedAfterReEnable() throws Exception {
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"disabled-refresh",
+                 "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
+        String username = "disabled-" + System.nanoTime() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","UserAttributes":[{"Name":"email","Value":"%s"}],
+                 "MessageAction":"SUPPRESS"}
+                """.formatted(poolId, username, username)).then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}
+                """.formatted(poolId, username, PASSWORD)).then().statusCode(200);
+        String before = cognitoJson("InitiateAuth", """
+                {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
+                """.formatted(clientId, username, PASSWORD))
+                .path("AuthenticationResult").path("RefreshToken").asString();
+
+        cognitoAction("AdminDisableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, username)).then().statusCode(200);
+        assertBody(refreshGrant(null, clientId, before), 400, INVALID_GRANT);
+
+        cognitoAction("AdminEnableUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, username)).then().statusCode(200);
+        assertBody(refreshGrant(null, clientId, before), 400, INVALID_GRANT);
+
+        String after = cognitoJson("InitiateAuth", """
+                {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
+                """.formatted(clientId, username, PASSWORD))
+                .path("AuthenticationResult").path("RefreshToken").asString();
+        refreshGrant(null, clientId, after).then().statusCode(200).body("access_token", notNullValue());
+    }
+
     private static String confidentialRefreshToken(String confidentialId, String secret) throws Exception {
         String username = "confidential-" + System.nanoTime();
         cognitoAction("AdminCreateUser", """

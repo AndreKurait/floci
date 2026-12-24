@@ -3170,10 +3170,44 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private void adminDisableUserUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
+        long nowMs = System.currentTimeMillis();
         user.setEnabled(false);
-        user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
+        user.setLastModifiedDate(nowMs / 1000L);
         userStore.put(userKey(userPoolId, user.getUsername()), user);
+        // The refresh tokens issued before this moment are revoked for good: enabling the user again does not revive
+        // them, as AWS answers them "Refresh Token has been revoked". The record never expires.
+        String cutoffKey = disabledCutoffJti(user.getUsername());
+        revokedTokenStore.put(revokedTokenKey(userPoolId, cutoffKey), new RevokedTokenInfo(cutoffKey, "disabled",
+                user.getUsername(), userPoolId, nowMs, Long.MAX_VALUE));
         LOG.infov("Disabled user {0} in pool {1}", user.getUsername(), userPoolId);
+    }
+
+    private static String disabledCutoffJti(String username) {
+        return "disabled:" + username;
+    }
+
+    /**
+     * Refuses to renew the tokens of a user the pool has disabled: AWS answers {@code User is disabled.} to a refresh
+     * of one, whatever the token's own state, so this is checked before the token's revocation.
+     */
+    void requireRefreshableUser(String poolId, String username) {
+        userStore.get(userKey(poolId, username))
+                .filter(user -> !user.isEnabled())
+                .ifPresent(user -> {
+                    throw new AwsException("NotAuthorizedException", "User is disabled.", 400);
+                });
+    }
+
+    /**
+     * Refuses a refresh token issued before its user was last disabled, which stays revoked after the user is enabled
+     * again. {@code issuedAtMs} is the token's issue time in milliseconds, as a refresh token carries it.
+     */
+    void requireNotIssuedBeforeDisable(String poolId, String username, long issuedAtMs) {
+        revokedTokenStore.get(revokedTokenKey(poolId, disabledCutoffJti(username))).ifPresent(cutoff -> {
+            if (issuedAtMs > 0 && issuedAtMs <= cutoff.getRevokedAt()) {
+                throw new AwsException("NotAuthorizedException", "Refresh Token has been revoked", 400);
+            }
+        });
     }
 
     public void adminResetUserPassword(String userPoolId, String username) {
@@ -5836,13 +5870,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("NotAuthorizedException", "Refresh Token has expired", 400);
         }
 
-        // Check if refresh token has been revoked
-        validateTokenNotRevoked(refreshTokenUuid, poolId, "refresh");
         long issuedAt = 0L;
         try {
             issuedAt = Long.parseLong(parts[3]);
         } catch (NumberFormatException ignored) {}
+        requireRefreshableUser(poolId, username);
+        // Check if refresh token has been revoked
+        validateTokenNotRevoked(refreshTokenUuid, poolId, "refresh");
         validateUserNotGloballySignedOut(username, poolId, "refresh", issuedAt);
+        requireNotIssuedBeforeDisable(poolId, username, issuedAt);
 
         UserPool pool = describeUserPool(poolId);
         CognitoUser user = adminGetUser(poolId, username);
