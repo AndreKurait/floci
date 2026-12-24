@@ -676,6 +676,10 @@ PAGES = {
     # "change the number and configuration of EC2 instances for an instance group".
     ("AWS::EMR::InstanceGroupConfig", UPDATE): GROUP_POLICY | {
         "writes": by("elasticmapreduce:ModifyInstanceGroups", "InstanceCount")},
+    # A group stays in its cluster, so a delete "change[s] the number [...] of EC2 instances for an instance group", to
+    # none, and takes the policy of a group that has one besides.
+    ("AWS::EMR::InstanceGroupConfig", DELETE): {
+        "page": REFERENCE.format("emr"), "needs": "elasticmapreduce:ModifyInstanceGroups"},
     ("AWS::CodeArtifact::PackageGroup", CREATE): ORIGINS,
     ("AWS::AccessAnalyzer::Analyzer", UPDATE): ARCHIVE,
     ("AWS::Route53Resolver::ResolverEndpoint", UPDATE): ADDRESSES,

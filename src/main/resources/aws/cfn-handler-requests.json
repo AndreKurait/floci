@@ -13568,10 +13568,6 @@
           {
             "action": "elasticmapreduce:ModifyInstanceGroups",
             "call": "elasticmapreduce:ModifyInstanceGroups"
-          },
-          {
-            "action": "elasticmapreduce:RemoveAutoScalingPolicy",
-            "call": "elasticmapreduce:RemoveAutoScalingPolicy"
           }
         ]
       },
