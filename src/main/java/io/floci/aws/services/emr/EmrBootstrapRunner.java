@@ -38,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -101,16 +102,18 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
     private final ContainerLifecycleManager lifecycleManager;
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials roleCredentials;
+    private final EmrRoleTrust roleTrust;
     private final S3Service s3Service;
     private final EmulatorConfig config;
 
     public EmrBootstrapRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                               LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                              S3Service s3Service, EmulatorConfig config) {
+                              EmrRoleTrust roleTrust, S3Service s3Service, EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.awsEnv = awsEnv;
         this.roleCredentials = roleCredentials;
+        this.roleTrust = Objects.requireNonNull(roleTrust, "roleTrust");
         this.s3Service = s3Service;
         this.config = config;
     }
@@ -123,6 +126,7 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
             if (cancelled.getAsBoolean()) {
                 return Outcome.halted();
             }
+            roleTrust.requireInstanceRole(bootstrap.role(), bootstrap.accountId(), bootstrap.region());
             credentials = roleCredentials.forRole(bootstrap.role(), bootstrap.accountId(),
                     bootstrap.name() + "-bootstrap");
             String image = EmrServerlessSparkRunner.image(bootstrap.imageTemplate(), bootstrap.releaseLabel());

@@ -1430,11 +1430,18 @@ holding the driver and its executors, or a command or a script. The cluster itse
   `JobFlowRole` naming an instance profile IAM does not hold, one holding no role or several, or one whose role is
   gone: the bootstrap actions, the steps without a runtime role and the cluster's own sessions of its instance
   profile's role fail rather than run without credentials.
+  Under enforcement each role is also asked whether it may be assumed, as each session is made. The role of the
+  instance profile has to trust `ec2.amazonaws.com`, for the cluster's primary node as `aws:SourceArn`. An
+  `ExecutionRoleArn`, a step's, a session's or a notebook execution's, has to trust the instance profile's role, as
+  "Amazon EMR clusters use the Amazon EC2 instance profile role to assume the runtime roles", with `sts:AssumeRole`;
+  one that trusts only the account needs that role's own policies to allow it too. So a runtime role on a cluster
+  without a `JobFlowRole` is refused, and so is one whose trust asks for an `sts:ExternalId`, as Floci gives no
+  security configuration one. What has such a role fails without starting: a step ends `FAILED`, and bootstrap actions
+  end their cluster with `BOOTSTRAP_FAILURE`. AWS does not document what EMR answers, so the reason's wording is IAM's
+  for a refused `sts:AssumeRole`, or Floci's. The cluster's `ServiceRole` is not asked, as nothing in Floci acts as it.
   Not yet: with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an `ExecutionRoleArn` of another account gets no
-  session, and the step fails without starting. EMR's API reference has "The runtime role can be a cross-account
-  IAM role", which the cluster's instance profile role assumes where the runtime role's trust policy lets it and
-  its own policy allows `sts:AssumeRole` on it; Floci checks neither, so it does not give another account's
-  role's permissions to the step.
+  session, and the step fails without starting, though EMR's API reference has "The runtime role can be a
+  cross-account IAM role".
 * **Instance metadata**: each node of an EMR cluster is an EC2 instance, so any process on it, a bootstrap action, a
   step's command or a Spark executor YARN runs, reads its instance metadata at `http://169.254.169.254`, IMDSv1 and
   IMDSv2. On a cluster with a Docker network of its own (see **Storage**), a relay container on that network holds

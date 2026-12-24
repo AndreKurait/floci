@@ -747,6 +747,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     private final ContainerBuilder containerBuilder;
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials roleCredentials;
+    private final EmrRoleTrust roleTrust;
     private final CurrentContainerNetworkResolver currentContainer;
     private final EmulatorConfig config;
     private final S3Service s3Service;
@@ -769,44 +770,44 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     @Inject
     public EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                              LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                             CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
-                             S3Service s3Service, EmrMetadataRelays relays) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                HDFS_START_TIMEOUT, System::nanoTime,
+                             EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer,
+                             EmulatorConfig config, S3Service s3Service, EmrMetadataRelays relays) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Service, HDFS_START_TIMEOUT, System::nanoTime,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-decommission-", 0).factory()),
                 DECOMMISSION_POLL, relays);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                hdfsStartTimeout, nanoTime, Runnable::run, Duration.ZERO);
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Service, hdfsStartTimeout, nanoTime, Runnable::run, Duration.ZERO);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
                       Duration decommissionPoll) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, null);
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Service, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, null);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
                       Duration decommissionPoll, EmrMetadataRelays relays) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Pause.SLEEP);
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Service, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Pause.SLEEP);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      S3Service s3Service, Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
                       Duration decommissionPoll, EmrMetadataRelays relays, Pause pause) {
         this.relays = relays;
         this.decommissions = decommissions;
@@ -815,6 +816,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         this.containerBuilder = containerBuilder;
         this.awsEnv = awsEnv;
         this.roleCredentials = roleCredentials;
+        this.roleTrust = Objects.requireNonNull(roleTrust, "roleTrust");
         this.currentContainer = currentContainer;
         this.config = config;
         this.s3Service = s3Service;
@@ -1362,8 +1364,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                 // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
                 String endpoint = flociEndpointOn(hdfsName(clusterId));
                 spec.withEnv(awsEnv.sdkBaselineEnv(request.region(), Optional.empty(), endpoint,
-                        newSession(name, yarn.hbase().role(), request.accountId(), endpoint), request.accountId(),
-                        emrLaunch(address != null)));
+                        newSession(name, yarn.hbase().role(), request.accountId(), request.region(), endpoint),
+                        request.accountId(), emrLaunch(address != null)));
             }
         }
         if (!core || !hbaseOnS3(yarn)) {
@@ -1958,7 +1960,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             if (reachesS3) {
                 String endpoint = flociEndpointOn(name);
                 Optional<SessionCreds> credentials = newSession(name,
-                        hiveMetastore != null ? hiveMetastore.role() : yarn.hbase().role(), accountId, endpoint);
+                        hiveMetastore != null ? hiveMetastore.role() : yarn.hbase().role(), accountId, region,
+                        endpoint);
                 spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId,
                         emrLaunch(metadataServed)));
                 if (hiveMetastore != null) {
@@ -2002,7 +2005,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             EngineCluster run = new EngineCluster(accountId, region, host, role, queryEngine, imageId, newSecret());
             engineClusters.put(clusterId, run);
             String endpoint = flociEndpointOn(hdfsName(clusterId));
-            Optional<SessionCreds> credentials = newSession(name, role, accountId, endpoint);
+            Optional<SessionCreds> credentials = newSession(name, role, accountId, region, endpoint);
             // Known before it starts, so a teardown while it starts removes it.
             runningEngines.add(name);
             try {
@@ -2102,7 +2105,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         QueryEngine queryEngine = run.queryEngine();
         EmrQueryEngine engine = queryEngine.engine();
         String endpoint = flociEndpointOn(hdfsName(clusterId));
-        Optional<SessionCreds> credentials = newSession(name, run.role(), run.accountId(), endpoint);
+        Optional<SessionCreds> credentials = newSession(name, run.role(), run.accountId(), run.region(), endpoint);
         // Known before it starts, so a teardown while it starts removes it.
         runningEngines.add(name);
         workerStarts.put(name, new WorkerStart(run.secret(), workerImage(run, node)));
@@ -2468,8 +2471,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
 
     // A session of role for the container named so, which reaches Floci's S3 at endpoint with it, held until the
     // container goes (releaseSession); empty where IAM holds no such role, the container keeping its account's
-    // credentials then.
-    private Optional<SessionCreds> newSession(String name, String role, String accountId, String endpoint) {
+    // credentials then. Under IAM enforcement a role EC2 may not assume for the cluster is refused (EmrRoleTrust).
+    private Optional<SessionCreds> newSession(String name, String role, String accountId, String region,
+                                              String endpoint) {
+        roleTrust.requireInstanceRole(role, accountId, region);
         Optional<SessionCreds> credentials = roleCredentials.forRole(role, accountId, name);
         sessions.put(name, new MetastoreSession(accountId, credentials.map(SessionCreds::accessKeyId).orElse(null),
                 endpoint));
@@ -2488,13 +2493,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     @Override
-    public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+    public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId, String region) {
         if (role == null) {
             return Optional.empty();
         }
         // Made once, a step racing another for it taking the same, named for the cluster's primary node.
-        return Optional.ofNullable(instanceSessions.computeIfAbsent(clusterId, known -> new InstanceSession(accountId,
-                roleCredentials.forRole(role, accountId, hdfsName(known)).orElse(null))).credentials());
+        return Optional.ofNullable(instanceSessions.computeIfAbsent(clusterId, known -> {
+            roleTrust.requireInstanceRole(role, accountId, region);
+            return new InstanceSession(accountId,
+                    roleCredentials.forRole(role, accountId, hdfsName(known)).orElse(null));
+        }).credentials());
     }
 
     // The session the cluster's YARN applications reached S3 with goes with its storage, or with Floci's containers.

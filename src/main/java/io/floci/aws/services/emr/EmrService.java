@@ -215,6 +215,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private final SessionServers sessionServers;
     private final SessionOwner sessionOwner = new SessionOwner();
     private final IamService iamService;
+    // Whether a cluster may have a session of what runs on it; required where a container runs on one.
+    private final EmrRoleTrust roleTrust;
     // Attaches the instance groups' automatic scaling policies through Application Auto Scaling and CloudWatch, and
     // whose to put in line. Attaching one takes Application Auto Scaling's lock of the group's target, which its alarm
     // actions hold as they call this service, so it runs only where events are delivered: never in a call, nor
@@ -426,8 +428,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     public EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                       EmrEventPublisher eventPublisher, EmrServerlessSparkRunner sparkRunner,
                       EmrBootstrapRunner bootstrapRunner, EmrClusterStorage clusterStorage,
-                      EmrReleaseImages releaseImages, IamService iamService, SparkConnectProxy proxy,
-                      EmrAutomaticScaling automaticScaling) {
+                      EmrReleaseImages releaseImages, IamService iamService, EmrRoleTrust roleTrust,
+                      SparkConnectProxy proxy, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, Clock.systemUTC(),
                 Wakeups.timer(Clock.systemUTC()),
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
@@ -435,7 +437,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? clusterStorage : null,
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? releaseImages : null,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-step-", 0).factory()),
-                iamService,
+                iamService, roleTrust,
                 new SessionServers(SessionServers.Kind.SPARK_CONNECT,
                         RUNNER_DOCKER.equalsIgnoreCase(config.services().emr().runnerMode()) ? sparkRunner : null,
                         Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-session-", 0).factory()),
@@ -446,15 +448,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, null, null, null, null,
-                Runnable::run, null, automaticScaling);
+                Runnable::run, null, null, automaticScaling);
     }
 
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService, EmrAutomaticScaling automaticScaling) {
+               Executor stepExecutor, IamService iamService, EmrRoleTrust roleTrust,
+               EmrAutomaticScaling automaticScaling) {
         this(storageFactory, config, regionResolver, eventPublisher, clock, wakeups, sparkRunner, bootstrapRunner,
-                clusterStorage, releaseImages, stepExecutor, iamService,
+                clusterStorage, releaseImages, stepExecutor, iamService, roleTrust,
                 new SessionServers(SessionServers.Kind.SPARK_CONNECT, sparkRunner, stepExecutor, null,
                         (host, port) -> "not probed", clock), automaticScaling);
     }
@@ -462,7 +465,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     EmrService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                EmrEventPublisher eventPublisher, Clock clock, Wakeups wakeups, SparkJobRunner sparkRunner,
                BootstrapRunner bootstrapRunner, ClusterStorage clusterStorage, ReleaseImages releaseImages,
-               Executor stepExecutor, IamService iamService, SessionServers sessionServers,
+               Executor stepExecutor, IamService iamService, EmrRoleTrust roleTrust, SessionServers sessionServers,
                EmrAutomaticScaling automaticScaling) {
         this.sessionServers = sessionServers;
         this.automaticScaling = Objects.requireNonNull(automaticScaling, "automaticScaling");
@@ -488,6 +491,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.releaseImages = releaseImages;
         this.stepExecutor = stepExecutor;
         this.iamService = iamService;
+        this.roleTrust = roleTrust;
         this.imageTemplate = config.services().emr().imageTemplate().orElse(null);
         this.hiveImageTemplate = config.services().emr().hiveImageTemplate().orElse(null);
         this.dockerNetwork = config.services().emr().dockerNetwork().orElse(null);
@@ -1298,7 +1302,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
                 .listeningOn(listenPort);
         ClusterPreparation preparation = new ClusterPreparation(cluster.getId(), accountId, region,
-                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary());
+                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary(), onCluster.instanceRole());
         clusterRuns.put(runId, cluster.getId());
         return new CommandLaunch(job, preparation, cluster.getId(), generationOf(accountId), teardownsOf(accountId));
     }
@@ -1812,7 +1816,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 EmrSparkSteps.hadoopEnvironment(cluster.getConfigurations(), SNAPSHOT_MAPPER), null)
                 .listeningOn(EmrSessions.SPARK_CONNECT_PORT);
         sessionServers.launch(job, new ClusterPreparation(cluster.getId(), accountId, region,
-                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary()), sessionOwner);
+                onCluster.releaseImage(), onCluster.hdfs(), onCluster.primary(), onCluster.instanceRole()),
+                sessionOwner);
     }
 
     /**
@@ -3962,10 +3967,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * Where a container runs on the cluster, a step's or a session's server's: the cluster's storage, where it is made
      * (null for none); the image, the one its bootstrap left, which holds what its release's does, else the template's;
      * the release's image, resolved on the container's thread, for a cluster whose bootstrap left none; what starts
-     * the cluster's HDFS on its primary node; and that node.
+     * the cluster's HDFS on its primary node; that node; and the role of its EC2 instance profile, null for none.
      */
     private record OnCluster(SparkJobRunner.Storage storage, String image, Supplier<String> releaseImage,
-                             BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                             BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs,
+                             Instance primary, String instanceRole) {
     }
 
     /**
@@ -4021,9 +4027,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                             stopped);
                     return flinkRole == null || !flinkRole.equals(job.executionRole()) ? onNodes
                             : onNodes.withInstanceSession(
-                                    clusterStorage.instanceSession(clusterId, flinkRole, accountId).orElse(null));
+                                    clusterStorage.instanceSession(clusterId, flinkRole, accountId, region)
+                                            .orElse(null));
                 };
-        return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1));
+        return new OnCluster(volumes, image, releaseImage, hdfs, nodeInstance(cluster, accountId, 0, 1),
+                instanceProfileRole(cluster, accountId));
     }
 
     /** A step handed to a thread: whose it is, where, and under which reset. */
@@ -4104,7 +4112,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             String refusal = flinkMissing ? EmrSparkSteps.FLINK_NOT_RUN
                     : sqoopMissing ? EmrSparkSteps.SQOOP_NOT_RUN : EmrSparkSteps.NOT_RUN;
             onThread(accountId, () -> runStep(job, refusal, launch, onCluster.releaseImage(), onCluster.hdfs(),
-                    containerLogs, onCluster.primary()));
+                    containerLogs, onCluster.primary(), onCluster.instanceRole()));
         }
 
         @Override
@@ -4162,7 +4170,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      * What a step's thread, or a session's server's, does on the cluster before its driver runs: the release's image
      * resolved, where the cluster names none of its own; and, for a job on the cluster's storage, that storage made,
      * the primary node's instance metadata placed, the actions of nodes a resize added run, and its HDFS running, which
-     * the job then runs on. A job a cancel, its cluster's end or a reset has passed makes none of it. Afterwards the
+     * the job then runs on; and, under IAM enforcement, its role refused where the cluster may not have it
+     * ({@link EmrRoleTrust}). A job a cancel, its cluster's end or a reset has passed makes none of it. Afterwards the
      * image may go once a newer one of its kind is made, and the metadata address to another.
      */
     private final class ClusterPreparation implements SessionServers.Preparation {
@@ -4173,18 +4182,21 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         private final Supplier<String> releaseImage;
         private final BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs;
         private final Instance primary;
+        private final String instanceRole;
         private String image;
         private String address;
         private boolean counted;
 
         ClusterPreparation(String clusterId, String accountId, String region, Supplier<String> releaseImage,
-                           BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, Instance primary) {
+                           BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs,
+                           Instance primary, String instanceRole) {
             this.clusterId = clusterId;
             this.accountId = accountId;
             this.region = region;
             this.releaseImage = releaseImage;
             this.hdfs = hdfs;
             this.primary = primary;
+            this.instanceRole = instanceRole;
         }
 
         @Override
@@ -4207,6 +4219,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // On the network the address is on, which a cluster that runs no HDFS gives its storage alone.
                 running = running.onStorage(place != null ? storage.withMetadata(place.network(), address) : storage);
             }
+            // Last, so that nothing of the preparation is between it and the session the runner makes of the role.
+            RequestScopes.runAs(accountId, region, () -> Objects.requireNonNull(roleTrust, "roleTrust")
+                    .requireAssumable(job.executionRole(), instanceRole, accountId, region));
             return running;
         }
 
@@ -4233,7 +4248,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // failure to make it fails the step.
     private void runStep(SparkJobRunner.Job job, String refusal, StepLaunch launch, Supplier<String> releaseImage,
                          BiFunction<SparkJobRunner.Job, BooleanSupplier, SparkJobRunner.Storage> hdfs, String containerLogs,
-                         Instance primary) {
+                         Instance primary, String instanceRole) {
         String failure;
         if (job == null) {
             failure = refusal;
@@ -4241,7 +4256,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             SparkJobRunner.Outcome outcome;
             StepProgress progress = new StepProgress(launch);
             ClusterPreparation preparation = new ClusterPreparation(launch.clusterId(), launch.accountId(),
-                    launch.region(), releaseImage, hdfs, primary);
+                    launch.region(), releaseImage, hdfs, primary, instanceRole);
             try {
                 outcome = sparkRunner.run(preparation.prepare(job, progress::cancelled), progress);
             } catch (ClusterStorage.Stopped e) {

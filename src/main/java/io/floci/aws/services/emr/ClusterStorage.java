@@ -387,9 +387,10 @@ public interface ClusterStorage {
      * A session of {@code role}, the role of cluster {@code clusterId}'s EC2 instance profile, in {@code accountId},
      * for what its steps leave running on its YARN past their own end, as a Flink session's JobManager and
      * TaskManagers: the same one each time, held until the cluster's storage is removed or Floci's containers stop;
-     * empty where IAM holds no such role, which then reaches S3 with its account's credentials.
+     * empty where IAM holds no such role, which then reaches S3 with its account's credentials. Under IAM enforcement a
+     * role EC2 may not assume for the cluster is refused with an {@link IllegalArgumentException}.
      */
-    default Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+    default Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId, String region) {
         return Optional.empty();
     }
 

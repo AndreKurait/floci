@@ -54,6 +54,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -83,9 +84,10 @@ class EmrBootstrapRunnerTest {
     private final ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
     private final LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
     private final LambdaExecutionRoleCredentials roleCredentials = mock(LambdaExecutionRoleCredentials.class);
+    private final EmrRoleTrust roleTrust = mock(EmrRoleTrust.class);
     private final S3Service s3 = mock(S3Service.class);
     private final EmrBootstrapRunner runner =
-            new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, s3, config);
+            new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, roleTrust, s3, config);
     // What the runner put in S3, by bucket and key, gunzipped: read as it is put, as its files then go.
     private final Map<String, String> uploaded = new LinkedHashMap<>();
 
@@ -124,7 +126,8 @@ class EmrBootstrapRunnerTest {
                 new IamRole("AROAEMR", "emr-ec2", "/", otherAccountsRole, "{}")));
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
-                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), s3, config);
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust, s3,
+                config);
         BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
                 null, otherAccountsRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
 
@@ -138,12 +141,28 @@ class EmrBootstrapRunnerTest {
     }
 
     @Test
+    void aRoleTheClusterMayNotHaveRunsNoAction() {
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2";
+        doThrow(new IllegalArgumentException("The role " + role + " does not trust ec2.amazonaws.com."))
+                .when(roleTrust).requireInstanceRole(role, ACCOUNT, REGION);
+
+        BootstrapRunner.Outcome outcome = runner.run(new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION,
+                "emr-7.5.0", null, null, role, List.of(action("s3://bucket/bootstrap/install.sh")), null), () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun("The role " + role + " does not trust ec2.amazonaws.com."),
+                outcome);
+        verify(roleCredentials, never()).forRole(any(), any(), any());
+        verify(lifecycle, never()).createAndStart(any());
+    }
+
+    @Test
     void aRoleIamDoesNotHoldRunsNoActionUnderEnforcement() {
         String missingRole = "arn:aws:iam::" + ACCOUNT + ":role/missing";
         IamService iam = mock(IamService.class);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
-                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), s3, config);
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust, s3,
+                config);
         BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
                 null, missingRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
 

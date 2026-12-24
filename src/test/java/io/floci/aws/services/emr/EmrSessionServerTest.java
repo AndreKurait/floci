@@ -31,6 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -77,6 +80,20 @@ class EmrSessionServerTest {
         // On the cluster's storage, its HDFS running, as a step's driver is.
         assertNotNull(job.storage());
         assertTrue(fixture.clusterStorage.created.contains(clusterId), fixture.clusterStorage.created.toString());
+    }
+
+    @Test
+    void aSessionWhoseRoleTheClusterMayNotHaveFailsWithoutAServer() {
+        doThrow(new IllegalArgumentException("not trusted"))
+                .when(fixture.roleTrust).requireAssumable(eq(ROLE), any(), any(), any());
+        String clusterId = sessionCluster();
+        String sessionId = service.startSession(clusterId, new EmrSessions.Request("notebook", ROLE, null, null,
+                null, null, Map.of())).getId();
+
+        EmrSession failed = awaitState(clusterId, sessionId, "FAILED");
+
+        assertTrue(failed.getStateChangeReason().contains("not trusted"), failed.getStateChangeReason());
+        assertTrue(runner.jobs.isEmpty(), runner.jobs.toString());
     }
 
     @Test

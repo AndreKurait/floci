@@ -65,6 +65,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -3113,6 +3114,37 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aStepWhoseRoleTheClusterMayNotHaveFailsWithoutRunning() {
+        String instanceRole = "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2";
+        String runtimeRole = "arn:aws:iam::" + ACCOUNT + ":role/step";
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn(instanceRole);
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        doThrow(new IllegalArgumentException("not trusted"))
+                .when(withIam.roleTrust).requireAssumable(runtimeRole, instanceRole, ACCOUNT, REGION);
+        EmrStep runtime = sparkStep("runtime", "CONTINUE");
+        runtime.setExecutionRoleArn(runtimeRole);
+        EmrCluster requested = cluster("untrusted", true, runtime, sparkStep("profile", "CONTINUE"));
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+
+        String clusterId = withIam.service.runJobFlow(requested, REGION).getId();
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        EmrStep failed = withIam.service.describeStep(clusterId, runtime.getId());
+        assertEquals("FAILED", failed.getState());
+        assertTrue(failed.getFailureMessage().contains("not trusted"), failed.getFailureMessage());
+        // The next one, which runs as the instance profile's role, is asked for as that.
+        assertEquals(List.of(instanceRole), runner.jobs.stream().map(SparkJobRunner.Job::executionRole).toList());
+        verify(withIam.roleTrust).requireAssumable(instanceRole, instanceRole, ACCOUNT, REGION);
+    }
+
+    @Test
     void aJobFlowRoleArnOfAnotherAccountOrPathNamesNoProfile() {
         // The instance profile is read as IAM's passed-role check reads it: by its name or by its own ARN, so an ARN
         // of another account or path, which that check finds no role for, gives the steps no role either.
@@ -3162,7 +3194,7 @@ class EmrServiceContainerStepsTest {
             new EmrService(new InMemoryStorageFactory(ACCOUNT), config, regionResolver,
                     new EmrEventPublisher(mock(EventBridgeService.class), JacksonConfig.jsonMapper(), regionResolver),
                     sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class),
-                    mock(SparkConnectProxy.class), mock(EmrAutomaticScaling.class))
+                    mock(EmrRoleTrust.class), mock(SparkConnectProxy.class), mock(EmrAutomaticScaling.class))
                     .shutdown();
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr");
