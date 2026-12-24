@@ -181,26 +181,24 @@ public class SesContactService implements SesTaggable {
                 .toList();
     }
 
-    public ContactList updateContactList(String name, String description, boolean descriptionPresent,
-                                         List<Topic> topics, String region) {
+    /** Replaces the description and the topics: a {@code null} removes the stored value, as SES does. */
+    public ContactList updateContactList(String name, String description, List<Topic> topics, String region) {
         validateContactListInput(name, description, topics);
         String key = contactListKey(region, name);
-        ContactList existing;
-        // Read and write under the lock deletion takes, so an update cannot put back a list a
-        // concurrent delete has just removed.
+        ContactList updated = new ContactList(name);
+        updated.setTopics(topics);
+        updated.setDescription(description == null || description.isEmpty() ? null : description);
+        // The lock keeps tags and deletions made meanwhile; storing a new object instead of changing the
+        // live one keeps a concurrent read or update from seeing half of this one.
         synchronized (contactMutationLock) {
-            existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
-            if (topics != null) {
-                existing.setTopics(topics);
-            }
-            if (descriptionPresent) {
-                existing.setDescription(description);
-            }
-            existing.setLastUpdatedTimestamp(Instant.now(clock));
-            contactListStore.put(key, existing);
+            ContactList existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
+            updated.setTags(existing.getTags());
+            updated.setCreatedTimestamp(existing.getCreatedTimestamp());
+            updated.setLastUpdatedTimestamp(Instant.now(clock));
+            contactListStore.put(key, updated);
         }
         LOG.infov("Updated SES contact list: {0} in region {1}", name, region);
-        return existing;
+        return updated;
     }
 
     public void deleteContactList(String name, String region) {
@@ -541,12 +539,17 @@ public class SesContactService implements SesTaggable {
             explicit.add(p.getTopicName());
         }
         List<TopicPreference> defaults = new ArrayList<>();
-        for (Topic t : list.getTopics()) {
+        for (Topic t : topicsOf(list)) {
             if (!explicit.contains(t.getTopicName())) {
                 defaults.add(new TopicPreference(t.getTopicName(), t.getDefaultSubscriptionStatus()));
             }
         }
         return defaults;
+    }
+
+    private static List<Topic> topicsOf(ContactList list) {
+        List<Topic> topics = list.getTopics();
+        return topics == null ? List.of() : topics;
     }
 
     private static AwsException contactNotFound(String emailAddress) {
@@ -577,7 +580,7 @@ public class SesContactService implements SesTaggable {
         ContactList list = getContactList(listName, region);
         if (prefs != null && !prefs.isEmpty()) {
             Set<String> topicNames = new HashSet<>();
-            for (Topic t : list.getTopics()) {
+            for (Topic t : topicsOf(list)) {
                 topicNames.add(t.getTopicName());
             }
             for (TopicPreference p : prefs) {
@@ -694,10 +697,7 @@ public class SesContactService implements SesTaggable {
     }
 
     public String defaultTopicStatus(ContactList list, String topicName) {
-        if (list.getTopics() == null) {
-            return null;
-        }
-        for (Topic topic : list.getTopics()) {
+        for (Topic topic : topicsOf(list)) {
             if (topicName.equals(topic.getTopicName())) {
                 return topic.getDefaultSubscriptionStatus();
             }

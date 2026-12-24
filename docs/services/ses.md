@@ -576,8 +576,8 @@ The body shapes are vendored in `src/main/resources/aws/sesv2-request-shapes.jso
 
 A stack makes the account's contact list with
 [`AWS::SES::ContactList`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ses-contactlist.html).
-It fails when the account has one in the Region, as `CreateContactList` does. An update leaves a `Description` or
-`Topics` that the template drops, and a deleted stack takes the contacts with the list.
+It fails when the account has one in the Region, as `CreateContactList` does. An update removes a `Description` or
+`Topics` that the template drops, as `UpdateContactList` does, and a deleted stack takes the contacts with the list.
 
 ### CloudFormation tenants, pools, verification templates, filters and VDM
 

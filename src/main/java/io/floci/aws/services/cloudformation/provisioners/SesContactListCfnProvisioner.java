@@ -51,12 +51,11 @@ public class SesContactListCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             String declared = text(values, "ContactListName");
             String name = declared != null ? declared : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false);
-            contacts.createContactList(name, description, topics == null ? List.of() : topics, listed(tags), region);
+            contacts.createContactList(name, description, topics, listed(tags), region);
             r.setPhysicalId(name);
         } else {
             String name = r.getPhysicalId();
-            change(r, name, tags, ctx,
-                    () -> contacts.updateContactList(name, description, description != null, topics, region));
+            change(r, name, tags, ctx, () -> contacts.updateContactList(name, description, topics, region));
         }
         settle(r, tags, digest);
     }
@@ -84,9 +83,7 @@ public class SesContactListCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
-        List<Topic> topics = topics(held.path("Topics"));
-        contacts.updateContactList(physicalId, text(held, "Description"), true, topics == null ? List.of() : topics,
-                region);
+        contacts.updateContactList(physicalId, text(held, "Description"), topics(held.path("Topics")), region);
     }
 
     @Override
