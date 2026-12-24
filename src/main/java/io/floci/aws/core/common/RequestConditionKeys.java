@@ -473,7 +473,8 @@ final class RequestConditionKeys {
      * The resource {@code action}'s {@code key}, whose value is an ARN and whose member is a format of members, is the
      * ARN of, where the format's place {@link PlacedResource#place} gives it by its ID: the guardrail Bedrock's
      * {@code bedrock:GuardrailIdentifier} holds the ARN of, ahead of its version, which a request names by its ID or
-     * its ARN. Null when the table gives none.
+     * its ARN. So is a key whose one member gives the resource by its name alone ({@link PlacedResource#nameAlone}):
+     * the thing {@code iot:thingArn} holds the ARN of, by its {@code thingName}. Null when the table gives none.
      */
     static PlacedResource placedResource(String action, String key) {
         return ArnResources.PLACED.getOrDefault(action, Map.of()).get(key);
@@ -483,7 +484,7 @@ final class RequestConditionKeys {
      * A resource of type {@code type} of {@code namespace}, the action's, whose ARN ends in the ID the place
      * {@code place} of a key's format of members holds ({@link RequestResources#idArn}).
      */
-    record PlacedResource(String namespace, String type, String place) {}
+    record PlacedResource(String namespace, String type, String place, boolean nameAlone) {}
 
     /**
      * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, as
@@ -503,13 +504,15 @@ final class RequestConditionKeys {
                             + " of " + action.getKey() + " a resource, no key holding an ARN read from one member");
                 }
                 JsonNode entry = key.getValue();
-                if (entry.has("place")) {
+                if (entry.has("place") || entry.has("name")) {
+                    boolean nameAlone = entry.has("name");
                     PlacedResource placed = new PlacedResource(action.getKey().substring(0,
                             action.getKey().indexOf(':')), JsonNodes.asText(entry.path("type")),
-                            JsonNodes.asText(entry.path("place")));
+                            JsonNodes.asText(entry.path(nameAlone ? "name" : "place")), nameAlone);
                     String member = members(action.getKey(), key.getKey()).getFirst();
                     if (!RequestResourceMembers.table().formats().getOrDefault(placed.namespace(), Map.of())
-                            .containsKey(placed.type()) || !member.contains("{" + placed.place() + "}")) {
+                            .containsKey(placed.type()) || !(nameAlone ? member.equals(placed.place())
+                            : member.contains("{" + placed.place() + "}"))) {
                         throw new IllegalStateException("The request condition key table gives " + key.getKey()
                                 + " of " + action.getKey() + " the resource type " + placed.type() + " in the place "
                                 + placed.place() + ", which the request resources table or the key's member does not "

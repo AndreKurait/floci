@@ -1713,9 +1713,30 @@ public class IamConditionContextResolver {
         return requestConditionSpelling(action.substring(0, action.indexOf(':')));
     }
 
-    /** The generated condition keys of an SDK input, including members carried outside the wire body. */
+    /**
+     * As {@link #requestConditionsOfBody(String, JsonNode, RequestConditionSpelling, String, String, String)}, with no
+     * key given the ARN of a resource the input names by its ID or name.
+     */
     public static Map<String, List<String>> requestConditionsOfBody(String operation, JsonNode body,
                                                                      RequestConditionSpelling spelling) {
+        return requestConditionsOfBody(operation, body, spelling, FINDING_NOTHING);
+    }
+
+    /**
+     * The generated condition keys of an SDK input, including members carried outside the wire body. A key holding the
+     * ARN of a resource the input gives by its ID or its name ({@link RequestConditionKeys#placedResource}) holds the
+     * one of that resource in {@code region} of {@code accountId}, those of the request.
+     */
+    static Map<String, List<String>> requestConditionsOfBody(String operation, JsonNode body,
+                                                             RequestConditionSpelling spelling, String partition,
+                                                             String region, String accountId) {
+        return requestConditionsOfBody(operation, body, spelling, new ValueArns(FINDING_NOTHING.found(),
+                idArns(partition, region, accountId)));
+    }
+
+    private static Map<String, List<String>> requestConditionsOfBody(String operation, JsonNode body,
+                                                                     RequestConditionSpelling spelling,
+                                                                     ValueArns valueArns) {
         String entry = RequestConditionKeys.entry(requestAction(operation), operation);
         JsonNode json = body == null || spelling == null ? body : spelling.requestBody(body);
         Set<String> unselected = RequestResources.unselectedOfBody(operation, body);
@@ -1736,7 +1757,7 @@ public class IamConditionContextResolver {
             return json != null && !unselected.contains(input) && json.hasNonNull(input);
         };
         Map<String, List<String>> conditions = requestConditions(entry,
-                member -> formattedValues(entry, member, values), filled, has, NAMING_NOTHING, FINDING_NOTHING, spelling);
+                member -> formattedValues(entry, member, values), filled, has, NAMING_NOTHING, valueArns, spelling);
         return conditions == null ? Map.of() : Map.copyOf(conditions);
     }
 
@@ -2228,7 +2249,11 @@ public class IamConditionContextResolver {
      * ({@link ValueArns#placed}).
      */
     private BiFunction<RequestConditionKeys.PlacedResource, String, String> idArns(String region, String accountId) {
-        String partition = regionResolver.partitionForRegion(region);
+        return idArns(regionResolver.partitionForRegion(region), region, accountId);
+    }
+
+    private static BiFunction<RequestConditionKeys.PlacedResource, String, String> idArns(
+            String partition, String region, String accountId) {
         return (resource, id) -> RequestResources.idArn(resource.namespace(), resource.type(), id, partition, region,
                 accountId);
     }
@@ -2257,11 +2282,14 @@ public class IamConditionContextResolver {
     /**
      * The values of a key's format's place naming its resource by its ID, each the ARN {@code arnOf} gives that ID,
      * where it gives one; a value meant as an ARN, even a malformed one, which the service refuses rather than reading
-     * as an ID, or blank, is kept as it is.
+     * as an ID, or blank, is kept as it is. A place holding a name alone
+     * ({@link RequestConditionKeys.PlacedResource#nameAlone}) is a name whatever it looks like: a thing named
+     * {@code arn:one} is {@code thing/arn:one}.
      */
-    private static List<String> placedValues(List<String> values, Function<String, String> arnOf) {
-        return values.stream().map(value -> value.isBlank() || AwsArnUtils.looksLikeArn(value) ? value
-                : Objects.requireNonNullElse(arnOf.apply(value), value)).toList();
+    private static List<String> placedValues(RequestConditionKeys.PlacedResource placed, List<String> values,
+                                             Function<String, String> arnOf) {
+        return values.stream().map(value -> value.isBlank() || !placed.nameAlone() && AwsArnUtils.looksLikeArn(value)
+                ? value : Objects.requireNonNullElse(arnOf.apply(value), value)).toList();
     }
 
     /**
@@ -2274,7 +2302,7 @@ public class IamConditionContextResolver {
         if (placed == null) {
             return List.of();
         }
-        return placedValues(values.apply(placed.place()), id -> RequestResources.idArn(placed.namespace(),
+        return placedValues(placed, values.apply(placed.place()), id -> RequestResources.idArn(placed.namespace(),
                 placed.type(), id, partition, region, accountId)).stream()
                 .filter(value -> !value.isBlank()).distinct().toList();
     }
@@ -2527,12 +2555,14 @@ public class IamConditionContextResolver {
                     }
                     String prefix = RequestConditionKeys.namePrefix(key);
                     // A format's place naming the resource by its ID holds the ARN of the resource of that ID: a
-                    // guardrail Bedrock's request names by its ID, ahead of its version.
+                    // guardrail Bedrock's request names by its ID, ahead of its version. So does a member giving
+                    // the resource by its name alone: the thing IoT's path names.
                     RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(action, key);
                     List<String> given = addressed(key, placed == null ? values.apply(member)
                             : formattedValues(action, member, place -> !place.equals(placed.place())
                                     ? values.apply(place)
-                                    : placedValues(values.apply(place), id -> valueArns.placed().apply(placed, id))));
+                                    : placedValues(placed, values.apply(place),
+                                            id -> valueArns.placed().apply(placed, id))));
                     // A member naming another service's resource gives the key the ARN that service finds it by,
                     // unless it gives an ARN of that resource's type: the Cloud Map namespace an ECS Service Connect
                     // configuration names by its name, the KMS key an S3 write names by its ID, an alias or the

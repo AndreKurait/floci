@@ -1342,11 +1342,17 @@
     "inspector2:CreateSbomExport": [
       "inspector2:ExpectedBucketOwner"
     ],
+    "iot:AttachThingPrincipal": [
+      "iot:thingArn"
+    ],
     "iot:CloseTunnel": [
       "iot:Delete"
     ],
     "iot:CreateDomainConfiguration": [
       "iot:DomainName"
+    ],
+    "iot:DetachThingPrincipal": [
+      "iot:thingArn"
     ],
     "iot:GetConnection": [
       "iot:IncludeSocketInformation"
@@ -4643,6 +4649,9 @@
     ],
     "iot:Topic": [
       "String"
+    ],
+    "iot:thingArn": [
+      "ARN"
     ],
     "kms:BypassPolicyLockoutSafetyCheck": [
       "Bool"
@@ -8653,6 +8662,11 @@
         "s3Destination.expectedBucketOwner"
       ]
     },
+    "iot:AttachThingPrincipal": {
+      "iot:thingArn": [
+        "/thingName"
+      ]
+    },
     "iot:CloseTunnel": {
       "iot:Delete": [
         "delete"
@@ -8661,6 +8675,11 @@
     "iot:CreateDomainConfiguration": {
       "iot:DomainName": [
         "domainName"
+      ]
+    },
+    "iot:DetachThingPrincipal": {
+      "iot:thingArn": [
+        "/thingName"
       ]
     },
     "iot:GetConnection": {
@@ -12899,11 +12918,17 @@
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "AccountId"
     },
+    "iot:AttachThingPrincipal": {
+      "/thingName": "ThingName"
+    },
     "iot:CloseTunnel": {
       "delete": "DeleteFlag"
     },
     "iot:CreateDomainConfiguration": {
       "domainName": "DomainName"
+    },
+    "iot:DetachThingPrincipal": {
+      "/thingName": "ThingName"
     },
     "iot:GetConnection": {
       "?includeSocketInformation": "IncludeSocketInformation"
@@ -15497,11 +15522,17 @@
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "string"
     },
+    "iot:AttachThingPrincipal": {
+      "/thingName": "string"
+    },
     "iot:CloseTunnel": {
       "delete": "boolean"
     },
     "iot:CreateDomainConfiguration": {
       "domainName": "string"
+    },
+    "iot:DetachThingPrincipal": {
+      "/thingName": "string"
     },
     "iot:GetConnection": {
       "?includeSocketInformation": "boolean"
@@ -16874,6 +16905,12 @@
     "elasticloadbalancing:SetSubnets": {
       "Subnets.member.*": "Subnets.*"
     },
+    "iot:AttachThingPrincipal": {
+      "/thingName": "thingName"
+    },
+    "iot:DetachThingPrincipal": {
+      "/thingName": "thingName"
+    },
     "iot:GetConnection": {
       "?includeSocketInformation": "includeSocketInformation"
     },
@@ -17513,8 +17550,10 @@
     "identitystore:UpdateIdentityStore": "json",
     "inspector2:CreateFindingsReport": "rest-json",
     "inspector2:CreateSbomExport": "rest-json",
+    "iot:AttachThingPrincipal": "rest-json",
     "iot:CloseTunnel": "json",
     "iot:CreateDomainConfiguration": "rest-json",
+    "iot:DetachThingPrincipal": "rest-json",
     "iot:GetConnection": "rest-json",
     "iot:GetThingConnectivityData": "rest-json",
     "iot:RotateTunnelAccessToken": "json",
@@ -19393,6 +19432,18 @@
         "fill": {
           "JobTemplateId": "jobTemplateId"
         }
+      }
+    },
+    "iot:AttachThingPrincipal": {
+      "iot:thingArn": {
+        "type": "thing",
+        "name": "/thingName"
+      }
+    },
+    "iot:DetachThingPrincipal": {
+      "iot:thingArn": {
+        "type": "thing",
+        "name": "/thingName"
       }
     },
     "s3:CopyObject": {

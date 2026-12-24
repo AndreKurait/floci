@@ -137,6 +137,24 @@ class RequestChecksMemberConditionsTest {
                 "eks:policyArn", List.of(policy));
     }
 
+    /** A guardrail an SDK input names by its ID is the one of that ID in the request's account and Region. */
+    @Test
+    void aGuardrailNamedByItsIdSuppliesItsArn() throws Exception {
+        assertContext("bedrock:InvokeModel", """
+                {"modelId":"model","guardrailIdentifier":"gr1","guardrailVersion":"2"}""",
+                "bedrock:GuardrailIdentifier", List.of("arn:aws:bedrock:us-east-1:000000000000:guardrail/gr1:2"));
+    }
+
+    /** A thing is named by its name alone, which may hold colons, so one that starts as an ARN does is a name too. */
+    @Test
+    void aThingsNameSuppliesItsArn() throws Exception {
+        for (String thing : List.of("lamp", "arn:aws:iot:us-east-1:000000000000:lamp")) {
+            assertContext("iot:AttachThingPrincipal", """
+                    {"thingName":"%s","principal":"arn:aws:iot:us-east-1:000000000000:cert/abc"}""".formatted(thing),
+                    "iot:thingArn", List.of("arn:aws:iot:us-east-1:000000000000:thing/" + thing));
+        }
+    }
+
     @Test
     void selectedTableNameMembersSupplyTheirConditionValues() throws Exception {
         assertContext("s3tables:GetTable", """

@@ -90,6 +90,30 @@ class CloudFormationIotIamIntegrationTest extends CloudFormationEnforcementFixtu
         deleteStack(caller(STACKS_ONLY, statement("Allow", detach, one)));
     }
 
+    /** The handler's requests carry {@code iot:thingArn}, the thing the attachment names, as a direct request does. */
+    @Test
+    void aCertificateIsAttachedAndDetachedOnlyForTheThingItsCallerMayUse() {
+        String certificate = inAccount(() -> iot.createKeysAndCertificate(false, REGION)).getCertificateArn();
+        inAccount(() -> iot.createThing("owner", Map.of(), REGION));
+        String template = resource("AWS::IoT::ThingPrincipalAttachment",
+                "\"ThingName\": \"owner\", \"Principal\": \"" + certificate + "\"");
+        String attach = "iot:AttachThingPrincipal";
+        String detach = "iot:DetachThingPrincipal";
+
+        assertCreateRefused(caller(STACKS_ONLY, forThing("Allow", attach, certificate, "other")), template, attach,
+                certificate);
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, IOT, forThing("Deny", attach, certificate, "owner")), template, attach,
+                certificate);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, forThing("Allow", attach, certificate, "owner")), template,
+                "CREATE_COMPLETE");
+
+        assertDeleteRefused(caller(STACKS_ONLY, IOT, forThing("Deny", detach, certificate, "owner")),
+                detach + " on resource: " + certificate);
+        deleteStack(caller(STACKS_ONLY, forThing("Allow", detach, certificate, "owner")));
+    }
+
     /** CloudFormation documents a certificate or an Amazon Cognito ID here; AttachPolicy is what takes a thing group. */
     @Test
     void aPolicyIsNotAttachedToAThingGroupByAStack() {
@@ -170,6 +194,14 @@ class CloudFormationIotIamIntegrationTest extends CloudFormationEnforcementFixtu
 
     private static String thingType(boolean deprecated) {
         return resource("AWS::IoT::ThingType", "\"ThingTypeName\": \"kind\", \"DeprecateThingType\": " + deprecated);
+    }
+
+    /** A statement for {@code certificate} alone, where the request's thing is {@code thing}. */
+    private String forThing(String effect, String action, String certificate, String thing) {
+        return """
+                {"Effect": "%s", "Action": "%s", "Resource": "%s",
+                 "Condition": {"ArnEquals": {"iot:thingArn": "arn:aws:iot:%s:%s:thing/%s"}}}"""
+                .formatted(effect, action, certificate, REGION, account, thing);
     }
 
     private void assertDeleteRefused(Map<String, String> caller, String action) {

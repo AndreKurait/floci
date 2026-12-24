@@ -143,6 +143,54 @@ class IotPrincipalIamIntegrationTest {
         principal(Method.DELETE, thing, one).statusCode(200);
     }
 
+    /**
+     * AWS gives both operations {@code iot:thingArn}, the ARN of the thing, beside the certificate as their resource.
+     * A thing's name may hold colons, so one that starts as an ARN does is a name all the same.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"thing-", "arn:aws:iot:us-east-1:000000000000:thing-"})
+    void aCertificateIsAttachedAndDetachedOnlyForTheThingAPolicyNames(String named) {
+        String certificate = certificate();
+        String one = thingNamed(named, certificate);
+        String other = thingNamed(named, certificate);
+
+        may(forThing("Allow", "iot:AttachThingPrincipal", certificate, "ArnEquals", one));
+        refused(principal(Method.PUT, other, certificate), "iot:AttachThingPrincipal", certificate);
+        principal(Method.PUT, one, certificate).statusCode(200);
+        assertPrincipals(one, certificate, true);
+        assertPrincipals(other, certificate, false);
+
+        may(forThing("Allow", "iot:DetachThingPrincipal", certificate, "ArnEquals", other));
+        refused(principal(Method.DELETE, one, certificate), "iot:DetachThingPrincipal", certificate);
+        assertPrincipals(one, certificate, true);
+        may(forThing("Allow", "iot:DetachThingPrincipal", certificate, "ArnEquals", one));
+        principal(Method.DELETE, one, certificate).statusCode(200);
+        assertPrincipals(one, certificate, false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"thing-", "arn:aws:iot:us-east-1:000000000000:thing-"})
+    void aDenyOnOneThingKeepsCertificatesFromItAlone(String named) {
+        String certificate = certificate();
+        String one = thingNamed(named, certificate);
+        String other = thingNamed(named, certificate);
+
+        may(statement("Allow", "iot:*", "*"),
+                forThing("Deny", "iot:AttachThingPrincipal", certificate, "StringEquals", one));
+        refused(principal(Method.PUT, one, certificate), "iot:AttachThingPrincipal", certificate);
+        assertPrincipals(one, certificate, false);
+        principal(Method.PUT, other, certificate).statusCode(200);
+
+        may(statement("Allow", "iot:*", "*"),
+                forThing("Deny", "iot:DetachThingPrincipal", certificate, "StringEquals", other));
+        refused(principal(Method.DELETE, other, certificate), "iot:DetachThingPrincipal", certificate);
+        assertPrincipals(other, certificate, true);
+        may(statement("Allow", "iot:*", "*"),
+                forThing("Deny", "iot:DetachThingPrincipal", certificate, "StringEquals", one));
+        principal(Method.DELETE, other, certificate).statusCode(200);
+        assertPrincipals(other, certificate, false);
+    }
+
     /** The V2 list is an operation of its own name, and AWS gives both the certificate as their resource. */
     @ParameterizedTest
     @CsvSource({"/principals/things, iot:ListPrincipalThings", "/principals/things-v2, iot:ListPrincipalThingsV2"})
@@ -239,6 +287,14 @@ class IotPrincipalIamIntegrationTest {
                 policyOf(String.join(",", statements)));
     }
 
+    /** A statement for {@code certificate} alone, where the request's thing is {@code thing}. */
+    private static String forThing(String effect, String action, String certificate, String operator, String thing) {
+        return """
+                {"Effect": "%s", "Action": "%s", "Resource": "%s",
+                 "Condition": {"%s": {"iot:thingArn": "arn:aws:iot:us-east-1:000000000000:thing/%s"}}}"""
+                .formatted(effect, action, certificate, operator, thing);
+    }
+
     private static void refused(ValidatableResponse response, String action, String resource) {
         response.statusCode(403).body(containsString(action + " on resource: " + resource));
     }
@@ -303,7 +359,11 @@ class IotPrincipalIamIntegrationTest {
 
     /** A thing that is detached from {@code principals} and deleted after the test. */
     private String thing(String... principals) {
-        String thing = uniqueName("thing-");
+        return thingNamed("thing-", principals);
+    }
+
+    private String thingNamed(String prefix, String... principals) {
+        String thing = uniqueName(prefix);
         admin().contentType("application/json").body("{}").when().post("/things/" + thing).then().statusCode(200);
         cleanup.register(() -> {
             for (String principal : principals) {

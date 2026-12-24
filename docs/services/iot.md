@@ -540,6 +540,9 @@ Attaching and detaching is checked on what is attached to. `AttachPolicy` and `D
 certificate or thing group in the body's `target`, and `AttachThingPrincipal`, `DetachThingPrincipal`,
 `ListPrincipalThings` and `ListPrincipalThingsV2` on the certificate in the `x-amzn-principal` header. Floci reads them
 nowhere else, and refuses a request without one or with more than one principal with `InvalidRequestException` (400).
+`AttachThingPrincipal` and `DetachThingPrincipal` also carry `iot:thingArn`, the ARN of the thing in their path, so a
+statement on a certificate can name the things it may be attached to or detached from. A stack's
+`AWS::IoT::ThingPrincipalAttachment` is decided the same way.
 `ListAttachedPolicies` acts on no resource, as on AWS, so only a statement on `*` allows it.
 
 The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is

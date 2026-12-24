@@ -1186,6 +1186,52 @@ def test_a_key_of_another_prefix_its_namespace_defines_is_read_by_name(monkeypat
     assert named_member("svc:CreateThing", "other:JobId", {"svc": model}) == ("svc", "jobId")
 
 
+def test_a_key_named_as_the_arn_of_a_type_is_read_from_the_member_of_its_name(monkeypatch, tmp_path):
+    # iot:thingArn is the ARN of a thing, whose one variable AttachThingPrincipal's path gives as its thingName.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {}))
+
+    def model(pattern: str | None, **more) -> dict:
+        found = json_model({"clusterName": {"shape": "Name"}, **more}, "rest-json")
+        found["shapes"]["Name"] = {"type": "string", **({"pattern": pattern} if pattern else {})}
+        return found
+
+    name = model("[a-zA-Z0-9:_-]+")
+    assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": name}) is None
+    monkeypatch.setattr(r, "NAMED_ARN_KEY_NAMESPACES", ("svc",))
+    assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": name}) == ("svc", "clusterName")
+    assert named_member("svc:CreateThing", "svc:TaskArn", {"svc": name}) is None
+    # A type of two variables, which the name alone gives no ARN of.
+    assert r.named_arn_type("svc", "svc:serviceArn") is None
+    assert r.named_arn_type("svc", "other:clusterArn") is None
+    # A member that may give an ARN as well, or whose model does not say, is none of a name alone.
+    for pattern in ("[a-zA-Z0-9:/_-]+", None):
+        assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": model(pattern)}) is None
+    # A member of the key's own name is read in its place.
+    assert named_member("svc:CreateThing", "svc:clusterArn", {"svc": model(
+        "[a-z]+", clusterArn={"shape": "String"})}) == ("svc", "clusterArn")
+
+    # The key holds the ARN of the resource of that name, where the reference gives it one.
+    members = {"svc:CreateThing": {"svc:clusterArn": ["/clusterName"]},
+               "svc:DeleteThing": {"svc:clusterArn": ["clusterArn"]}}
+    assert r.arn_key_resources(members, {"svc:clusterArn": ["ARN"]}) == {
+        "svc:CreateThing": {"svc:clusterArn": {"type": "cluster", "name": "/clusterName"}}}
+    with pytest.raises(ValueError, match="gives the key no ARN"):
+        r.arn_key_resources(members, {"svc:clusterArn": ["String"]})
+
+
+def test_the_vendored_table_gives_a_thing_principals_requests_the_arn_of_their_thing():
+    document = json.loads(OUTPUT.read_text())
+    assert document["keyTypes"]["iot:thingArn"] == ["ARN"]
+    for action in ("iot:AttachThingPrincipal", "iot:DetachThingPrincipal"):
+        assert document["actions"][action] == ["iot:thingArn"]
+        assert document["members"][action] == {"iot:thingArn": ["/thingName"]}
+        assert document["inputMembers"][action] == {"/thingName": "thingName"}
+        assert document["arnKeyResources"][action] == {"iot:thingArn": {"type": "thing", "name": "/thingName"}}
+        # The certificate stays what the request is checked on.
+        assert json.loads(m.REQUEST_RESOURCES.read_text())["operations"][action]["types"] == ["cert"]
+
+
 def test_the_vendored_table_reads_the_iot_jobs_data_planes_job_id_from_its_path():
     document = json.loads(OUTPUT.read_text())
     for action in ("iotjobsdata:DescribeJobExecution", "iotjobsdata:UpdateJobExecution"):
@@ -2265,10 +2311,11 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "ecs:task-definition", "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id",
+        "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id",
         "secretsmanager:KmsKeyArn", "secretsmanager:SecretId", "ses:MailManagerRuleSetArn",
         "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 68
+    assert sum(len(keys) for keys in resources.values()) == 70
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {

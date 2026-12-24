@@ -223,7 +223,8 @@ public final class RequestChecks {
                     .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
         }
         Map<String, List<String>> memberConditions = form == null
-                ? IamConditionContextResolver.requestConditionsOfBody(operation, body, spelling)
+                ? IamConditionContextResolver.requestConditionsOfBody(operation, body, spelling, partition, region,
+                        accountId)
                 : IamConditionContextResolver.requestConditionsOfForm(operation, form, spelling);
         // What each part is checked on, for a key of whether the parts are checked on the same resource.
         List<List<String>> partResources = targets.stream().map(RequestResources.Target::resources).toList();
