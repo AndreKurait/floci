@@ -86,6 +86,29 @@ class StepFunctionsS3KmsIamIntegrationTest {
         assertEncryptedWith(kmsKey);
     }
 
+    /** The policies read the ARN of the key a put names by its ID, as those of a direct put do. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Allow", "Deny"})
+    void aPolicyNamingTheKeyByItsArnHoldsForAPutNamingItByItsId(String effect) throws Exception {
+        Map<String, Object> task = put("s3:putObject", Map.of("ServerSideEncryption", "aws:kms",
+                "SSEKMSKeyId", kmsKey.substring(kmsKey.lastIndexOf('/') + 1)));
+        Map<String, Object> withTheKey = Map.of("Effect", effect, "Action", "s3:PutObject", "Resource", objectArn,
+                "Condition", Map.of("StringEquals",
+                        Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id", kmsKey)));
+        boolean allowed = "Allow".equals(effect);
+
+        Response completed = run(task, policy(List.of(withTheKey, Map.of("Effect", "Allow",
+                "Action", allowed ? List.of(GENERATE) : List.of(GENERATE, "s3:PutObject"), "Resource", "*"))));
+
+        if (allowed) {
+            assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+            assertEncryptedWith(kmsKey);
+        } else {
+            assertFailed(completed, "S3.AccessDeniedException");
+            assertEquals(404, object().statusCode());
+        }
+    }
+
     @Test
     void aPutNotEncryptedWithAKeyAsksForNoKey() throws Exception {
         Map<String, Object> task = put("s3:putObject", Map.of("ServerSideEncryption", "AES256"));

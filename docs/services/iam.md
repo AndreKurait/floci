@@ -5600,7 +5600,8 @@ floci populates:
   as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it in the
   caller's account and the bucket's Region, where S3 reads the key,
   `arn:aws:kms:us-east-1:123456789012:key/` followed by its ID, even for a presigned write signed for
-  another Region. A value KMS finds no key by gives the key no value, and a bucket's default
+  another Region. A write another service sends with a role, such as a Step Functions task's, holds the
+  same, found in the role's account. A value KMS finds no key by gives the key no value, and a bucket's default
   encryption fills neither key of the request creating an object or an upload. The S3 user guide's
   [page on SSE-KMS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html)
   says a policy gives the key "a key Amazon Resource Name (ARN) that is in the

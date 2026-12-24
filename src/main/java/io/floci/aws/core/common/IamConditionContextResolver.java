@@ -2894,12 +2894,13 @@ public class IamConditionContextResolver {
         // or PutObjectLegalHold's XML body (S3ObjectActions.retentionBodyConditions, legalHoldBodyConditions), are
         // the SDK input's members here: Retention.Mode, Retention.RetainUntilDate and LegalHold.Status.
         return switch (action) {
-            case "s3:PutObject" -> withObjectLockConditions(conditions, S3ObjectActions.objectCreationConditions(
-                    S3ObjectActions.headersOfMembers(request::value), clock.instant()));
-            case "s3:PutObjectRetention" -> withObjectLockConditions(conditions, S3ObjectActions.objectLockConditions(
+            case "s3:PutObject" -> withAbsentConditions(withAbsentConditions(conditions,
+                    S3ObjectActions.objectCreationConditions(S3ObjectActions.headersOfMembers(request::value),
+                            clock.instant())), sentEncryptionConditions(action, request, region, accountId));
+            case "s3:PutObjectRetention" -> withAbsentConditions(conditions, S3ObjectActions.objectLockConditions(
                     nestedText(body, "Retention", "Mode"), nestedText(body, "Retention", "RetainUntilDate"), null,
                     clock.instant()));
-            case "s3:PutObjectLegalHold" -> withObjectLockConditions(conditions, S3ObjectActions.objectLockConditions(
+            case "s3:PutObjectLegalHold" -> withAbsentConditions(conditions, S3ObjectActions.objectLockConditions(
                     null, null, nestedText(body, "LegalHold", "Status"), clock.instant()));
             case "eks:UpdateAccessEntry" -> {
                 // The table reads no member for this action, whose keys the filter reads from the request as well.
@@ -2920,18 +2921,28 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * {@code conditions} with the Object Lock keys a request sent as JSON sets ({@code s3:object-lock-mode},
-     * {@code s3:object-lock-retain-until-date}, {@code s3:object-lock-remaining-retention-days} and
-     * {@code s3:object-lock-legal-hold}), each where {@code conditions} has none of its own. As they are when
-     * {@code lock} is null.
+     * The encryption keys of an object's creation sent as JSON, the KMS key its {@code SSEKMSKeyId} names by its ID or
+     * an alias given as the key's ARN, as a direct one's header is ({@link #s3CreationConditionContext}): found in
+     * {@code accountId} and the bucket's Region, where S3 reads it.
      */
-    private static Map<String, List<String>> withObjectLockConditions(Map<String, List<String>> conditions,
-                                                                      Map<String, List<String>> lock) {
-        if (lock == null) {
+    private Map<String, List<String>> sentEncryptionConditions(String action, SentRequest request, String region,
+                                                               String accountId) {
+        return withFoundResourceArns(action, S3ObjectActions.encryptionConditions(
+                        request.value("ServerSideEncryption"), request.value("SSEKMSKeyId")),
+                accountId, s3BucketRegion(request.value("Bucket"), region));
+    }
+
+    /**
+     * {@code conditions} with the keys of {@code more} it has none of its own for, such as the Object Lock keys a
+     * request sent as JSON sets. As they are when {@code more} is null or empty.
+     */
+    private static Map<String, List<String>> withAbsentConditions(Map<String, List<String>> conditions,
+                                                                  Map<String, List<String>> more) {
+        if (more == null || more.isEmpty()) {
             return conditions;
         }
         Map<String, List<String>> with = conditions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(conditions);
-        lock.forEach(with::putIfAbsent);
+        more.forEach(with::putIfAbsent);
         return with;
     }
 
@@ -3788,10 +3799,14 @@ public class IamConditionContextResolver {
         String entry = RequestConditionKeys.entry(action, operation);
         Map<String, List<String>> conditions = S3ObjectActions.objectCreationConditions(
                 name -> sendsHeader(entry, routed, name) ? ctx.getHeaderString(name) : null, clock.instant());
-        String bucket = s3BucketName(ctx.getUriInfo().getPath());
-        String region = bucket == null || !s3Service.isResolvable() ? null
-                : s3Service.get().findBucketRegion(bucket).orElse(null);
-        return withFoundResourceArns(action, conditions, null, region);
+        return withFoundResourceArns(action, conditions, null,
+                s3BucketRegion(s3BucketName(ctx.getUriInfo().getPath()), null));
+    }
+
+    /** The Region of {@code bucket}, {@code unknown} where the request names none S3 holds. */
+    private String s3BucketRegion(String bucket, String unknown) {
+        return bucket == null || !s3Service.isResolvable() ? unknown
+                : s3Service.get().findBucketRegion(bucket).orElse(unknown);
     }
 
     /**

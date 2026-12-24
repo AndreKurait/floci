@@ -55,6 +55,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -3823,6 +3824,46 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("public-read"), carried.get("s3:x-amz-acl"));
         assertEquals(List.of("AES256"), carried.get("s3:x-amz-server-side-encryption"));
         assertEquals(List.of("GLACIER"), carried.get("s3:x-amz-storage-class"));
+    }
+
+    /**
+     * An object's creation sent as a role names its KMS key to the policies by the key's ARN, as a direct one does,
+     * whichever way it names the key: found in the account of the role. A name KMS finds no key by gives none.
+     */
+    @ParameterizedTest
+    @CsvSource({"1234abcd-12ab-34cd-56ef-1234567890ab, true", "alias/team, true",
+            "arn:aws:kms:us-east-1:222222222222:alias/team, true",
+            "arn:aws:kms:us-east-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab, true", "alias/gone, false"})
+    void aJsonObjectCreationNamesItsKmsKeyByTheKeysArn(String named, boolean found) {
+        String key = "arn:aws:kms:us-east-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+                String name = names.getFirst();
+                return "222222222222".equals(account) && "us-east-1".equals(region) && !"alias/gone".equals(name)
+                        ? Optional.of(key) : Optional.empty();
+            }
+        });
+        JsonNode put = json("""
+                {"Bucket":"orders","Key":"2026/report.csv","ServerSideEncryption":"aws:kms","SSEKMSKeyId":"%s"}"""
+                .formatted(named));
+
+        Map<String, List<String>> carried = reading.requestContexts("s3:PutObject",
+                SentRequest.json(put), "arn:aws:s3:::orders/2026/report.csv", "us-east-1",
+                "222222222222").getFirst();
+
+        assertEquals(List.of("aws:kms"), carried.get("s3:x-amz-server-side-encryption"));
+        assertEquals(found ? List.of(key) : null, carried.get("s3:x-amz-server-side-encryption-aws-kms-key-id"));
     }
 
     /**
