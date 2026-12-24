@@ -27,8 +27,10 @@ import static org.hamcrest.Matchers.startsWith;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class Ec2CreateFleetIntegrationTest {
 
+    /** An account of this class's own: instances elsewhere may use its open reservations. */
+    private static final String ACCOUNT = "731000000212";
     private static final String AUTH_HEADER =
-            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
+            "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260205/us-east-1/ec2/aws4_request";
     private static final String CONTRACT_IMAGE_ID = "ami-create-fleet-contract";
     private static String launchTemplateId;
 
@@ -132,7 +134,8 @@ class Ec2CreateFleetIntegrationTest {
                 .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
                 .formParam("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro")
                 .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
-                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId", Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"))
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId",
+                        Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT))
                 .formParam("LaunchTemplateConfigs.1.Overrides.1.AvailabilityZone", "us-east-1b")
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
@@ -157,7 +160,8 @@ class Ec2CreateFleetIntegrationTest {
                 .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
                 .formParam("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro")
                 .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
-                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId", Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"))
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId",
+                        Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT))
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .header("Authorization", AUTH_HEADER)
@@ -167,9 +171,9 @@ class Ec2CreateFleetIntegrationTest {
                 .statusCode(200)
                 .body("CreateFleetResponse.fleetInstanceSet.item.availabilityZone", equalTo("us-east-1b"))
                 .body("CreateFleetResponse.fleetInstanceSet.item.subnetId",
-                        equalTo(Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000")))
+                        equalTo(Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT)))
                 .body("CreateFleetResponse.fleetInstanceSet.item.launchTemplateAndOverrides.overrides.subnetId",
-                        equalTo(Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000")))
+                        equalTo(Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT)))
                 .body("CreateFleetResponse.fleetInstanceSet.item.launchTemplateAndOverrides.overrides.availabilityZone",
                         equalTo("us-east-1b"));
     }

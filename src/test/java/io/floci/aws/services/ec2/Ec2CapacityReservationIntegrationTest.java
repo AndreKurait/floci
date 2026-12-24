@@ -24,8 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class Ec2CapacityReservationIntegrationTest {
 
+    /** An account of this class's own: other classes leave reservations in the shared one. */
+    private static final String ACCOUNT = "731000000211";
     private static final String AUTH_HEADER =
-            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
+            "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260205/us-east-1/ec2/aws4_request";
 
     private static String capacityReservationId;
 

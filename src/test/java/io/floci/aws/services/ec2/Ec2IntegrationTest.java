@@ -63,6 +63,9 @@ class Ec2IntegrationTest {
     /** A second account, which reaches the default account's IPAM pools by id. */
     private static final String WORKLOAD_AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=000000000002/20260205/us-east-1/ec2/aws4_request";
+    /** An account no other class uses, for a read that must find nothing else. */
+    private static final String ISOLATED_AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=731000000210/20260205/us-east-1/ec2/aws4_request";
     private static final String IAM_AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
     private static final String PROFILE_BY_ARN = "my-app-role";
@@ -1767,7 +1770,7 @@ class Ec2IntegrationTest {
     void describeNatGatewaysInitiallyEmpty() {
         given()
             .formParam("Action", "DescribeNatGateways")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -4348,6 +4351,9 @@ class Ec2IntegrationTest {
             .formParam("Action", "DescribeNetworkInterfaces")
             .formParam("Filter.1.Name", "status")
             .formParam("Filter.1.Value.1", "available")
+            // The interface is in use. Other classes leave available ones in the account.
+            .formParam("Filter.2.Name", "network-interface-id")
+            .formParam("Filter.2.Value.1", networkInterfaceId)
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -4658,7 +4664,10 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("DescribeVolumesResponse.volumeSet.item.status", equalTo("available"));
+            // Other classes leave volumes too: assert the filter, not a count.
+            .body("DescribeVolumesResponse.volumeSet.item.findAll { it.status != 'available' }.size()", equalTo(0))
+            .body("DescribeVolumesResponse.volumeSet.item.findAll { it.volumeId == '" + volumeId + "' }.size()",
+                    equalTo(1));
     }
 
     @Test
@@ -5445,7 +5454,7 @@ class Ec2IntegrationTest {
         String matching = given()
             .formParam("Action", "CreateVpc")
             .formParam("CidrBlock", "172.16.0.0/16")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5455,7 +5464,7 @@ class Ec2IntegrationTest {
         String other = given()
             .formParam("Action", "CreateVpc")
             .formParam("CidrBlock", "10.9.0.0/16")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5469,7 +5478,7 @@ class Ec2IntegrationTest {
             .formParam("Action", "DescribeVpcs")
             .formParam("Filter.1.Name", "cidr-block")
             .formParam("Filter.1.Value.1", "172.16.0.0/16")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5483,7 +5492,7 @@ class Ec2IntegrationTest {
             .formParam("Action", "DescribeVpcs")
             .formParam("Filter.1.Name", "cidr-block")
             .formParam("Filter.1.Value.1", "203.0.113.0/24")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5493,13 +5502,13 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DeleteVpc")
             .formParam("VpcId", matching)
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/");
         given()
             .formParam("Action", "DeleteVpc")
             .formParam("VpcId", other)
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/");
     }
