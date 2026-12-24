@@ -245,6 +245,15 @@ public final class EnforcementFixtures {
         return "arn:aws:iam::" + account + ":role" + path + roleName;
     }
 
+    /**
+     * Creates, in {@code account}, a role Lambda can assume, as a function's execution role has to be under IAM
+     * enforcement, registering its {@link #removeRole} with {@code cleanup}, and returns its ARN.
+     */
+    public static String createLambdaRole(PartitionCleanup cleanup, int port, String account) {
+        return createRole(cleanup, port, account, "/", "lambda-exec-" + UUID.randomUUID().toString().substring(0, 8),
+                IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+    }
+
     /** The temporary credentials of a role session, which a request signs with and sends as its token. */
     public record Session(String accessKeyId, String sessionToken) {
     }
@@ -468,6 +477,26 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Creates an S3 bucket with versioning enabled in the account {@code authorization} signs for, registering its
+     * deletion with {@code cleanup}.
+     *
+     * @param authorization an S3-scoped header for the account the bucket belongs to
+     */
+    public static void createVersionedBucket(PartitionCleanup cleanup, int port, String authorization,
+                                             String bucket) {
+        s3(port, authorization).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> removeBucket(port, authorization, bucket));
+        enableVersioning(port, authorization, bucket);
+    }
+
+    /** Enables versioning on a bucket, which replication needs on the source and the destination. */
+    public static void enableVersioning(int port, String authorization, String bucket) {
+        s3(port, authorization).contentType("application/xml")
+                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+    }
+
+    /**
      * Deletes an S3 bucket after all its object versions and delete markers. Repeatedly removes
      * the first page so deleting a page cannot invalidate a continuation marker. Retained or
      * locked versions are left for the caller's cleanup to report as a failure.
@@ -603,6 +632,15 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * A queue policy that lets EventBridge deliver {@code ruleArn}'s events, which a rule's queue target needs when the
+     * target names no execution role, and IAM enforcement checks.
+     */
+    public static String eventBridgeDeliveryPolicy(String ruleArn) {
+        return queueSendPolicy("{\"Service\":\"events.amazonaws.com\"}",
+                condition("ArnEquals", "aws:SourceArn", ruleArn));
+    }
+
+    /**
      * A queue policy allowing {@code principal}, a statement's Principal as JSON, to send to the queue under
      * {@code condition}, a Condition block as JSON, or unconditionally when it is null.
      */
@@ -666,7 +704,7 @@ public final class EnforcementFixtures {
 
     /** A name for one test's resource or user: {@code prefix} and eight characters of a random UUID. */
     public static String uniqueName(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+        return UniqueNames.Hex8.unique(prefix);
     }
 
     /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */

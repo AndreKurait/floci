@@ -158,6 +158,22 @@ class ApiGatewayAwsServicePermissionIntegrationTest {
                 .body("message", containsString("is not authorized to perform: sns:Publish"));
     }
 
+    /** As above, for an action no resource is named for. */
+    @Test
+    void callerPassthroughOnASignedMethodCarriesNoneOfTheClientsConnectionKeysForAListEither() throws Exception {
+        Map<String, Object> list = new LinkedHashMap<>();
+        list.put("uri", "arn:aws:apigateway:" + REGION + ":sns:action/ListTopics");
+        list.put("requestTemplates", Map.of("application/json", "{}"));
+        String apiId = awsApi(list, PASSTHROUGH, "AWS_IAM");
+        String overPlainHttp = "{\"Effect\":\"Allow\",\"Action\":\"sns:ListTopics\",\"Resource\":\"*\",\"Condition\":"
+                + EnforcementFixtures.condition("Bool", "aws:SecureTransport", "false") + "}";
+
+        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), overPlainHttp)).statusCode(403)
+                .body("message", containsString("is not authorized to perform: sns:ListTopics"));
+        executeAs(apiId, caller(statement("execute-api:Invoke", "*"), statement("sns:ListTopics", "*")))
+                .statusCode(200);
+    }
+
     /** The call is one a service makes for the principal, whose {@code aws:ViaAWSService} is true. */
     @Test
     void callerPassthroughOnASignedMethodIsACallThroughAnAwsService() throws Exception {
