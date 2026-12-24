@@ -6,10 +6,14 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -71,7 +75,7 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
                         + ".ScalingPolicies[0].TargetTrackingScalingPolicyConfiguration.TargetValue", equalTo(80.0f))
                 // Read settings were given for us-east-2 alone.
                 .body("TableAutoScalingDescription.Replicas[0].ReplicaProvisionedReadCapacityAutoScalingSettings",
-                        nullValue())
+                        equalTo(Map.of("AutoScalingDisabled", true, "ScalingPolicies", List.of())))
                 .body("TableAutoScalingDescription.Replicas[1].ReplicaProvisionedReadCapacityAutoScalingSettings"
                         + ".MinimumUnits", equalTo(5))
                 .body("TableAutoScalingDescription.Replicas[1].ReplicaProvisionedReadCapacityAutoScalingSettings"
@@ -103,7 +107,7 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
     }
 
     @Test
-    void disablingAutoScalingSuspendsTheTargetsDynamicScaling() {
+    void disablingAutoScalingDeregistersTheTargetAndEnablingItAgainRegistersANewOne() {
         String table = globalTable("ras-off", "eu-west-1");
         ddb("UpdateTableReplicaAutoScaling", """
                 {"TableName": "%s", "ProvisionedWriteCapacityAutoScalingUpdate": {"MinimumUnits": 1, "MaximumUnits": 5,
@@ -118,12 +122,15 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
             .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings"
                     + ".AutoScalingDisabled", contains(true, true))
             .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings"
-                    + ".MaximumUnits", contains(5, 5));
-        autoScaling("eu-west-1", "DescribeScalableTargets",
-                "{\"ServiceNamespace\": \"dynamodb\", \"ResourceIds\": [\"table/" + table + "\"]}")
-            .body("ScalableTargets[0].SuspendedState.DynamicScalingInSuspended", equalTo(true))
-            .body("ScalableTargets[0].SuspendedState.DynamicScalingOutSuspended", equalTo(true))
-            .body("ScalableTargets[0].SuspendedState.ScheduledScalingSuspended", equalTo(false));
+                    + ".MaximumUnits", contains(nullValue(), nullValue()))
+            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings"
+                    + ".ScalingPolicies", contains(empty(), empty()));
+        // The target is gone from Application Auto Scaling, in the replica's Region too.
+        for (String targetRegion : new String[] {"us-east-1", "eu-west-1"}) {
+            autoScaling(targetRegion, "DescribeScalableTargets",
+                    "{\"ServiceNamespace\": \"dynamodb\", \"ResourceIds\": [\"table/" + table + "\"]}")
+                .body("ScalableTargets", empty());
+        }
 
         // The request check lets a boolean through as the quoted word in any case, and it means the same.
         ddb("UpdateTableReplicaAutoScaling", """
@@ -177,8 +184,8 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
 
         ddb("DescribeTableReplicaAutoScaling", "{\"TableName\": \"" + table + "\"}").statusCode(200)
             .body("TableAutoScalingDescription.Replicas.RegionName", contains("us-east-1", "us-west-2"))
-            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings",
-                    contains(nullValue(), nullValue()));
+            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings"
+                    + ".AutoScalingDisabled", contains(true, true));
     }
 
     @Test
@@ -211,8 +218,8 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
                     + ".ScalingPolicies", contains(hasSize(1), hasSize(1)))
             .body("TableAutoScalingDescription.Replicas[1].ReplicaProvisionedWriteCapacityAutoScalingSettings"
                     + ".ScalingPolicies[0].TargetTrackingScalingPolicyConfiguration.TargetValue", equalTo(70.0f))
-            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedReadCapacityAutoScalingSettings",
-                    contains(nullValue(), nullValue()));
+            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedReadCapacityAutoScalingSettings"
+                    + ".AutoScalingDisabled", contains(true, true));
     }
 
     @Test
@@ -229,8 +236,8 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
 
         // The caller's own table of that name is untouched.
         ddb("DescribeTableReplicaAutoScaling", "{\"TableName\": \"" + table + "\"}").statusCode(200)
-            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings",
-                    contains(nullValue(), nullValue()));
+            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings"
+                    + ".AutoScalingDisabled", contains(true, true));
     }
 
     @Test
@@ -330,7 +337,7 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
         // Nothing was changed by the refused ones.
         ddb("DescribeTableReplicaAutoScaling", "{\"TableName\": \"" + table + "\"}").statusCode(200)
             .body("TableAutoScalingDescription.Replicas[0].ReplicaProvisionedWriteCapacityAutoScalingSettings",
-                    nullValue());
+                    equalTo(Map.of("AutoScalingDisabled", true, "ScalingPolicies", List.of())));
         // Turning auto scaling off needs none of the three once there is a target to turn off.
         ddb("UpdateTableReplicaAutoScaling", update(table, write("1", "5", POLICY.formatted("50")))).statusCode(200);
         ddb("UpdateTableReplicaAutoScaling", update(table, "\"ProvisionedWriteCapacityAutoScalingUpdate\": "
