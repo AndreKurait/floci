@@ -4,14 +4,13 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -28,8 +27,9 @@ import java.util.function.UnaryOperator;
 @ApplicationScoped
 public class ConnectionPasswordKey {
 
-    private static final String DECRYPT = "kms:Decrypt";
-    private static final String CIPHERTEXT = "CiphertextBlob";
+    /** The request Glue makes for a crawler's role, as {@code glue.<region>.amazonaws.com}. */
+    private static final Forwarded DECRYPT = new Forwarded("kms:Decrypt", "key", "kms:ViaService", "glue", false,
+            null, null, null);
 
     private final CallerKeyRequests callerRequests;
     private final ServiceRoleRequestAuthorizer roleRequests;
@@ -62,10 +62,11 @@ public class ConnectionPasswordKey {
      * @throws AwsException AWS KMS's, where it refuses the role or the ciphertext
      */
     String decrypt(ServiceRole role, String ciphertext, String region) {
-        JsonNode request = JsonNodeFactory.instance.objectNode().put(CIPHERTEXT, ciphertext);
-        roleRequests.refusal(role, DECRYPT, request, role.accountId(), region).ifPresent(reason -> {
-            throw new AwsException("AccessDeniedException", reason, 403);
-        });
-        return new String(kms.decrypt(request.path(CIPHERTEXT).binaryValue(), region), StandardCharsets.UTF_8);
+        byte[] encrypted = Base64.getDecoder().decode(ciphertext);
+        roleRequests.forwardedRefusal(role, DECRYPT, kms.decryptToKeyArn(encrypted, region), region)
+                .ifPresent(reason -> {
+                    throw new AwsException("AccessDeniedException", reason, 403);
+                });
+        return new String(kms.decrypt(encrypted, region), StandardCharsets.UTF_8);
     }
 }

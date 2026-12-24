@@ -267,7 +267,10 @@ deleted. A `JdbcTarget` whose connection's `JDBC_CONNECTION_URL` names a Redshif
   `kms:Decrypt` on the key it was encrypted with: "You can set the decrypt permission to enable or restrict access on
   the password key"
   ([ConnectionPasswordEncryption](https://docs.aws.amazon.com/glue/latest/webapi/API_ConnectionPasswordEncryption.html)).
-  A crawl whose role may not read the secret or decrypt the password ends `FAILED`.
+  As for a connection's create, that request carries the name AWS KMS lists for AWS Glue in
+  [`kms:ViaService`](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-via-service),
+  `glue.<region>.amazonaws.com`, so a policy may allow the key through Glue alone. A crawl whose role may not read the
+  secret or decrypt the password ends `FAILED`.
 
 `GetCrawlerMetrics` reports the tables the last crawl created and updated. Other JDBC engines, partitions,
 custom classifiers and `RecrawlPolicy` are not implemented.

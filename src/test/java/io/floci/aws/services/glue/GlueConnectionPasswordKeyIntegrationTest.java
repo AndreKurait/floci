@@ -183,6 +183,25 @@ class GlueConnectionPasswordKeyIntegrationTest {
         assertEquals(List.of("crawler Secret123"), sessions);
     }
 
+    @Test
+    void aCrawlersRoleMayBeAllowedTheKeyThroughGlueAlone() {
+        String name = connectionName();
+        asRoot(glue -> glue.createConnection(request -> request.connectionInput(connection(name, "Secret123"))));
+
+        assertCrawlRefused(name, role(GLUE, decryptThrough("s3.us-east-1.amazonaws.com")));
+        assertCrawlRefused(name, role(GLUE, decryptThrough("glue.eu-west-1.amazonaws.com")));
+        assertEquals(List.of(), sessions);
+
+        crawl(name, role(GLUE, decryptThrough("glue.us-east-1.amazonaws.com")));
+        assertEquals(List.of("crawler Secret123"), sessions);
+    }
+
+    private String decryptThrough(String service) {
+        return """
+                {"Effect":"Allow","Action":"kms:Decrypt","Resource":"%s",
+                  "Condition":{"StringEquals":{"kms:ViaService":"%s"}}}""".formatted(key, service);
+    }
+
     private void assertCrawlRefused(String connection, String role) {
         IllegalStateException refused = assertThrows(IllegalStateException.class, () -> crawl(connection, role));
         assertThat(refused.getMessage(), containsString("The password of connection " + connection
