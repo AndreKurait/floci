@@ -88,6 +88,43 @@ class DmsIntegrationTest {
                 .body("__type", equalTo("ResourceNotFoundFault"));
     }
 
+    @Test
+    void subnetGroupTakesOtherSubnetsAndKeepsItsTags() {
+        String subnetC = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT_ID);
+        dms("CreateReplicationSubnetGroup").body("""
+                {"ReplicationSubnetGroupIdentifier":"tf-modify","ReplicationSubnetGroupDescription":"before",
+                 "SubnetIds":["%s","%s"],"Tags":[{"Key":"env","Value":"dev"}]}""".formatted(SUBNET_A, SUBNET_B))
+                .when().post("/").then().statusCode(200);
+
+        dms("ModifyReplicationSubnetGroup").body("""
+                {"ReplicationSubnetGroupIdentifier":"TF-Modify","SubnetIds":["%s"]}""".formatted(SUBNET_A))
+                .when().post("/").then().statusCode(400)
+                .body("__type", equalTo("ReplicationSubnetGroupDoesNotCoverEnoughAZs"));
+        dms("ModifyReplicationSubnetGroup").body("""
+                {"ReplicationSubnetGroupIdentifier":"TF-Modify","SubnetIds":["%s","%s"]}"""
+                        .formatted(SUBNET_B, subnetC))
+                .when().post("/").then().statusCode(200)
+                .body("ReplicationSubnetGroup.ReplicationSubnetGroupIdentifier", equalTo("tf-modify"))
+                .body("ReplicationSubnetGroup.ReplicationSubnetGroupDescription", equalTo("before"))
+                .body("ReplicationSubnetGroup.Subnets.SubnetIdentifier", contains(SUBNET_B, subnetC));
+        dms("ModifyReplicationSubnetGroup").body("""
+                {"ReplicationSubnetGroupIdentifier":"tf-modify","ReplicationSubnetGroupDescription":"after",
+                 "SubnetIds":["%s","%s"]}""".formatted(SUBNET_B, subnetC))
+                .when().post("/").then().statusCode(200)
+                .body("ReplicationSubnetGroup.ReplicationSubnetGroupDescription", equalTo("after"));
+
+        dms("ListTagsForResource")
+                .body("{\"ResourceArn\":\"arn:aws:dms:us-east-1:" + ACCOUNT_ID + ":subgrp:tf-modify\"}")
+                .when().post("/").then().statusCode(200)
+                .body("TagList.find { it.Key == 'env' }.Value", equalTo("dev"));
+        dms("DeleteReplicationSubnetGroup").body("{\"ReplicationSubnetGroupIdentifier\":\"tf-modify\"}")
+                .when().post("/").then().statusCode(200);
+        dms("ModifyReplicationSubnetGroup").body("""
+                {"ReplicationSubnetGroupIdentifier":"tf-modify","SubnetIds":["%s","%s"]}"""
+                        .formatted(SUBNET_A, SUBNET_B))
+                .when().post("/").then().statusCode(400).body("__type", equalTo("ResourceNotFoundFault"));
+    }
+
     /**
      * DMS pages at a minimum MaxRecords of 20, so a second page needs more than 20 groups. Walk the
      * pages on the wire and check Marker resumes where the previous page stopped and is absent from

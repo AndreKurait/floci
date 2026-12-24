@@ -121,6 +121,10 @@ public class DmsService implements Resettable, AccountPurgeable {
     private static final Set<String> START_TYPES =
             Set.of("start-replication", "resume-processing", "reload-target");
 
+    /** What a task or a replication config is doing, or did last, as opposed to how it is defined. */
+    private static final List<String> STATE_MEMBERS = List.of("Status", "StopReason", "LastFailureMessage",
+            "ReplicationTaskStartDate", "ReplicationTaskStats", "RecoveryCheckpoint", "Replication");
+
     /** One of the three ARN-addressed resource families and the names DMS uses for it. */
     private record Kind(String label, AccountAwareStorageBackend<DmsResource> store, DmsResourceType arnType,
                         String idMember, String arnMember, int maxIdLength, boolean lowercaseId,
@@ -1333,6 +1337,19 @@ public class DmsService implements Resettable, AccountPurgeable {
         return group;
     }
 
+    /** Replaces the group's subnets, and its description when the request gives one. */
+    public synchronized ReplicationSubnetGroup modifyReplicationSubnetGroup(JsonNode request, String region) {
+        String identifier = requireIdentifier(request);
+        String key = storageKey(region, identifier);
+        ReplicationSubnetGroup stored = subnetGroups.get(key).orElseThrow(() -> notFound(identifier));
+        String description = text(request, "ReplicationSubnetGroupDescription") == null
+                ? stored.getReplicationSubnetGroupDescription() : requireDescription(request);
+        ReplicationSubnetGroup group = buildSubnetGroup(identifier, description, requireSubnetIds(request), region);
+        group.setTags(stored.getTags());
+        subnetGroups.put(key, group);
+        return group;
+    }
+
     /**
      * Pages by identifier through the shared opaque-cursor helper, so {@code Marker} stays
      * resumable when a group is created or deleted between requests. DMS documents a default
@@ -1380,6 +1397,33 @@ public class DmsService implements Resettable, AccountPurgeable {
                 || regionScan(configs, region).stream()
                 .anyMatch(config -> identifier.equals(JsonNodes.asText(config.getAttributes()
                         .path("ComputeConfig").path("ReplicationSubnetGroupId"), null)));
+    }
+
+    /** The endpoint, replication instance, task, replication config or certificate {@code arn} names. */
+    public synchronized DmsResource describeByArn(String arn, String region) {
+        return requireStored(arn, region).resource();
+    }
+
+    /**
+     * Gives the resource {@code arn} names the {@code attributes} and the {@code password} it had before a change. What
+     * a task or a replication has done since stays, and one that runs is refused, as it is for a change.
+     */
+    public synchronized void restore(String arn, ObjectNode attributes, String password, String region) {
+        Found found = requireStored(arn, region);
+        ObjectNode current = found.resource().getAttributes();
+        ObjectNode restored = attributes.deepCopy();
+        restored.remove(STATE_MEMBERS);
+        STATE_MEMBERS.stream().filter(current::has).forEach(name -> restored.set(name, current.get(name)));
+        if (restored.equals(current) && Objects.equals(password, found.resource().getPassword())) {
+            return;
+        }
+        String status = found.kind() == configs ? replicationStatus(found) : member(found.resource(), "Status");
+        if (status != null) {
+            requireNotRunning(found, status, "modified");
+        }
+        rename(found.kind(), region, found, restored, attributes);
+        found.resource().setPassword(password);
+        save(found, restored);
     }
 
     public List<ResourceTag> listTagsForResource(JsonNode request, String region) {
@@ -1626,6 +1670,14 @@ public class DmsService implements Resettable, AccountPurgeable {
         if (!kind.arnType().typeName().equals(parsed[0])) {
             throw notFoundForArn(arn);
         }
+        String key = storageKey(region, parsed[1]);
+        return kind.store().get(key).map(resource -> new Found(kind, key, resource))
+                .orElseThrow(() -> notFoundForArn(arn));
+    }
+
+    private Found requireStored(String arn, String region) {
+        String[] parsed = parseArn(arn, region);
+        Kind kind = kindForArnType(parsed[0], arn);
         String key = storageKey(region, parsed[1]);
         return kind.store().get(key).map(resource -> new Found(kind, key, resource))
                 .orElseThrow(() -> notFoundForArn(arn));

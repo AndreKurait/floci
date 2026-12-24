@@ -70,6 +70,7 @@ AWS::Config::AggregationAuthorization
 AWS::Config::ConfigRule
 AWS::Config::ConfigurationRecorder
 AWS::Config::DeliveryChannel
+AWS::DMS::Certificate
 AWS::DSQL::Cluster
 AWS::EC2::DHCPOptions
 AWS::EC2::EIPAssociation

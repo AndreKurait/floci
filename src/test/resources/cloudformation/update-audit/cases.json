@@ -1340,6 +1340,39 @@
     "a": {"InstanceAttributes": {"AWS_INSTANCE_IPV4": "10.0.0.1", "AWS_INSTANCE_PORT": "80", "kept": "1", "dropped": "x"}},
     "b": {"InstanceAttributes": {"AWS_INSTANCE_IPV4": "10.0.0.2", "AWS_INSTANCE_PORT": "80", "kept": "1", "added": "y"}}
   },
+  "DmsEndpoint": {
+    "type": "AWS::DMS::Endpoint",
+    "fixed": {"EndpointType": "source", "EngineName": "mysql"},
+    "a": {"EndpointIdentifier": "{S}-a", "ServerName": "a.example.com", "Port": 3306, "Username": "a", "Password": "old-password", "SslMode": "require", "ExtraConnectionAttributes": "a=1", "MySqlSettings": {"EventsPollInterval": 5}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"EndpointIdentifier": "{S}-b", "ServerName": "b.example.com", "Port": 3307, "Username": "b", "Password": "new-password", "ExtraConnectionAttributes": "a=2", "MySqlSettings": {"EventsPollInterval": 10}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DmsReplicationConfig": {
+    "type": "AWS::DMS::ReplicationConfig",
+    "extra": {"Src": {"Type": "AWS::DMS::Endpoint", "Properties": {"EndpointType": "source", "EngineName": "mysql"}}, "Tgt": {"Type": "AWS::DMS::Endpoint", "Properties": {"EndpointType": "target", "EngineName": "s3"}}},
+    "fixed": {"SourceEndpointArn": {"Ref": "Src"}, "TargetEndpointArn": {"Ref": "Tgt"}},
+    "a": {"ReplicationConfigIdentifier": "{S}-a", "ReplicationType": "full-load", "ComputeConfig": {"MaxCapacityUnits": 4, "MinCapacityUnits": 1}, "ReplicationSettings": {"Logging": {"EnableLogging": false}}, "SupplementalSettings": {"a": "1"}, "TableMappings": {"rules": [{"rule-type": "selection", "rule-id": "1", "rule-name": "1", "object-locator": {"schema-name": "s", "table-name": "a"}, "rule-action": "include"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ReplicationConfigIdentifier": "{S}-b", "ReplicationType": "cdc", "ComputeConfig": {"MaxCapacityUnits": 8, "MinCapacityUnits": 2}, "ReplicationSettings": {"Logging": {"EnableLogging": true}}, "SupplementalSettings": {"a": "2"}, "TableMappings": {"rules": [{"rule-type": "selection", "rule-id": "1", "rule-name": "1", "object-locator": {"schema-name": "s", "table-name": "b"}, "rule-action": "include"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DmsReplicationInstance": {
+    "type": "AWS::DMS::ReplicationInstance",
+    "extra": {"G": {"Type": "AWS::DMS::ReplicationSubnetGroup", "Properties": {"ReplicationSubnetGroupDescription": "g", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}},
+    "fixed": {"ReplicationSubnetGroupIdentifier": {"Ref": "G"}, "PubliclyAccessible": false, "AvailabilityZone": "us-east-1b"},
+    "a": {"ReplicationInstanceIdentifier": "{S}-a", "ReplicationInstanceClass": "dms.t3.micro", "AllocatedStorage": 50, "AutoMinorVersionUpgrade": false, "EngineVersion": "3.5.3", "MultiAZ": false, "PreferredMaintenanceWindow": "mon:01:00-mon:01:30", "VpcSecurityGroupIds": ["@{SgA}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ReplicationInstanceIdentifier": "{S}-b", "ReplicationInstanceClass": "dms.t3.small", "AllocatedStorage": 60, "EngineVersion": "3.5.4", "MultiAZ": true, "PreferredMaintenanceWindow": "tue:01:00-tue:01:30", "VpcSecurityGroupIds": ["@{SgB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DmsReplicationSubnetGroup": {
+    "type": "AWS::DMS::ReplicationSubnetGroup",
+    "fixed": {"ReplicationSubnetGroupIdentifier": "{S}-group"},
+    "a": {"ReplicationSubnetGroupDescription": "a", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ReplicationSubnetGroupDescription": "b", "SubnetIds": ["@{SubnetB}", "@{SubnetC}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "DmsReplicationTask": {
+    "type": "AWS::DMS::ReplicationTask",
+    "extra": {"Src": {"Type": "AWS::DMS::Endpoint", "Properties": {"EndpointType": "source", "EngineName": "mysql"}}, "Tgt": {"Type": "AWS::DMS::Endpoint", "Properties": {"EndpointType": "target", "EngineName": "s3"}}, "I": {"Type": "AWS::DMS::ReplicationInstance", "Properties": {"ReplicationInstanceClass": "dms.t3.micro", "ReplicationSubnetGroupIdentifier": {"Ref": "G"}}}, "G": {"Type": "AWS::DMS::ReplicationSubnetGroup", "Properties": {"ReplicationSubnetGroupDescription": "g", "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}},
+    "fixed": {"MigrationType": "full-load-and-cdc", "SourceEndpointArn": {"Ref": "Src"}, "TargetEndpointArn": {"Ref": "Tgt"}, "ReplicationInstanceArn": {"Ref": "I"}},
+    "a": {"ReplicationTaskIdentifier": "{S}-a", "TableMappings": "{\"rules\": [{\"rule-type\": \"selection\", \"rule-id\": \"1\", \"rule-name\": \"1\", \"object-locator\": {\"schema-name\": \"s\", \"table-name\": \"a\"}, \"rule-action\": \"include\"}]}", "ReplicationTaskSettings": "{\"Logging\":{\"EnableLogging\":false}}", "CdcStartPosition": "2030-01-01T00:00:00", "CdcStopPosition": "server_time:2030-02-09T12:12:12", "TaskData": "{}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"ReplicationTaskIdentifier": "{S}-b", "TableMappings": "{\"rules\": [{\"rule-type\": \"selection\", \"rule-id\": \"1\", \"rule-name\": \"1\", \"object-locator\": {\"schema-name\": \"s\", \"table-name\": \"b\"}, \"rule-action\": \"include\"}]}", "ReplicationTaskSettings": "{\"Logging\":{\"EnableLogging\":true}}", "CdcStartPosition": "2030-01-02T00:00:00", "CdcStopPosition": "server_time:2030-03-09T12:12:12", "TaskData": "{\"a\":1}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

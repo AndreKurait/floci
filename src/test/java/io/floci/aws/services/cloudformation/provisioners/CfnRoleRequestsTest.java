@@ -16,7 +16,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -40,6 +42,7 @@ import static org.mockito.Mockito.when;
 class CfnRoleRequestsTest {
 
     private static final Path SCHEMAS = Path.of("src/test/resources/cloudformation/schema-surface.tsv");
+    private static final Path PROPERTY_TYPES = Path.of("src/main/resources/aws/cfn-property-types.json");
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String ROLES = "arn:aws:iam::" + ACCOUNT + ":role/";
@@ -99,6 +102,7 @@ class CfnRoleRequestsTest {
             AWS::Config::ConfigurationAggregator | {"OrganizationAggregationSource":{"RoleArn":"@a"}} | a>config
             AWS::Config::ConfigurationRecorder | {"RoleARN":"@a"} | a>config
             AWS::DLM::LifecyclePolicy | {"ExecutionRoleArn":"@a"} | a>dlm
+            AWS::DMS::Endpoint | {"MySqlSettings":{"SecretsManagerAccessRoleArn":"@a"},"S3Settings":{"ServiceAccessRoleArn":"@b"}} | a>dms b>dms
             AWS::EC2::FlowLog | {"DeliverLogsPermissionArn":"@a"} | a>vpc-flow-logs
             AWS::EC2::LaunchTemplate | {"LaunchTemplateData":{"IamInstanceProfile":{"Arn":"%1$s"}}} | launched>ec2
             AWS::ECR::PullThroughCacheRule | {"CustomRoleArn":"@a","UpstreamRoleArn":"@b"} | a>ecr b>ecr
@@ -221,6 +225,24 @@ class CfnRoleRequestsTest {
     @MethodSource("samples")
     void theRolesOfATypeAreRead(Sample sample) {
         assertEquals(sample.roles(), passed(sample.type(), sample.properties(), UnaryOperator.identity()));
+    }
+
+    @Test
+    void everyRoleOfAReplicationEndpointIsAskedFor() throws IOException {
+        JsonNode shapes = mapper.readTree(Files.readString(PROPERTY_TYPES)).path("shapes");
+        ObjectNode properties = mapper.createObjectNode();
+        Set<String> roles = new TreeSet<>();
+        shapes.path("AWS::DMS::Endpoint").path("members").properties().forEach(settings ->
+                shapes.path(settings.getValue().asString()).path("members").propertyNames().stream()
+                        .filter(member -> member.endsWith("RoleArn")).forEach(member -> {
+                            String role = settings.getKey() + "-" + member;
+                            properties.withObject("/" + settings.getKey()).put(member, "@" + role);
+                            roles.add(role + ">dms");
+                        }));
+
+        assertTrue(roles.contains("SybaseSettings-SecretsManagerAccessRoleArn>dms"), roles::toString);
+        assertEquals(roles, Set.of(
+                passed("AWS::DMS::Endpoint", properties.toString(), UnaryOperator.identity()).split(" ")));
     }
 
     @Test

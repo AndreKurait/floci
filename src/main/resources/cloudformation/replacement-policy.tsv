@@ -140,6 +140,12 @@ AWS::Config::ConfigurationRecorder	engine
 AWS::Config::ConformancePack	engine
 AWS::Config::DeliveryChannel	engine
 AWS::DLM::LifecyclePolicy	engine
+AWS::DMS::Certificate	engine
+AWS::DMS::Endpoint	engine
+AWS::DMS::ReplicationConfig	engine
+AWS::DMS::ReplicationInstance	engine
+AWS::DMS::ReplicationSubnetGroup	engine
+AWS::DMS::ReplicationTask	engine
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DocDB::DBCluster	engine
 AWS::DocDB::DBClusterParameterGroup	engine

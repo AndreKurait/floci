@@ -775,6 +775,12 @@ public class CloudControlService {
             case "AWS::SageMaker::EndpointConfig" -> "EndpointConfigArn";
             case "AWS::SageMaker::Model" -> "ModelArn";
             case "AWS::ServiceDiscovery::Instance" -> "InstanceId";
+            case "AWS::DMS::Certificate" -> "CertificateArn";
+            case "AWS::DMS::Endpoint" -> "EndpointArn";
+            case "AWS::DMS::ReplicationConfig" -> "ReplicationConfigArn";
+            case "AWS::DMS::ReplicationInstance" -> "ReplicationInstanceArn";
+            case "AWS::DMS::ReplicationSubnetGroup" -> "ReplicationSubnetGroupIdentifier";
+            case "AWS::DMS::ReplicationTask" -> "ReplicationTaskArn";
             default -> "Id";
         };
     }

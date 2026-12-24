@@ -97,6 +97,10 @@ final class CfnRoleRequests {
                     same("config:PutConfigurationAggregator", "OrganizationAggregationSource")),
             entry("AWS::Config::ConfigurationRecorder", new Roles(List.of("RoleARN"), CfnRoleRequests::recorder)),
             entry("AWS::DLM::LifecyclePolicy", same("dlm:CreateLifecyclePolicy", "ExecutionRoleArn")),
+            entry("AWS::DMS::Endpoint", new Roles(List.of("DocDbSettings", "DynamoDbSettings", "ElasticsearchSettings",
+                    "GcpMySQLSettings", "IbmDb2Settings", "KinesisSettings", "MicrosoftSqlServerSettings",
+                    "MongoDbSettings", "MySqlSettings", "NeptuneSettings", "OracleSettings", "PostgreSqlSettings",
+                    "RedshiftSettings", "S3Settings", "SybaseSettings"), CfnRoleRequests::dmsEndpoint)),
             entry("AWS::EC2::FlowLog", same("ec2:CreateFlowLogs", "DeliverLogsPermissionArn")),
             entry("AWS::EC2::LaunchTemplate", same("ec2:CreateLaunchTemplate", "LaunchTemplateData")),
             entry("AWS::ECR::PullThroughCacheRule",
@@ -314,6 +318,10 @@ final class CfnRoleRequests {
             }
         });
         return List.of(new RoleRequest("cloudfront:CreateRealtimeLogConfig", body));
+    }
+
+    private static List<RoleRequest> dmsEndpoint(ObjectNode props) {
+        return List.of(new RoleRequest("dms:CreateEndpoint", DmsCfnProvisioner.apiSettings(props.deepCopy())));
     }
 
     private static List<RoleRequest> recorder(ObjectNode props) {

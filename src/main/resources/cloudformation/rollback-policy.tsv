@@ -140,6 +140,12 @@ AWS::Config::ConfigurationRecorder	own
 AWS::Config::ConformancePack	own
 AWS::Config::DeliveryChannel	own
 AWS::DLM::LifecyclePolicy	own
+AWS::DMS::Certificate	own
+AWS::DMS::Endpoint	own
+AWS::DMS::ReplicationConfig	own
+AWS::DMS::ReplicationInstance	own
+AWS::DMS::ReplicationSubnetGroup	own
+AWS::DMS::ReplicationTask	own
 AWS::DSQL::Cluster	none:the update cannot clear every property
 AWS::DocDB::DBCluster	own
 AWS::DocDB::DBClusterParameterGroup	own

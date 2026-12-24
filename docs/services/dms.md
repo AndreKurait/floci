@@ -18,6 +18,7 @@ control-plane state.
 | Action | Description |
 | --- | --- |
 | `CreateReplicationSubnetGroup` | Creates a replication subnet group from existing EC2 subnets. |
+| `ModifyReplicationSubnetGroup` | Replaces the subnets of a group, and its description when one is given. |
 | `DescribeReplicationSubnetGroups` | Lists replication subnet groups, optionally filtered by identifier. |
 | `DeleteReplicationSubnetGroup` | Deletes the specified replication subnet group. |
 | `ListTagsForResource` | Lists the tags on one or more DMS resource ARNs. |
@@ -443,7 +444,8 @@ both the PostgreSQL and the MySQL and MariaDB sources:
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
   `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.
-- **No `ModifyReplicationSubnetGroup`.** A subnet change has to be a delete and recreate.
+- **`ModifyReplicationSubnetGroup` never answers `SubnetAlreadyInUse`.** Floci places no instance in a
+  subnet, so any of them can be taken out of a group.
 - **Certificates are X.509 only.** AWS also accepts a PEM holding an encrypted private key
   (`-----BEGIN ENCRYPTED PRIVATE KEY-----`); Floci returns `InvalidCertificateFault` for it.
 - **An endpoint's `CertificateArn` is not checked.** AWS rejects a `CreateEndpoint` naming a
@@ -452,6 +454,25 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   placeholder ARN keep working.
 
 See the [AWS DMS API Reference](https://docs.aws.amazon.com/dms/latest/APIReference/Welcome.html).
+
+## CloudFormation
+
+Stacks create `AWS::DMS::ReplicationSubnetGroup`, `AWS::DMS::ReplicationInstance`, `AWS::DMS::Endpoint`,
+`AWS::DMS::Certificate`, `AWS::DMS::ReplicationTask` and `AWS::DMS::ReplicationConfig`.
+
+- An identifier the template leaves out is generated. `Ref` is a subnet group's identifier and the ARN of every
+  other type.
+- A stack makes a task or a replication config without starting it. DMS refuses to change or delete one that runs,
+  so the update or the delete of its stack fails until it is stopped. An update that changes only its tags goes
+  through.
+- An update keeps what the template drops, except for an endpoint's `SslMode` and an instance's
+  `AutoMinorVersionUpgrade`, which take the default of AWS's template reference again. A settings structure of an
+  endpoint merges into the stored one, as `ModifyEndpoint` does without `ExactSettings`.
+- `ModifyReplicationInstance` takes no Availability Zone, so an update that changes `AvailabilityZone` leaves the
+  instance where it is.
+- The roles in an endpoint's settings need `iam:PassRole` of whoever runs the stack operation, as they do for
+  `CreateEndpoint`.
+- `CdcStartTime` and `AllowMajorVersionUpgrade` are accepted and ignored, and an endpoint has no `ExternalId`.
 
 ## Configuration
 

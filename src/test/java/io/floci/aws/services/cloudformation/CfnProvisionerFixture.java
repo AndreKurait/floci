@@ -104,6 +104,7 @@ import io.floci.aws.services.cloudformation.provisioners.ConfigServiceCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.CostAnomalyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DlmCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.DmsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
@@ -291,6 +292,7 @@ import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
 import io.floci.aws.services.dlm.DlmService;
+import io.floci.aws.services.dms.DmsService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -727,6 +729,7 @@ final class CfnProvisionerFixture {
             discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));
             discovered.add(new NetworkFirewallCfnProvisioner(mock(NetworkFirewallService.class)));
             discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class)));
+            discovered.add(new DmsCfnProvisioner(mock(DmsService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

@@ -140,6 +140,12 @@ AWS::Config::ConfigurationRecorder	ConfigServiceCfnProvisioner
 AWS::Config::ConformancePack	ConfigServiceCfnProvisioner
 AWS::Config::DeliveryChannel	ConfigServiceCfnProvisioner
 AWS::DLM::LifecyclePolicy	DlmCfnProvisioner
+AWS::DMS::Certificate	DmsCfnProvisioner
+AWS::DMS::Endpoint	DmsCfnProvisioner
+AWS::DMS::ReplicationConfig	DmsCfnProvisioner
+AWS::DMS::ReplicationInstance	DmsCfnProvisioner
+AWS::DMS::ReplicationSubnetGroup	DmsCfnProvisioner
+AWS::DMS::ReplicationTask	DmsCfnProvisioner
 AWS::DSQL::Cluster	DsqlCfnProvisioner
 AWS::DocDB::DBCluster	DocDbCfnProvisioner
 AWS::DocDB::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner

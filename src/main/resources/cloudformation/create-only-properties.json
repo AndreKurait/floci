@@ -537,6 +537,35 @@
   "AWS::DLM::LifecyclePolicy": [
     "PolicyClass"
   ],
+  "AWS::DMS::Certificate": [
+    "CertificateIdentifier",
+    "CertificatePem",
+    "CertificateWallet"
+  ],
+  "AWS::DMS::Endpoint": [
+    "KmsKeyId",
+    "ResourceIdentifier"
+  ],
+  "AWS::DMS::ReplicationConfig": [
+    "ResourceIdentifier"
+  ],
+  "AWS::DMS::ReplicationInstance": [
+    "DnsNameServers",
+    "KmsKeyId",
+    "PubliclyAccessible",
+    "ReplicationSubnetGroupIdentifier",
+    "ResourceIdentifier"
+  ],
+  "AWS::DMS::ReplicationSubnetGroup": [
+    "ReplicationSubnetGroupIdentifier"
+  ],
+  "AWS::DMS::ReplicationTask": [
+    "MigrationType",
+    "ReplicationInstanceArn",
+    "ResourceIdentifier",
+    "SourceEndpointArn",
+    "TargetEndpointArn"
+  ],
   "AWS::DSQL::Cluster": [
     "Source"
   ],

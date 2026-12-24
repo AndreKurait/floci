@@ -49,6 +49,12 @@
     "AWS::Config::ConformancePack": "AWS::Config::ConformancePack",
     "AWS::Config::DeliveryChannel": "AWS::Config::DeliveryChannel",
     "AWS::DLM::LifecyclePolicy": "AWS::DLM::LifecyclePolicy",
+    "AWS::DMS::Certificate": "AWS::DMS::Certificate",
+    "AWS::DMS::Endpoint": "AWS::DMS::Endpoint",
+    "AWS::DMS::ReplicationConfig": "AWS::DMS::ReplicationConfig",
+    "AWS::DMS::ReplicationInstance": "AWS::DMS::ReplicationInstance",
+    "AWS::DMS::ReplicationSubnetGroup": "AWS::DMS::ReplicationSubnetGroup",
+    "AWS::DMS::ReplicationTask": "AWS::DMS::ReplicationTask",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::DocDB::DBCluster": "AWS::DocDB::DBCluster",
     "AWS::DocDB::DBClusterParameterGroup": "AWS::DocDB::DBClusterParameterGroup",
@@ -3929,6 +3935,605 @@
       "uniqueItems": false
     },
     "AWS::DLM::LifecyclePolicy/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::DMS::Certificate": {
+      "type": "structure",
+      "members": {
+        "CertificateArn": "AWS::DMS::Certificate.CertificateArn",
+        "CertificateIdentifier": "String",
+        "CertificatePem": "String",
+        "CertificateWallet": "String"
+      }
+    },
+    "AWS::DMS::Certificate.CertificateArn": {
+      "type": "string",
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):dms:[\\w-]+:[0-9]+:cert:[A-Z0-9]+"
+    },
+    "AWS::DMS::Endpoint": {
+      "type": "structure",
+      "members": {
+        "CertificateArn": "String",
+        "DatabaseName": "String",
+        "DocDbSettings": "AWS::DMS::Endpoint/DocDbSettings",
+        "DynamoDbSettings": "AWS::DMS::Endpoint/DynamoDbSettings",
+        "ElasticsearchSettings": "AWS::DMS::Endpoint/ElasticsearchSettings",
+        "EndpointArn": "String",
+        "EndpointIdentifier": "String",
+        "EndpointType": "String",
+        "EngineName": "String",
+        "ExternalId": "String",
+        "ExtraConnectionAttributes": "String",
+        "GcpMySQLSettings": "AWS::DMS::Endpoint/GcpMySQLSettings",
+        "IbmDb2Settings": "AWS::DMS::Endpoint/IbmDb2Settings",
+        "KafkaSettings": "AWS::DMS::Endpoint/KafkaSettings",
+        "KinesisSettings": "AWS::DMS::Endpoint/KinesisSettings",
+        "KmsKeyId": "String",
+        "MicrosoftSqlServerSettings": "AWS::DMS::Endpoint/MicrosoftSqlServerSettings",
+        "MongoDbSettings": "AWS::DMS::Endpoint/MongoDbSettings",
+        "MySqlSettings": "AWS::DMS::Endpoint/MySqlSettings",
+        "NeptuneSettings": "AWS::DMS::Endpoint/NeptuneSettings",
+        "OracleSettings": "AWS::DMS::Endpoint/OracleSettings",
+        "Password": "String",
+        "Port": "Integer",
+        "PostgreSqlSettings": "AWS::DMS::Endpoint/PostgreSqlSettings",
+        "RedisSettings": "AWS::DMS::Endpoint/RedisSettings",
+        "RedshiftSettings": "AWS::DMS::Endpoint/RedshiftSettings",
+        "ResourceIdentifier": "String",
+        "S3Settings": "AWS::DMS::Endpoint/S3Settings",
+        "ServerName": "String",
+        "SslMode": "String",
+        "SybaseSettings": "AWS::DMS::Endpoint/SybaseSettings",
+        "Tags": "AWS::DMS::Endpoint.Tags",
+        "Username": "String"
+      },
+      "required": [
+        "EndpointType",
+        "EngineName"
+      ]
+    },
+    "AWS::DMS::Endpoint.Tags": {
+      "type": "list",
+      "member": "AWS::DMS::Endpoint/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DMS::Endpoint/DocDbSettings": {
+      "type": "structure",
+      "members": {
+        "DocsToInvestigate": "Integer",
+        "ExtractDocId": "Boolean",
+        "NestingLevel": "String",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/DynamoDbSettings": {
+      "type": "structure",
+      "members": {
+        "ServiceAccessRoleArn": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/ElasticsearchSettings": {
+      "type": "structure",
+      "members": {
+        "EndpointUri": "String",
+        "ErrorRetryDuration": "Integer",
+        "FullLoadErrorPercentage": "Integer",
+        "ServiceAccessRoleArn": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/GcpMySQLSettings": {
+      "type": "structure",
+      "members": {
+        "AfterConnectScript": "String",
+        "CleanSourceMetadataOnMismatch": "Boolean",
+        "DatabaseName": "String",
+        "EventsPollInterval": "Integer",
+        "MaxFileSize": "Integer",
+        "ParallelLoadThreads": "Integer",
+        "Password": "String",
+        "Port": "Integer",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String",
+        "ServerName": "String",
+        "ServerTimezone": "String",
+        "Username": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/IbmDb2Settings": {
+      "type": "structure",
+      "members": {
+        "CurrentLsn": "String",
+        "KeepCsvFiles": "Boolean",
+        "LoadTimeout": "Integer",
+        "MaxFileSize": "Integer",
+        "MaxKBytesPerRead": "Integer",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String",
+        "SetDataCaptureChanges": "Boolean",
+        "WriteBufferSize": "Integer"
+      }
+    },
+    "AWS::DMS::Endpoint/KafkaSettings": {
+      "type": "structure",
+      "members": {
+        "Broker": "String",
+        "IncludeControlDetails": "Boolean",
+        "IncludeNullAndEmpty": "Boolean",
+        "IncludePartitionValue": "Boolean",
+        "IncludeTableAlterOperations": "Boolean",
+        "IncludeTransactionDetails": "Boolean",
+        "MessageFormat": "String",
+        "MessageMaxBytes": "Integer",
+        "NoHexPrefix": "Boolean",
+        "PartitionIncludeSchemaTable": "Boolean",
+        "SaslPassword": "String",
+        "SaslUserName": "String",
+        "SecurityProtocol": "String",
+        "SslCaCertificateArn": "String",
+        "SslClientCertificateArn": "String",
+        "SslClientKeyArn": "String",
+        "SslClientKeyPassword": "String",
+        "Topic": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/KinesisSettings": {
+      "type": "structure",
+      "members": {
+        "IncludeControlDetails": "Boolean",
+        "IncludeNullAndEmpty": "Boolean",
+        "IncludePartitionValue": "Boolean",
+        "IncludeTableAlterOperations": "Boolean",
+        "IncludeTransactionDetails": "Boolean",
+        "MessageFormat": "String",
+        "NoHexPrefix": "Boolean",
+        "PartitionIncludeSchemaTable": "Boolean",
+        "ServiceAccessRoleArn": "String",
+        "StreamArn": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/MicrosoftSqlServerSettings": {
+      "type": "structure",
+      "members": {
+        "BcpPacketSize": "Integer",
+        "ControlTablesFileGroup": "String",
+        "DatabaseName": "String",
+        "ForceLobLookup": "Boolean",
+        "Password": "String",
+        "Port": "Integer",
+        "QuerySingleAlwaysOnNode": "Boolean",
+        "ReadBackupOnly": "Boolean",
+        "SafeguardPolicy": "String",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String",
+        "ServerName": "String",
+        "TlogAccessMode": "String",
+        "TrimSpaceInChar": "Boolean",
+        "UseBcpFullLoad": "Boolean",
+        "UseThirdPartyBackupDevice": "Boolean",
+        "Username": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/MongoDbSettings": {
+      "type": "structure",
+      "members": {
+        "AuthMechanism": "String",
+        "AuthSource": "String",
+        "AuthType": "String",
+        "DatabaseName": "String",
+        "DocsToInvestigate": "String",
+        "ExtractDocId": "String",
+        "NestingLevel": "String",
+        "Password": "String",
+        "Port": "Integer",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String",
+        "ServerName": "String",
+        "Username": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/MySqlSettings": {
+      "type": "structure",
+      "members": {
+        "AfterConnectScript": "String",
+        "CleanSourceMetadataOnMismatch": "Boolean",
+        "EventsPollInterval": "Integer",
+        "MaxFileSize": "Integer",
+        "ParallelLoadThreads": "Integer",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String",
+        "ServerTimezone": "String",
+        "TargetDbType": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/NeptuneSettings": {
+      "type": "structure",
+      "members": {
+        "ErrorRetryDuration": "Integer",
+        "IamAuthEnabled": "Boolean",
+        "MaxFileSize": "Integer",
+        "MaxRetryCount": "Integer",
+        "S3BucketFolder": "String",
+        "S3BucketName": "String",
+        "ServiceAccessRoleArn": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/OracleSettings": {
+      "type": "structure",
+      "members": {
+        "AccessAlternateDirectly": "Boolean",
+        "AddSupplementalLogging": "Boolean",
+        "AdditionalArchivedLogDestId": "Integer",
+        "AllowSelectNestedTables": "Boolean",
+        "ArchivedLogDestId": "Integer",
+        "ArchivedLogsOnly": "Boolean",
+        "AsmPassword": "String",
+        "AsmServer": "String",
+        "AsmUser": "String",
+        "CharLengthSemantics": "String",
+        "DirectPathNoLog": "Boolean",
+        "DirectPathParallelLoad": "Boolean",
+        "EnableHomogenousTablespace": "Boolean",
+        "ExtraArchivedLogDestIds": "AWS::DMS::Endpoint/OracleSettings.ExtraArchivedLogDestIds",
+        "FailTasksOnLobTruncation": "Boolean",
+        "NumberDatatypeScale": "Integer",
+        "OraclePathPrefix": "String",
+        "ParallelAsmReadThreads": "Integer",
+        "ReadAheadBlocks": "Integer",
+        "ReadTableSpaceName": "Boolean",
+        "ReplacePathPrefix": "Boolean",
+        "RetryInterval": "Integer",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerOracleAsmAccessRoleArn": "String",
+        "SecretsManagerOracleAsmSecretId": "String",
+        "SecretsManagerSecretId": "String",
+        "SecurityDbEncryption": "String",
+        "SecurityDbEncryptionName": "String",
+        "SpatialDataOptionToGeoJsonFunctionName": "String",
+        "StandbyDelayTime": "Integer",
+        "UseAlternateFolderForOnline": "Boolean",
+        "UseBFile": "Boolean",
+        "UseDirectPathFullLoad": "Boolean",
+        "UseLogminerReader": "Boolean",
+        "UsePathPrefix": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/OracleSettings.ExtraArchivedLogDestIds": {
+      "type": "list",
+      "member": "Integer",
+      "uniqueItems": false
+    },
+    "AWS::DMS::Endpoint/PostgreSqlSettings": {
+      "type": "structure",
+      "members": {
+        "AfterConnectScript": "String",
+        "BabelfishDatabaseName": "String",
+        "CaptureDdls": "Boolean",
+        "DatabaseMode": "String",
+        "DdlArtifactsSchema": "String",
+        "ExecuteTimeout": "Integer",
+        "FailTasksOnLobTruncation": "Boolean",
+        "HeartbeatEnable": "Boolean",
+        "HeartbeatFrequency": "Integer",
+        "HeartbeatSchema": "String",
+        "MapBooleanAsBoolean": "Boolean",
+        "MaxFileSize": "Integer",
+        "PluginName": "String",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String",
+        "SlotName": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/RedisSettings": {
+      "type": "structure",
+      "members": {
+        "AuthPassword": "String",
+        "AuthType": "String",
+        "AuthUserName": "String",
+        "Port": "Double",
+        "ServerName": "String",
+        "SslCaCertificateArn": "String",
+        "SslSecurityProtocol": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/RedshiftSettings": {
+      "type": "structure",
+      "members": {
+        "AcceptAnyDate": "Boolean",
+        "AfterConnectScript": "String",
+        "BucketFolder": "String",
+        "BucketName": "String",
+        "CaseSensitiveNames": "Boolean",
+        "CompUpdate": "Boolean",
+        "ConnectionTimeout": "Integer",
+        "DateFormat": "String",
+        "EmptyAsNull": "Boolean",
+        "EncryptionMode": "String",
+        "ExplicitIds": "Boolean",
+        "FileTransferUploadStreams": "Integer",
+        "LoadTimeout": "Integer",
+        "MapBooleanAsBoolean": "Boolean",
+        "MaxFileSize": "Integer",
+        "RemoveQuotes": "Boolean",
+        "ReplaceChars": "String",
+        "ReplaceInvalidChars": "String",
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String",
+        "ServerSideEncryptionKmsKeyId": "String",
+        "ServiceAccessRoleArn": "String",
+        "TimeFormat": "String",
+        "TrimBlanks": "Boolean",
+        "TruncateColumns": "Boolean",
+        "WriteBufferSize": "Integer"
+      }
+    },
+    "AWS::DMS::Endpoint/S3Settings": {
+      "type": "structure",
+      "members": {
+        "AddColumnName": "Boolean",
+        "AddTrailingPaddingCharacter": "Boolean",
+        "BucketFolder": "String",
+        "BucketName": "String",
+        "CannedAclForObjects": "String",
+        "CdcInsertsAndUpdates": "Boolean",
+        "CdcInsertsOnly": "Boolean",
+        "CdcMaxBatchInterval": "Integer",
+        "CdcMinFileSize": "Integer",
+        "CdcPath": "String",
+        "CompressionType": "String",
+        "CsvDelimiter": "String",
+        "CsvNoSupValue": "String",
+        "CsvNullValue": "String",
+        "CsvRowDelimiter": "String",
+        "DataFormat": "String",
+        "DataPageSize": "Integer",
+        "DatePartitionDelimiter": "String",
+        "DatePartitionEnabled": "Boolean",
+        "DatePartitionSequence": "String",
+        "DatePartitionTimezone": "String",
+        "DictPageSizeLimit": "Integer",
+        "EnableStatistics": "Boolean",
+        "EncodingType": "String",
+        "EncryptionMode": "String",
+        "ExpectedBucketOwner": "String",
+        "ExternalTableDefinition": "String",
+        "GlueCatalogGeneration": "Boolean",
+        "IgnoreHeaderRows": "Integer",
+        "IncludeOpForFullLoad": "Boolean",
+        "MaxFileSize": "Integer",
+        "ParquetTimestampInMillisecond": "Boolean",
+        "ParquetVersion": "String",
+        "PreserveTransactions": "Boolean",
+        "Rfc4180": "Boolean",
+        "RowGroupLength": "Integer",
+        "ServerSideEncryptionKmsKeyId": "String",
+        "ServiceAccessRoleArn": "String",
+        "TimestampColumnName": "String",
+        "UseCsvNoSupValue": "Boolean",
+        "UseTaskStartTimeForFullLoadTimestamp": "Boolean"
+      }
+    },
+    "AWS::DMS::Endpoint/SybaseSettings": {
+      "type": "structure",
+      "members": {
+        "SecretsManagerAccessRoleArn": "String",
+        "SecretsManagerSecretId": "String"
+      }
+    },
+    "AWS::DMS::Endpoint/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::DMS::ReplicationConfig": {
+      "type": "structure",
+      "members": {
+        "ReplicationConfigIdentifier": "String",
+        "ReplicationConfigArn": "String",
+        "SourceEndpointArn": "String",
+        "TargetEndpointArn": "String",
+        "ReplicationType": "String",
+        "ComputeConfig": "AWS::DMS::ReplicationConfig/ComputeConfig",
+        "ReplicationSettings": "Json",
+        "SupplementalSettings": "Json",
+        "ResourceIdentifier": "String",
+        "TableMappings": "Json",
+        "Tags": "AWS::DMS::ReplicationConfig.Tags"
+      },
+      "required": [
+        "ReplicationConfigIdentifier",
+        "SourceEndpointArn",
+        "TargetEndpointArn",
+        "ReplicationType",
+        "ComputeConfig",
+        "TableMappings"
+      ]
+    },
+    "AWS::DMS::ReplicationConfig.Tags": {
+      "type": "list",
+      "member": "AWS::DMS::ReplicationConfig/Tag",
+      "minItems": 1,
+      "maxItems": 200
+    },
+    "AWS::DMS::ReplicationConfig/ComputeConfig": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZone": "String",
+        "DnsNameServers": "String",
+        "KmsKeyId": "String",
+        "MaxCapacityUnits": "Integer",
+        "MinCapacityUnits": "Integer",
+        "MultiAZ": "Boolean",
+        "PreferredMaintenanceWindow": "String",
+        "ReplicationSubnetGroupId": "String",
+        "VpcSecurityGroupIds": "AWS::DMS::ReplicationConfig/ComputeConfig.VpcSecurityGroupIds"
+      },
+      "required": [
+        "MaxCapacityUnits"
+      ]
+    },
+    "AWS::DMS::ReplicationConfig/ComputeConfig.VpcSecurityGroupIds": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::DMS::ReplicationConfig/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::DMS::ReplicationConfig/Tag.Key",
+        "Value": "AWS::DMS::ReplicationConfig/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DMS::ReplicationConfig/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::DMS::ReplicationConfig/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::DMS::ReplicationInstance": {
+      "type": "structure",
+      "members": {
+        "DnsNameServers": "String",
+        "ReplicationInstanceIdentifier": "String",
+        "EngineVersion": "String",
+        "KmsKeyId": "String",
+        "AvailabilityZone": "String",
+        "PreferredMaintenanceWindow": "String",
+        "AutoMinorVersionUpgrade": "Boolean",
+        "ReplicationSubnetGroupIdentifier": "String",
+        "ReplicationInstancePrivateIpAddresses": "String",
+        "AllocatedStorage": "Integer",
+        "ResourceIdentifier": "String",
+        "VpcSecurityGroupIds": "AWS::DMS::ReplicationInstance.VpcSecurityGroupIds",
+        "NetworkType": "String",
+        "AllowMajorVersionUpgrade": "Boolean",
+        "ReplicationInstanceClass": "String",
+        "PubliclyAccessible": "Boolean",
+        "ReplicationInstanceArn": "AWS::DMS::ReplicationInstance.ReplicationInstanceArn",
+        "MultiAZ": "Boolean",
+        "ReplicationInstancePublicIpAddresses": "String",
+        "Tags": "AWS::DMS::ReplicationInstance.Tags"
+      },
+      "required": [
+        "ReplicationInstanceClass"
+      ]
+    },
+    "AWS::DMS::ReplicationInstance.ReplicationInstanceArn": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::DMS::ReplicationInstance.Tags": {
+      "type": "list",
+      "member": "AWS::DMS::ReplicationInstance/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DMS::ReplicationInstance.VpcSecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DMS::ReplicationInstance/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::DMS::ReplicationSubnetGroup": {
+      "type": "structure",
+      "members": {
+        "ReplicationSubnetGroupDescription": "String",
+        "ReplicationSubnetGroupIdentifier": "String",
+        "SubnetIds": "AWS::DMS::ReplicationSubnetGroup.SubnetIds",
+        "Tags": "AWS::DMS::ReplicationSubnetGroup.Tags"
+      },
+      "required": [
+        "ReplicationSubnetGroupDescription",
+        "SubnetIds"
+      ]
+    },
+    "AWS::DMS::ReplicationSubnetGroup.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DMS::ReplicationSubnetGroup.Tags": {
+      "type": "list",
+      "member": "AWS::DMS::ReplicationSubnetGroup/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DMS::ReplicationSubnetGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::DMS::ReplicationTask": {
+      "type": "structure",
+      "members": {
+        "ReplicationTaskSettings": "String",
+        "CdcStartTime": "Double",
+        "CdcStartPosition": "String",
+        "CdcStopPosition": "String",
+        "MigrationType": "String",
+        "TargetEndpointArn": "String",
+        "ReplicationInstanceArn": "String",
+        "TaskData": "String",
+        "ResourceIdentifier": "String",
+        "TableMappings": "String",
+        "ReplicationTaskIdentifier": "AWS::DMS::ReplicationTask.ReplicationTaskIdentifier",
+        "SourceEndpointArn": "String",
+        "ReplicationTaskArn": "String",
+        "Tags": "AWS::DMS::ReplicationTask.Tags"
+      },
+      "required": [
+        "TableMappings",
+        "SourceEndpointArn",
+        "MigrationType",
+        "TargetEndpointArn",
+        "ReplicationInstanceArn"
+      ]
+    },
+    "AWS::DMS::ReplicationTask.ReplicationTaskIdentifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*$"
+    },
+    "AWS::DMS::ReplicationTask.Tags": {
+      "type": "list",
+      "member": "AWS::DMS::ReplicationTask/Tag",
+      "uniqueItems": true
+    },
+    "AWS::DMS::ReplicationTask/Tag": {
       "type": "structure",
       "members": {
         "Value": "String",

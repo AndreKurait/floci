@@ -35,6 +35,12 @@ public class DmsJsonHandler {
                         subnetGroup(service.createReplicationSubnetGroup(request, region)));
                 yield Response.ok(response).build();
             }
+            case "ModifyReplicationSubnetGroup" -> {
+                ObjectNode response = objectMapper.createObjectNode();
+                response.set("ReplicationSubnetGroup",
+                        subnetGroup(service.modifyReplicationSubnetGroup(request, region)));
+                yield Response.ok(response).build();
+            }
             case "DescribeReplicationSubnetGroups" -> {
                 PaginatedResult<ReplicationSubnetGroup> page =
                         service.describeReplicationSubnetGroups(request, region);

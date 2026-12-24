@@ -40,6 +40,8 @@ AWS::Config::ConformancePack	Source	accepted and ignored: Floci has no managed c
 AWS::Config::ConformancePack	TemplateSSMDocumentDetails	accepted and ignored
 AWS::DLM::LifecyclePolicy	CrossRegionCopyConfiguration	accepted and ignored: Floci has no MultiAvailabilityZone policies
 AWS::DLM::LifecyclePolicy	PolicyClass	accepted and ignored: Floci has no MultiAvailabilityZone policies
+AWS::DMS::ReplicationInstance	AllowMajorVersionUpgrade	accepted and ignored: Floci takes any EngineVersion without it
+AWS::DMS::ReplicationTask	CdcStartTime	accepted and ignored: CreateReplicationTask and ModifyReplicationTask do not keep it either
 AWS::DSQL::Cluster	Source	accepted and ignored
 AWS::DocDB::DBCluster	CopyTagsToSnapshot	accepted and ignored
 AWS::DocDB::DBCluster	EnableCloudwatchLogsExports	accepted and ignored: Floci exports no DocumentDB logs
