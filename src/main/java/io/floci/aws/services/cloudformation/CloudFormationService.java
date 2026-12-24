@@ -89,6 +89,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -4909,6 +4910,7 @@ public class CloudFormationService implements ResourceProvider {
                     return null;
                 };
                 Object oneChange = new Object();
+                AtomicBoolean changeFailed = new AtomicBoolean();
                 Function<String, StackResource> provisionChanged = logicalId -> {
                     boolean held;
                     synchronized (physicalIds) {
@@ -4918,11 +4920,24 @@ public class CloudFormationService implements ResourceProvider {
                         held = stack.getResources().containsKey(logicalId);
                     }
                     if (!held) {
-                        return provision.apply(logicalId);
+                        return changeFailed.get() ? null : provision.apply(logicalId);
                     }
                     // Changes to what the stack holds go one after another: a service may lose one of two at once.
                     synchronized (oneChange) {
-                        return provision.apply(logicalId);
+                        // One that waited its turn is not begun after a failure: the rollback would have to undo it.
+                        if (changeFailed.get() || creation != null && creation.anyFailed()) {
+                            return null;
+                        }
+                        boolean changed = false;
+                        try {
+                            StackResource failure = provision.apply(logicalId);
+                            changed = failure == null;
+                            return failure;
+                        } finally {
+                            if (!changed) {
+                                changeFailed.set(true);
+                            }
+                        }
                     }
                 };
                 if (creation != null) {

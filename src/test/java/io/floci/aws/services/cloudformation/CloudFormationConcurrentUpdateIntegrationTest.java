@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -79,6 +80,25 @@ class CloudFormationConcurrentUpdateIntegrationTest extends CloudFormationConcur
             String name = resource("Parameter" + number).physicalResourceId();
             assertEquals(topic, ssm.getParameter(request -> request.name(name)).parameter().value());
         }
+    }
+
+    /** Each of these changes fails, so a second one that was begun shows as a second failure. */
+    @Test
+    void noOtherHeldResourceIsChangedAfterOneFailed() {
+        stack.create(template(limited("before", "before")));
+        stack.update(template(limited("after", "before")), "UPDATE_ROLLBACK_COMPLETE");
+
+        List<String> changed = cloudFormation().describeStackEvents(request -> request.stackName(stack.name()))
+                .stackEvents().stream().filter(event -> "AWS::SSM::Parameter".equals(event.resourceType())
+                        && event.resourceStatusAsString().startsWith("UPDATE_"))
+                .map(StackEvent::logicalResourceId).distinct().toList();
+        assertEquals(1, changed.size(), changed.toString());
+    }
+
+    private static String limited(String value, String allowed) {
+        return IntStream.range(0, 24).mapToObj(number -> "'Limited" + number + "':{'Type':'AWS::SSM::Parameter',"
+                + "'Properties':{'Type':'String','Value':'" + value + "','AllowedPattern':'" + allowed + "'}}")
+                .collect(Collectors.joining(","));
     }
 
     private String named(String name) {
