@@ -33,7 +33,7 @@ class RouteAuthorizerIdResponseTest {
     private static final String CUSTOM_REFUSAL = "Invalid authorizer ID specified. Setting the authorization type to "
             + "CUSTOM or COGNITO_USER_POOLS requires a valid authorizer.";
 
-    private static String createJwtAuthorizer(String apiId) {
+    static String createJwtAuthorizer(String apiId) {
         return given()
                 .contentType(ContentType.JSON)
                 .body(Map.of("authorizerType", "JWT", "name", "jwt-authz",

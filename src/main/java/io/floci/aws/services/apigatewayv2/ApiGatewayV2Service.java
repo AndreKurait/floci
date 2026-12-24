@@ -533,7 +533,16 @@ public class ApiGatewayV2Service {
     }
 
     public void deleteAuthorizer(String region, String apiId, String authorizerId) {
-        getAuthorizer(region, apiId, authorizerId);
+        Authorizer authorizer = getAuthorizer(region, apiId, authorizerId);
+        String referencedBy = getRoutes(region, apiId).stream()
+                .filter(route -> authorizerId.equals(route.getAuthorizerId()))
+                .map(route -> String.valueOf(route.getRouteKey()))
+                .min(String::compareTo)
+                .orElse(null);
+        if (referencedBy != null) {
+            throw new AwsException("ConflictException", "Cannot delete authorizer '" + authorizer.getName()
+                    + "', is referenced in route: " + referencedBy, 409);
+        }
         authorizerStore.delete(authorizerKey(region, apiId, authorizerId));
     }
 

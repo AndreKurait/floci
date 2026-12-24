@@ -335,6 +335,30 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         }
     }
 
+    /**
+     * A stack never deletes a route by itself, only with its API; an update that keeps the API and drops a route
+     * together with the authorizer it names removes both, though DeleteAuthorizer refuses while a route uses it.
+     */
+    @Test
+    void anUpdateThatDropsARouteAndItsAuthorizerRemovesBothAndKeepsTheApi() {
+        String stackName = "route-and-authorizer-drop-stack";
+        stackAction("CreateStack", stackName, template(ROUTE_SETTINGS, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        String apiId = stack(cloudFormationService, stackName).getResources().get("HttpApi").getPhysicalId();
+        assertEquals(1, apiGatewayV2Service.getRoutes(REGION, apiId).size());
+
+        stackAction("UpdateStack", stackName, """
+                {"Resources":{
+                  "HttpApi":{"Type":"AWS::ApiGatewayV2::Api","Properties":{
+                    "Name":"route-authorizer-drop-api","ProtocolType":"HTTP"}}}}
+                """);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+        assertEquals(apiId, stack(cloudFormationService, stackName).getResources().get("HttpApi").getPhysicalId());
+        assertEquals(List.of(), apiGatewayV2Service.getRoutes(REGION, apiId));
+        assertEquals(List.of(), apiGatewayV2Service.getAuthorizers(REGION, apiId));
+    }
+
     private ValidatableResponse getRouteResponse(Stack stack) {
         String apiId = stack.getResources().get("HttpApi").getPhysicalId();
         String routeId = stack.getResources().get("Route").getPhysicalId();

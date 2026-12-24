@@ -1624,6 +1624,9 @@ CreateRoute and UpdateRoute refuse a `JWT` route that names no `JWT` authorizer 
 nothing. A route stored by an earlier version that names none answers every request with `500`, and so
 does a `CUSTOM` route whose authorizer is not a Lambda `REQUEST` one.
 
+DeleteAuthorizer answers `409` `ConflictException` while a route of the API names the authorizer, and
+deletes nothing.
+
 A route with a JWT authorizer and `authorizationScopes` takes only a token whose `scp` or `scope` claim
 has at least one of them, and answers any other valid token with `403`
 ([AWS documentation](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-jwt-authorizer.html)).
