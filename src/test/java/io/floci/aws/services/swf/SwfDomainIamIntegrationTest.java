@@ -6,11 +6,13 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.swf.SwfClient;
+import software.amazon.awssdk.services.swf.model.Decision;
 import software.amazon.awssdk.services.swf.model.SwfException;
 
 import java.net.URI;
@@ -81,6 +83,52 @@ class SwfDomainIamIntegrationTest {
                 admin.deprecateDomain(request -> request.name(domain));
             }
         }
+    }
+
+    @Test
+    void aTaskIsAnsweredOnlyWithAGrantOnTheDomainItIsIn() throws Exception {
+        String domain = "tasks-" + UUID.randomUUID();
+        try (SwfClient admin = client("test", "test")) {
+            register(admin, domain);
+            admin.registerActivityType(request -> request.domain(domain).name("charge").version("1")
+                    .defaultTaskList(list -> list.name("charge")).defaultTaskHeartbeatTimeout("NONE")
+                    .defaultTaskScheduleToStartTimeout("NONE").defaultTaskStartToCloseTimeout("NONE")
+                    .defaultTaskScheduleToCloseTimeout("NONE"));
+            String run = admin.startWorkflowExecution(request -> request.domain(domain).workflowId("orders")
+                    .workflowType(type -> type.name("orders").version("1"))).runId();
+            try (SignedIamUsers.User worker = SignedIamUsers.createUser(endpoint, "swf-worker-", "workflow",
+                         policy("Allow", domainArn(domain)));
+                 SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "swf-other-", "workflow",
+                         policy("Allow", domainArn(domain + "-other")));
+                 SwfClient own = client(worker.accessKeyId(), worker.secretAccessKey());
+                 SwfClient elsewhere = client(other.accessKeyId(), other.secretAccessKey())) {
+                String decision = own.pollForDecisionTask(request -> request.domain(domain)
+                        .taskList(list -> list.name("orders"))).taskToken();
+                Decision charge = Decision.builder().decisionType("ScheduleActivityTask")
+                        .scheduleActivityTaskDecisionAttributes(task -> task.activityId("charge-1")
+                                .activityType(type -> type.name("charge").version("1"))).build();
+                assertNotAuthorized(domain, () -> elsewhere.respondDecisionTaskCompleted(request ->
+                        request.taskToken(decision).decisions(charge)));
+                own.respondDecisionTaskCompleted(request -> request.taskToken(decision).decisions(charge));
+
+                String activity = own.pollForActivityTask(request -> request.domain(domain)
+                        .taskList(list -> list.name("charge"))).taskToken();
+                assertNotAuthorized(domain, () -> elsewhere.recordActivityTaskHeartbeat(request ->
+                        request.taskToken(activity)));
+                assertNotAuthorized(domain, () -> elsewhere.respondActivityTaskCompleted(request ->
+                        request.taskToken(activity)));
+                assertFalse(own.recordActivityTaskHeartbeat(request -> request.taskToken(activity)).cancelRequested());
+                own.respondActivityTaskCompleted(request -> request.taskToken(activity).result("done"));
+            } finally {
+                admin.terminateWorkflowExecution(request -> request.domain(domain).workflowId("orders").runId(run));
+                admin.deprecateDomain(request -> request.name(domain));
+            }
+        }
+    }
+
+    private static void assertNotAuthorized(String domain, Executable call) {
+        SwfException refused = assertThrows(SwfException.class, call);
+        assertTrue(refused.getMessage().contains("on resource: " + domainArn(domain)), refused.getMessage());
     }
 
     private SwfClient client(String accessKey, String secret) {

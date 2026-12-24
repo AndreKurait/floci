@@ -4517,12 +4517,14 @@ def with_answered_token(resources: list[dict], operation: str, types: list[str],
 def with_answered_iterator(resources: list[dict], operation: str, types: list[str],
                            models: dict[str, dict]) -> list[dict]:
     """The resources, or, for an operation whose request names none of the types its action acts on, those types
-    named through the one required string member named `...Iterator` that another operation of its service answers
-    at the top of its response under the same name and shape: the reader asks the service for the resource the
-    iterator reads. DynamoDB Streams' `GetRecords` sends the `ShardIterator` its `GetShardIterator` answers."""
+    named through the one required string member named `...Iterator`, or `taskToken`, that another operation of its
+    service answers at the top of its response under the same name and shape: the reader asks the service for the
+    resource the iterator reads or the task is in. DynamoDB Streams' `GetRecords` sends the `ShardIterator` its
+    `GetShardIterator` answers, and Simple Workflow's `RespondDecisionTaskCompleted` the `taskToken` of the task its
+    `PollForDecisionTask` gave, for the domain the task is in."""
     return _with_answered(resources, operation, types, models,
                           lambda other, answer, member: answer == member,
-                          lambda member: member.endswith("Iterator"))
+                          lambda member: member.endswith("Iterator") or member == "taskToken")
 
 
 def with_answered_record(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],

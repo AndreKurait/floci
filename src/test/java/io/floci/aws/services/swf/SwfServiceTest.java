@@ -1002,6 +1002,24 @@ class SwfServiceTest {
         }
     }
 
+    @Test
+    void aTaskTokenLeadsToTheDomainOfItsTaskInTheTasksRegionForItsAccountAlone() {
+        RequestContext context = accountScopedService();
+        context.setAccountId("111111111111");
+        service.registerDomain(DOMAIN, "scope", "1", Map.of(), "eu-west-1");
+        service.registerWorkflowType("eu-west-1", DOMAIN, workflowType("W", "1"));
+        service.startWorkflowExecution(new StartWorkflowExecutionRequest(
+                "eu-west-1", DOMAIN, "held", "W", "1", null, null, null, null, null, null, null, null));
+        String token = service.pollForDecisionTask("eu-west-1", DOMAIN, "tl", "d").orElseThrow().getTaskToken();
+        SwfStoredResourceArns stored = new SwfStoredResourceArns(service);
+
+        assertEquals(List.of("arn:aws:swf:eu-west-1:000000000000:/domain/" + DOMAIN),
+                stored.through("taskToken", token, REGION));
+        assertEquals(List.of(), stored.through("taskToken", "unknown", REGION));
+        context.setAccountId("222222222222");
+        assertEquals(List.of(), stored.through("taskToken", token, "eu-west-1"));
+    }
+
     @SuppressWarnings("unchecked")
     private RequestContext accountScopedService() {
         RequestContext context = new RequestContext();

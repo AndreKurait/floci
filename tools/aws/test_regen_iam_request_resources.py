@@ -7736,6 +7736,24 @@ def test_an_iterator_another_operation_answers_names_the_types_of_its_action_thr
     assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []
 
 
+def test_a_task_token_a_poll_answers_names_the_types_of_the_action_through_the_service():
+    # Simple Workflow's RespondDecisionTaskCompleted sends the `taskToken` of the task PollForDecisionTask gave.
+    workflow = {"metadata": {"apiVersion": "2012-01-25", "protocol": "json"}, "shapes": {
+        "TaskToken": {"type": "string"}, "String": {"type": "string"},
+        "PollIn": {"type": "structure", "required": ["domain"], "members": {"domain": {"shape": "String"}}},
+        "Task": {"type": "structure", "members": {"taskToken": {"shape": "TaskToken"}}},
+        "RespondIn": {"type": "structure", "required": ["taskToken"], "members": {
+            "taskToken": {"shape": "TaskToken"}, "executionContext": {"shape": "String"}}}},
+        "operations": {"PollForDecisionTask": {"input": {"shape": "PollIn"}, "output": {"shape": "Task"}},
+                       "RespondDecisionTaskCompleted": {"input": {"shape": "RespondIn"}}}}
+    respond = "svc:RespondDecisionTaskCompleted"
+    assert r.with_answered_iterator([], respond, ["domain"], {"svc": workflow}) == [
+        {"types": ["domain"], "through": "taskToken"}]
+    # A token nothing answers is a value of the caller's own.
+    workflow["shapes"]["Task"]["members"] = {"workflowId": {"shape": "String"}}
+    assert r.with_answered_iterator([], respond, ["domain"], {"svc": workflow}) == []
+
+
 def test_an_operation_named_after_the_record_it_answers_names_it_by_an_id_the_record_holds():
     formats = {"auto-backup": "arn:${Partition}:svc:${Region}:${Account}:auto-backup:${DbAutomatedBackupId}"}
     svc = model({"DeleteDBAutomatedBackup": {"DbResourceId": "String", "BackupTarget": "String", "BackupsArn": "String"},

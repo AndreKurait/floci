@@ -46,7 +46,7 @@ import java.util.Optional;
  * execution of a callback, and the tags of a function, an event source mapping, a web function, a MicroVM image or a
  * network connector; Glue, for the lower case a database, a table or a function is stored in and the tags of a
  * resource it tags; Step Functions, for the tags of a state machine, its
- * versions and executions, and an activity; CodeBuild, for the project a build belongs to and the tags of a project or
+ * versions and executions, and an activity; Simple Workflow, for the domain a task's token is in; CodeBuild, for the project a build belongs to and the tags of a project or
  * a report group; Athena, for the workgroup and the data catalog a request naming none uses, the workgroup a query
  * execution or a named query runs in, and the tags of a workgroup or a data catalog; Redshift Serverless, for the
  * tags of a namespace, a workgroup or a snapshot; DynamoDB, for the tags of a table and its indexes; ECR, for the

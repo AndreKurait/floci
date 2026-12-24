@@ -75,8 +75,11 @@ The generated table restores the Region omitted by AWS's machine-readable Servic
 Reference, following the ARN format in the
 [SWF policy guide](https://docs.aws.amazon.com/amazonswf/latest/developerguide/swf-dev-iam.policies.html).
 
-Requests carrying only a task token still use `Resource: "*"`; resolving the
-domain behind those tokens is not implemented by the request-resource table.
+A worker's or decider's answer carries only the `taskToken` of its task
+(`RespondDecisionTaskCompleted`, `RespondActivityTaskCompleted`,
+`RespondActivityTaskFailed`, `RespondActivityTaskCanceled` and
+`RecordActivityTaskHeartbeat`), and is checked against the domain that task is in.
+A token of no task is checked against `Resource: "*"` and then refused as unknown.
 SWF-specific condition keys are not yet evaluated.
 
 ## Decisions

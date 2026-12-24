@@ -2145,6 +2145,18 @@ public class SwfService implements Resettable {
     }
 
     /**
+     * The ARN of the domain the caller's decision or activity task of the token is in: the one its execution runs in,
+     * in that execution's Region, whichever Region the request is sent to. Empty for a token of no task of the
+     * caller's account.
+     */
+    Optional<String> findDomainArnOfTask(String taskToken) {
+        String activity = activityTokens.get(taskToken);
+        String key = activity == null ? decisionTokens.get(taskToken) : activity.substring(0, activity.lastIndexOf('|'));
+        return key == null ? Optional.empty()
+                : executionStore.get(key).map(execution -> domainArn(execution.getDomain(), execution.getRegion()));
+    }
+
+    /**
      * Storage keys are region-scoped: SWF names are unique per region, so the same domain
      * (and its types and executions) can exist independently in two regions.
      */
