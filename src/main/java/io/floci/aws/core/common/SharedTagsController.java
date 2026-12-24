@@ -28,8 +28,8 @@ import tools.jackson.databind.ObjectMapper;
  * matching {@link TagHandler}.
  *
  * <p>A service whose IAM resources the generated table reads whole is served here only on the routes its AWS model
- * gives ({@link TagDispatcher#resolveHandler(String, UriInfo, String)}): the bare {@code /tags}, or an ARN whose
- * {@code /} is not encoded, is refused for it, as AWS has no such route for that service.
+ * gives ({@link TagDispatcher#resolveHandler(HttpHeaders, String, UriInfo, String)}): the bare {@code /tags}, or an
+ * ARN whose {@code /} is not encoded, is refused for it, as AWS has no such route for that service.
  *
  * <p>The resolution and wire-shape logic lives in {@link TagDispatcher}, shared with
  * {@link V1TagsController}, which does the same job for the services AWS puts on
@@ -50,7 +50,7 @@ public class SharedTagsController extends AbstractTagsController {
     public Response listTagsByQuery(@Context HttpHeaders headers,
                                     @Context UriInfo uriInfo,
                                     @QueryParam("resourceArn") String arn) {
-        dispatcher().resolveHandler(arn, uriInfo, HttpMethod.GET);
+        dispatcher().resolveHandler(headers, arn, uriInfo, HttpMethod.GET);
         return dispatcher().listTagsForArn(headers, arn);
     }
 
@@ -58,7 +58,7 @@ public class SharedTagsController extends AbstractTagsController {
     @Consumes(MediaType.APPLICATION_JSON)
     public Response tagResourceByBody(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String arn = dispatcher().readResourceArn(body);
-        TagHandler handler = dispatcher().resolveHandler(arn, uriInfo, HttpMethod.POST);
+        TagHandler handler = dispatcher().resolveHandler(headers, arn, uriInfo, HttpMethod.POST);
         return dispatcher().doTagResource(headers, handler, arn, body,
                 Response.ok(dispatcher().emptyObject()).build());
     }
@@ -67,7 +67,7 @@ public class SharedTagsController extends AbstractTagsController {
     public Response untagResourceByQuery(@Context HttpHeaders headers,
                                          @Context UriInfo uriInfo,
                                          @QueryParam("resourceArn") String arn) {
-        TagHandler handler = dispatcher().resolveHandler(arn, uriInfo, HttpMethod.DELETE);
+        TagHandler handler = dispatcher().resolveHandler(headers, arn, uriInfo, HttpMethod.DELETE);
         return dispatcher().untagResourceForArn(headers, uriInfo, arn,
                 Response.ok(dispatcher().emptyObject()).build(), handler);
     }

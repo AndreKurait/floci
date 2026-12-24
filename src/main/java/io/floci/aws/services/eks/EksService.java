@@ -3874,6 +3874,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return "eks";
     }
 
+    @Override
+    public String malformedArnMessage(String value) {
+        return BAD_ARN_SYNTAX;
+    }
+
     /** EKS models no {@code responseCode} on either tag write, so both answer 200. */
     @Override
     public int tagResourceSuccessStatus() {

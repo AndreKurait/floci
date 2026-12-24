@@ -42,6 +42,11 @@ public class BatchTagHandler implements TagHandler {
     }
 
     @Override
+    public String malformedArnMessage(String value) {
+        return BAD_ARN_SYNTAX;
+    }
+
+    @Override
     public Map<String, String> listTags(String region, String arn) {
         return batchService.listTagsForResource(arn);
     }

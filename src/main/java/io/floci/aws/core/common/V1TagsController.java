@@ -50,7 +50,7 @@ public class V1TagsController extends AbstractTagsController {
     public Response listTagsForResourceByQuery(@Context HttpHeaders headers,
                                                @Context UriInfo uriInfo,
                                                @QueryParam("resourceArn") String resourceArn) {
-        dispatcher().resolveHandler(resourceArn, uriInfo, HttpMethod.POST);
+        dispatcher().resolveHandler(headers, resourceArn, uriInfo, HttpMethod.POST);
         return dispatcher().listTagsForArn(headers, resourceArn);
     }
 }

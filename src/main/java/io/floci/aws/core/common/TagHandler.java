@@ -36,6 +36,9 @@ import java.util.Optional;
  */
 public interface TagHandler {
 
+    /** The answer AWS is recorded to give a {@code resourceArn} that is no ARN, for the services that name it. */
+    String BAD_ARN_SYNTAX = "Invalid input resource arn: bad syntax";
+
     /**
      * The ARN {@code service} segment this handler responds to (e.g. {@code "apigateway"},
      * {@code "scheduler"}, {@code "eks"}). The {@code SharedTagsController} dispatcher
@@ -43,6 +46,15 @@ public interface TagHandler {
      * handler whose {@code serviceKey()} equals that value.
      */
     String serviceKey();
+
+    /**
+     * The message that refuses a {@code resourceArn} which is no ARN, in a request signed for this service. Such a
+     * value names no service, so the signature has to. A service overrides it only with an answer AWS is recorded to
+     * give, as {@link #BAD_ARN_SYNTAX}.
+     */
+    default String malformedArnMessage(String value) {
+        return "Invalid resource ARN: " + value;
+    }
 
     /**
      * JSON key for the tag payload on {@code TagResource} and {@code ListTagsForResource}.

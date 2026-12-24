@@ -28,6 +28,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class TagDispatcherTest {
 
+    private static final HttpHeaders UNSIGNED = mock(HttpHeaders.class);
     private static final String GROUP = "arn:aws:scheduler:us-east-1:000000000000:schedule-group/reports";
     private static final String REST_API = "arn:aws:apigateway:us-east-1::/restapis/abc123";
 
@@ -47,17 +48,17 @@ class TagDispatcherTest {
     void aServiceTheTableReadsIsServedOnlyOnTheRoutesItsModelGives() {
         String encoded = "/tags/arn%3Aaws%3Ascheduler%3Aus-east-1%3A000000000000%3Aschedule-group%2Freports";
         for (String method : List.of("GET", "POST", "DELETE")) {
-            assertSame(scheduler, dispatcher.resolveHandler(GROUP, sent(encoded), method));
+            assertSame(scheduler, dispatcher.resolveHandler(UNSIGNED, GROUP, sent(encoded), method));
         }
         for (String refused : List.of("/tags", "/tags/" + GROUP)) {
-            refused(GROUP, () -> dispatcher.resolveHandler(GROUP, sent(refused), "GET"));
+            refused(GROUP, () -> dispatcher.resolveHandler(UNSIGNED, GROUP, sent(refused), "GET"));
         }
-        notAllowed(() -> dispatcher.resolveHandler(GROUP, sent(encoded), "PUT"));
+        notAllowed(() -> dispatcher.resolveHandler(UNSIGNED, GROUP, sent(encoded), "PUT"));
         String vault = "arn:aws:backup:us-east-1:000000000000:backup-vault:reports";
         String path = "/tags/arn%3Aaws%3Abackup%3Aus-east-1%3A000000000000%3Abackup-vault%3Areports";
-        assertSame(backup, dispatcher.resolveHandler(vault, sent(path), "GET"));
-        assertSame(backup, dispatcher.resolveHandler(vault, sent(path), "POST"));
-        notAllowed(() -> dispatcher.resolveHandler(vault, sent(path), "DELETE"));
+        assertSame(backup, dispatcher.resolveHandler(UNSIGNED, vault, sent(path), "GET"));
+        assertSame(backup, dispatcher.resolveHandler(UNSIGNED, vault, sent(path), "POST"));
+        notAllowed(() -> dispatcher.resolveHandler(UNSIGNED, vault, sent(path), "DELETE"));
     }
 
     private static void notAllowed(Executable resolve) {
@@ -78,8 +79,8 @@ class TagDispatcherTest {
      */
     @Test
     void aServiceBuiltByHandIsServedOnEveryRoute() {
-        assertSame(apiGateway, dispatcher.resolveHandler(REST_API, sent("/tags"), "GET"));
-        assertSame(apiGateway, dispatcher.resolveHandler(REST_API, sent("/tags/" + REST_API), "PUT"));
+        assertSame(apiGateway, dispatcher.resolveHandler(UNSIGNED, REST_API, sent("/tags"), "GET"));
+        assertSame(apiGateway, dispatcher.resolveHandler(UNSIGNED, REST_API, sent("/tags/" + REST_API), "PUT"));
     }
 
     @ParameterizedTest

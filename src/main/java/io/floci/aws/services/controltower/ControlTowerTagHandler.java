@@ -40,6 +40,11 @@ public class ControlTowerTagHandler implements TagHandler {
     }
 
     @Override
+    public String malformedArnMessage(String value) {
+        return BAD_ARN_SYNTAX;
+    }
+
+    @Override
     public boolean strictTagValidation() {
         return true;
     }

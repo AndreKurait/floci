@@ -243,7 +243,8 @@ public class TagDispatcher {
      * (Backup's {@code DELETE /tags/{arn}}, as Backup untags on {@code POST /untag/{arn}}) as a method the path does
      * not take, {@code 405 MethodNotAllowedException}.
      */
-    public TagHandler resolveHandler(String arn, UriInfo uriInfo, String method) {
+    public TagHandler resolveHandler(HttpHeaders headers, String arn, UriInfo uriInfo, String method) {
+        requireArn(headers, arn);
         TagHandler handler = resolveHandler(arn);
         String service = AwsArnUtils.parse(arn).service();
         if (!RequestResources.readsNamespace(service)) {
@@ -257,6 +258,18 @@ public class TagDispatcher {
                     method + " is not supported for " + handler.serviceKey() + " tag resources.", 405);
         }
         return handler;
+    }
+
+    /** Refuses a value that is no ARN, in the words of the service the request is signed for. */
+    private void requireArn(HttpHeaders headers, String value) {
+        try {
+            AwsArnUtils.parse(value);
+        } catch (IllegalArgumentException e) {
+            TagHandler signedFor = SigV4CredentialScope.serviceName(headers.getHeaderString(HttpHeaders.AUTHORIZATION))
+                    .map(handlersByServiceKey::get).orElse(null);
+            throw signedFor == null ? invalidArn(value)
+                    : new AwsException("BadRequestException", signedFor.malformedArnMessage(value), 400);
+        }
     }
 
     private static AwsException invalidArn(String arn) {

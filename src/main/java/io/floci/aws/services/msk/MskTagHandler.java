@@ -37,6 +37,11 @@ public class MskTagHandler implements TagHandler {
     }
 
     @Override
+    public String malformedArnMessage(String value) {
+        return BAD_ARN_SYNTAX;
+    }
+
+    @Override
     public Map<String, String> listTags(String region, String arn) {
         return mskService.listTagsForResource(arn);
     }
