@@ -22,6 +22,7 @@ import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.REGION;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.authorizer;
+import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.failingResourceAfter;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.route;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stack;
 import static io.floci.aws.services.cloudformation.ApiGatewayV2StackTestSupport.stackAction;
@@ -388,6 +389,33 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         assertEquals(List.of(), apiGatewayV2Service.getAuthorizers(REGION, apiId));
     }
 
+    /**
+     * An earlier Floci stored a JWT route that names no authorizer, which CreateRoute and UpdateRoute refuse now.
+     * A stack update that fails puts such a route back as it was; the rollback does not fail on it.
+     */
+    @Test
+    void aFailedUpdatePutsBackAJwtRouteThatNamesNoAuthorizerAsItWas() {
+        String stackName = "route-rollback-stack";
+        stackAction("CreateStack", stackName, template("", ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        Stack created = stack(cloudFormationService, stackName);
+        String apiId = created.getResources().get("HttpApi").getPhysicalId();
+        Route stored = route(apiGatewayV2Service, created);
+        stored.setAuthorizationType("JWT");
+        stored.setAuthorizerId(null);
+        apiGatewayV2Service.restoreRoute(REGION, apiId, stored);
+
+        stackAction("UpdateStack", stackName, withFailingResource(template(
+                ",\"AuthorizationType\":\"CUSTOM\",\"AuthorizerId\":{\"Ref\":\"Authorizer\"}", ""),
+                failingResourceAfter("Route")));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+        Route restored = route(apiGatewayV2Service, stack(cloudFormationService, stackName));
+        assertEquals("JWT", restored.getAuthorizationType());
+        assertNull(restored.getAuthorizerId());
+        assertEquals(stored.getRouteId(), restored.getRouteId());
+    }
+
     private ValidatableResponse getRouteResponse(Stack stack) {
         String apiId = stack.getResources().get("HttpApi").getPhysicalId();
         String routeId = stack.getResources().get("Route").getPhysicalId();
@@ -400,6 +428,12 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
         String authorizerId = stack.getResources().get("Authorizer").getPhysicalId();
         return given().when().get("/v2/apis/" + apiId + "/authorizers/" + authorizerId)
                 .then().statusCode(200);
+    }
+
+    /** {@code template} with {@code resource}, a JSON member that starts with a comma, added to its Resources. */
+    private static String withFailingResource(String template, String resource) {
+        int end = template.lastIndexOf("}}");
+        return template.substring(0, end) + resource + template.substring(end);
     }
 
     /**
