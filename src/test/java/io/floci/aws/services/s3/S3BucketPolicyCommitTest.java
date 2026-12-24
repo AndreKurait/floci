@@ -79,7 +79,6 @@ class S3BucketPolicyCommitTest {
         assertEquals(OLD_POLICY, service.findBucketPolicy("guarded").orElseThrow());
         assertThrows(IllegalStateException.class, () -> service.deleteBucketPolicy("guarded"));
         assertEquals(OLD_POLICY, service.findBucketPolicy("guarded").orElseThrow());
-        assertEquals(OLD_POLICY, service.policyOfBucketOwnedBy("guarded", ACCOUNT).orElseThrow());
 
         allowWrites();
         service.putBucketPolicy("guarded", NEW_POLICY);

@@ -3197,16 +3197,19 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /**
-     * The policy of {@code bucketName} when {@code accountId} owns the bucket, for a call Floci makes on a principal's
-     * behalf whose identity policies are evaluated outside S3, such as a Redshift {@code COPY}: within one account a
-     * bucket policy grants on its own, as the identity policies do. Empty for a bucket of another account, whose policy
-     * S3 checks itself, or one with no policy.
+     * What the policy of {@code resourceArn}'s bucket says when {@code accountId} owns the bucket, for a call Floci makes
+     * on a principal's behalf whose identity policies are evaluated outside S3, such as a Redshift {@code COPY}: within
+     * one account a bucket policy grants on its own, as the identity policies do. Empty for a bucket of another account,
+     * whose policy S3 checks itself, or one with no policy.
      */
-    public Optional<String> policyOfBucketOwnedBy(String bucketName, String accountId) {
-        return resolveBucketEntry(bucketName)
+    public Optional<ResourcePolicyDecision> policyDecisionOfBucketOwnedBy(String accountId, RequestPrincipal principal,
+            String action, String resourceArn, Map<String, List<String>> context) {
+        return resolveBucketEntry(S3ResourceArns.bucketOf(resourceArn))
                 .filter(owned -> accountId.equals(owned.account()))
                 .map(owned -> owned.value().getPolicy())
-                .filter(policy -> !policy.isBlank());
+                .filter(policy -> !policy.isBlank())
+                .map(policy -> policyEvaluator.evaluateResourcePolicyFor(List.of(policy), principal, action, resourceArn,
+                        context));
     }
 
     private static boolean isUnsignedRequest(RequestAuthorization authorization) {
