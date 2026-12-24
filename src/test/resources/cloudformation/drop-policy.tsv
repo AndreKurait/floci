@@ -346,7 +346,7 @@ AWS::Organizations::Policy	Content	keep:required by AWS
 AWS::Organizations::Policy	Description	keep:the update skips a null, so the stored value stays
 AWS::Organizations::Policy	Name	keep:required by AWS
 AWS::Organizations::Policy	Tags	clear	every update drives the tags to the template, so a dropped property removes them all
-AWS::Organizations::Policy	TargetIds	clear	the policy is taken off every target
+AWS::Organizations::Policy	TargetIds	clear	the policy is taken off every target the template gave it
 AWS::Organizations::Policy	Type	create-only	a drop fails: the type is required
 AWS::Organizations::ResourcePolicy	Content	keep:required by AWS
 AWS::Organizations::ResourcePolicy	Tags	clear	every update drives the tags to the template, so a dropped property removes them all

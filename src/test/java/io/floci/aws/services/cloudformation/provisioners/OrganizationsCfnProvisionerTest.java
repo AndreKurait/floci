@@ -39,11 +39,13 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -782,22 +784,58 @@ class OrganizationsCfnProvisionerTest {
     }
 
     @Test
-    void policyUpdateAttachesNewTargetsAndDetachesDroppedOnes() {
-        when(organizations.describePolicy(ACCOUNT, "p-abcd1234")).thenReturn(policy(ROOT_ID, "ou-ab12-stale111"));
-        when(organizations.listTagsForResource(ACCOUNT, "p-abcd1234")).thenReturn(Map.of());
-
+    void policyUpdateAttachesNewTargetsAndDetachesDroppedOnes() throws Exception {
         StackResource r = resource("AWS::Organizations::Policy", "Scp");
-        r.setPhysicalId("p-abcd1234");
-        ObjectNode props = mapper.createObjectNode()
-                .put("Name", "DenyEc2").put("Type", "SERVICE_CONTROL_POLICY");
-        props.putObject("Content").put("Version", "2012-10-17");
-        props.putArray("TargetIds").add(ROOT_ID).add("ou-ab12-newone11");
-
-        provisioner.provision(r, props, ctx());
+        updateTargets(r, List.of(ROOT_ID, "ou-ab12-stale111", "ou-ab12-outside1"),
+                List.of(ROOT_ID, "ou-ab12-stale111", "ou-ab12-taken111"),
+                List.of(ROOT_ID, "ou-ab12-newone11", "ou-ab12-taken111"));
 
         verify(organizations).attachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-newone11");
         verify(organizations).detachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-stale111");
-        verify(organizations, never()).attachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);
+        verify(organizations, times(1)).attachPolicy(anyString(), anyString(), anyString());
+        verify(organizations, times(1)).detachPolicy(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aFailedStackUpdatePutsBackOnlyTheTargetsItChanged() throws Exception {
+        StackResource r = resource("AWS::Organizations::Policy", "Scp");
+        updateTargets(r, List.of(ROOT_ID, "ou-ab12-outside1"), List.of(ROOT_ID), List.of("ou-ab12-newone11"));
+        when(organizations.listTargetsForPolicy(ACCOUNT, "p-abcd1234")).thenReturn(List.of(
+                new OrganizationsService.PolicyTarget("ou-ab12-newone11", "arn:new", "New", "ORGANIZATIONAL_UNIT"),
+                new OrganizationsService.PolicyTarget("ou-ab12-outside1", "arn:ou", "Outside", "ORGANIZATIONAL_UNIT"),
+                new OrganizationsService.PolicyTarget("ou-ab12-since111", "arn:late", "Late", "ORGANIZATIONAL_UNIT")));
+        clearInvocations(organizations);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(organizations).attachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);
+        verify(organizations).detachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-newone11");
+        verify(organizations, times(1)).attachPolicy(anyString(), anyString(), anyString());
+        verify(organizations, times(1)).detachPolicy(anyString(), anyString(), anyString());
+    }
+
+    /** A target the template looks up outside the stack reads the same in both templates once it changed there. */
+    @Test
+    void policyUpdateDetachesTheTargetTheLastDeploymentAttached() throws Exception {
+        StackResource r = resource("AWS::Organizations::Policy", "Scp");
+        updateTargets(r, List.of(), List.of(), List.of(ROOT_ID));
+        clearInvocations(organizations);
+
+        updateTargets(r, List.of(ROOT_ID), List.of("ou-ab12-newone11"), List.of("ou-ab12-newone11"));
+
+        verify(organizations).attachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-newone11");
+        verify(organizations).detachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);
+    }
+
+    /** Updates a policy that is on the {@code live} targets, from a template that names {@code previous}. */
+    private void updateTargets(StackResource r, List<String> live, List<String> previous, List<String> desired)
+            throws Exception {
+        when(organizations.describePolicy(ACCOUNT, "p-abcd1234")).thenReturn(policy(live.toArray(String[]::new)));
+        r.setPhysicalId("p-abcd1234");
+        String properties = "{\"Name\": \"DenyEc2\", \"Type\": \"SERVICE_CONTROL_POLICY\", \"Content\": \"{}\","
+                + " \"TargetIds\": %s}";
+        provisioner.provision(r, mapper.readTree(properties.formatted(mapper.valueToTree(desired))),
+                update("p-abcd1234", properties.formatted(mapper.valueToTree(previous))));
     }
 
     /** An update that changes the type of a policy the template puts on the root, which makes another policy. */
@@ -843,7 +881,8 @@ class OrganizationsCfnProvisionerTest {
         verify(organizations).deletePolicy(ACCOUNT, "p-abcd1234");
         verify(organizations, never()).deletePolicy(ACCOUNT, "p-new22222");
         provisioner.clearUpdate(r);
-        assertTrue(r.getAttributes().keySet().stream().noneMatch(name -> name.contains("ReplacedPolicyTargets")));
+        assertEquals("{\"p-new22222\":[\"" + ROOT_ID + "\"]}",
+                r.getAttributes().get("__FlociOrganizationsPolicyTargets"));
     }
 
     @Test

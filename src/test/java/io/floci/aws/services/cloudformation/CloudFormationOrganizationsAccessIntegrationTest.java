@@ -170,6 +170,37 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         assertEquals(List.of(first), targets());
     }
 
+    /** An update attaches and detaches only what the template changed, and asks for no more than that. */
+    @Test
+    void aPolicyStaysAsItWasAttachedAndDetachedOutsideTheTemplate() {
+        String third = organizations.createOu(ACCOUNT, first, "Third");
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "CREATE_COMPLETE");
+        outsideTheTemplate("AttachPolicy", second);
+        grantStatements(statement("Allow", "organizations:*", "*"),
+                statement("Deny", "organizations:DetachPolicy", arn(second)));
+
+        CfnStackWaits.updateStack(deployer, stack, policy("s3:*", first), "UPDATE_COMPLETE");
+        assertEquals(Set.of(first, second), Set.copyOf(targets()));
+
+        CfnStackWaits.updateStack(deployer, stack, failing(policy("ec2:*", third), "Policy"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertEquals(Set.of(first, second), Set.copyOf(targets()));
+
+        CfnStackWaits.updateStack(deployer, stack, policy("ec2:*", third), "UPDATE_COMPLETE");
+        assertEquals(Set.of(second, third), Set.copyOf(targets()));
+
+        outsideTheTemplate("DetachPolicy", third);
+        CfnStackWaits.updateStack(deployer, stack, policy("s3:*", third), "UPDATE_COMPLETE");
+        assertEquals(List.of(second), targets());
+    }
+
+    private void outsideTheTemplate(String action, String target) {
+        organizations.request(ACCOUNT, action, "{\"PolicyId\":\"" + physicalId("Policy") + "\",\"TargetId\":\""
+                + target + "\"}").post("/").then().statusCode(200);
+    }
+
     @Test
     void aUnitGetsItsNameAndTagsBackWhenALaterResourceFails() {
         grant("organizations:*");
