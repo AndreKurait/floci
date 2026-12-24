@@ -197,7 +197,9 @@ functions of the account's Region. The four of provisioned concurrency are publi
 such a policy changes the provisioned concurrency of a version or alias by itself when it is invoked, as on AWS.
 
 A function nothing happened to in the minute
-publishes nothing, so an alarm sees missing data for it. `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED=false`
+publishes nothing, so an alarm sees missing data for it. An invocation counts once it has ended: while it runs, it
+publishes `ConcurrentExecutions` alone. A minute with nothing but throttled requests has `Throttles`, but no
+`Invocations` and no `Errors`. `FLOCI_SERVICES_LAMBDA_CLOUDWATCH_METRICS_ENABLED=false`
 switches the publisher off, and the published function also appears under `AWS::Lambda::Function` for
 CloudWatch OTel enrichment.
 

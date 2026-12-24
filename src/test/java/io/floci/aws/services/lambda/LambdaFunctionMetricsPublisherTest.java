@@ -161,8 +161,9 @@ class LambdaFunctionMetricsPublisherTest {
         assertNull(datapoint("ConcurrentExecutions", functionName(), second));
     }
 
+    /** An alarm on too few invocations would otherwise go off for a function that runs at the end of a minute. */
     @Test
-    void anInvocationStillRunningKeepsReportingItsConcurrency() {
+    void anInvocationStillRunningReportsItsConcurrencyAlone() {
         Started running = activity.started(orders, null);
         Instant first = tick();
         publisher.publish(first);
@@ -171,9 +172,29 @@ class LambdaFunctionMetricsPublisherTest {
         publisher.publish(second);
 
         assertSamples(datapoint("ConcurrentExecutions", functionName(), second), 1, 1, "Count");
-        assertSamples(datapoint("Invocations", functionName(), second), 1, 0, "Count");
-        assertNull(datapoint("Duration", functionName(), second), "no run ended, so no duration");
+        for (Instant tick : List.of(first, second)) {
+            for (String metric : List.of("Invocations", "Errors", "Throttles", "Duration")) {
+                assertNull(datapoint(metric, functionName(), tick), metric + " of a run that has not ended");
+            }
+        }
+        activity.completed(running, false, 90_000);
         activity.released(running);
+        Instant third = second.plusSeconds(60);
+        publisher.publish(third);
+        assertSamples(datapoint("Invocations", functionName(), third), 1, 1, "Count");
+        assertSamples(datapoint("Errors", functionName(), third), 1, 0, "Count");
+    }
+
+    @Test
+    void aThrottledRequestIsNoInvocation() {
+        activity.throttled(orders, null);
+        Instant tick = tick();
+
+        publisher.publish(tick);
+
+        assertSamples(datapoint("Throttles", functionName(), tick), 1, 1, "Count");
+        assertNull(datapoint("Invocations", functionName(), tick));
+        assertNull(datapoint("Errors", functionName(), tick));
     }
 
     private void run(String qualifier, boolean functionError, long durationMs) {

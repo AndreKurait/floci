@@ -24,7 +24,8 @@ import java.util.Map;
  * under the {@code FunctionName}, {@code Resource} and {@code ExecutedVersion} dimension sets and, for all the
  * functions of the account's Region, with none. A version or alias with provisioned concurrency has the four metrics of
  * that beside them, under its {@code FunctionName} and {@code Resource}. A function nothing happened to in the minute
- * publishes nothing.
+ * publishes nothing. While an invocation runs, it publishes ConcurrentExecutions alone, and a throttled request
+ * Throttles alone: an alarm on too few invocations would take a 0 for a run that was missed.
  */
 @ApplicationScoped
 public class LambdaFunctionMetricsPublisher {
@@ -95,9 +96,13 @@ public class LambdaFunctionMetricsPublisher {
                 : drained.series().entrySet()) {
             List<Dimension> dimensions = dimensions(drained.subject(), series.getKey());
             LambdaInvocationActivity.Snapshot snapshot = series.getValue();
-            datums.add(MetricDatum.of("Invocations", COUNT, snapshot.invocations(), dimensions, timestamp));
-            datums.add(MetricDatum.of("Errors", COUNT, snapshot.errors(), dimensions, timestamp));
-            datums.add(MetricDatum.of("Throttles", COUNT, snapshot.throttles(), dimensions, timestamp));
+            if (snapshot.invocations() > 0) {
+                datums.add(MetricDatum.of("Invocations", COUNT, snapshot.invocations(), dimensions, timestamp));
+                datums.add(MetricDatum.of("Errors", COUNT, snapshot.errors(), dimensions, timestamp));
+            }
+            if (snapshot.invocations() > 0 || snapshot.throttles() > 0) {
+                datums.add(MetricDatum.of("Throttles", COUNT, snapshot.throttles(), dimensions, timestamp));
+            }
             if (snapshot.durations().count() > 0) {
                 datums.add(snapshot.durations().datum("Duration", MILLISECONDS, dimensions, timestamp));
             }
