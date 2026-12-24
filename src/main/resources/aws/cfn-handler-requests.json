@@ -21050,6 +21050,14 @@
       "identifier": [
         "JobTemplateId"
       ],
+      "operations": {
+        "delete": {
+          "call": "iot:DeleteJobTemplate",
+          "members": {
+            "jobTemplateId": "JobTemplateId"
+          }
+        }
+      },
       "needs": {
         "create": [
           {
@@ -36108,6 +36116,10 @@
     "AWS::ApiGateway::RestApi update": "makes apigateway:PATCH, which names no operation the request table reads",
     "AWS::EC2::KeyPair create": "makes several calls: ec2:CreateKeyPair, ec2:ImportKeyPair",
     "AWS::IAM::ManagedPolicy create": "makes iam:CreatePolicy, which names its resource by PolicyName",
+    "AWS::IoT::JobTemplate create": "makes several calls: iot:CreateJobTemplate, iot:DescribeJobTemplate",
+    "AWS::IoT::Thing create": "makes several calls: iot:CreateThing, iot:DescribeThing",
+    "AWS::IoT::Thing delete": "makes several calls: iot:DeleteThing, iot:DescribeThing",
+    "AWS::IoT::Thing update": "makes several calls: iot:UpdateThing, iot:DescribeThing",
     "AWS::Kinesis::Stream create": "makes several calls: kinesis:CreateStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:StartStreamEncryption, kinesis:AddTagsToStream",
     "AWS::Kinesis::Stream delete": "makes kinesis:DeleteStream, which names its resource by StreamARN or StreamName",
     "AWS::Kinesis::Stream update": "makes several calls: kinesis:AddTagsToStream, kinesis:RemoveTagsFromStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:DecreaseStreamRetentionPeriod",

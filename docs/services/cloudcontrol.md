@@ -90,9 +90,9 @@ Cloud Control.
   on any other input of the call, such as `s3:locationconstraint`, finds no key. A call made
   for the caller has `aws:ViaAWSService` true, and an `Allow` on `aws:CalledVia` does not
   hold, since no AWS page says what it names there.
-  A handler is checked so only where AWS says which single call it makes: 18 resource types,
-  in `src/main/resources/aws/cfn-handler-requests.json`, whose `leftOut` gives the
-  reason for each handler left out. `make cfn-handler-requests-sync` regenerates it
+  A handler is checked so only where AWS says which single call it makes: the resource types
+  with `operations` in `src/main/resources/aws/cfn-handler-requests.json`, whose `leftOut`
+  gives the reason for each handler left out. `make cfn-handler-requests-sync` regenerates it
   from what AWS publishes. The other types' handlers, `ListResources` and the calls a
   handler makes only for some requests (tagging) are not checked, since the schema's
   permission list says what a handler may call and not what a request needs, except where a
