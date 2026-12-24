@@ -9,6 +9,7 @@ import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -72,6 +73,13 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook, AccountPurgeab
             DateTimeFormatter.ofPattern("yyyy/MM/dd").withZone(ZoneOffset.UTC);
     private static final DateTimeFormatter END_TIME =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmm'Z'").withZone(ZoneOffset.UTC);
+
+    /** A log file gives the bucket's owner full control, which a bucket policy may ask of the upload. */
+    private static final Map<String, List<String>> OWNER_FULL_CONTROL =
+            Map.of("s3:x-amz-acl", List.of("bucket-owner-full-control"));
+    /** The principal in the bucket policy that the Network Load Balancers guide gives. */
+    private static final String NETWORK_LOG_DELIVERY = ServicePrincipals.of("delivery.logs");
+    private static final String NETWORK_LOAD_BALANCER = ":" + ElbResourceType.LOAD_BALANCER.prefix() + "net/";
 
     /** Where a load balancer's access logs go: its account, Region and ARN, and the bucket and prefix it names. */
     record Log(String accountId, String region, String loadBalancerArn, String bucket, String prefix) {
@@ -258,12 +266,18 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook, AccountPurgeab
 
     // With IAM enforcement on, the bucket policy has to let the log delivery service, or in a Region that has one the
     // legacy Elastic Load Balancing account, do what the generated table says the guide's policy grants
-    // (IamAuthorizedActions#loadBalancerLogDelivery); with it off every call is allowed.
+    // (IamAuthorizedActions#loadBalancerLogDelivery); with it off every call is allowed. For a Network Load Balancer
+    // it may let the delivery service of CloudWatch Logs in instead, through which AWS writes its logs.
     private boolean permitted(Log log, String key) {
         IamAuthorizedActions.LoadBalancerLogDelivery delivery = IamAuthorizedActions.loadBalancerLogDelivery();
         String objectArn = S3ResourceArns.object(s3Service.bucketPartition(log.bucket()), log.bucket(), key);
         if (authorizer.authorize(delivery.service(), delivery.action(), objectArn, log.loadBalancerArn(),
-                log.accountId()) == Decision.ALLOW) {
+                log.accountId(), OWNER_FULL_CONTROL) == Decision.ALLOW) {
+            return true;
+        }
+        if (log.loadBalancerArn().contains(NETWORK_LOAD_BALANCER) && authorizer.authorize(NETWORK_LOG_DELIVERY,
+                delivery.action(), objectArn, Arn.of("logs", log.region(), log.accountId(), "*").toString(),
+                log.accountId(), OWNER_FULL_CONTROL) == Decision.ALLOW) {
             return true;
         }
         Optional<String> legacyAccount = delivery.legacyAccount(log.region());
@@ -273,7 +287,7 @@ public class ElbV2AccessLogs implements Resettable, ShutdownHook, AccountPurgeab
         String principal = Arn.global(AwsRegions.partitionFor(log.region()), "iam", legacyAccount.get(), IamResourceType.ROOT.prefix())
                 .toString();
         return authorizer.authorizeAccount(principal, delivery.action(), objectArn, log.loadBalancerArn(),
-                log.accountId()) == Decision.ALLOW;
+                log.accountId(), OWNER_FULL_CONTROL) == Decision.ALLOW;
     }
 
     /** The key of the file of {@code log}'s entries made in the interval ending at {@code endTime} on a node. */

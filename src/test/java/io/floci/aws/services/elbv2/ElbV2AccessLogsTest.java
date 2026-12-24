@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
@@ -55,7 +56,7 @@ class ElbV2AccessLogsTest {
     void bucketTakesTheLogs() {
         when(s3Service.bucketPartition("logs")).thenReturn("aws");
         when(s3Service.defaultEncryptionAlgorithm("logs")).thenReturn(Optional.of("AES256"));
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.ALLOW);
     }
 
@@ -137,9 +138,9 @@ class ElbV2AccessLogsTest {
 
     @Test
     void aBucketPolicyThatKeepsTheServiceOutGetsNoFiles() {
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
-        when(authorizer.authorizeAccount(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(authorizer.authorizeAccount(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
         logs.record(LOG, record(NOW, "10.0.1.15", "/a"));
 
@@ -180,10 +181,11 @@ class ElbV2AccessLogsTest {
 
     @Test
     void theLegacyRegionalAccountIsLetInWhereTheServiceIsNot() {
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
         when(authorizer.authorizeAccount(eq("arn:aws:iam::127311923021:root"), eq("s3:PutObject"),
-                startsWith("arn:aws:s3:::logs/my-prefix/AWSLogs/"), eq(ARN), eq("123456789012")))
+                startsWith("arn:aws:s3:::logs/my-prefix/AWSLogs/"), eq(ARN), eq("123456789012"),
+                eq(Map.of("s3:x-amz-acl", List.of("bucket-owner-full-control")))))
                 .thenReturn(Decision.ALLOW);
 
         logs.requireDeliverable(LOG);
@@ -194,12 +196,13 @@ class ElbV2AccessLogsTest {
     @Test
     void aRegionWithoutALegacyAccountNeedsTheService() {
         ElbV2AccessLogs.Log log = new ElbV2AccessLogs.Log("123456789012", "ap-south-2", ARN, "logs", "");
-        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString()))
+        when(authorizer.authorize(anyString(), anyString(), anyString(), anyString(), anyString(), anyMap()))
                 .thenReturn(Decision.DENY);
 
         assertThrows(AwsException.class, () -> logs.requireDeliverable(log));
 
-        verify(authorizer, never()).authorizeAccount(anyString(), anyString(), anyString(), anyString(), anyString());
+        verify(authorizer, never()).authorizeAccount(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyMap());
     }
 
     @Test
