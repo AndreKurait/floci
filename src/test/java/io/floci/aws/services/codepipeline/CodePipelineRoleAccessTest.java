@@ -12,6 +12,8 @@ import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -88,6 +90,33 @@ class CodePipelineRoleAccessTest {
     }
 
     @Test
+    void anActionsRoleOfAnotherAccountCallsInItsOwnAccount() {
+        String role = "arn:aws:iam::444455556666:role/own";
+
+        access.require(pipeline, declared("actionTypeId", role), "lambda:Invoke", request);
+
+        verify(assumptions).refusal(PIPELINE_ROLE, "sts:AssumeRole", role, REGION, Map.of());
+        verify(calls).requestRefusal(eq(role), eq("lambda:Invoke"), any(), eq("aws"), eq(REGION), eq("444455556666"));
+    }
+
+    /** A pipeline role of another account than its pipeline's is none AWS takes, so it names no other account. */
+    @ParameterizedTest
+    @CsvSource({
+            "111122223333, actionTypeId, arn:aws:iam::444455556666:role/own, 444455556666",
+            "111122223333, actionTypeId, arn:aws:iam::111122223333:role/own, 111122223333",
+            "111122223333, actionTypeId, own, 111122223333",
+            "111122223333, actionTypeId, '', 111122223333",
+            "111122223333, ruleTypeId, arn:aws:iam::444455556666:role/own, 111122223333",
+            "444455556666, actionTypeId, arn:aws:iam::444455556666:role/own, 111122223333"})
+    void onlyAnActionsRoleOfAnotherAccountNamesThatAccount(String pipelineRoleAccount, String type, String role,
+                                                           String account) {
+        pipeline.setDeclaration(mapper.readTree(
+                "{\"roleArn\":\"arn:aws:iam::" + pipelineRoleAccount + ":role/pipeline\"}"));
+
+        assertEquals(account, CodePipelineRoleAccess.accountOf(pipeline, declared(type, role)));
+    }
+
+    @Test
     void aRoleThatMayNotBeAssumedMakesNoCall() {
         when(assumptions.refusal(anyString(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(Optional.of("not trusted"));
@@ -111,6 +140,10 @@ class CodePipelineRoleAccessTest {
     }
 
     private JsonNode declared(String type) {
-        return mapper.readTree("{\"" + type + "\":{},\"roleArn\":\"" + OWN_ROLE + "\"}");
+        return declared(type, OWN_ROLE);
+    }
+
+    private JsonNode declared(String type, String role) {
+        return mapper.readTree("{\"" + type + "\":{},\"roleArn\":\"" + role + "\"}");
     }
 }

@@ -1,7 +1,10 @@
 package io.floci.aws.services.codepipeline;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sns.SnsService;
@@ -14,6 +17,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,6 +46,7 @@ import static org.mockito.Mockito.verify;
 class CodePipelineRoleIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER = "444455556666";
     private static final String REGION = "us-east-1";
     private static final String OWN = REGION + ":" + ACCOUNT + ":";
 
@@ -92,6 +97,9 @@ class CodePipelineRoleIntegrationTest {
     @Inject
     KmsService kms;
 
+    @Inject
+    CodeDeployService deployments;
+
     @InjectSpy
     SnsService sns;
 
@@ -137,6 +145,107 @@ class CodePipelineRoleIntegrationTest {
 
         assertTrue(action.answer.isEmpty() ? failure.isEmpty()
                 : !failure.contains("not authorized") && failure.contains(action.answer.formatted(target)), failure);
+    }
+
+    /**
+     * A role of another account makes the call in its account, where the CodeDeploy application and the pipeline are
+     * that the action finds; the one of the pipeline's account by the same name is not what it asks for.
+     */
+    @ParameterizedTest
+    @CsvSource({"LAMBDA, Function not found", "CODEBUILD, pipeline-role-", "CODEDEPLOY, No Deployment Group found",
+            "CODEPIPELINE,"})
+    void anActionOfARoleOfAnotherAccountUsesTheResourcesOfThatAccount(Action action, String answer) {
+        String resource = action.resource.formatted(target);
+        createRoleOfTheOtherAccount();
+        RequestScopes.runAs(OTHER, REGION, () -> deployments.createApplication(REGION, target, "Server", List.of()));
+        call("CreatePipeline", pipeline(target + "-nested", "", "Approval", "Manual", ""), OTHER);
+        createPipeline(otherRole(), action.category, action.provider, action.configuration.formatted(target));
+        try {
+            allowTheOtherRole(action.permission, resource);
+            String refusal = failureOf("Next");
+            assertTrue(refusal.contains("is not authorized to perform: " + action.permission + " on resource: "
+                    + resource.replace(ACCOUNT, OTHER)), refusal);
+
+            allowTheOtherRole(action.permission, resource.replace(ACCOUNT, OTHER));
+            String failure = failureOf("Next");
+            assertTrue(answer == null ? failure.isEmpty()
+                    : !failure.contains("not authorized") && failure.contains(answer), failure);
+        } finally {
+            call("DeletePipeline", "{\"name\":\"" + target + "-nested\"}", OTHER);
+            RequestScopes.runAs(OTHER, REGION, () -> deployments.deleteApplication(REGION, target));
+            deleteRoleOfTheOtherAccount();
+        }
+    }
+
+    /** "Specifying the key ID will use the key from the other account", as the S3 deploy action's page has it. */
+    @Test
+    void aKeyIdOfAnActionOfARoleOfAnotherAccountIsAKeyOfThatAccount() {
+        String bucket = target + "-other";
+        createRoleOfTheOtherAccount();
+        KmsKey key = RequestScopes.callAs(OTHER, REGION, () -> {
+            s3.createBucket(bucket, REGION);
+            return kms.createKey(target, REGION);
+        });
+        createPipeline(otherRole(), "Deploy", "S3", Action.S3.configuration.formatted(bucket)
+                + ",\"KMSEncryptionKeyARN\":\"" + key.getKeyId() + "\"");
+        try {
+            allowTheOtherRole("s3:PutObject", "*");
+            String refusal = failureOf("Next");
+            assertTrue(refusal.contains("is not authorized to perform: kms:GenerateDataKey"), refusal);
+
+            allowTheOtherRole("*", "*");
+            assertEquals("", failureOf("Next"));
+            assertEquals(key.getArn(), RequestScopes.callAs(OTHER, REGION, () ->
+                    s3.headObject(bucket, "out.zip")).getSseKmsKeyId());
+        } finally {
+            deleteRoleOfTheOtherAccount();
+        }
+    }
+
+    @Test
+    void aSourceIsReadFromABucketOfTheAccountOfItsRole() {
+        String bucket = target + "-other";
+        createRoleOfTheOtherAccount();
+        RequestScopes.runAs(OTHER, REGION, () -> {
+            s3.createBucket(bucket, REGION);
+            s3.putObject(bucket, "app.zip", "theirs".getBytes(StandardCharsets.UTF_8), "application/zip", Map.of());
+        });
+        call("CreatePipeline", pipeline(target, "", "Deploy", "S3", Action.S3.configuration.formatted(target))
+                .replace("arn:aws:iam::" + ACCOUNT + ":role/" + sourceRole, otherRole())
+                .replace("\"S3Bucket\":\"" + target, "\"S3Bucket\":\"" + bucket));
+        allowStatements(target, statement("sts:AssumeRole", otherRole()),
+                statement("s3:PutObject", "arn:aws:s3:::" + target + "/out.zip"));
+        try {
+            allowTheOtherRole("s3:GetObject", object);
+            String refusal = failureOf("Source");
+            assertTrue(refusal.contains("is not authorized to perform: s3:GetObject on"), refusal);
+
+            allowTheOtherRole("s3:GetObject", "arn:aws:s3:::" + bucket + "/app.zip");
+            assertEquals("", failureOf("Source"));
+            assertEquals("theirs", new String(s3.getObject(target, "out.zip").getData(), StandardCharsets.UTF_8));
+        } finally {
+            deleteRoleOfTheOtherAccount();
+        }
+    }
+
+    /** A bucket of the pipeline's account is one the role of another account may use when its policy lets it too. */
+    @Test
+    void aRoleOfAnotherAccountWritesToABucketOfThePipelinesAccountThatLetsIt() {
+        createRoleOfTheOtherAccount();
+        createPipeline(otherRole(), "Deploy", "S3", Action.S3.configuration.formatted(target));
+        try {
+            allowTheOtherRole("s3:PutObject", "arn:aws:s3:::" + target + "/out.zip");
+            String refusal = failureOf("Next");
+            assertTrue(refusal.contains("is not authorized to perform: s3:PutObject"), refusal);
+
+            s3.putBucketPolicy(target, """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                     "Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"}]}""".formatted(otherRole(), target));
+            assertEquals("", failureOf("Next"));
+            assertEquals("source", new String(s3.getObject(target, "out.zip").getData(), StandardCharsets.UTF_8));
+        } finally {
+            deleteRoleOfTheOtherAccount();
+        }
     }
 
     @Test
@@ -223,17 +332,46 @@ class CodePipelineRoleIntegrationTest {
     }
 
     private void createPipeline(String category, String provider, String configuration) {
-        call("CreatePipeline", """
-                {"pipeline":{"name":"%1$s","roleArn":"arn:aws:iam::%2$s:role/%1$s",
+        createPipeline("", category, provider, configuration);
+    }
+
+    private void createPipeline(String nextRole, String category, String provider, String configuration) {
+        call("CreatePipeline", pipeline(target, nextRole, category, provider, configuration));
+    }
+
+    private String pipeline(String name, String nextRole, String category, String provider, String configuration) {
+        return """
+                {"pipeline":{"name":"%7$s","roleArn":"arn:aws:iam::%2$s:role/%1$s",
                  "artifactStore":{"type":"S3","location":"%1$s"},"stages":[
                  {"name":"Source","actions":[{"name":"Source","roleArn":"arn:aws:iam::%2$s:role/%3$s",
                   "actionTypeId":{"category":"Source","owner":"AWS","provider":"S3","version":"1"},
                   "configuration":{"S3Bucket":"%1$s","S3ObjectKey":"app.zip","PollForSourceChanges":"false"},
                   "outputArtifacts":[{"name":"App"}]}]},
-                 {"name":"Next","actions":[{"name":"Next","inputArtifacts":[{"name":"App"}],
+                 {"name":"Next","actions":[{"name":"Next","roleArn":"%8$s","inputArtifacts":[{"name":"App"}],
                   "actionTypeId":{"category":"%4$s","owner":"AWS","provider":"%5$s","version":"1"},
                   "configuration":{%6$s}}]}]}}"""
-                .formatted(target, ACCOUNT, sourceRole, category, provider, configuration));
+                .formatted(target, ACCOUNT, sourceRole, category, provider, configuration, name, nextRole);
+    }
+
+    private String otherRole() {
+        return "arn:aws:iam::" + OTHER + ":role/" + target;
+    }
+
+    private void createRoleOfTheOtherAccount() {
+        allow(target, "sts:AssumeRole", otherRole());
+        RequestScopes.runAs(OTHER, () -> iam.createRole(target, "/",
+                trust("\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":role/" + target + "\""), null, 0, null));
+    }
+
+    private void allowTheOtherRole(String action, String resource) {
+        RequestScopes.runAs(OTHER, () -> allow(target, action, resource));
+    }
+
+    private void deleteRoleOfTheOtherAccount() {
+        RequestScopes.runAs(OTHER, () -> {
+            iam.deleteRolePolicy(target, "Calls");
+            iam.deleteRole(target);
+        });
     }
 
     /** Runs the pipeline: the message the action of {@code stage} failed with, or an empty text when it was made. */
@@ -275,7 +413,11 @@ class CodePipelineRoleIntegrationTest {
     }
 
     private JsonNode call(String operation, String request) {
-        return pipelines.handle(operation, mapper.readTree(request), REGION, ACCOUNT);
+        return call(operation, request, ACCOUNT);
+    }
+
+    private JsonNode call(String operation, String request, String account) {
+        return pipelines.handle(operation, mapper.readTree(request), REGION, account);
     }
 
     private static String trust(String principal) {
@@ -285,7 +427,11 @@ class CodePipelineRoleIntegrationTest {
     }
 
     private void allow(String role, String action, String resource) {
-        allowStatements(role, "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"}");
+        allowStatements(role, statement(action, resource));
+    }
+
+    private static String statement(String action, String resource) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"}";
     }
 
     private void allowStatements(String role, String... statements) {

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
@@ -81,6 +82,21 @@ class CodePipelineRoleCallsTest {
                 sent.startBuild(REGION, ACCOUNT, "app", null, null, null, null, null, null, null));
         verifyCheckedThen("codebuild:BatchGetBuilds", "{\"ids\":[\"app:1\"]}", builds, sent ->
                 sent.getBuild(REGION, ACCOUNT, "app:1"));
+    }
+
+    @Test
+    void aBuildOfARoleOfAnotherAccountRunsInThatAccount() {
+        String other = "444455556666";
+        when(builds.startBuild(REGION, other, "app", null, null, null, null, null, null, null))
+                .thenReturn(build(false));
+        when(builds.getBuild(REGION, other, "app:1")).thenReturn(build(true));
+        String action = mapper.readValue(action("Build", "CodeBuild", "\"ProjectName\":\"app\""), ObjectNode.class)
+                .put("roleArn", "arn:aws:iam::" + other + ":role/build").toString();
+        createPipeline("calls", "{\"name\":\"First\",\"actions\":[" + action + "]}");
+
+        executions.awaitStatus(service, "calls", start("calls"), "Succeeded");
+
+        verify(builds).getBuild(REGION, other, "app:1");
     }
 
     @Test

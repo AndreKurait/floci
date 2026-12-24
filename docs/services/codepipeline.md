@@ -100,6 +100,14 @@ refused notification is logged and not sent, and an S3 source its role may not r
 say which keys CodePipeline sends when it assumes the pipeline's role; Floci sends the pipeline's ARN as
 `aws:SourceArn` and its account as `aws:SourceAccount`, as other services do.
 
+With IAM enforcement on or off, an action whose own `roleArn` is of another account than the pipeline's role uses the
+resources of that account, in the pipeline's Region: its CodeBuild project, CodeDeploy application, Lambda function or
+nested pipeline is one of that account, and a `KMSEncryptionKeyARN` that is a key ID names one of its keys. An S3 bucket
+is that account's, or else the pipeline's account's, as a role may use a bucket of another account whose policy lets it.
+AWS's example of such an action "uses the CodeDeploy resources created in AccountB", and "specifying the key ID will use
+the key from the other account"
+([Create a pipeline that uses resources from another AWS account](https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-cross-account.html)).
+
 AWS-managed providers without a corresponding Floci execution adapter fail the action with an
 AWS-shaped action error. Floci does not call real AWS accounts or third-party SaaS providers.
 

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.codepipeline.model.CodePipelinePipeline;
@@ -32,7 +33,8 @@ import java.util.Optional;
  * one an action names, whose trust policy and, across accounts, the pipeline role's own policies have to let it. A
  * rule names a "pipeline role", so CodePipeline assumes that one itself.
  *
- * <p>Every method runs in the request scope of the pipeline's account and Region, which the caller sets.
+ * <p>Every method runs in the pipeline's Region and the request scope of the account the call is made in, which the
+ * caller sets.
  */
 @ApplicationScoped
 public class CodePipelineRoleAccess {
@@ -72,7 +74,7 @@ public class CodePipelineRoleAccess {
         String role = requireAssumable(pipeline, declared);
         String partition = AwsArnUtils.parse(pipeline.getArn()).partition();
         refuse(roleAccess.requestRefusal(role, operation, SentRequest.json(request), partition, pipeline.getRegion(),
-                pipeline.getAccountId()));
+                accountOf(pipeline, declared)));
     }
 
     /**
@@ -104,6 +106,25 @@ public class CodePipelineRoleAccess {
         return own == null || own.isBlank() ? pipelineRole(pipeline) : own;
     }
 
+    /**
+     * The account {@code declared} makes its calls in: that of the role an action names when it is another than the
+     * account of the pipeline's role, else the pipeline's. The user guide has an action with a role of account B in a
+     * pipeline of account A use "the CodeDeploy resources created in AccountB"
+     * (pipelines-create-cross-account.html). CodePipeline assumes a rule's role itself, so that is one of the
+     * pipeline's account.
+     */
+    static String accountOf(CodePipelinePipeline pipeline, JsonNode declared) {
+        String own = JsonNodes.asText(declared.path("roleArn"), null);
+        if (declared.has("ruleTypeId") || !AwsArnUtils.isArn(own)) {
+            return pipeline.getAccountId();
+        }
+        String account = AwsArnUtils.parse(own).accountId();
+        String assuming = pipelineRole(pipeline);
+        boolean another = !account.isBlank()
+                && !(AwsArnUtils.isArn(assuming) && AwsArnUtils.parse(assuming).accountId().equals(account));
+        return another ? account : pipeline.getAccountId();
+    }
+
     private static String pipelineRole(CodePipelinePipeline pipeline) {
         return JsonNodes.asText(pipeline.getDeclaration().path("roleArn"), null);
     }
@@ -111,12 +132,11 @@ public class CodePipelineRoleAccess {
     private String requireAssumable(CodePipelinePipeline pipeline, JsonNode declared) {
         String role = roleOf(pipeline, declared);
         String assumedByCodePipeline = declared.has("ruleTypeId") ? role : pipelineRole(pipeline);
-        refuse(serviceRoles.refusal(assumedByCodePipeline, pipeline.getAccountId(),
-                ServicePrincipals.of("codepipeline"), pipeline.getArn(), List.of()));
-        if (!role.equals(assumedByCodePipeline)) {
-            refuse(roleAssumptions.refusal(assumedByCodePipeline, "sts:AssumeRole", role, pipeline.getRegion(),
-                    Map.of()));
-        }
+        refuse(RequestScopes.callAsService(pipeline.getAccountId(), pipeline.getRegion(), () -> serviceRoles
+                .refusal(assumedByCodePipeline, pipeline.getAccountId(), ServicePrincipals.of("codepipeline"),
+                        pipeline.getArn(), List.of())
+                .or(() -> role.equals(assumedByCodePipeline) ? Optional.empty() : roleAssumptions.refusal(
+                        assumedByCodePipeline, "sts:AssumeRole", role, pipeline.getRegion(), Map.of()))));
         return role;
     }
 
