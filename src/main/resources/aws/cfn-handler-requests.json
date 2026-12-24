@@ -2315,19 +2315,31 @@
           },
           {
             "action": "kinesis:IncreaseStreamRetentionPeriod",
-            "call": "kinesis:IncreaseStreamRetentionPeriod"
+            "call": "kinesis:IncreaseStreamRetentionPeriod",
+            "members": {
+              "StreamName": "Name"
+            }
           },
           {
             "action": "kinesis:DecreaseStreamRetentionPeriod",
-            "call": "kinesis:DecreaseStreamRetentionPeriod"
+            "call": "kinesis:DecreaseStreamRetentionPeriod",
+            "members": {
+              "StreamName": "Name"
+            }
           },
           {
             "action": "kinesis:StartStreamEncryption",
-            "call": "kinesis:StartStreamEncryption"
+            "call": "kinesis:StartStreamEncryption",
+            "members": {
+              "StreamName": "Name"
+            }
           },
           {
             "action": "kinesis:StopStreamEncryption",
-            "call": "kinesis:StopStreamEncryption"
+            "call": "kinesis:StopStreamEncryption",
+            "members": {
+              "StreamName": "Name"
+            }
           },
           {
             "action": "kinesis:UpdateMaxRecordSize",
@@ -2338,7 +2350,10 @@
           },
           {
             "action": "kinesis:UpdateStreamWarmThroughput",
-            "call": "kinesis:UpdateStreamWarmThroughput"
+            "call": "kinesis:UpdateStreamWarmThroughput",
+            "members": {
+              "StreamName": "Name"
+            }
           },
           {
             "action": "kinesis:UpdateStreamRecordDistributionStrategy",
@@ -5007,7 +5022,7 @@
             "action": "redshift-serverless:RestoreFromRecoveryPoint",
             "call": "redshift-serverless:RestoreFromRecoveryPoint",
             "members": {
-              "recoveryPointId": "WorkgroupName"
+              "recoveryPointId": "RecoveryPointId"
             }
           }
         ],

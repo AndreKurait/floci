@@ -318,6 +318,24 @@ def test_the_name_or_the_id_of_a_type_gives_the_variable_named_after_it():
     assert needed["delete"][0]["members"] == {"Target": "Id"}
 
 
+def test_an_update_reads_the_identifier_for_what_is_named_after_the_type_and_for_nothing_else():
+    def member(name, variable=None):
+        needed, _ = needs({"update": ["test:ModifyThing"]}, identifier=("Id",), operations={
+            "test:ModifyThing": [{"type": "thing", "fill": {variable or name: name}}]})
+        return needed["update"][0].get("members")
+
+    assert member("ThingId") == {"ThingId": "Id"}
+    assert member("ResourceArn") == {"ResourceArn": "Id"}
+    assert member("id", "ThingId") == {"id": "Id"}
+    assert member("AssociationId") is None
+    assert member("name", "RoleName") is None
+
+    needed, _ = needs({"update": ["test:ModifyThing"]}, identifier=("Name",), operations={
+        "test:ModifyThing": [{"type": "thing", "fill": {"ThingName": "ThingName"}},
+                             {"type": "key", "fill": {"KeyId": "KeyId"}}]}, properties=("Size", "KeyId"))
+    assert needed["update"][0]["members"] == {"ThingName": "Name", "KeyId": "KeyId"}
+
+
 def test_a_page_says_what_gives_a_member_named_apart_and_the_other_request_is_as_good_where_none_does(monkeypatch):
     monkeypatch.setitem(r.PAGES, (THING, r.DELETE), {"page": "", "members": {"Target": "ThingArn"}})
     monkeypatch.setitem(r.EITHER, (THING, r.DELETE), ("test:RemovePart",))

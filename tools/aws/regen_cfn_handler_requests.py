@@ -440,16 +440,17 @@ class Needs:
         naming = [by_step(members) for members in map(named_by, self.requests[call]["resources"]) if members]
         others = {noun for other in self.properties if service_of(other) == service_of(resource_type)
                   for noun in nouns(other)} - nouns(resource_type)
-        single = operation != CREATE and len(naming) == 1 and not any(
-            named_after(variable) in others for variable in naming[0].values())
+        single = operation != CREATE and len(naming) == 1 and all(
+            named_after(variable) not in others and may_name(resource_type, member, variable)
+            for member, variable in naming[0].items())
         alone = page.get("alone")
         members = {member: name for each in naming for member, name in
                    {**giving(each, properties, False), **giving(each, identifier, single)}.items()
                    if alone in (None, name)} | page.get("members", {})
-        if operation in MAKERS:
+        if operation in VERBS:
             # `Name` or `Id` alone is the type's own: `StreamName` of a Stream, `SecurityGroupId` of a SecurityGroup.
             own = {noun + name.lower(): name for noun in nouns(resource_type) for name in ("Name", "Id")
-                   if name in properties}
+                   if name in (identifier if operation == UPDATE else properties)}
             known = {variable for each in naming for member, variable in each.items() if member in members}
             members |= {member: own[variable.lower()] for each in naming for member, variable in each.items()
                         if variable not in known and variable.lower() in own}
@@ -494,8 +495,18 @@ def stem(name: str) -> str:
 
 def named_after(variable: str) -> str:
     """The thing a request member, or a variable of an ARN, says the name, the ID, the ARN or the URL of."""
-    return next((variable[:-len(kind)] for kind in ("Name", "Identifier", "Id", "Arn", "Url")
+    return next((variable[:-len(kind)] for kind in ("Name", "Identifier", "Id", "Arn", "ARN", "Url", "UUID")
                  if variable.endswith(kind)), variable).lower()
+
+
+def may_name(resource_type: str, member: str, variable: str) -> bool:
+    """Whether the request member filling the variable may take the identifier of the type: not one named after something
+    else, as the `AssociationId` of a call on an instance is."""
+    for name in (member, variable):
+        thing = singular(named_after(name.removesuffix("[]").rsplit(".", 1)[-1].removesuffix("s")))
+        if thing not in ("", "resource", "id", "name", "arn"):
+            return any(noun.endswith(thing) or thing.endswith(noun) for noun in nouns(resource_type))
+    return True
 
 
 def from_another(name: str, type_name: str) -> bool:
