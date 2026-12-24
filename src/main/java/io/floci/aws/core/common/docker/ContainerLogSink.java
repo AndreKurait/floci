@@ -40,6 +40,13 @@ public interface ContainerLogSink {
     ContainerLogSink writingAs(Writer writer);
 
     /**
+     * As {@link #writingAs}, for a workload of {@code accountId} that writes its output with its own credentials: the
+     * session of its role that {@code accessKeyId} names, with the session policies it is scoped by. Under IAM
+     * enforcement a null or ended session may do nothing.
+     */
+    ContainerLogSink writingAsSession(String accountId, String accessKeyId);
+
+    /**
      * Creates the log group if it does not exist yet. Returns normally when it already exists, or when the
      * store refuses the request as an error of its own; throws for any other failure.
      */

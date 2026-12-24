@@ -315,6 +315,11 @@ class MwaaLogShipperTest {
         }
 
         @Override
+        public ContainerLogSink writingAsSession(String accountId, String accessKeyId) {
+            throw new AssertionError("The environment's logs are written without a session");
+        }
+
+        @Override
         public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
             groups.add(accountId + "/" + region + "/" + logGroup);
             groupKeys.add(kmsKeyArn);

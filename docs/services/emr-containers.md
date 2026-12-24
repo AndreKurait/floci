@@ -205,7 +205,10 @@ wrapper with `FLOCI_SERVICES_EMRCONTAINERS_RUNNER_MODE=docker` (see [Docker](../
   its standard output and standard error go, as the driver writes them, to the streams
   `<logStreamNamePrefix>/<virtual-cluster-id>/jobs/<job-id>/containers/<spark-application-id>/spark-<job-id>-driver/stdout`
   and `.../stderr` in its `logGroupName`, the group and streams created if they do not exist; without a prefix a
-  stream's name starts at the virtual cluster's id. Each line goes as the driver wrote it, but for an empty one,
+  stream's name starts at the virtual cluster's id. With IAM enforcement on these too are written with the run's own
+  credentials: the guide has EMR on EKS create them "as long as the execution role ARN has
+  [appropriate permissions](https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks-jobs-cloudwatch.html)",
+  `logs:CreateLogStream` and `logs:PutLogEvents`, and `logs:CreateLogGroup` while the group does not exist. Each line goes as the driver wrote it, but for an empty one,
   which CloudWatch Logs refuses as an event. A run from a job template whose destination leaves out its
   `logGroupName` or `logUri`, which the template's model allows, is refused with `ValidationException`, as
   `StartJobRun` refuses a request that does. With retries enabled, the driver pod's name has a suffix of

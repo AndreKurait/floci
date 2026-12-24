@@ -836,7 +836,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 return Outcome.halted();
             }
             ContainerLifecycleManager.ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
-            logHandle = attachLog(containerId, job);
+            logHandle = attachLog(containerId, job, credentials.orElse(null));
             // Found before the run is told it runs, so that a link to its UI then finds it.
             ContainerLifecycleManager.EndpointInfo driverUi = servesDriverUi(job)
                     ? info.getEndpoint(SparkExecutors.DRIVER_UI_PORT) : null;
@@ -1098,15 +1098,19 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         }
     }
 
-    // Floci's log always gets the driver's output, and the job's CloudWatch log streams too when it has some.
-    private Closeable attachLog(String containerId, Job job) {
+    // Floci's log always gets the driver's output, and the job's CloudWatch log streams too when it has some, as far as
+    // the job's own session may write there: the job's execution role needs logs:CreateLogStream and logs:PutLogEvents.
+    // https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/logging.html
+    // https://docs.aws.amazon.com/emr/latest/EMR-on-EKS-DevelopmentGuide/emr-eks-jobs-cloudwatch.html
+    private Closeable attachLog(String containerId, Job job, SessionCreds session) {
         String prefix = job.service() + ":" + job.runId();
         CloudWatchLogs cloudWatch = job.cloudWatchLogs();
         if (cloudWatch == null) {
             return logStreamer.attachConsoleOnly(containerId, prefix);
         }
-        return logStreamer.attachByStreamForAccount(job.accountId(), containerId, cloudWatch.logGroup(),
-                cloudWatch.stdoutStream(), cloudWatch.stderrStream(), job.region(), prefix);
+        return logStreamer.writingAsSession(job.accountId(), session == null ? null : session.accessKeyId())
+                .attachByStreamForAccount(job.accountId(), containerId, cloudWatch.logGroup(),
+                        cloudWatch.stdoutStream(), cloudWatch.stderrStream(), job.region(), prefix);
     }
 
     /**

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.docker.ContainerLogSink.Writer;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -20,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Under IAM enforcement a workload's output reaches CloudWatch Logs as its role: what the role may not create is not
- * created, and a line it may not write is left out.
+ * Under IAM enforcement a workload's output reaches CloudWatch Logs as its role, or as its own session of the role:
+ * what that may not create is not created, and a line it may not write is left out.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -43,6 +44,9 @@ class ContainerLogWriterRoleIntegrationTest {
 
     @Inject
     IamService iam;
+
+    @Inject
+    LambdaExecutionRoleCredentials credentials;
 
     private String role;
     private String group;
@@ -108,6 +112,28 @@ class ContainerLogWriterRoleIntegrationTest {
         assertFalse(logs.logGroupExists(group, REGION));
     }
 
+    @Test
+    void aSessionWritesWhatItsRoleAndItsSessionPolicyAllow() {
+        allow("logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents");
+        String session = session(null);
+        ContainerLogStreamer writer = streamer.writingAsSession(ACCOUNT, session);
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "role");
+        assertEquals(List.of("role"), messages());
+
+        String scoped = session(policy("logs:CreateLogStream"));
+        streamer.writingAsSession(ACCOUNT, scoped)
+                .streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "scoped");
+        assertEquals(List.of("role"), messages());
+
+        credentials.unregister(ACCOUNT, session);
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "ended");
+        streamer.writingAsSession(ACCOUNT, null)
+                .streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "none");
+        assertEquals(List.of("role"), messages());
+        credentials.unregister(ACCOUNT, scoped);
+    }
+
     /** The logs a service of Floci writes on its own account have no role to ask. */
     @Test
     void aServicesOwnLogNeedsNoRole() {
@@ -118,13 +144,26 @@ class ContainerLogWriterRoleIntegrationTest {
     }
 
     private Writer writer(String principal) {
-        return new Writer(ACCOUNT, "arn:aws:iam::" + ACCOUNT + ":role/" + role, principal, function);
+        return new Writer(ACCOUNT, roleArn(), principal, function);
+    }
+
+    private String roleArn() {
+        return "arn:aws:iam::" + ACCOUNT + ":role/" + role;
+    }
+
+    /** The access key of a session of the role, as a workload of the role's gets one. */
+    private String session(String sessionPolicy) {
+        return credentials.forRole(roleArn(), ACCOUNT, "run", sessionPolicy, List.of()).orElseThrow().accessKeyId();
     }
 
     private void allow(String... actions) {
-        iam.putRolePolicy(role, "Logs", """
+        iam.putRolePolicy(role, "Logs", policy(actions));
+    }
+
+    private static String policy(String... actions) {
+        return """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["%s"],"Resource":"*"}]}"""
-                .formatted(String.join("\",\"", actions)));
+                .formatted(String.join("\",\"", actions));
     }
 
     private List<String> messages() {

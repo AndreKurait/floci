@@ -147,7 +147,7 @@ class EmrServerlessSparkRunnerTest {
     private ServiceRoleS3Access s3Access = UnenforcedS3Access.over(s3);
     // What the runner put in S3 by bucket and key, read during each put.
     private final Map<String, byte[]> put = new HashMap<>();
-    private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+    private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
     private final EcrRegistryManager ecr = mock(EcrRegistryManager.class);
 
     EmrServerlessSparkRunnerTest() {
@@ -2801,6 +2801,20 @@ class EmrServerlessSparkRunnerTest {
         verify(logStreamer).attachByStreamForAccount("123456789012", "driver", "/aws/emr-serverless",
                 driver + "stdout", driver + "stderr", "eu-west-1", "emr-serverless:00f0000000000001");
         verify(logStreamer, never()).attachConsoleOnly(anyString(), anyString());
+    }
+
+    @Test
+    void theDriversLogStreamsAreWrittenWithTheRunsOwnSession() {
+        SparkJobRunner.Job job = job(new SparkJobRunner.CloudWatchLogs("/aws/emr-serverless", "stdout", "stderr"));
+
+        runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS),
+                giving(new SessionCreds("ASIARUN", "secret", "token"))).run(job, progress);
+        runner().run(job, progress);
+
+        InOrder runs = inOrder(logStreamer);
+        runs.verify(logStreamer).writingAsSession("123456789012", "ASIARUN");
+        // A run without a session of its role has none to write with, which IAM enforcement then refuses.
+        runs.verify(logStreamer).writingAsSession("123456789012", null);
     }
 
     @Test

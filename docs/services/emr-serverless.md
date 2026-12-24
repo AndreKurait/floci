@@ -497,7 +497,11 @@ worker of its own on EMR Serverless (see **Executors** below).
   and `.../stderr` in Floci's CloudWatch Logs, with `attempts/<n>/` before `SPARK_DRIVER` as for S3. The log
   group is `logGroupName`, `/aws/emr-serverless` by default, and `<prefix>` the `logStreamNamePrefix`, if
   any; both are created as needed, in the run's account and Region. A `logTypes` sends only the driver's
-  types it names, and none of the driver's output when it names only `SPARK_EXECUTOR`.
+  types it names, and none of the driver's output when it names only `SPARK_EXECUTOR`. With IAM enforcement on they
+  are written with the run's own credentials, so its execution role, and the run's `executionIamPolicy` if it has one,
+  have to allow
+  [`logs:CreateLogStream` and `logs:PutLogEvents`](https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/logging.html),
+  and `logs:CreateLogGroup` while the log group does not exist. Logs it may not write leave the run as it ends.
 * **Image**: an application's custom image runs in place of the release's: the `Driver` worker type's
   `imageConfiguration` in `workerTypeSpecifications` for the driver and the `Executor` worker type's for the
   executors in containers of their own (local mode runs them in the driver's container), or else the application's `imageConfiguration`, which applies to every worker type. An `<account>.dkr.ecr.<region>.amazonaws.com/<repository>:<tag>` URI

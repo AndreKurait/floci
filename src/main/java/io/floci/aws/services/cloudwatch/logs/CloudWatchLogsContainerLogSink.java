@@ -38,8 +38,16 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
 
     @Override
     public ContainerLogSink writingAs(Writer writer) {
-        return new RoleSink(new ServiceRole(writer.roleArn(), writer.accountId(), writer.servicePrincipal(),
-                writer.sourceArn()));
+        ServiceRole role = new ServiceRole(writer.roleArn(), writer.accountId(), writer.servicePrincipal(),
+                writer.sourceArn());
+        return new CheckedSink(writer.accountId(), (operation, request, owner, region) ->
+                roleRequests.refusal(role, operation, request, owner, region));
+    }
+
+    @Override
+    public ContainerLogSink writingAsSession(String accountId, String accessKeyId) {
+        return new CheckedSink(accountId, (operation, request, owner, region) ->
+                roleRequests.sessionRefusal(accessKeyId, operation, request, owner, region));
     }
 
     @Override
@@ -76,18 +84,32 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
         cloudWatchLogsService.putLogEventsForAccount(accountId, logGroup, logStream, logEvents, region);
     }
 
-    /** The same store, each request asked of the role first. */
-    private final class RoleSink implements ContainerLogSink {
+    /** Why a writer may not make a request, or empty when it may. */
+    @FunctionalInterface
+    private interface Decision {
 
-        private final ServiceRole role;
+        Optional<String> refusal(String operation, ObjectNode request, String ownerAccount, String region);
+    }
 
-        private RoleSink(ServiceRole role) {
-            this.role = role;
+    /** The same store, each request decided for its writer first. */
+    private final class CheckedSink implements ContainerLogSink {
+
+        private final String writerAccount;
+        private final Decision decision;
+
+        private CheckedSink(String writerAccount, Decision decision) {
+            this.writerAccount = writerAccount;
+            this.decision = decision;
         }
 
         @Override
         public ContainerLogSink writingAs(Writer writer) {
             return CloudWatchLogsContainerLogSink.this.writingAs(writer);
+        }
+
+        @Override
+        public ContainerLogSink writingAsSession(String accountId, String accessKeyId) {
+            return CloudWatchLogsContainerLogSink.this.writingAsSession(accountId, accessKeyId);
         }
 
         @Override
@@ -121,7 +143,7 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
         }
 
         private String owner(String accountId) {
-            return accountId == null ? role.accountId() : accountId;
+            return accountId == null ? writerAccount : accountId;
         }
 
         private static ObjectNode stream(String logGroup, String logStream) {
@@ -129,7 +151,7 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
         }
 
         private void require(String operation, ObjectNode request, String owner, String region) {
-            Optional<String> refusal = roleRequests.refusal(role, operation, request, owner, region);
+            Optional<String> refusal = decision.refusal(operation, request, owner, region);
             if (refusal.isPresent()) {
                 throw new AwsException("AccessDeniedException", refusal.get(), 400);
             }

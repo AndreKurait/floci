@@ -329,6 +329,11 @@ class ExecutionLogsTest {
         }
 
         @Override
+        public ContainerLogSink writingAsSession(String accountId, String accessKeyId) {
+            throw new AssertionError("Vended log delivery writes a state machine's log, not a session of its role");
+        }
+
+        @Override
         public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
             throw new AssertionError("Step Functions creates no log group");
         }

@@ -5,6 +5,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -15,7 +17,8 @@ import java.util.Optional;
 /**
  * Decides a request a service makes as a customer's role it assumes: the role exists, belongs to the account the
  * service acts for and trusts the service ({@link ServiceRoleAuthorizer}), and the same request made directly as the
- * role is allowed by its policies and the resource's own ({@link RoleResourceAccessAuthorizer#requestRefusal}).
+ * role is allowed by its policies and the resource's own ({@link RoleResourceAccessAuthorizer#requestRefusal}). A
+ * request a workload's own session of the role makes is decided for that session ({@link #sessionRefusal}).
  *
  * <p>Only active with IAM enforcement on. With it off, nothing is refused.
  */
@@ -37,13 +40,15 @@ public class ServiceRoleRequestAuthorizer {
     private final EmulatorConfig config;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final IamService iam;
 
     @Inject
     public ServiceRoleRequestAuthorizer(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
-                                        RoleResourceAccessAuthorizer roleAccess) {
+                                        RoleResourceAccessAuthorizer roleAccess, IamService iam) {
         this.config = config;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
+        this.iam = iam;
     }
 
     /**
@@ -66,10 +71,40 @@ public class ServiceRoleRequestAuthorizer {
             return refusal;
         }
         String partition = AwsArnUtils.parse(role.arn()).partition();
-        if (AwsPartitions.forRegion(region).filter(published -> !published.id().equals(partition)).isPresent()) {
+        if (inAnotherPartition(partition, region)) {
             return Optional.of("The role " + role.arn() + " is not in the partition of Region " + region + ".");
         }
         return RequestScopes.callAsService(ownerAccount, region, () -> roleAccess.requestRefusal(role.arn(), operation,
                 SentRequest.json(request), partition, region, ownerAccount));
+    }
+
+    /**
+     * As {@link #refusal}, for a request of a workload that runs with the session {@code accessKeyId} names: its
+     * role's, whose session policies then have to allow the request too. A null or ended session is refused.
+     */
+    public Optional<String> sessionRefusal(String accessKeyId, String operation, JsonNode request, String ownerAccount,
+                                           String region) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        return RequestScopes.callAsService(ownerAccount, region, () -> {
+            CallerContext policies = accessKeyId == null ? null : iam.resolveCallerContext(accessKeyId);
+            Optional<CallerArns> session = accessKeyId == null ? Optional.empty() : iam.resolveCallerArns(accessKeyId);
+            if (policies == null || session.isEmpty()) {
+                return Optional.of("There is no session of a role to perform " + operation + ".");
+            }
+            String partition = AwsArnUtils.parse(session.get().principalArn()).partition();
+            if (inAnotherPartition(partition, region)) {
+                return Optional.of("The role " + session.get().principalArn() + " is not in the partition of Region "
+                        + region + ".");
+            }
+            return roleAccess.requestRefusalAs(operation, SentRequest.json(request), partition, region, ownerAccount,
+                    (check, context) -> roleAccess.sessionRefusal(policies, session.get(), check.action(),
+                            check.resource(), region, context, request));
+        });
+    }
+
+    private static boolean inAnotherPartition(String partition, String region) {
+        return AwsPartitions.forRegion(region).filter(published -> !published.id().equals(partition)).isPresent();
     }
 }

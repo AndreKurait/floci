@@ -101,8 +101,16 @@ public class ContainerLogStreamer {
      * {@code writer} may ({@link ContainerLogSink#writingAs}). A line the role may not write is on the console alone.
      */
     public ContainerLogStreamer writingAs(ContainerLogSink.Writer writer) {
-        return new ContainerLogStreamer(dockerClient, pollingDockerClient, logSink.writingAs(writer), pollInterval,
-                gelfLogListener);
+        return over(logSink.writingAs(writer));
+    }
+
+    /** As {@link #writingAs}, for a workload that writes with a session ({@link ContainerLogSink#writingAsSession}). */
+    public ContainerLogStreamer writingAsSession(String accountId, String accessKeyId) {
+        return over(logSink.writingAsSession(accountId, accessKeyId));
+    }
+
+    private ContainerLogStreamer over(ContainerLogSink sink) {
+        return new ContainerLogStreamer(dockerClient, pollingDockerClient, sink, pollInterval, gelfLogListener);
     }
 
     static int validateLogPollIntervalMillis(int millis) {
