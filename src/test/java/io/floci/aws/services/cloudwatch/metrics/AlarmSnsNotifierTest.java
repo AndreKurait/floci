@@ -2,8 +2,10 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.core.storage.InMemoryStorage;
@@ -31,6 +33,7 @@ class AlarmSnsNotifierTest {
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:alarms";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SnsKeyAuthorizer keys = mock(SnsKeyAuthorizer.class);
+    private final ServiceCallAuthorizer policies = mock(ServiceCallAuthorizer.class);
     private SnsService sns;
     private CloudWatchMetricsService service;
     private MetricAlarm alarm;
@@ -38,8 +41,9 @@ class AlarmSnsNotifierTest {
     @BeforeEach
     void setUp() {
         sns = mock(SnsService.class);
+        when(policies.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
         service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), new AlarmSnsNotifier(sns, mapper, keys));
+                new RegionResolver(REGION, "000000000000"), new AlarmSnsNotifier(sns, mapper, keys, policies));
         alarm = new MetricAlarm();
         alarm.setAlarmName("test-alarm");
         alarm.setActionsEnabled(true);
@@ -65,8 +69,21 @@ class AlarmSnsNotifierTest {
     }
 
     @Test
-    void aNotifierIsNotBuiltWithoutTheKeyCheck() {
-        assertThrows(NullPointerException.class, () -> new AlarmSnsNotifier(sns, mapper, null));
+    void anAlarmIsPublishedOnlyToATopicWhosePolicyLetsCloudWatchPublishForIt() {
+        when(policies.authorize("cloudwatch", "sns:Publish", TOPIC, alarm.getAlarmArn(), "000000000000"))
+                .thenReturn(Decision.DENY, Decision.ALLOW);
+
+        service.setAlarmState("test-alarm", "ALARM", "breached", null, REGION);
+        verifyNoInteractions(sns);
+
+        service.setAlarmState("test-alarm", "OK", "recovered", null, REGION);
+        verify(sns).publish(eq(TOPIC), isNull(), anyString(), anyString(), eq(REGION));
+    }
+
+    @Test
+    void aNotifierIsNotBuiltWithoutTheKeyAndPolicyChecks() {
+        assertThrows(NullPointerException.class, () -> new AlarmSnsNotifier(sns, mapper, null, policies));
+        assertThrows(NullPointerException.class, () -> new AlarmSnsNotifier(sns, mapper, keys, null));
     }
 
     @Test

@@ -3,8 +3,10 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -34,12 +36,15 @@ public class AlarmSnsNotifier {
     private final SnsService snsService;
     private final ObjectMapper objectMapper;
     private final SnsKeyAuthorizer keyAuthorizer;
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
 
     @Inject
-    public AlarmSnsNotifier(SnsService snsService, ObjectMapper objectMapper, SnsKeyAuthorizer keyAuthorizer) {
+    public AlarmSnsNotifier(SnsService snsService, ObjectMapper objectMapper, SnsKeyAuthorizer keyAuthorizer,
+                            ServiceCallAuthorizer serviceCallAuthorizer) {
         this.snsService = snsService;
         this.objectMapper = objectMapper;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
+        this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
     }
 
     record Notification(String topicArn, String message, String subject, String region, String alarmArn) {}
@@ -107,7 +112,7 @@ public class AlarmSnsNotifier {
     void publish(List<Notification> notifications) {
         for (Notification notification : notifications) {
             try {
-                Optional<String> refusal = keyRefusal(notification);
+                Optional<String> refusal = refusal(notification);
                 if (refusal.isPresent()) {
                     LOG.warnv("Alarm transition {0} not published to SNS action {1}: {2}",
                             notification.subject(), notification.topicArn(), refusal.get());
@@ -123,14 +128,19 @@ public class AlarmSnsNotifier {
     }
 
     /**
-     * Why the CloudWatch service principal may not use the key an encrypted topic is encrypted with, for the alarm that
-     * notifies it: the key's policy has to allow {@code cloudwatch.amazonaws.com}, as the Amazon SNS Developer Guide
-     * says for an alarm that publishes to an encrypted topic.
+     * Why the CloudWatch service principal may not publish to the topic for the alarm that notifies it. The topic's
+     * policy has to allow {@code cloudwatch.amazonaws.com} the publish, which the CloudWatch User Guide's example
+     * conditions on the alarm's ARN and account, and the key an encrypted topic is encrypted with has to allow it too,
+     * as the Amazon SNS Developer Guide says for an alarm that publishes to one.
      */
-    private Optional<String> keyRefusal(Notification notification) {
-        AwsArnUtils.Arn alarm = AwsArnUtils.parse(notification.alarmArn());
-        return keyAuthorizer.serviceRefusal("cloudwatch", notification.topicArn(), notification.alarmArn(),
-                alarm.accountId());
+    private Optional<String> refusal(Notification notification) {
+        String alarmArn = notification.alarmArn();
+        String account = AwsArnUtils.parse(alarmArn).accountId();
+        if (serviceCallAuthorizer.authorize("cloudwatch", "sns:Publish", notification.topicArn(), alarmArn, account)
+                != Decision.ALLOW) {
+            return Optional.of("the topic's policy does not let CloudWatch publish for " + alarmArn);
+        }
+        return keyAuthorizer.serviceRefusal("cloudwatch", notification.topicArn(), alarmArn, account);
     }
 
     private String message(MetricAlarm alarm, String oldState) {

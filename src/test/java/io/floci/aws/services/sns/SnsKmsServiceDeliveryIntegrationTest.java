@@ -238,6 +238,37 @@ class SnsKmsServiceDeliveryIntegrationTest {
         assertThat(bodiesOf(queue, 1), hasItem(containsString("delivered")));
     }
 
+    /**
+     * A new topic's policy lets its owner's alarms publish, as the Amazon SNS guide lists CloudWatch among the services
+     * setting {@code aws:SourceOwner}; one that replaces it has to let {@code cloudwatch.amazonaws.com}.
+     */
+    @Test
+    void anAlarmActionNeedsTheTopicsPolicyToLetCloudWatchPublishForTheAlarm() {
+        String topicArn = topic(null);
+        String queue = subscribedQueue(topicArn);
+        String alarm = "sns-policy-" + uuid();
+        String alarmArn = "arn:aws:cloudwatch:us-east-1:" + ACCOUNT + ":alarm:" + alarm;
+        CloudWatchClient cloudWatch = client(CloudWatchClient.builder());
+        cloudWatch.putMetricAlarm(r -> r.alarmName(alarm).namespace("Custom/SnsPolicy").metricName("Load")
+                .statistic("Average").period(60).evaluationPeriods(1).threshold(70.0)
+                .comparisonOperator("GreaterThanThreshold").treatMissingData("ignore").alarmActions(topicArn)
+                .okActions(topicArn));
+        cleanup.register(() -> cloudWatch.deleteAlarms(r -> r.alarmNames(alarm)));
+
+        cloudWatch.setAlarmState(r -> r.alarmName(alarm).stateValue("ALARM").stateReason("by the default policy"));
+        assertThat(bodiesOf(queue, 1), hasItem(containsString("by the default policy")));
+
+        topicPolicy(topicArn, "cloudwatch.amazonaws.com", alarmArn + "-other");
+        cloudWatch.setAlarmState(r -> r.alarmName(alarm).stateValue("OK").stateReason("for another alarm"));
+        topicPolicy(topicArn, "s3.amazonaws.com", alarmArn);
+        cloudWatch.setAlarmState(r -> r.alarmName(alarm).stateValue("ALARM").stateReason("for another service"));
+        assertThat(received(queue), is(empty()));
+
+        topicPolicy(topicArn, "cloudwatch.amazonaws.com", alarmArn);
+        cloudWatch.setAlarmState(r -> r.alarmName(alarm).stateValue("OK").stateReason("for this alarm"));
+        assertThat(bodiesOf(queue, 1), hasItem(containsString("for this alarm")));
+    }
+
     @Test
     void aServiceIsRefusedATopicWhoseKeyIsNotEnabledUntilItIsEnabledAgain() {
         String key = key();

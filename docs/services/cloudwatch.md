@@ -1575,6 +1575,13 @@ Query requests validate all supplied numeric member indexes, including names aft
 The metric evaluator checks current stored action settings before dispatch; disabling does
 not cancel actions that have already passed that check.
 Scaling action retries remain independent.
+With IAM enforcement on, the topic's policy has to let `cloudwatch.amazonaws.com` publish, with the
+alarm's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, as the
+[CloudWatch User Guide's example](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Notify_Users_Alarm_Changes.html)
+conditions it. The policy a new topic has admits the alarms of its owner's account: it checks
+`aws:SourceOwner`, which the
+[Amazon SNS Developer Guide](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html)
+lists CloudWatch as setting. An encrypted topic's [key](sns.md#the-topics-kms-key) has to allow it too.
 Failures are logged per target without blocking other targets. Notifications include a
 single-metric `Trigger`; durable retries, FIFO topics, and metric-math payloads are not covered.
 PromQL alarms notify at contributor level instead (see [PromQL alarms](#promql-alarms)).
