@@ -60,8 +60,8 @@ After a clean
 shutdown the JSON file holds every entry; while Floci runs it can be up to one compaction interval behind, and the
 journal is replayed on the next start. Stop Floci cleanly before you go back to a version that keeps one of these
 stores in its JSON file alone: that version does not read the journal a kill leaves behind. An existing
-`cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json` or `cloudformation-stacks.json` from an older version is
-picked up as the first snapshot without any migration.
+`cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json`, `cloudformation-stacks.json` or
+`codedeploy-deployments.json` from an older version is picked up as the first snapshot without any migration.
 
 ## WAL recovery archives
 
