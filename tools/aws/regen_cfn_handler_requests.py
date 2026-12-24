@@ -267,6 +267,11 @@ PAGES = {
     ("AWS::AppSync::GraphQLApi", DELETE): GRAPHQL_API,
     ("AWS::Events::EventBus", CREATE): BUS_POLICY,
     ("AWS::Events::EventBus", UPDATE): BUS_POLICY,
+    # "Attaches a resource-based policy to a cluster. This policy defines access permissions and conditions for the
+    # cluster". CreateCluster takes a "policy" and names no permission for it.
+    ("AWS::DSQL::Cluster", UPDATE): {
+        "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_PutClusterPolicy.html",
+        "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy")}},
     # "To update a policy, create a new policy version."
     ("AWS::IoT::Policy", UPDATE): {
         "page": "https://docs.aws.amazon.com/iot/latest/apireference/API_CreatePolicyVersion.html",

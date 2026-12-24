@@ -2769,6 +2769,28 @@
             }
           }
         ]
+      },
+      "granting": {
+        "PolicyDocument": {
+          "give": [
+            {
+              "action": "dsql:PutClusterPolicy",
+              "call": "dsql:PutClusterPolicy",
+              "members": {
+                "identifier": "Identifier"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "dsql:DeleteClusterPolicy",
+              "call": "dsql:DeleteClusterPolicy",
+              "members": {
+                "identifier": "Identifier"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::DocDB::DBCluster": {
