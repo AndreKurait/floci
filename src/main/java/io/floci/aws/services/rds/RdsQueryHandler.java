@@ -2344,10 +2344,12 @@ public class RdsQueryHandler {
     private Response handleRestoreDbInstanceFromDbSnapshot(MultivaluedMap<String, String> params, String region) {
         String instanceId = params.getFirst("DBInstanceIdentifier");
         String snapshotId = params.getFirst("DBSnapshotIdentifier");
+        String clusterSnapshotId = params.getFirst("DBClusterSnapshotIdentifier");
+        boolean ofCluster = clusterSnapshotId != null && !clusterSnapshotId.isBlank();
         if (instanceId == null || instanceId.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBInstanceIdentifier is required.", AwsNamespaces.RDS, 400);
         }
-        if (snapshotId == null || snapshotId.isBlank()) {
+        if (!ofCluster && (snapshotId == null || snapshotId.isBlank())) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBSnapshotIdentifier is required.", AwsNamespaces.RDS, 400);
         }
         String dbInstanceClass = params.getFirst("DBInstanceClass");
@@ -2365,12 +2367,18 @@ public class RdsQueryHandler {
         Map<String, String> tags = parseTags(params);
 
         try {
+            RdsService.requireOneSnapshot(snapshotId, clusterSnapshotId);
             Integer requestedPort = parseIntegerParam(params, "Port");
-            DbInstance instance = service.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId,
-                    dbInstanceClass, availabilityZone, multiAz, dbSubnetGroupName,
-                    vpcSecurityGroupIds, tags, region, requestedPort,
-                    parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"), params.getFirst("StorageType"),
-                    params.getFirst("CACertificateIdentifier"));
+            Boolean iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
+            String storageType = params.getFirst("StorageType");
+            String caCertificate = params.getFirst("CACertificateIdentifier");
+            DbInstance instance = ofCluster
+                    ? service.restoreDbInstanceFromDbClusterSnapshot(instanceId, clusterSnapshotId, dbInstanceClass,
+                            availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
+                            requestedPort, iamEnabled, storageType, caCertificate)
+                    : service.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass,
+                            availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
+                            requestedPort, iamEnabled, storageType, caCertificate);
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBInstanceFromDBSnapshot", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {

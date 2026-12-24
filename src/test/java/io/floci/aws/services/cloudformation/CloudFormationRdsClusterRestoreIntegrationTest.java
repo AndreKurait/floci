@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
+import software.amazon.awssdk.services.rds.model.DBInstance;
 
 import java.util.List;
 import java.util.Objects;
@@ -20,11 +21,13 @@ import java.util.Objects;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An {@code AWS::RDS::DBCluster} made from a snapshot or from another cluster: it has the source's database, user and
- * encryption, which no later update takes for a change of the template.
+ * encryption, which no later update takes for a change of the template. An {@code AWS::RDS::DBInstance} is made from
+ * the snapshot of a Multi-AZ DB cluster.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -123,6 +126,48 @@ class CloudFormationRdsClusterRestoreIntegrationTest {
         assertTrue(cfn().describeStackEvents(request -> request.stackName(stack.name())).stackEvents().stream()
                 .map(StackEvent::resourceStatusReason).filter(Objects::nonNull).anyMatch(reason -> reason.contains(
                         "of AWS::RDS::DBCluster: SourceDBClusterIdentifier, UseLatestRestorableTime.")));
+    }
+
+    @Test
+    void anInstanceIsMadeFromTheSnapshotOfAMultiAzClusterAndNotFromAnAuroraOne() {
+        String cluster = stack.name() + "-multi-az";
+        String ofCluster = cluster + "-snapshot";
+        rds().createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("postgres").allocatedStorage(100)
+                .masterUsername("owner").masterUserPassword("password123").databaseName("orders"));
+        rds().createDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(ofCluster)
+                .dbClusterIdentifier(cluster));
+
+        for (String refused : List.of("\"DBClusterSnapshotIdentifier\": \"" + snapshot + "\"",
+                "\"DBClusterSnapshotIdentifier\": \"" + ofCluster + "\", \"DBSnapshotIdentifier\": \"other\"")) {
+            CfnStackWaits.createStack(cfn(), stack.name(), instanceTemplate(refused), "ROLLBACK_COMPLETE");
+            assertEquals(List.of(), stackInstances(), refused);
+            CfnStackWaits.deleteStack(cfn(), stack.name());
+        }
+        String made = output(stack.create(instanceTemplate("\"DBClusterSnapshotIdentifier\": \"" + ofCluster
+                + "\", \"BackupRetentionPeriod\": 4")), "DbId");
+
+        DBInstance instance = rds().describeDBInstances(request -> request.dbInstanceIdentifier(made)).dbInstances()
+                .getFirst();
+        assertEquals("postgres", instance.engine());
+        assertEquals("owner", instance.masterUsername());
+        assertEquals("orders", instance.dbName());
+        assertEquals(100, instance.allocatedStorage());
+        assertEquals(4, instance.backupRetentionPeriod());
+        assertNull(instance.dbClusterIdentifier());
+        rds().deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(ofCluster));
+        rds().deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true));
+    }
+
+    private static String instanceTemplate(String properties) {
+        return """
+                {"Resources": {"Db": {"Type": "AWS::RDS::DBInstance", "DeletionPolicy": "Delete",
+                  "Properties": {"DBInstanceClass": "db.t3.micro", %s}}},
+                 "Outputs": {"DbId": {"Value": {"Ref": "Db"}}}}""".formatted(properties);
+    }
+
+    private List<String> stackInstances() {
+        return rds().describeDBInstances().dbInstances().stream().map(DBInstance::dbInstanceIdentifier)
+                .filter(id -> id.startsWith(stack.name())).toList();
     }
 
     private void assertCopied(String clusterId) {

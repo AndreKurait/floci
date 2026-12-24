@@ -164,8 +164,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             "__FlociDbClusterDeleteAutomatedBackups", "__FlociDbClusterDeleteAutomatedBackupsPrior");
 
     /** The properties that name what a DB instance gets its data from, next to {@code UseLatestRestorableTime}. */
-    private static final List<String> DB_INSTANCE_SOURCES = List.of("DBSnapshotIdentifier", "SourceDBInstanceIdentifier",
-            "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
+    private static final List<String> DB_INSTANCE_SOURCES = List.of("DBSnapshotIdentifier",
+            "DBClusterSnapshotIdentifier", "SourceDBInstanceIdentifier", "SourceDbiResourceId",
+            "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
 
     /**
      * What AWS's handler changes on a DB instance it gave the data of another with a ModifyDBInstance request, which
@@ -1295,9 +1296,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     multiAz, null, null, null, null, subnetGroup, groups, null, iamAuthentication, null,
                     resolveOptional(props, "ReplicaMode", engine), tags, null, null, port), region);
         } else {
-            rdsService.restoreDbInstanceFromDbSnapshot(id, resolveOptional(props, "DBSnapshotIdentifier", engine),
-                    instanceClass, availabilityZone, Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags,
-                    region, port, iamAuthentication, null, null);
+            String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
+            String clusterSnapshot = blankToNull(resolveOptional(props, "DBClusterSnapshotIdentifier", engine));
+            RdsService.requireOneSnapshot(snapshot, clusterSnapshot);
+            if (clusterSnapshot != null) {
+                rdsService.restoreDbInstanceFromDbClusterSnapshot(id, clusterSnapshot, instanceClass, availabilityZone,
+                        Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
+                        iamAuthentication, null, null);
+            } else {
+                rdsService.restoreDbInstanceFromDbSnapshot(id, snapshot, instanceClass, availabilityZone,
+                        Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region, port,
+                        iamAuthentication, null, null);
+            }
         }
         // A replica has the windows of its source. A restored instance has the default ones, so where the template gives
         // one of the two, the other goes clear of it, as on a create.

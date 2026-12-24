@@ -1931,7 +1931,8 @@ A new `AWS::RDS::DBInstance` gets its data from what its template names, looked 
 1. A point in time: `RestoreTime` or `UseLatestRestorableTime: true`, of the `SourceDBInstanceIdentifier`,
    `SourceDbiResourceId` or `SourceDBInstanceAutomatedBackupsArn`.
 2. The source of a read replica: `SourceDBInstanceIdentifier` alone.
-3. A snapshot of the same account and Region: `DBSnapshotIdentifier`.
+3. A snapshot of the same account and Region: `DBSnapshotIdentifier`, or `DBClusterSnapshotIdentifier` for that of a
+   Multi-AZ DB cluster. Both together, and the snapshot of an Aurora cluster, fail the resource.
 
 It needs the right to that one, whatever else the template names. A `SourceDBClusterIdentifier` has no effect. A
 template that also changes the new instance, as with a `MasterUserPassword`, a `DBParameterGroupName` or a

@@ -10133,6 +10133,48 @@ class RdsServiceTest {
                 () -> rdsService.getDbCluster("restored-cluster")).getErrorCode());
     }
 
+    @ParameterizedTest
+    @CsvSource({"postgres, 16.4, POSTGRES", "mysql, 8.0, MYSQL"})
+    void anInstanceIsRestoredFromTheSnapshotOfAMultiAzCluster(String engine, String version, DatabaseEngine expected) {
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("DUMP");
+        rdsService.createDbCluster("source", engine, version, "admin", "password", "dbname", false, null);
+        String snapshot = rdsService.createDbClusterSnapshot("csnap", "source", Map.of()).getDbClusterSnapshotArn();
+
+        DbInstance restored = rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", snapshot, null, null, false,
+                null, List.of(), Map.of(), "us-east-1", null, null, null, null);
+
+        assertEquals(expected, restored.getEngine());
+        assertEquals(version, restored.getEngineVersion());
+        assertEquals("admin", restored.getMasterUsername());
+        assertEquals("password", restored.getMasterPassword());
+        assertEquals("dbname", restored.getDbName());
+        assertEquals(20, restored.getAllocatedStorage());
+        assertNull(restored.getDbClusterIdentifier());
+        if (expected == DatabaseEngine.POSTGRES) {
+            verify(containerManager).restorePostgresSnapshot(any(), eq("admin"), eq("DUMP"));
+        } else {
+            verify(containerManager).restoreMysqlSnapshot(eq(expected), any(), eq("admin"), eq("password"), eq("DUMP"));
+        }
+    }
+
+    /** "Can't be the identifier of an Aurora DB cluster snapshot", the API reference says. */
+    @Test
+    void anInstanceIsNotRestoredFromAnAuroraClustersSnapshotOrOneThatDoesNotExist() {
+        createMysqlCluster("aurora-mysql");
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("DUMP");
+        rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of());
+
+        for (List<String> refused : List.of(List.of("csnap", "InvalidParameterValue"),
+                List.of("none", "DBClusterSnapshotNotFoundFault"))) {
+            AwsException failure = assertThrows(AwsException.class,
+                    () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", refused.getFirst(), null, null,
+                            false, null, List.of(), Map.of(), "us-east-1", null, null, null, null));
+            assertEquals(refused.getLast(), failure.getErrorCode());
+        }
+        assertTrue(rdsService.listDbInstances(null).isEmpty());
+    }
+
     private void createMysqlCluster(String engine) {
         rdsService.createDbCluster("mysql-cluster", engine, "8.0",
                 "admin", "password", "dbname", false, null);
@@ -10340,6 +10382,8 @@ class RdsServiceTest {
 
         for (Executable request : List.<Executable>of(
                 () -> rdsService.copyDbClusterSnapshot(arn, "csnap-copy", false, null),
+                () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", arn, null, null, false, null,
+                        List.of(), Map.of(), "us-east-1", null, null, null, null),
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", arn, "aurora-postgresql", null, null,
                         null, null, null, null, null, null, false, null, "us-east-1"))) {
             assertEquals("DBClusterSnapshotNotFoundFault",

@@ -3261,6 +3261,28 @@ class RdsQueryHandlerTest {
         assertTrue(body.contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
     }
 
+    @Test
+    void anInstanceIsRestoredFromAClusterSnapshotOrAnInstanceSnapshotAndNotFromBoth() {
+        when(service.restoreDbInstanceFromDbClusterSnapshot("mydb", "cluster-snap", "db.t3.large", null, false, null,
+                List.of(), Map.of(), null, 5433, true, "gp3", null)).thenReturn(makeInstance("mydb"));
+        MultivaluedMap<String, String> p = params();
+        p.add("DBInstanceIdentifier", "mydb");
+        p.add("DBClusterSnapshotIdentifier", "cluster-snap");
+        p.add("DBInstanceClass", "db.t3.large");
+        p.add("Port", "5433");
+        p.add("EnableIAMDatabaseAuthentication", "true");
+        p.add("StorageType", "gp3");
+
+        Response restored = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
+        p.add("DBSnapshotIdentifier", "mysnap");
+        Response both = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
+
+        assertEquals(200, restored.getStatus());
+        assertTrue(((String) restored.getEntity()).contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
+        assertEquals(400, both.getStatus());
+        assertTrue(((String) both.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
+    }
+
     // ─────────────── NotFound faults for missing identifiers (AWS parity) ───────────────
 
     @Test

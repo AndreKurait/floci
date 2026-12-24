@@ -245,7 +245,6 @@ AWS::RDS::DBInstance	BackupTarget	accepted and ignored
 AWS::RDS::DBInstance	CertificateRotationRestart	accepted and ignored
 AWS::RDS::DBInstance	CharacterSetName	accepted and ignored
 AWS::RDS::DBInstance	CustomIAMInstanceProfile	accepted and ignored
-AWS::RDS::DBInstance	DBClusterSnapshotIdentifier	accepted and ignored
 AWS::RDS::DBInstance	DBSecurityGroups	accepted and ignored
 AWS::RDS::DBInstance	DBSystemId	accepted and ignored
 AWS::RDS::DBInstance	DedicatedLogVolume	accepted and ignored

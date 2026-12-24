@@ -182,7 +182,7 @@ emulator restart. The Performance Insights API and dashboard are tracked in
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and KMS key |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a snapshot |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`); an Aurora cluster's snapshot is refused |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |

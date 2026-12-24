@@ -2015,6 +2015,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /** The size of the smallest general purpose volume of an RDS for PostgreSQL, MySQL or MariaDB instance. */
+    private static final int MIN_INSTANCE_STORAGE = 20;
+
     private record SnapshotReference(String accountId, String region, DbSnapshot snapshot) {}
 
     public DbInstance restoreDbInstanceFromDbSnapshot(String instanceId, String snapshotId, String dbInstanceClass, String availabilityZone, boolean multiAz, String dbSubnetGroupName, List<String> vpcSecurityGroupIds, Map<String, String> tags) {
@@ -2070,7 +2073,59 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         String sqlDump = snapshotData.get(dbResourceKey(effectiveRegion, snapshotId))
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot data for " + snapshotId + " not found.", 404));
+        return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
+                dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storageType,
+                caCertificateIdentifier);
+    }
 
+    /**
+     * Creates a DB instance from the snapshot of a Multi-AZ DB cluster, which RestoreDBInstanceFromDBSnapshot takes as
+     * its {@code DBClusterSnapshotIdentifier}, otherwise as from an instance's. An Aurora cluster's is refused there.
+     */
+    public DbInstance restoreDbInstanceFromDbClusterSnapshot(String instanceId, String clusterSnapshotId,
+                                                              String dbInstanceClass, String availabilityZone,
+                                                              boolean multiAz, String dbSubnetGroupName,
+                                                              List<String> vpcSecurityGroupIds,
+                                                              Map<String, String> tags, String region,
+                                                              Integer requestedPort, Boolean iamEnabled,
+                                                              String storageType, String caCertificateIdentifier) {
+        String effectiveRegion = effectiveRegion(region);
+        DbClusterSnapshot source = requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion);
+        String snapshotId = source.getDbClusterSnapshotIdentifier();
+        requireClusterSnapshotAvailable(source, "restore from");
+        if (isAuroraEngine(source.getEngineIdentifier())) {
+            throw new AwsException("InvalidParameterValue", "DB cluster snapshot " + snapshotId
+                    + " is of an Aurora DB cluster. Use RestoreDBClusterFromSnapshot to restore it.", 400);
+        }
+        String sqlDump = requireClusterSnapshotData(effectiveRegion, snapshotId);
+        DbSnapshot snapshot = new DbSnapshot();
+        snapshot.setEngine(source.getEngine());
+        snapshot.setEngineVersion(source.getEngineVersion());
+        snapshot.setMasterUsername(source.getMasterUsername());
+        snapshot.setMasterPassword(source.getMasterPassword());
+        snapshot.setDbName(source.getDatabaseName());
+        snapshot.setAllocatedStorage(Math.max(source.getAllocatedStorage(), MIN_INSTANCE_STORAGE));
+        snapshot.setStorageEncrypted(source.isStorageEncrypted());
+        snapshot.setKmsKeyId(source.getKmsKeyId());
+        snapshot.setPort(source.getPort());
+        return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
+                dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storageType,
+                caCertificateIdentifier);
+    }
+
+    /** RestoreDBInstanceFromDBSnapshot takes the snapshot of an instance or that of a cluster, not both. */
+    public static void requireOneSnapshot(String snapshotId, String clusterSnapshotId) {
+        if (!isBlank(snapshotId) && !isBlank(clusterSnapshotId)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "DBSnapshotIdentifier and DBClusterSnapshotIdentifier can't be specified together.", 400);
+        }
+    }
+
+    private DbInstance restoredDbInstance(String instanceId, DbSnapshot snapshot, String sqlDump,
+                                          String dbInstanceClass, String availabilityZone, boolean multiAz,
+                                          String dbSubnetGroupName, List<String> vpcSecurityGroupIds,
+                                          Map<String, String> tags, String effectiveRegion, Integer requestedPort,
+                                          Boolean iamEnabled, String storageType, String caCertificateIdentifier) {
         String targetClass = (dbInstanceClass != null && !dbInstanceClass.isBlank()) ? dbInstanceClass : snapshot.getDbInstanceClass();
         if (targetClass == null || targetClass.isBlank()) {
             targetClass = "db.t3.micro";
@@ -3649,7 +3704,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setEngineVersion(cluster.getEngineVersion());
         snapshot.setEngineMode(cluster.getEngineMode());
         // Aurora reports 1 GiB for a cluster snapshot: storage is not provisioned per cluster.
-        snapshot.setAllocatedStorage(1);
+        boolean ownStorage = cluster.getAllocatedStorage() != null && !isAuroraEngine(cluster.getEngineIdentifier());
+        snapshot.setAllocatedStorage(ownStorage ? cluster.getAllocatedStorage() : 1);
         snapshot.setStatus("available");
         snapshot.setPercentProgress(100);
         snapshot.setPort(cluster.getEndpoint() != null ? cluster.getEndpoint().port() : cluster.getProxyPort());

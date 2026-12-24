@@ -72,7 +72,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
     /** The replicas of the instance's automated backups, by Region. */
     private final Map<String, DbInstanceAutomatedBackup> replicas = new TreeMap<>();
     private final RdsService rds = mock(RdsService.class, call -> switch (call.getMethod().getName()) {
-        case "createDbInstance", "restoreDbInstanceFromDbSnapshot" -> created(call.getArgument(0));
+        case "createDbInstance", "restoreDbInstanceFromDbSnapshot", "restoreDbInstanceFromDbClusterSnapshot" ->
+                created(call.getArgument(0));
         case "createDbInstanceReadReplica" ->
                 created(call.<ReadReplicaRequest>getArgument(0).dbInstanceIdentifier());
         case "restoreDbInstanceToPointInTime" ->
@@ -271,6 +272,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "\"DBSnapshotIdentifier\":\"snap\"                                        | restoreDbInstanceFromDbSnapshot",
+            "\"DBClusterSnapshotIdentifier\":\"snap\"                          | restoreDbInstanceFromDbClusterSnapshot",
             "\"SourceDBInstanceIdentifier\":\"primary\",\"DBSnapshotIdentifier\":\"s\"  | createDbInstanceReadReplica",
             "\"SourceDBInstanceIdentifier\":\"p\",\"UseLatestRestorableTime\":true      | restoreDbInstanceToPointInTime",
             "\"SourceDbiResourceId\":\"db-1\",\"RestoreTime\":\"2026-01-02T03:04:05Z\"  | restoreDbInstanceToPointInTime",
@@ -280,7 +282,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
         create("{\"Engine\":\"postgres\"," + source + "}");
 
         List<String> creating = List.of("createDbInstance", "restoreDbInstanceFromDbSnapshot",
-                "createDbInstanceReadReplica", "restoreDbInstanceToPointInTime");
+                "restoreDbInstanceFromDbClusterSnapshot", "createDbInstanceReadReplica",
+                "restoreDbInstanceToPointInTime");
         assertEquals(List.of(method), creating.stream().filter(name -> !arguments(name).isEmpty()).toList());
         assertEquals("createDbInstance".equals(method) ? 0 : 1, arguments("modifyDbInstance").size());
     }
@@ -307,6 +310,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":\"password2\" | true",
+            "DBClusterSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":\"pass2\" | true",
             "SourceDBInstanceIdentifier | CreateDBInstanceReadReplica | \"MasterUserPassword\":\"password2\" | true",
             "SourceDbiResourceId | RestoreDBInstanceToPointInTime | \"DBParameterGroupName\":\"mine\" | true",
             "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":\"false\" | true",
@@ -322,8 +326,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
         if (changes) {
             assertTrue(made.getStatusReason().contains("rds:ModifyDBInstance"), made.getStatusReason());
             verify(rds, never()).deleteDbInstance(any(), any());
-            for (String method : List.of("restoreDbInstanceFromDbSnapshot", "createDbInstanceReadReplica",
-                    "restoreDbInstanceToPointInTime")) {
+            for (String method : List.of("restoreDbInstanceFromDbSnapshot", "restoreDbInstanceFromDbClusterSnapshot",
+                    "createDbInstanceReadReplica", "restoreDbInstanceToPointInTime")) {
                 assertEquals(List.of(), arguments(method));
             }
         }
@@ -379,6 +383,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "\"DBSnapshotIdentifier\":\"one\"  | \"DBSnapshotIdentifier\":\"two\"       | true",
+            "\"DBSnapshotIdentifier\":\"one\"  | \"DBClusterSnapshotIdentifier\":\"one\" | true",
             "\"Engine\":\"postgres\"           | \"SourceDBInstanceIdentifier\":\"two\" | true",
             "\"UseLatestRestorableTime\":false | \"UseLatestRestorableTime\":true,\"SourceDbiResourceId\":\"db-1\" | true",
             "\"DBSnapshotIdentifier\":\"one\"  | \"Engine\":\"postgres\"                | false",
