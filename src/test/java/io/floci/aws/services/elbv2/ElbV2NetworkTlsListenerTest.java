@@ -52,6 +52,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -355,6 +356,59 @@ class ElbV2NetworkTlsListenerTest {
                         new String(client.getInputStream().readNBytes(16), StandardCharsets.US_ASCII));
             }
             verify(networks).healthProbeProxy(group, LB);
+        } finally {
+            plane.shutdown();
+            target.close();
+            vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * With proxy protocol version 2 a connection to a target begins with the addresses of the client and of the listener,
+     * before the client's bytes and before the TLS of a TLS target group. This target takes no connection without them.
+     */
+    @ParameterizedTest
+    @CsvSource({"TCP, TCP", "TLS, TCP", "TLS, TLS"})
+    @Timeout(40)
+    void aTargetThatReadsTheProxyProtocolLearnsWhoseConnectionItGets(String protocol, String targetProtocol)
+            throws Exception {
+        Vertx vertx = Vertx.vertx();
+        GeneratedCertificate certificate = new CertificateGenerator().generateSelfSignedCertificate(
+                "router.example.test", List.of(), KeyAlgorithm.RSA_2048);
+        NetServer target = vertx.createNetServer(new NetServerOptions().setHost("127.0.0.1").setPort(0)
+                        .setUseProxyProtocol(true).setSsl("TLS".equals(targetProtocol))
+                        .setKeyCertOptions(new PemKeyCertOptions().addCertValue(Buffer.buffer(certificate.certificatePem()))
+                                .addKeyValue(Buffer.buffer(certificate.privateKeyPem()))))
+                .connectHandler(socket -> socket.handler(buffer -> socket.write(
+                        socket.remoteAddress() + " at " + socket.localAddress() + ": " + buffer)));
+        target.listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        ElbV2VpcNetworkManager networks = mock(ElbV2VpcNetworkManager.class);
+        ElbV2DataPlane plane = plane(vertx, networks, target.actualPort());
+        try {
+            TargetGroup group = plane.elbV2Service.getTargetGroup(REGION, TG);
+            group.setProtocol(targetProtocol);
+            group.setAttributes(Map.of("proxy_protocol_v2.enabled", "true"));
+            Listener listener = new Listener();
+            listener.setListenerArn(LISTENER);
+            listener.setLoadBalancerArn(LB);
+            listener.setPort(443);
+            listener.setProtocol(protocol);
+            if ("TLS".equals(protocol)) {
+                servesTls(plane, listener, certificate);
+            }
+            publishRuntime(plane, listener, REGION, null, List.of(forwardRule()));
+
+            ArgumentCaptor<Backend> backend = ArgumentCaptor.forClass(Backend.class);
+            verify(networks, timeout(10_000)).publishFrontend(eq(LISTENER), eq(LB), eq(443), any(), backend.capture());
+            try (Socket client = "TLS".equals(protocol) ? open(trust(certificate), backend.getValue().port())
+                    : new Socket("127.0.0.1", backend.getValue().port())) {
+                client.setSoTimeout(5000);
+                client.getOutputStream().write((("TLS".equals(protocol) ? ""
+                        : "PROXY TCP4 192.0.2.1 192.0.2.2 40000 443\r\n") + "ping").getBytes(StandardCharsets.US_ASCII));
+                String expected = "192.0.2.1:40000 at 192.0.2.2:443: ping";
+                assertEquals(expected, new String(client.getInputStream().readNBytes(expected.length()),
+                        StandardCharsets.US_ASCII));
+            }
         } finally {
             plane.shutdown();
             target.close();
