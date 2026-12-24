@@ -18298,6 +18298,9 @@
           "Description"
         ]
       },
+      "missing": {
+        "Enabled": true
+      },
       "granting": {
         "KeyPolicy": {
           "give": [
@@ -18417,6 +18420,9 @@
         "kms:UpdateKeyDescription": [
           "Description"
         ]
+      },
+      "missing": {
+        "Enabled": true
       },
       "granting": {
         "KeyPolicy": {

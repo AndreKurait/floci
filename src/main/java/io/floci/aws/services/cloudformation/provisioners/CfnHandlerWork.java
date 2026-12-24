@@ -133,8 +133,10 @@ public final class CfnHandlerWork {
         Map<String, List<Grant>> writes = new LinkedHashMap<>();
         for (String property : written) {
             PropertyChange change = changes.byName().get(property);
-            JsonNode prior = changes.written().contains(property) ? value(change.prior(), ctx.priorEngine()) : null;
-            JsonNode current = value(change.current(), ctx.engine());
+            JsonNode missing = CfnHandlerRequests.missing(resourceType, property);
+            JsonNode prior = changes.written().contains(property)
+                    ? value(change.prior(), ctx.priorEngine(), missing) : null;
+            JsonNode current = value(change.current(), ctx.engine(), missing);
             Set<String> parts = CfnHandlerRequests.parts(resourceType, property);
             boolean changed = false;
             for (String part : parts) {
@@ -252,6 +254,11 @@ public final class CfnHandlerWork {
     private static JsonNode value(JsonNode property, CloudFormationTemplateEngine engine) {
         JsonNode value = property == null ? null : engine.resolveNodeOmittingNoValue(property);
         return value == null || value.isMissingNode() || value.isNull() ? null : value;
+    }
+
+    private static JsonNode value(JsonNode property, CloudFormationTemplateEngine engine, JsonNode missing) {
+        JsonNode value = value(property, engine);
+        return value == null ? missing : value;
     }
 
     private static List<JsonNode> entries(JsonNode list) {

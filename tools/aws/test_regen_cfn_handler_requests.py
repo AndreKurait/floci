@@ -662,6 +662,13 @@ def test_every_other_type_needs_something_to_be_made_or_deleted():
     assert all({name, name.split()[0]} & set(table["unasked"]) for name in silent)
 
 
+def test_only_a_key_is_on_where_its_template_does_not_say():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+
+    assert {name: entry["missing"] for name, entry in types.items() if "missing" in entry} == {
+        "AWS::KMS::Key": {"Enabled": True}, "AWS::KMS::ReplicaKey": {"Enabled": True}}
+
+
 def test_a_policy_inside_another_property_has_the_actions_a_page_gives_it():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
     policy = types["AWS::DynamoDB::Table"]["granting"]["StreamSpecification/ResourcePolicy"]

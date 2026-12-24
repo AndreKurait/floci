@@ -661,6 +661,9 @@ are all it may need, more than one request takes, so Floci asks for less:
 - An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
   a list with the name or ID of a former one, or its ARN where it has neither, is given again and not dropped. Where the
   entries have none of these, a changed one needs only the action that gives it.
+- A KMS key whose template says nothing of `Enabled`
+  [is enabled](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html), so
+  taking `Enabled: false` away needs `kms:EnableKey`.
 - A part of a property may have an action of its own, as the `ResourcePolicy` in the
   [`StreamSpecification`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-table-streamspecification.html)
   of a DynamoDB table and in each of the `Replicas` of a global table needs `dynamodb:PutResourcePolicy`, and the

@@ -9,6 +9,8 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -199,6 +201,30 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertAllowed(update(allowed(give), rules(one), rules(one, two)));
         assertAllowed(update(allowed(take), rules(one, two), rules(two)));
         assertAllowed(update(allowed(describe), rules(one, two), rules(two, described)));
+    }
+
+    /** A key is enabled unless its template says that it is not. */
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS::KMS::Key", "AWS::KMS::ReplicaKey"})
+    void aKeyWhoseTemplateNoLongerSaysThatItIsOffIsTurnedOn(String key) {
+        type = key;
+        String unsaid = "{\"Description\": \"one\"}";
+        String on = "{\"Description\": \"one\", \"Enabled\": true}";
+        String off = "{\"Description\": \"one\", \"Enabled\": false}";
+        String enable = "kms:EnableKey";
+        String disable = "kms:DisableKey";
+
+        assertRefused(update(allowed(disable), off, unsaid), enable);
+        assertRefused(update(allowed(disable), off, on), enable);
+        assertRefused(update(allowed(enable), unsaid, off), disable);
+        assertRefused(update(allowed(enable), on, off), disable);
+        assertEquals(List.of(), done);
+
+        assertAllowed(update(allowed(enable), off, unsaid));
+        assertAllowed(update(allowed(disable), unsaid, off));
+        // The provisioner turns on one that was turned off outside its stack, whichever way the template says it.
+        assertRefused(update(allowed(disable), on, unsaid), enable);
+        assertRefused(update(allowed(disable), unsaid, on), enable);
     }
 
     /** A target that is dropped is taken away, and one with another role is given again. */

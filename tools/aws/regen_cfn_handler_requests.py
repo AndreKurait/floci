@@ -32,6 +32,7 @@ The table answers two questions, each from what its sources can say:
                                                             "requestTags": true, "tagsIncluded": true,
                                                             "on": "<property>"}, ...]},
       "writes": {"<service>:<Action>": ["<property>", ...]},
+      "missing": {"<property>": <what a template without it says>},
       "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}}
     }
 
@@ -87,6 +88,9 @@ An action that only takes something away (DisableKey, beside EnableKey) gives th
 those that write it but in `takes` or `drops`, in the same form. An update that takes the property away needs any one of
 all. One that drops an entry of a list needs one of the `drops`, as giving another leaves that entry, or where another
 action puts the list as a whole, and the taking one is in `takes`, any one of all.
+
+`missing` is the default an AWS page gives a property that a page of `PAGES` gives two actions, where it is not that of
+the taking one: a key without `Enabled` is enabled, so to take `Enabled: false` away gives it.
 
 `creating` are the properties the request of a create does not take, though it has members for others, with the action
 its handler lists that is named after each, as `needs` has them: ECR's CreateRepository takes no lifecycle policy, so a
@@ -439,6 +443,10 @@ FIREWALL = reference("network-firewall", {
 # goes with the rotation it is of.
 KEY_STATE = {"Enabled": ("kms:EnableKey", "kms:DisableKey")}
 KEY = reference("kms", {**KEY_STATE, "RotationPeriodInDays": ("kms:EnableKeyRotation", "kms:DisableKeyRotation")})
+# "Specifies whether the KMS key is enabled. ... The default value is true."
+# https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html
+# https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-replicakey.html
+KEY_IS_ON = {"missing": {"Enabled": True}}
 # "allow a topic owner to set an attribute of the topic to a new value", "prepare to subscribe an endpoint", "delete a
 # subscription".
 TOPIC = reference("sns", by(
@@ -651,8 +659,8 @@ PAGES = {
     ("AWS::RDS::DBProxyTargetGroup", UPDATE): reference("rds", {
         "DBClusterIdentifiers": PROXY_TARGETS, "DBInstanceIdentifiers": PROXY_TARGETS}),
     ("AWS::RDS::EventSubscription", UPDATE): reference("rds", {"SourceIds": EVENT_SOURCES}),
-    ("AWS::KMS::Key", UPDATE): KEY,
-    ("AWS::KMS::ReplicaKey", UPDATE): reference("kms", KEY_STATE),
+    ("AWS::KMS::Key", UPDATE): KEY | KEY_IS_ON,
+    ("AWS::KMS::ReplicaKey", UPDATE): reference("kms", KEY_STATE) | KEY_IS_ON,
     ("AWS::SNS::Topic", CREATE): reference("sns", Subscription=("sns:Subscribe",)),
     ("AWS::SNS::Topic", UPDATE): TOPIC,
     ("AWS::CloudFormation::StackSet", CREATE): reference(
@@ -1354,6 +1362,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             granting = needs.granting(resource_type)
             written = needs.written(resource_type, granting)
             entry |= written
+            if "missing" in PAGES.get((resource_type, UPDATE), {}):
+                entry["missing"] = PAGES[resource_type, UPDATE]["missing"]
             if granting:
                 entry["granting"] = granting
             creating = needs.creating(resource_type, granting)

@@ -90,7 +90,8 @@ public final class CfnHandlerRequests {
 
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
-                                Map<String, Map<Grant, List<Need>>> granting, Map<String, Set<String>> parts) {
+                                Map<String, Map<Grant, List<Need>>> granting, Map<String, Set<String>> parts,
+                                JsonNode missing) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -155,6 +156,15 @@ public final class CfnHandlerRequests {
     public static Set<String> parts(String resourceType, String property) {
         ResourceType type = Holder.TYPES.get(resourceType);
         return type == null ? Set.of() : type.parts().getOrDefault(property, Set.of());
+    }
+
+    /**
+     * What a template without {@code property} says of a resource of {@code resourceType}, or null where that is
+     * nothing: a key without {@code Enabled} is enabled.
+     */
+    public static JsonNode missing(String resourceType, String property) {
+        ResourceType type = Holder.TYPES.get(resourceType);
+        return type == null ? null : type.missing().get(property);
     }
 
     /**
@@ -352,7 +362,7 @@ public final class CfnHandlerRequests {
                     .flatMap(Set::stream).filter(name -> name.contains("/"))
                     .collect(Collectors.groupingBy(CfnPropertyValues::property, Collectors.toCollection(TreeSet::new)));
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
-                    granting, parts));
+                    granting, parts, entry.path("missing")));
         }
         return Map.copyOf(found);
     }
