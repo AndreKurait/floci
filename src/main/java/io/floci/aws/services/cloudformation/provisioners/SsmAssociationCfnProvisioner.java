@@ -11,6 +11,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -28,6 +29,7 @@ import java.util.Set;
 public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String UPDATE = "ssm:UpdateAssociation";
     private static final String UPDATE_SNAPSHOT = "__FlociSsmAssociationUpdate";
     private final SsmService ssm;
     private final SsmStateManagerService stateManager;
@@ -62,9 +64,13 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         String instanceId = text(resolved, "InstanceId");
         SsmAssociation association;
         if (existing && Objects.equals(instanceId, current.getInstanceId())) {
+            String id = current.getAssociationId();
+            ctx.requireUpdateCall(resource, UPDATE, request(id, resolved.get("Name"), resolved.get("Targets")));
+            ctx.undoneBy(resource, UPDATE, request(id, StringNode.valueOf(current.getName()),
+                    MAPPER.valueToTree(current.getTargets())));
             snapshot(resource, current, before, ctx.region());
             try {
-                association = update(current.getAssociationId(), resolved, current.getAssociationVersion(), ctx.region());
+                association = update(id, resolved, current.getAssociationVersion(), ctx.region());
             } catch (AwsException error) {
                 // Service validation and the version guard run before mutation.
                 resource.getAttributes().remove(UPDATE_SNAPSHOT);
@@ -72,6 +78,7 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             ctx.requireCreate(resource, props);
+            ctx.requireUpdateCall(resource, "ssm:CreateAssociation", resolved);
             association = ssm.createAssociation(name, text(resolved, "AssociationName"),
                     documentVersion(resolved), instanceId, targets(resolved), parameters(resolved),
                     text(resolved, "ScheduleExpression"), text(resolved, "MaxErrors"),
@@ -81,6 +88,14 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         resource.setPhysicalId(association.getAssociationId());
         resource.getAttributes().put("AssociationId", association.getAssociationId());
         ReplacementCleanup.record(resource, ctx, before);
+    }
+
+    /** What an UpdateAssociation is checked on: the association, its document and the nodes its targets name. */
+    private static JsonNode request(String id, JsonNode name, JsonNode targets) {
+        ObjectNode request = MAPPER.createObjectNode().put("AssociationId", id);
+        request.set("Name", name);
+        request.set("Targets", targets);
+        return request;
     }
 
     private SsmAssociation update(String id, JsonNode props, String expectedVersion, String region) {

@@ -217,6 +217,35 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The nodes an association's targets name are checked as the document it runs on them is. */
+    @Test
+    void anAssociationIsMadeAndChangedOnlyByWhoMayRunItsDocumentOnItsTargets() {
+        String node = "arn:aws:ec2:us-east-1:" + account + ":instance/";
+        String first = "i-0123456789abcdef0";
+        String second = "i-0123456789abcdef1";
+        String create = "ssm:CreateAssociation";
+        String others = allow("ssm:*") + "," + statement("Deny", create, node + first);
+        assertCreateRefused(caller(STACKS_ONLY, others), association(first), create, node + first);
+        deleteStack(root);
+
+        String update = "ssm:UpdateAssociation";
+        String own = statement("Allow", "ssm:*", "arn:aws:ssm:us-east-1:*:*");
+        deploy("CreateStack", caller(STACKS_ONLY, own, statement("Allow", create, node + first)), association(first),
+                "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, own, statement("Allow", update, node + first)), association(second),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + update + " on resource: " + node + second));
+        deploy("UpdateStack", caller(STACKS_ONLY, own, statement("Allow", update, node + second)), association(second),
+                "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private static String association(String instance) {
+        return resource("AWS::SSM::Association", "\"Name\":\"AWS-UpdateSSMAgent\",\"Targets\":["
+                + "{\"Key\":\"InstanceIds\",\"Values\":[\"" + instance + "\"]}]");
+    }
+
     /** A stack's put of a rule writes over the one that has the name, whoever made it. */
     @Test
     void aConfigRuleIsWrittenOverAndChangedOnlyByWhoMayPutThatRule() {
