@@ -214,6 +214,87 @@ class EcsIamIntegrationTest {
         denied(call(user, "StopTask", Map.of("cluster", cluster, "task", other)), "ecs:StopTask");
     }
 
+    /** The task the check read is the one the request reaches: no other spelling of it passes a Deny. */
+    @Test
+    void aDenyOnATaskHoldsForEverySpellingThatReachesIt() {
+        String family = family();
+        String cluster = cluster();
+        String other = cluster();
+        String task = run(cluster, family);
+        String id = task.substring(task.lastIndexOf('/') + 1);
+        String user = user(denyOne(task, "ecs:StopTask", "ecs:UpdateTaskProtection"));
+
+        for (String reference : List.of(id, task)) {
+            denied(call(user, "StopTask", Map.of("cluster", cluster, "task", reference)), "ecs:StopTask");
+            denied(call(user, "UpdateTaskProtection", Map.of("cluster", cluster, "tasks", List.of(reference),
+                    "protectionEnabled", true)), "ecs:UpdateTaskProtection");
+        }
+        call(user, "StopTask", Map.of("cluster", other, "task", id)).statusCode(400);
+        call(user, "StopTask", Map.of("cluster", cluster, "task", cluster + "/" + id)).statusCode(400);
+        call(user, "UpdateTaskProtection", Map.of("cluster", other, "tasks", List.of(id), "protectionEnabled", true))
+                .statusCode(200).body("failures[0].reason", equalTo("MISSING"));
+
+        call(ACCOUNT, "DescribeTasks", Map.of("cluster", cluster, "tasks", List.of(task))).statusCode(200)
+                .body("tasks[0].desiredStatus", equalTo("RUNNING"));
+        call(ACCOUNT, "GetTaskProtection", Map.of("cluster", cluster, "tasks", List.of(task))).statusCode(200)
+                .body("protectedTasks[0].protectionEnabled", equalTo(false));
+    }
+
+    /** A request that names no cluster means a task of the default one, or is refused where ECS requires a cluster. */
+    @Test
+    void aDenyOnATaskOfTheDefaultClusterHoldsWithoutACluster() {
+        String family = family();
+        call(ACCOUNT, "CreateCluster", Map.of()).statusCode(200);
+        String instance = call(ACCOUNT, "RegisterContainerInstance", Map.of()).statusCode(200)
+                .extract().path("containerInstance.containerInstanceArn");
+        cleanup.register(() -> call(ACCOUNT, "DeregisterContainerInstance",
+                Map.of("containerInstance", instance, "force", true)));
+        String task = run("default", family);
+        String id = task.substring(task.lastIndexOf('/') + 1);
+        String user = user(denyOne(task, "ecs:StopTask", "ecs:UpdateTaskProtection", "ecs:GetTaskProtection"));
+
+        for (String reference : List.of(id, task)) {
+            denied(call(user, "StopTask", Map.of("task", reference)), "ecs:StopTask");
+            for (String cluster : List.of("\"\"", "null", "\"default\"", "\"" + arn("cluster/default") + "\"")) {
+                denied(send(user, "StopTask", "{\"cluster\":" + cluster + ",\"task\":\"" + reference + "\"}"),
+                        "ecs:StopTask");
+            }
+            // None of these names the default cluster.
+            for (String cluster : List.of("\" \"", "[]", "[\"default\"]", "{}")) {
+                send(user, "StopTask", "{\"cluster\":" + cluster + ",\"task\":\"" + reference + "\"}").statusCode(400);
+            }
+            // These two require a cluster; an ARN names the task without one, so the check answers first.
+            for (String action : List.of("GetTaskProtection", "UpdateTaskProtection")) {
+                call(user, action, Map.of("tasks", List.of(reference), "protectionEnabled", true)).statusCode(400)
+                        .body("message", reference.equals(id) ? equalTo("cluster can not be blank.")
+                                : containsString("not authorized to perform: ecs:" + action));
+            }
+        }
+
+        call(ACCOUNT, "DescribeTasks", Map.of("tasks", List.of(task))).statusCode(200)
+                .body("tasks[0].desiredStatus", equalTo("RUNNING"));
+        call(ACCOUNT, "GetTaskProtection", Map.of("cluster", "default", "tasks", List.of(task))).statusCode(200)
+                .body("protectedTasks[0].protectionEnabled", equalTo(false));
+    }
+
+    /** ECS reads a number where it takes a string, and so does the check. */
+    @Test
+    void aClusterNamedByANumberIsTheOneOfThatName() {
+        String number = String.valueOf(System.nanoTime());
+        call(ACCOUNT, "CreateCluster", Map.of("clusterName", number)).statusCode(200);
+        cleanup.register(() -> call(ACCOUNT, "DeleteCluster", Map.of("cluster", number)));
+        String instance = call(ACCOUNT, "RegisterContainerInstance", Map.of("cluster", number)).statusCode(200)
+                .extract().path("containerInstance.containerInstanceArn");
+        cleanup.register(() -> call(ACCOUNT, "DeregisterContainerInstance",
+                Map.of("cluster", number, "containerInstance", instance, "force", true)));
+        String task = run(number, family());
+        String user = user(denyOne(task, "ecs:StopTask"));
+
+        denied(send(user, "StopTask", "{\"cluster\":" + number + ",\"task\":\""
+                + task.substring(task.lastIndexOf('/') + 1) + "\"}"), "ecs:StopTask");
+    }
+
+
     @Test
     void aCapacityProviderIsCheckedOnTheArnEcsMintsForIt() {
         String mine = capacityProvider();
@@ -318,6 +399,13 @@ class EcsIamIntegrationTest {
                 + String.join("\",\"", actions) + "\"],\"Resource\":[\"" + String.join("\",\"", resources) + "\"]}]}";
     }
 
+    /** Every one of the actions on any resource but {@code resource}. */
+    private static String denyOne(String resource, String... actions) {
+        String named = "\"Action\":[\"" + String.join("\",\"", actions) + "\"]";
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"," + named + ",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\"," + named + ",\"Resource\":\"" + resource + "\"}]}";
+    }
+
     private static void denied(ValidatableResponse response, String action) {
         response.statusCode(400).body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString(action));
@@ -333,6 +421,10 @@ class EcsIamIntegrationTest {
     }
 
     private ValidatableResponse call(String accessKeyId, String action, Map<String, ?> body) {
+        return send(accessKeyId, action, body);
+    }
+
+    private ValidatableResponse send(String accessKeyId, String action, Object body) {
         return given().port(endpoint.getPort())
                 .header("X-Amz-Target", TARGET_PREFIX + action)
                 .header("Authorization", auth(accessKeyId, "ecs"))

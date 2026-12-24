@@ -617,7 +617,7 @@ class EcsServiceDeploymentStatusTest {
     }
 
     private static List<EcsTask> runningTasks(EcsService service) {
-        return service.describeTasks(null, service.listTasks(null, null, null, null, REGION), REGION)
+        return EcsServiceFixtures.tasks(service, "RUNNING", REGION)
                 .stream().filter(t -> "RUNNING".equals(t.getLastStatus())).toList();
     }
 

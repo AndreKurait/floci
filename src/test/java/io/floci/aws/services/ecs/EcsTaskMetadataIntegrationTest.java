@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
@@ -9,6 +10,7 @@ import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +45,9 @@ class EcsTaskMetadataIntegrationTest {
 
     @InjectMock
     EcsContainerManager containerManager;
+
+    @Inject
+    RegionResolver regionResolver;
 
     private EcsTask task;
 
@@ -99,6 +104,23 @@ class EcsTaskMetadataIntegrationTest {
             .contentType(containsString("json"))
             .body("TaskARN", equalTo(TASK_ARN))
             .body("TaskTags.owner", equalTo("platform"));
+    }
+
+    /** The container asking sends no credentials, so its task's own ARN says whose tags and which Region's to read. */
+    @Test
+    void taskWithTagsReadsTheTagsInTheTasksOwnAccountAndRegion() {
+        String taskArn = "arn:aws:ecs:eu-west-1:111111111111:task/metadata-cluster/route123";
+        task.setTaskArn(taskArn);
+        task.setLaunchType(LaunchType.EC2);
+        when(ecsService.listTagsForResource(taskArn)).thenAnswer(invocation ->
+                Map.of("readIn", regionResolver.getAccountId() + " " + regionResolver.getRegion()));
+
+        given()
+        .when()
+            .get("/v4/" + METADATA_ID + "/taskWithTags")
+        .then()
+            .statusCode(200)
+            .body("TaskTags.readIn", equalTo("111111111111 eu-west-1"));
     }
 
     @Test

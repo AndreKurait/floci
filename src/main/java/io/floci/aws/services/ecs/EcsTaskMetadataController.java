@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
@@ -160,14 +161,17 @@ public class EcsTaskMetadataController {
 
     /**
      * One tag collection, omitted when the resource carries none and reported under {@code Errors}
-     * the way the agent reports a tag lookup it could not make.
+     * the way the agent reports a tag lookup it could not make. Tags are read in the resource's own account and
+     * Region: the container asking sends no credentials.
      */
     private void putTags(ObjectNode target, String field, String resourceArn, ArrayNode errors) {
         if (resourceArn == null) {
             return;
         }
         try {
-            Map<String, String> tags = service.listTagsForResource(resourceArn);
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+            Map<String, String> tags = RequestScopes.callAs(arn.accountId(), arn.region(),
+                    () -> service.listTagsForResource(resourceArn));
             if (!tags.isEmpty()) {
                 ObjectNode node = target.putObject(field);
                 tags.forEach(node::put);

@@ -357,9 +357,16 @@ units reports `"cpu": "0"`, as on AWS.
 A task's `attachments` entry is an `ElasticNetworkInterface` carrying `subnetId`,
 `networkInterfaceId`, `macAddress`, `privateDnsName` and `privateIPv4Address`. `DescribeTasks` and
 `DescribeServices` report tags only when the request asks for them with `include: ["TAGS"]`, as
-`DescribeTaskDefinition` already did. A task `DescribeTasks` cannot resolve comes back as a
-`MISSING` entry in `failures`, which is what the `TasksRunning` and `TasksStopped` waiters treat
-as terminal.
+`DescribeTaskDefinition` already did.
+
+A request names a task by its ID or its full ARN, and finds it in the request's own account and Region and in the
+`cluster` it gives, or in the `default` cluster when it gives none. A task of another cluster is not found. The task
+protection and task set operations require a `cluster`, as on AWS, and answer `InvalidParameterException` without one.
+`DescribeTasks`, `GetTaskProtection` and `UpdateTaskProtection` report a task they do not find as a
+[`MISSING` entry in `failures`](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/api_failures_messages.html),
+which is what the `TasksRunning` and `TasksStopped` waiters treat as terminal. `StopTask` and `ExecuteCommand` answer
+`InvalidParameterException`. The tag operations find a task, like every other resource, by its full ARN in the
+request's account and Region.
 
 A created service reports the documented defaults: `propagateTags` is `NONE` and
 `healthCheckGracePeriodSeconds` is `0` when the request sets neither. A `role` is accepted only on
@@ -401,7 +408,7 @@ or as soon as they have.
 
 `ListTasks` filters by `cluster`, `family`, `desiredStatus`, `launchType`, `containerInstance`,
 `serviceName` and `startedBy`, and pages with `maxResults` and `nextToken` (100 per page by
-default). The default filter is a desired status of `RUNNING`, so a listing that has not asked for
+default). A request that names no `cluster` lists the `default` cluster's tasks. The default filter is a desired status of `RUNNING`, so a listing that has not asked for
 stopped tasks does not get them, `PENDING` matches nothing (ECS never sets that desired status),
 and `startedBy` has to be the only filter in the request.
 

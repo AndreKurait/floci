@@ -797,8 +797,8 @@ class EcsFargateEdgeCaseIntegrationTest {
                 + "\",\"launchType\":\"EC2\"}", 200)
                 .jsonPath().getList("taskArns").isEmpty(), "no task here runs on EC2");
 
-        assertTrue(call("ListTasks", "{\"startedBy\":\"edge-batch-7\"}", 200)
-                .jsonPath().getList("taskArns").contains(tagged));
+        assertFalse(call("ListTasks", "{\"startedBy\":\"edge-batch-7\"}", 200)
+                .jsonPath().getList("taskArns").contains(tagged), "no cluster is the default one, not every one");
         // The cluster scopes the listing rather than filtering it, so it pairs with startedBy.
         assertTrue(call("ListTasks", "{\"cluster\":\"" + CLUSTER + "\",\"startedBy\":\"edge-batch-7\"}", 200)
                 .jsonPath().getList("taskArns").contains(tagged));
@@ -1146,7 +1146,7 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     @Test
-    void aTaskSetOfAServiceNamingAnotherRegionsClusterIsInItsServicesRegion() {
+    void aServiceAndItsTaskSetsTakeNoClusterOfAnotherRegion() {
         String otherClusterArn = given().contentType(CT).header("X-Amz-Target", TARGET + "CreateCluster")
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260215/us-west-2/ecs/aws4_request, "
                         + "SignedHeaders=host, Signature=abc")
@@ -1155,23 +1155,22 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .then().statusCode(200)
                 .extract().path("cluster.clusterArn");
         assertEquals("arn:aws:ecs:us-west-2:000000000000:cluster/" + CLUSTER, otherClusterArn);
-        // The service and its task sets name the cluster by the other Region's ARN.
-        String family = seed("edge-taskset-region-td");
-        call("CreateService", "{\"cluster\":\"" + otherClusterArn + "\",\"serviceName\":\"edge-taskset-region\","
-                + "\"taskDefinition\":\"" + family + "\",\"desiredCount\":1,"
-                + "\"deploymentController\":{\"type\":\"EXTERNAL\"},"
-                + "\"launchType\":\"FARGATE\"," + NETWORK + "}", 200);
+        String family = seedExternalService("edge-taskset-region");
         String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-region/";
 
-        for (String cluster : List.of(otherClusterArn, CLUSTER)) {
-            Response created = call("CreateTaskSet", "{\"cluster\":\"" + cluster
-                    + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
-            created.then().body("taskSet.taskSetArn",
-                    equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));
-            call("DescribeTaskSets", "{\"cluster\":\"" + cluster + "\",\"service\":\"edge-taskset-region\","
-                    + "\"taskSets\":[\"ecs-svc/0000000000000000001\"]}", 200)
-                    .then().body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000001"));
-        }
+        String members = ",\"taskDefinition\":\"" + family + "\",\"cluster\":\"" + otherClusterArn + "\"}";
+        call("CreateService", "{\"serviceName\":\"edge-taskset-other\"" + members, 400)
+                .then().body("__type", containsString("ClusterNotFoundException"));
+        call("CreateTaskSet", "{\"service\":\"edge-taskset-region\"" + members, 400)
+                .then().body("__type", containsString("ClusterNotFoundException"));
+        call("DescribeTaskSets", "{\"cluster\":\"" + otherClusterArn + "\",\"service\":\"edge-taskset-region\"}", 400)
+                .then().body("__type", containsString("ClusterNotFoundException"));
+        Response created = call("CreateTaskSet", "{\"cluster\":\"" + CLUSTER
+                + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
+        created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));
+        call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-region\","
+                + "\"taskSets\":[\"ecs-svc/0000000000000000001\"]}", 200)
+                .then().body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000001"));
     }
 
     @Test
