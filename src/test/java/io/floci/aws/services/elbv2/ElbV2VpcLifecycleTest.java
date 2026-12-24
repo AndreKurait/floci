@@ -9,12 +9,16 @@ import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,6 +36,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -70,6 +75,74 @@ class ElbV2VpcLifecycleTest {
         assertEquals("active", balancer.getState());
         assertEquals(List.of("eni-owned"), service.getLoadBalancer(REGION,
                 balancer.getLoadBalancerArn()).getBackendNetworkInterfaceIds());
+    }
+
+    @Test
+    void aRequestIsAnsweredBeforeTheNodesRun() {
+        AtomicReference<Consumer<RuntimeException>> ended = startsInTheBackground();
+
+        LoadBalancer balancer = request();
+
+        assertEquals("provisioning", balancer.getState());
+        assertEquals(List.of("eni-owned"), balancer.getBackendNetworkInterfaceIds());
+        assertSame(balancer, request(), "a repeated request finds it as it is");
+        ended.get().accept(null);
+        assertEquals("active", balancer.getState());
+        assertSame(balancer, request());
+        verify(networks, times(1)).start(any(), any(), any(), any());
+        verify(networks, never()).reconcile(any(), any());
+    }
+
+    @Test
+    void aLoadBalancerWhoseNodesCannotRunHasFailedAndARepeatedRequestTriesAgain() {
+        AtomicReference<Consumer<RuntimeException>> ended = startsInTheBackground();
+        LoadBalancer balancer = request();
+
+        ended.get().accept(new IllegalStateException("Docker unavailable"));
+
+        assertEquals("failed", service.getLoadBalancer(REGION, balancer.getLoadBalancerArn()).getState());
+        assertSame(balancer, request());
+        assertEquals("provisioning", balancer.getState());
+        ended.get().accept(null);
+        assertEquals("active", balancer.getState());
+        verify(networks, times(2)).start(eq(balancer), any(), any(), any());
+    }
+
+    @Test
+    void aLoadBalancerDeletedBeforeItsNodesRunLeavesNone() {
+        AtomicReference<Consumer<RuntimeException>> ended = startsInTheBackground();
+        LoadBalancer balancer = request();
+        ArgumentCaptor<BooleanSupplier> wanted = ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(networks).start(eq(balancer), any(), wanted.capture(), any());
+        assertTrue(wanted.getValue().getAsBoolean());
+
+        service.startLoadBalancerDeletion(REGION, balancer.getLoadBalancerArn());
+
+        assertFalse(wanted.getValue().getAsBoolean());
+        verify(networks, timeout(20_000)).release(eq(balancer), any());
+        ended.get().accept(null);
+        verify(networks, times(2)).release(eq(balancer), any());
+        assertEquals("provisioning", balancer.getState());
+    }
+
+    /** The network manager makes the interface at once, and what the test accepts for it ends the start. */
+    private AtomicReference<Consumer<RuntimeException>> startsInTheBackground() {
+        AtomicReference<Consumer<RuntimeException>> ended = new AtomicReference<>();
+        when(networks.needsNetwork(any())).thenReturn(true);
+        doAnswer(call -> {
+            List<String> interfaces = call.<LoadBalancer>getArgument(0).getBackendNetworkInterfaceIds();
+            if (interfaces.isEmpty()) {
+                interfaces.add("eni-owned");
+            }
+            ended.set(call.getArgument(3));
+            return null;
+        }).when(networks).start(any(), any(), any(), any());
+        return ended;
+    }
+
+    private LoadBalancer request() {
+        return service.createLoadBalancerRequest(REGION, "requested", "internal", "application", "ipv4",
+                List.of("subnet-a", "subnet-b"), List.of("sg-original"), Map.of());
     }
 
     @Test

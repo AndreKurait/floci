@@ -44,19 +44,24 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -82,11 +87,13 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     private final Map<String, List<Attachment>> attachments = new ConcurrentHashMap<>();
     private final AtomicInteger selection = new AtomicInteger();
     /**
-     * Changes of load balancers hold the read lock and run side by side; the monitor of a load balancer, always taken
+     * Changes of load balancers hold the read lock and run side by side; the permit of a load balancer, always taken
      * first, keeps those of one apart. A shutdown and a reset hold the write lock: they wait for the changes that have
      * begun, and {@link #draining} refuses the starts that have not.
      */
     private final ReentrantReadWriteLock changes = new ReentrantReadWriteLock();
+    /** One permit for each load balancer; {@link #start} hands it over to the thread that goes on after the call. */
+    private final Map<LoadBalancer, Semaphore> permits = Collections.synchronizedMap(new WeakHashMap<>());
     private volatile boolean draining;
     private volatile boolean shuttingDown;
 
@@ -217,35 +224,97 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         shuttingDown = true;
     }
 
-    /** The owner persists ENI identities before starting their network processes. */
+    /** Whether the load balancer has network processes of its own, which {@link #reconcile} and {@link #start} make. */
+    boolean needsNetwork(LoadBalancer balancer) {
+        return enabled() && needsBackendInterfaces(balancer.getType());
+    }
+
+    /**
+     * Brings the network interfaces of a load balancer and their network processes to its subnets and security groups.
+     * The owner persists ENI identities before starting their network processes. When that fails, helpers and ENIs stay
+     * recorded for retry or deletion. There is no direct-network fallback.
+     */
     void reconcile(LoadBalancer balancer, Runnable persist) {
+        if (!needsNetwork(balancer)) {
+            return;
+        }
         long asked = System.nanoTime();
-        synchronized (balancer) {
-            changes.readLock().lock();
-            try {
-                reconcile(balancer, persist, System.nanoTime() - asked);
-            } finally {
-                changes.readLock().unlock();
-            }
+        Semaphore permit = permit(balancer);
+        permit.acquireUninterruptibly();
+        try {
+            change(balancer, () -> {
+                long waited = System.nanoTime() - asked;
+                connect(balancer, plan(balancer, persist), persist, waited);
+                return null;
+            });
+        } finally {
+            permit.release();
         }
     }
 
-    private void reconcile(LoadBalancer balancer, Runnable persist, long waited) {
-        if (!enabled() || !needsBackendInterfaces(balancer.getType())) {
-            return;
+    /**
+     * {@link #reconcile} for a new load balancer, which returns once its network interfaces are there. Their network
+     * processes are made afterwards, if the load balancer is still {@code wanted} then, and {@code ended} gets the
+     * failure or null. Whoever changes or releases the load balancer in the meantime waits for that.
+     */
+    void start(LoadBalancer balancer, Runnable persist, BooleanSupplier wanted, Consumer<RuntimeException> ended) {
+        Semaphore permit = permit(balancer);
+        permit.acquireUninterruptibly();
+        Plan plan;
+        try {
+            plan = change(balancer, () -> plan(balancer, persist));
+        } catch (RuntimeException failure) {
+            permit.release();
+            throw failure;
         }
-        if (draining) {
-            throw new IllegalStateException("ALB backend networking is shutting down or resetting");
-        }
-        String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
-        RequestScopes.callAs(account, balancer.getRegion(), () -> {
-            reconcileInAccount(balancer, account, persist, waited);
-            return null;
+        Thread.ofVirtual().name("load-balancer-creation-" + balancer.getLoadBalancerName()).start(() -> {
+            RuntimeException failure = null;
+            try {
+                change(balancer, () -> {
+                    if (wanted.getAsBoolean()) {
+                        connect(balancer, plan, persist, 0);
+                    }
+                    return null;
+                });
+            } catch (RuntimeException failed) {
+                failure = failed;
+            } finally {
+                permit.release();
+            }
+            ended.accept(failure);
         });
     }
 
-    private void reconcileInAccount(LoadBalancer balancer, String account, Runnable persist, long waited) {
+    private Semaphore permit(LoadBalancer balancer) {
+        return permits.computeIfAbsent(balancer, ignored -> new Semaphore(1));
+    }
+
+    /** Runs a change of the load balancer that holds its permit, as the load balancer's account. */
+    private <T> T change(LoadBalancer balancer, Supplier<T> change) {
+        changes.readLock().lock();
+        try {
+            if (draining) {
+                throw new IllegalStateException("ALB backend networking is shutting down or resetting");
+            }
+            return RequestScopes.callAs(AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId(),
+                    balancer.getRegion(), change);
+        } finally {
+            changes.readLock().unlock();
+        }
+    }
+
+    /**
+     * What is left to do for a load balancer whose interfaces are there: those to start a network process for, after
+     * clearing the earlier one of the {@code recovered} ones, those that have one, in the order of the zones, and those
+     * of subnets that the load balancer has left.
+     */
+    private record Plan(List<Launch> launches, List<String> recovered, List<String> zones,
+                        Map<String, Attachment> ready, List<String> leaving) {}
+
+    /** Gives every zone of the load balancer its network interface, and those that run already their new policy. */
+    private Plan plan(LoadBalancer balancer, Runnable persist) {
         String arn = balancer.getLoadBalancerArn();
+        String account = AwsArnUtils.parse(arn).accountId();
         String region = balancer.getRegion();
         List<Attachment> previous = attachments.remove(arn);
         Map<String, Attachment> live = previous == null ? new LinkedHashMap<>() : previous.stream()
@@ -270,53 +339,55 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 persist.run();
             }
         }
-        try {
-            for (AvailabilityZone zone : balancer.getAvailabilityZones()) {
-                NetworkInterface eni = interfaces.remove(zone.getSubnetId());
-                boolean created = eni == null;
-                if (created) {
-                    eni = ec2.createNetworkInterface(region, zone.getSubnetId(),
-                            "ELB " + AwsArnUtils.parse(arn).resource().substring(ElbResourceType.LOAD_BALANCER.prefix().length()),
-                            null, List.of(), balancer.getSecurityGroups(), List.of());
-                    balancer.getBackendNetworkInterfaceIds().add(eni.getNetworkInterfaceId());
-                    persist.run();
+        for (AvailabilityZone zone : balancer.getAvailabilityZones()) {
+            NetworkInterface eni = interfaces.remove(zone.getSubnetId());
+            boolean created = eni == null;
+            if (created) {
+                eni = ec2.createNetworkInterface(region, zone.getSubnetId(),
+                        "ELB " + AwsArnUtils.parse(arn).resource().substring(ElbResourceType.LOAD_BALANCER.prefix().length()),
+                        null, List.of(), balancer.getSecurityGroups(), List.of());
+                balancer.getBackendNetworkInterfaceIds().add(eni.getNetworkInterfaceId());
+                persist.run();
+            }
+            ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
+            List<String> groups = nodeGroups(balancer, region, eni, persist);
+            Attachment attachment = live.remove(eni.getNetworkInterfaceId());
+            zones.add(eni.getNetworkInterfaceId());
+            if (attachment == null) {
+                launches.add(new Launch(arn, eni, groups));
+                // An interface this call created has no earlier helper to clear.
+                if (!created) {
+                    recovered.add(eni.getNetworkInterfaceId());
                 }
-                ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
-                List<String> groups = nodeGroups(balancer, region, eni, persist);
-                Attachment attachment = live.remove(eni.getNetworkInterfaceId());
-                zones.add(eni.getNetworkInterfaceId());
-                if (attachment == null) {
-                    launches.add(new Launch(arn, eni, groups));
-                    if (!created) {
-                        recovered.add(eni.getNetworkInterfaceId());
-                    }
-                } else {
-                    SecurityGroupFirewallManager.Protection protection =
-                            protection(account, region, new Launch(arn, eni, groups), attachment);
-                    firewall.register(protection.endpoint(), protection.helperId(), protection.prefixLists());
-                    if (frontendsEnabled()) {
-                        frontends.reconcile(List.of(eni.getNetworkInterfaceId()), balancer);
-                    }
-                    ready.put(eni.getNetworkInterfaceId(), attachment);
+            } else {
+                SecurityGroupFirewallManager.Protection protection =
+                        protection(account, region, new Launch(arn, eni, groups), attachment);
+                firewall.register(protection.endpoint(), protection.helperId(), protection.prefixLists());
+                if (frontendsEnabled()) {
+                    frontends.reconcile(List.of(eni.getNetworkInterfaceId()), balancer);
                 }
+                ready.put(eni.getNetworkInterfaceId(), attachment);
             }
-            // An interface this call created has no earlier helper to clear.
-            boolean withdrawn = withdrawTogether(recovered);
-            recovered.forEach(eniId -> withdraw(arn, eniId, withdrawn));
-            if (!launches.isEmpty()) {
-                StartTimes.logged(arn, launches.size(), waited, () -> connect(balancer, account, region, launches))
-                        .forEach(started -> ready.put(started.eniId(), started));
-            }
-            releaseInterfaces(balancer, interfaces.values().stream()
-                    .map(NetworkInterface::getNetworkInterfaceId).toList(), persist);
-            if ("network".equals(balancer.getType()) && balancer.getVpcId() != null) {
-                probeVpcs.put(arn, balancer.getVpcId());
-            }
-            attachments.put(arn, zones.stream().map(ready::get).toList());
-        } catch (RuntimeException failure) {
-            // Helpers and ENIs stay recorded for retry or deletion. There is no direct-network fallback.
-            throw failure;
         }
+        return new Plan(launches, recovered, zones, ready,
+                interfaces.values().stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+    }
+
+    private void connect(LoadBalancer balancer, Plan plan, Runnable persist, long waited) {
+        String arn = balancer.getLoadBalancerArn();
+        String account = AwsArnUtils.parse(arn).accountId();
+        boolean withdrawn = withdrawTogether(plan.recovered());
+        plan.recovered().forEach(eniId -> withdraw(arn, eniId, withdrawn));
+        if (!plan.launches().isEmpty()) {
+            StartTimes.logged(arn, plan.launches().size(), waited,
+                            () -> connect(balancer, account, balancer.getRegion(), plan.launches()))
+                    .forEach(started -> plan.ready().put(started.eniId(), started));
+        }
+        releaseInterfaces(balancer, plan.leaving(), persist);
+        if ("network".equals(balancer.getType()) && balancer.getVpcId() != null) {
+            probeVpcs.put(arn, balancer.getVpcId());
+        }
+        attachments.put(arn, plan.zones().stream().map(plan.ready()::get).toList());
     }
 
     /**
@@ -622,19 +693,20 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     }
 
     void release(LoadBalancer balancer, Runnable persist) {
-        synchronized (balancer) {
-            changes.readLock().lock();
-            try {
-                probeVpcs.remove(balancer.getLoadBalancerArn());
-                attachments.remove(balancer.getLoadBalancerArn());
-                String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
-                RequestScopes.callAs(account, balancer.getRegion(), () -> {
-                    releaseInterfaces(balancer, List.copyOf(balancer.getBackendNetworkInterfaceIds()), persist);
-                    return null;
-                });
-            } finally {
-                changes.readLock().unlock();
-            }
+        Semaphore permit = permit(balancer);
+        permit.acquireUninterruptibly();
+        changes.readLock().lock();
+        try {
+            probeVpcs.remove(balancer.getLoadBalancerArn());
+            attachments.remove(balancer.getLoadBalancerArn());
+            String account = AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId();
+            RequestScopes.callAs(account, balancer.getRegion(), () -> {
+                releaseInterfaces(balancer, List.copyOf(balancer.getBackendNetworkInterfaceIds()), persist);
+                return null;
+            });
+        } finally {
+            changes.readLock().unlock();
+            permit.release();
         }
     }
 

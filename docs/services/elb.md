@@ -68,7 +68,7 @@ the resolver does not synthesize an IPv6 address.
 
 | Action | Description |
 |--------|-------------|
-| CreateLoadBalancer | Creates an ALB or NLB in active state with persisted attributes and tags. |
+| CreateLoadBalancer | Creates an ALB or NLB with persisted attributes and tags. It answers `provisioning`, as AWS does. The load balancer is `active` right after, or once its nodes run in its VPC. |
 | DescribeLoadBalancers | Lists or returns stored load balancers. |
 | DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. |
 | ModifyLoadBalancerAttributes | Updates persisted load balancer attributes. |
@@ -221,7 +221,10 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   Target ingress can reference the ALB security group; ALB egress and VPC routes still apply.
   A missing backend namespace fails the connection instead of using the emulator's network.
   `SetSecurityGroups` updates these ENIs, `SetSubnets` reconciles them, and deletion removes
-  their helpers before releasing their addresses. `DeleteLoadBalancer` answers first: the load
+  their helpers before releasing their addresses. `CreateLoadBalancer` answers once the ENIs are
+  there. The load balancer is `provisioning` until their namespaces run, and takes listeners
+  meanwhile; if they cannot run it is `failed` and can be deleted, or the same request tries again.
+  CloudFormation waits until it is `active`. `DeleteLoadBalancer` answers first, too: the load
   balancer and its listeners are gone then, and its ENIs some seconds later. Until they are, they
   keep their subnets and security groups in use, as on AWS. A release that fails is tried again,
   also after a restart. Saved ENI identities support restoration.
