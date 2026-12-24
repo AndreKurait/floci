@@ -61,6 +61,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1112,7 +1113,8 @@ public class AutoScalingService implements PassedRoleLookup {
 
     void instanceLaunched(AutoScalingGroup group, Instance instance, ScalingActivity activity) {
         if (eventPublisher != null) {
-            eventPublisher.launched(group, instance, activity);
+            eventPublisher.launched(group, instance, activity,
+                    notifying(group, AutoScalingLifecycleNotifier.LAUNCH));
         }
     }
 
@@ -1128,7 +1130,72 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     AutoScalingEventPublisher.Termination terminationObserver(AutoScalingGroup group, List<String> instanceIds) {
-        return eventPublisher == null ? null : eventPublisher.termination(group, instanceIds);
+        return eventPublisher == null ? null
+                : eventPublisher.termination(group, instanceIds, notifying(group, AutoScalingLifecycleNotifier.TERMINATE));
+    }
+
+    /**
+     * What tells the topics the group's configuration names for {@code event} of an instance that really started or
+     * ended, or null when it names none. The topics are the ones the configuration names now, so a group deleted with
+     * its instances still tells the topics it had when they were terminated.
+     */
+    private Consumer<AutoScalingLifecycleNotifier.Scaling> notifying(AutoScalingGroup group, String event) {
+        if (lifecycleNotifier == null) {
+            return null;
+        }
+        List<String> topics;
+        try {
+            topics = topicsFor(group.getRegion(), group.getAutoScalingGroupName(), event);
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not read the {0} topics of {1}", event, group.getAutoScalingGroupName());
+            return null;
+        }
+        if (topics.isEmpty()) {
+            return null;
+        }
+        String groupArn = group.getAutoScalingGroupArn();
+        String groupName = group.getAutoScalingGroupName();
+        String serviceRole = group.getServiceLinkedRoleArn();
+        return scaling -> lifecycleNotifier.scaling(groupArn, groupName, serviceRole, topics, scaling);
+    }
+
+    /**
+     * Tells the topics the group's configuration names for {@code event} that the activity {@code activityId} failed,
+     * as it is recorded now, once per instance it concerned and once when it concerned none, as a launch that made
+     * no instance.
+     */
+    void scalingFailed(AutoScalingGroup group, String event, String activityId, List<String> instanceIds) {
+        if (lifecycleNotifier == null || activityId == null) {
+            return;
+        }
+        try {
+            ScalingActivity activity = activities.get(activityId);
+            if (activity == null) {
+                return;
+            }
+            List<String> topics = topicsFor(group.getRegion(), group.getAutoScalingGroupName(), event);
+            if (topics.isEmpty()) {
+                return;
+            }
+            Instant ended = activity.getEndTime() == null ? clock.instant() : activity.getEndTime();
+            for (String instanceId : instanceIds.isEmpty() ? Collections.singletonList((String) null) : instanceIds) {
+                lifecycleNotifier.scaling(group.getAutoScalingGroupArn(), group.getAutoScalingGroupName(),
+                        group.getServiceLinkedRoleArn(), topics, new AutoScalingLifecycleNotifier.Scaling(event,
+                                activity.getActivityId(), activity.getDescription(), activity.getCause(),
+                                activity.getStartTime(), ended, activity.getStatusCode(), activity.getStatusMessage(),
+                                activity.getProgress(), instanceId, null, null));
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not queue the {0} notifications of {1}", event, group.getAutoScalingGroupName());
+        }
+    }
+
+    private List<String> topicsFor(String region, String asgName, String event) {
+        return notificationsOf(region, asgName).stream()
+                .filter(configuration -> event.equals(configuration.getNotificationType()))
+                .map(NotificationConfiguration::getTopicArn)
+                .distinct()
+                .toList();
     }
 
     public List<AutoScalingGroup> describeAutoScalingGroups(String region, List<String> names) {
@@ -2700,8 +2767,9 @@ public class AutoScalingService implements PassedRoleLookup {
                 throw new AwsException("ValidationError", "Invalid notification type: " + type, 400);
             }
         }
+        AutoScalingGroup group;
         synchronized (lockFor(asgKey(region, asgName))) {
-            requireGroup(region, asgName);
+            group = requireGroup(region, asgName);
             Set<String> topics = notificationsOf(region, asgName).stream()
                     .map(NotificationConfiguration::getTopicArn)
                     .collect(Collectors.toSet());
@@ -2717,6 +2785,10 @@ public class AutoScalingService implements PassedRoleLookup {
                 configuration.setNotificationType(type);
                 notificationConfigurations.put(notificationKey(region, asgName, topicArn, type), configuration);
             }
+        }
+        if (lifecycleNotifier != null) {
+            lifecycleNotifier.testTopic(group.getAutoScalingGroupArn(), asgName, group.getServiceLinkedRoleArn(),
+                    topicArn);
         }
     }
 

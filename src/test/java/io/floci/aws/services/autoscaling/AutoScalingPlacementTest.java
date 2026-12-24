@@ -197,6 +197,19 @@ class AutoScalingPlacementTest {
     }
 
     @Test
+    void aLaunchThatFailsIsToldOnceToTheLaunchErrorTopicsAndARepeatOfItIsNot() {
+        Fixture fixture = new Fixture(Map.of("subnet-a", REGION + "a", "subnet-b", REGION + "b"),
+                List.of("subnet-a", "subnet-b"));
+        fixture.failAfter = 1;
+        fixture.grow(2);
+        fixture.grow(2);
+
+        String activityId = fixture.activities().getFirst().getActivityId();
+        verify(fixture.groups, times(1)).scalingFailed(fixture.group, AutoScalingLifecycleNotifier.LAUNCH_ERROR,
+                activityId, List.of());
+    }
+
+    @Test
     void deletedGroupAfterPartialFailureTerminatesOnlyItsSuccessfulAllocations() {
         Fixture fixture = new Fixture(Map.of("subnet-a", REGION + "a", "subnet-b", REGION + "b"),
                 List.of("subnet-a", "subnet-b"));

@@ -756,9 +756,15 @@ public class AutoScalingReconciler {
                     .toList();
             List<String> untracked = untrackedTerminations(selected, stillPresent);
             selected.stream().filter(instance -> stillPresent.contains(instance.getInstanceId()))
-                    .forEach(instance -> asgService.completeTerminationActivity(instance, "Failed", statusMessage(e, "")));
+                    .forEach(instance -> {
+                        String activityId = instance.getTerminationActivityId();
+                        asgService.completeTerminationActivity(instance, "Failed", statusMessage(e, ""));
+                        asgService.scalingFailed(asg, AutoScalingLifecycleNotifier.TERMINATE_ERROR, activityId,
+                                List.of(instance.getInstanceId()));
+                    });
             if (!untracked.isEmpty()) {
-                recordFailedActivity(asg, description + untracked, cause, e);
+                recordFailedActivity(asg, description + untracked, cause, e,
+                        AutoScalingLifecycleNotifier.TERMINATE_ERROR, untracked);
             }
             return;
         }
@@ -842,7 +848,7 @@ public class AutoScalingReconciler {
             String description = "Launching a new EC2 instance.";
             String message = statusMessage(launchFailure, " Launching EC2 instance failed.");
             recordFailedActivity(asg, description + "  Status Reason: " + message,
-                    SCALE_OUT_CAUSE, message, description);
+                    SCALE_OUT_CAUSE, message, description, AutoScalingLifecycleNotifier.LAUNCH_ERROR, List.of());
             return false;
         }
         if (launchFailure != null) {
@@ -1025,7 +1031,8 @@ public class AutoScalingReconciler {
                     throw launchFailure;
                 }
                 recordFailedActivity(asg, "Launching a replacement EC2 instance.",
-                        "An instance refresh requested replacement of active instances.", launchFailure);
+                        "An instance refresh requested replacement of active instances.", launchFailure,
+                        AutoScalingLifecycleNotifier.LAUNCH_ERROR, List.of());
                 return List.of();
             }
             instances = reservation.getInstances();
@@ -1174,12 +1181,15 @@ public class AutoScalingReconciler {
      * description already records it, whatever other activities were recorded after it. A
      * different error is recorded, so the history carries the current reason.
      */
-    private void recordFailedActivity(AutoScalingGroup asg, String description, String cause, Exception failure) {
-        recordFailedActivity(asg, description, cause, statusMessage(failure, ""), description);
+    private void recordFailedActivity(AutoScalingGroup asg, String description, String cause, Exception failure,
+                                      String event, List<String> instanceIds) {
+        recordFailedActivity(asg, description, cause, statusMessage(failure, ""), description, event, instanceIds);
     }
 
+    /** {@code event} is the notification type told, once per instance in {@code instanceIds}, of a failure recorded. */
     private void recordFailedActivity(AutoScalingGroup asg, String description, String cause,
-                                      String statusMessage, String descriptionPrefix) {
+                                      String statusMessage, String descriptionPrefix, String event,
+                                      List<String> instanceIds) {
         ScalingActivity previous = asgService.describeScalingActivities(asg.getRegion(), asg.getAutoScalingGroupName())
                 .stream()
                 .filter(activity -> activity.getDescription() != null
@@ -1193,6 +1203,7 @@ public class AutoScalingReconciler {
         ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
                 description, cause, "Failed");
         asgService.completeActivity(activity.getActivityId(), "Failed", statusMessage);
+        asgService.scalingFailed(asg, event, activity.getActivityId(), instanceIds);
     }
 
     private static String statusMessage(Exception failure, String suffix) {

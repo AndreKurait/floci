@@ -1437,7 +1437,8 @@ An `AWS::AutoScaling::AutoScalingGroup` puts each of its `NotificationConfigurat
 topic named twice keeps its last entry. An update acts only when the property changed: it deletes the
 topics the previous template declared and this one does not, and puts the ones whose event types
 differ, so a topic set up outside the stack stays. A failed update puts the topics it touched back.
-Floci publishes nothing to the topic.
+Each put sends the topic the `autoscaling:TEST_NOTIFICATION` message, and the group then sends its
+scaling events there, as [`autoscaling.md`](autoscaling.md#notification-configurations) describes.
 
 ## Auto Scaling Launch Template Resolution
 

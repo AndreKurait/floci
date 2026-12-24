@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
@@ -66,6 +67,7 @@ class AutoScalingLaunchNotificationTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final ServiceRoleAuthorizer serviceRoles = mock(ServiceRoleAuthorizer.class);
+    private final IamService iam = mock(IamService.class);
     private final SqsService sqs = mock(SqsService.class);
     private final SnsService sns = mock(SnsService.class);
     private final SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
@@ -82,7 +84,7 @@ class AutoScalingLaunchNotificationTest {
                 .thenReturn(Optional.of("The role is not allowed to send."));
         when(queueKeys.roleProducerRefusal(anyString(), anyString())).thenReturn(Optional.empty());
         when(topicKeys.roleProducerRefusal(anyString(), anyString())).thenReturn(Optional.empty());
-        notifier = new AutoScalingLifecycleNotifier(config, serviceRoles, sqs, sns, queueKeys, topicKeys, mapper,
+        notifier = new AutoScalingLifecycleNotifier(config, serviceRoles, iam, sqs, sns, queueKeys, topicKeys, mapper,
                 Clock.fixed(NOW, ZoneOffset.UTC));
         notifier.start();
     }

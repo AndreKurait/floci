@@ -428,9 +428,44 @@ is stored but never acted on, so it sends no message and no event.
 | `DescribeNotificationConfigurations` | Lists one entry per group, topic and event type, for the named groups or for every group in the Region, in pages of at most 100 |
 | `DeleteNotificationConfiguration` | Stops the group sending to a topic; a topic it does not send to is not an error |
 
-Floci stores and returns the configuration, and removes a group's with the group. It sends
-nothing to the topic: no scaling event and no `autoscaling:TEST_NOTIFICATION` is published, and
-the topic is not checked, so it can name a topic that does not exist.
+Floci stores and returns the configuration, and removes a group's with the group. The topic is not
+checked when it is put, so it can name a topic that does not exist.
+
+`PutNotificationConfiguration` sends each topic it names an `autoscaling:TEST_NOTIFICATION` message
+(`Service`, `Time`, `RequestId`, `Event`, `AccountId`, `AutoScalingGroupName` and `AutoScalingGroupARN`),
+on every call. When the group really starts an instance it sends one `autoscaling:EC2_INSTANCE_LAUNCH`
+message per instance, and when it ends one, one `autoscaling:EC2_INSTANCE_TERMINATE` message, to every
+topic that takes that type. A launch or a termination that fails sends `autoscaling:EC2_INSTANCE_LAUNCH_ERROR`
+or `autoscaling:EC2_INSTANCE_TERMINATE_ERROR` once per instance concerned, and once for a launch that made
+none. Each message is the key-value lines the
+[SNS notification options](https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-sns-notifications.html)
+page shows, in its order: `Service`, `Time`, `RequestId` (the activity's id), `Event`, `AccountId`,
+`AutoScalingGroupName`, `AutoScalingGroupARN`, `ActivityId`, `Description`, `Cause`, `StartTime`, `EndTime`,
+`StatusCode`, `StatusMessage`, `Progress`, `EC2InstanceId`, `Details` (the subnet and the Availability Zone),
+`Origin` and `Destination`. A launch or termination that went well has `StatusCode` `InProgress` and `Progress`
+`50`. An error message carries the failed activity's own status code and message, and `Progress` `100`.
+
+The messages go out as the group's service-linked role: the `ServiceLinkedRoleARN` it was made with, else the
+account's `AWSServiceRoleForAutoScaling`, which Floci makes the first time it is needed while IAM enforcement
+is on. Under enforcement the role is checked as a hook's role is: it has to belong to the group's account,
+trust Auto Scaling, and be allowed `sns:Publish` on the topic by its policies (the service role policy
+`AutoScalingServiceRolePolicy` allows it on all resources). A topic encrypted with a customer managed KMS key
+also needs a key policy statement that allows the role `kms:GenerateDataKey*` and `kms:Decrypt`. The topic's
+own policy is not consulted.
+
+A message is sent best effort, through the same bounded in-memory queue and SNS publish path as the
+messages of a lifecycle hook above. A message that is refused, that cannot be published (a topic that does
+not exist, for one) or that the full queue drops is logged and nothing more: it never fails or delays the
+scaling or the `PutNotificationConfiguration` that asked for it. Messages pending when Floci stops are
+discarded.
+
+What the guide does not settle, and Floci therefore decides for itself: what AWS does with a topic that does
+not exist or that the role may not publish to, both when it is put and when an event happens (Floci accepts
+the put and logs the failed message); whether the topic's policy has a say (Floci does not look at it); the
+Region a topic in another Region is published to (Floci publishes to the Region the topic ARN names, where a
+hook's target has to be in the group's); the `Origin` and `Destination` of a termination (Floci sends
+`AutoScalingGroup` and `EC2`, the mirror of a launch); and the exact text of an error message beyond what the
+activity records.
 
 ### Scaling Policies
 

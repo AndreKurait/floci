@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
@@ -58,6 +59,7 @@ class AutoScalingLifecycleNotifierTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final ServiceRoleAuthorizer serviceRoles = mock(ServiceRoleAuthorizer.class);
+    private final IamService iam = mock(IamService.class);
     private final SqsService sqs = mock(SqsService.class);
     private final SnsService sns = mock(SnsService.class);
     private final SqsKeyAuthorizer queueKeys = mock(SqsKeyAuthorizer.class);
@@ -248,7 +250,7 @@ class AutoScalingLifecycleNotifierTest {
 
     private AutoScalingLifecycleNotifier notifier(ServiceRoleAuthorizer roles, SqsKeyAuthorizer queues,
                                                   SnsKeyAuthorizer topics) {
-        return new AutoScalingLifecycleNotifier(config, roles, sqs, sns, queues, topics, mapper,
+        return new AutoScalingLifecycleNotifier(config, roles, iam, sqs, sns, queues, topics, mapper,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 }

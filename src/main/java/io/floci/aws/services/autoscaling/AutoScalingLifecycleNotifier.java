@@ -7,6 +7,8 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.sns.SnsKeyAuthorizer;
@@ -46,6 +48,11 @@ import java.util.stream.Collectors;
  * group's lock through a bounded in-memory queue and is best effort: a refused or failed delivery is logged, the
  * instance stays in {@code Pending:Wait} until the hook completes or times out, and queued messages are not persisted
  * or replayed after shutdown.
+ *
+ * <p>It also sends what a group's notification configuration names: the test notification when a topic is put, and
+ * the launch, terminate and error events of an instance, to the topics that take that event type. Those go as the
+ * group's service-linked role, which the guide gives the permission to publish, through the same queue and the same
+ * publish path, and a refused or failed delivery is only logged: it never fails or delays the scaling.
  */
 @ApplicationScoped
 public class AutoScalingLifecycleNotifier {
@@ -53,38 +60,57 @@ public class AutoScalingLifecycleNotifier {
     private static final Logger LOG = Logger.getLogger(AutoScalingLifecycleNotifier.class);
     static final String SERVICE = "AWS Auto Scaling";
     static final String TEST_NOTIFICATION = "autoscaling:TEST_NOTIFICATION";
+    static final String LAUNCH = "autoscaling:EC2_INSTANCE_LAUNCH";
+    static final String LAUNCH_ERROR = "autoscaling:EC2_INSTANCE_LAUNCH_ERROR";
+    static final String TERMINATE = "autoscaling:EC2_INSTANCE_TERMINATE";
+    static final String TERMINATE_ERROR = "autoscaling:EC2_INSTANCE_TERMINATE_ERROR";
     private static final int MAX_PENDING = 4096;
 
-    /** What one launching notification needs once it leaves the group's lock. */
-    private record Launching(String groupArn, String targetArn, String roleArn, Map<String, String> fields) {}
+    /**
+     * What one notification needs once it leaves the group's lock. {@code roleArn} is the hook's role, or, for a
+     * notification of the group's configuration ({@code serviceLinked}), the group's own service-linked role, which is
+     * blank for the account's default one.
+     */
+    private record Pending(String groupArn, String targetArn, String roleArn, boolean serviceLinked,
+                           Map<String, String> fields, String what) {}
+
+    /**
+     * One instance that a group really started or ended, or failed to, as its notification topics are told. Placement
+     * is empty for a failure, which has no instance placed.
+     */
+    record Scaling(String event, String activityId, String description, String cause, Instant started, Instant ended,
+                   String statusCode, String statusMessage, int progress, String instanceId, String subnetId,
+                   String zone) {}
 
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private final EmulatorConfig config;
     private final ServiceRoleAuthorizer serviceRoles;
+    private final IamService iam;
     private final SqsService sqsService;
     private final SnsService snsService;
     private final SqsKeyAuthorizer queueKeys;
     private final SnsKeyAuthorizer topicKeys;
     private final ObjectMapper mapper;
     private final Clock clock;
-    private final BlockingQueue<Launching> pending = new ArrayBlockingQueue<>(MAX_PENDING);
+    private final BlockingQueue<Pending> pending = new ArrayBlockingQueue<>(MAX_PENDING);
     private volatile boolean stopping;
     private Thread worker;
 
     @Inject
-    public AutoScalingLifecycleNotifier(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
+    public AutoScalingLifecycleNotifier(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles, IamService iam,
                                         SqsService sqsService, SnsService snsService, SqsKeyAuthorizer queueKeys,
                                         SnsKeyAuthorizer topicKeys, ObjectMapper mapper) {
-        this(config, serviceRoles, sqsService, snsService, queueKeys, topicKeys, mapper, Clock.systemUTC());
+        this(config, serviceRoles, iam, sqsService, snsService, queueKeys, topicKeys, mapper, Clock.systemUTC());
     }
 
-    AutoScalingLifecycleNotifier(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles, SqsService sqsService,
-                                 SnsService snsService, SqsKeyAuthorizer queueKeys, SnsKeyAuthorizer topicKeys,
-                                 ObjectMapper mapper, Clock clock) {
+    AutoScalingLifecycleNotifier(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles, IamService iam,
+                                 SqsService sqsService, SnsService snsService, SqsKeyAuthorizer queueKeys,
+                                 SnsKeyAuthorizer topicKeys, ObjectMapper mapper, Clock clock) {
         this.config = config;
         this.serviceRoles = Objects.requireNonNull(serviceRoles, "serviceRoles");
+        this.iam = iam;
         this.sqsService = sqsService;
         this.snsService = snsService;
         this.queueKeys = Objects.requireNonNull(queueKeys, "queueKeys");
@@ -114,7 +140,7 @@ public class AutoScalingLifecycleNotifier {
         fields.put("AccountId", group.accountId());
         fields.put("AutoScalingGroupName", groupName);
         fields.put("AutoScalingGroupARN", groupArn);
-        Optional<String> failure = deliver(group, groupArn, targetArn, roleArn, fields);
+        Optional<String> failure = deliver(group, groupArn, targetArn, roleArn, fields, true);
         if (failure.isPresent()) {
             throw new AwsException("ValidationError", "Unable to publish test notification to the target " + targetArn
                     + ". Please check your target and role configuration. " + failure.get(), 400);
@@ -161,15 +187,91 @@ public class AutoScalingLifecycleNotifier {
             if (hook.getNotificationMetadata() != null && !hook.getNotificationMetadata().isEmpty()) {
                 fields.put("NotificationMetadata", hook.getNotificationMetadata());
             }
-            Launching message = new Launching(group.getAutoScalingGroupArn(), hook.getNotificationTargetArn(),
-                    hook.getRoleArn(), fields);
-            if (stopping || !pending.offer(message)) {
-                LOG.warnv("Dropping the launching notification of hook {0} for {1}: the notifier is stopping or its "
-                        + "queue is full", hook.getLifecycleHookName(), instanceId);
-            }
+            offer(new Pending(group.getAutoScalingGroupArn(), hook.getNotificationTargetArn(), hook.getRoleArn(),
+                    false, fields, "the launching notification of hook " + hook.getLifecycleHookName()));
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not queue the launching notification of hook {0} for {1}",
                     hook.getLifecycleHookName(), instanceId);
+        }
+    }
+
+    /**
+     * Queues the test notification a group sends to {@code topicArn} when the topic is put into its configuration,
+     * as the group's service-linked role. Never blocks and never fails the put.
+     */
+    void testTopic(String groupArn, String groupName, String serviceRoleArn, String topicArn) {
+        try {
+            AwsArnUtils.Arn group = AwsArnUtils.parse(groupArn);
+            Map<String, String> fields = new LinkedHashMap<>();
+            fields.put("Service", SERVICE);
+            fields.put("Time", TIME.format(clock.instant()));
+            fields.put("RequestId", UUID.randomUUID().toString());
+            fields.put("Event", TEST_NOTIFICATION);
+            fields.put("AccountId", group.accountId());
+            fields.put("AutoScalingGroupName", groupName);
+            fields.put("AutoScalingGroupARN", groupArn);
+            offer(new Pending(groupArn, topicArn, serviceRoleArn, true, fields, "the test notification"));
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not queue the test notification of {0} for {1}", groupName, topicArn);
+        }
+    }
+
+    /**
+     * Queues what the group sends to each of {@code topicArns}, the topics its configuration names for the event,
+     * once {@code scaling} has happened: one message per topic, as the group's service-linked role. Never blocks and
+     * never fails the scaling.
+     */
+    void scaling(String groupArn, String groupName, String serviceRoleArn, List<String> topicArns, Scaling scaling) {
+        if (topicArns.isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, String> fields = scalingFields(groupArn, groupName, scaling);
+            for (String topicArn : topicArns) {
+                offer(new Pending(groupArn, topicArn, serviceRoleArn, true, fields,
+                        "the " + scaling.event() + " notification of " + scaling.instanceId()));
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not queue the {0} notification of {1}", scaling.event(), groupName);
+        }
+    }
+
+    /** The message of the guide's example, in its order: the event, the group, then the activity and the instance. */
+    private Map<String, String> scalingFields(String groupArn, String groupName, Scaling scaling) {
+        boolean launching = LAUNCH.equals(scaling.event()) || LAUNCH_ERROR.equals(scaling.event());
+        ObjectNode details = mapper.createObjectNode();
+        if (scaling.subnetId() != null) {
+            details.put("Subnet ID", scaling.subnetId());
+        }
+        if (scaling.zone() != null) {
+            details.put("Availability Zone", scaling.zone());
+        }
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("Service", SERVICE);
+        fields.put("Time", TIME.format(scaling.ended()));
+        fields.put("RequestId", scaling.activityId());
+        fields.put("Event", scaling.event());
+        fields.put("AccountId", AwsArnUtils.parse(groupArn).accountId());
+        fields.put("AutoScalingGroupName", groupName);
+        fields.put("AutoScalingGroupARN", groupArn);
+        fields.put("ActivityId", scaling.activityId());
+        fields.put("Description", scaling.description());
+        fields.put("Cause", scaling.cause() == null ? "" : scaling.cause());
+        fields.put("StartTime", TIME.format(scaling.started()));
+        fields.put("EndTime", TIME.format(scaling.ended()));
+        fields.put("StatusCode", scaling.statusCode());
+        fields.put("StatusMessage", scaling.statusMessage() == null ? "" : scaling.statusMessage());
+        fields.put("Progress", String.valueOf(scaling.progress()));
+        fields.put("EC2InstanceId", scaling.instanceId() == null ? "" : scaling.instanceId());
+        fields.put("Details", details.toString());
+        fields.put("Origin", launching ? "EC2" : "AutoScalingGroup");
+        fields.put("Destination", launching ? "AutoScalingGroup" : "EC2");
+        return fields;
+    }
+
+    private void offer(Pending message) {
+        if (stopping || !pending.offer(message)) {
+            LOG.warnv("Dropping {0}: the notifier is stopping or its queue is full", message.what());
         }
     }
 
@@ -190,26 +292,48 @@ public class AutoScalingLifecycleNotifier {
         }
     }
 
-    private void send(Launching message) {
-        String hookName = message.fields().get("LifecycleHookName");
+    private void send(Pending message) {
         try {
-            Optional<String> failure = deliver(AwsArnUtils.parse(message.groupArn()), message.groupArn(),
-                    message.targetArn(), message.roleArn(), message.fields());
+            AwsArnUtils.Arn group = AwsArnUtils.parse(message.groupArn());
+            String role = message.serviceLinked() ? serviceLinkedRole(group, message.roleArn()) : message.roleArn();
+            Optional<String> failure = deliver(group, message.groupArn(), message.targetArn(), role,
+                    message.fields(), !message.serviceLinked());
             if (failure.isPresent()) {
-                LOG.warnv("Could not send the launching notification of hook {0} to {1}: {2}", hookName,
-                        message.targetArn(), failure.get());
+                LOG.warnv("Could not send {0} to {1}: {2}", message.what(), message.targetArn(), failure.get());
             }
         } catch (RuntimeException failure) {
-            LOG.warnv(failure, "Could not send the launching notification of hook {0} to {1}", hookName,
-                    message.targetArn());
+            LOG.warnv(failure, "Could not send {0} to {1}", message.what(), message.targetArn());
         }
     }
 
-    /** Why {@code fields} did not reach {@code targetArn} as {@code roleArn}, or empty once they did. */
+    /**
+     * The role a group's own notifications go out as: the group's service-linked role, or, when it names none or names
+     * the account's default one, that one, which Auto Scaling makes when it is first needed. No role is looked for
+     * while IAM enforcement is off, which checks none.
+     */
+    private String serviceLinkedRole(AwsArnUtils.Arn group, String groupRole) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return groupRole;
+        }
+        String principal = ServicePrincipals.of("autoscaling");
+        boolean standard = groupRole == null || groupRole.isBlank() || ServiceLinkedRoles.roleName(principal)
+                .filter(name -> groupRole.endsWith("/" + name)).isPresent();
+        if (!standard) {
+            return groupRole;
+        }
+        return RequestScopes.callAsService(group.accountId(), group.region(),
+                () -> iam.ensureServiceLinkedRole(principal, null, null).getArn());
+    }
+
+    /**
+     * Why {@code fields} did not reach {@code targetArn} as {@code roleArn}, or empty once they did. A hook's target is
+     * in the group's Region and goes there; the guide names no Region for a topic of the group's configuration, so
+     * that one is published to where its ARN says it is.
+     */
     private Optional<String> deliver(AwsArnUtils.Arn group, String groupArn, String targetArn, String roleArn,
-                                     Map<String, String> fields) {
+                                     Map<String, String> fields, boolean hook) {
         boolean queue = AwsArnUtils.isArnFor(targetArn, "sqs");
-        Optional<String> refusal = refusal(group, groupArn, targetArn, roleArn, queue);
+        Optional<String> refusal = refusal(group, groupArn, targetArn, roleArn, queue, hook);
         if (refusal.isPresent()) {
             return refusal;
         }
@@ -220,7 +344,8 @@ public class AutoScalingLifecycleNotifier {
                     sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(targetArn, config.baseUrl()), json(fields), null,
                             group.region());
                 } else {
-                    snsService.publish(targetArn, null, text(fields), null, group.region());
+                    snsService.publish(targetArn, null, text(fields), null,
+                            hook ? group.region() : AwsArnUtils.parse(targetArn).region());
                 }
                 return Optional.empty();
             } catch (RuntimeException failure) {
@@ -236,9 +361,12 @@ public class AutoScalingLifecycleNotifier {
      * and be allowed to send to the target, and the target's key has to allow the role.
      */
     private Optional<String> refusal(AwsArnUtils.Arn group, String groupArn, String targetArn, String roleArn,
-                                     boolean queue) {
-        if (AwsArnUtils.parseIfArnIn(targetArn, queue ? "sqs" : "sns", group.region()).isEmpty()) {
+                                     boolean queue, boolean hook) {
+        if (hook && AwsArnUtils.parseIfArnIn(targetArn, queue ? "sqs" : "sns", group.region()).isEmpty()) {
             return Optional.of("The target must be in the Region of the Auto Scaling group.");
+        }
+        if (!hook && !AwsArnUtils.isArnFor(targetArn, "sns")) {
+            return Optional.of("The target is not an SNS topic.");
         }
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();

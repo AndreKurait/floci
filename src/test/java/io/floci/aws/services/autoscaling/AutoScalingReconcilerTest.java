@@ -1320,6 +1320,53 @@ class AutoScalingReconcilerTest {
     }
 
     @Test
+    void scaleInTerminationFailureIsToldToTheTerminateErrorTopicsOfEachInstance() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        stubActivityRecording(asgService);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service,
+                mock(ElbV2Service.class));
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(0);
+        asg.getInstances().add(instance("i-keep", "InService"));
+        stubRunningEc2Instance(ec2Service, "i-keep");
+        when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
+
+        reconciler.reconcile(asg);
+
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.TERMINATE_ERROR, "activity-1",
+                List.of("i-keep"));
+    }
+
+    @Test
+    void aTrackedTerminationThatFailsIsToldWithItsOwnActivity() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        stubActivityRecording(asgService);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service,
+                mock(ElbV2Service.class));
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(0);
+        AsgInstance tracked = instance("i-term", "Terminating");
+        tracked.setTerminationActivityId("tracked-1");
+        asg.getInstances().add(tracked);
+        when(ec2Service.terminateInstances("us-east-1", List.of("i-term")))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
+        when(ec2Service.describeInstances("us-east-1", List.of("i-term"), null))
+                .thenReturn(List.of(reservation(runningEc2Instance("i-term"))));
+
+        reconciler.reconcile(asg);
+
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.TERMINATE_ERROR, "tracked-1",
+                List.of("i-term"));
+    }
+
+    @Test
     void repeatedTerminationFailureIsRecordedOnce() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
