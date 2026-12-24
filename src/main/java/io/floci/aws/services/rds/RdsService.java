@@ -113,7 +113,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -391,74 +390,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 new TypeReference<Map<String, DbInstanceAutomatedBackup>>() {});
         this.clusterAutomatedBackups = storageFactory.create("rds", "rds-cluster-automated-backups.json",
                 new TypeReference<Map<String, DbClusterAutomatedBackup>>() {});
-        registerLegacyOwners();
-    }
-
-    /**
-     * Records saved before stores kept accounts apart sit under bare keys. Each goes to the account its ARN names; an
-     * event goes to the account of the resource it reports. A SQL dump carries no ARN: it goes with the snapshot or
-     * automated backup it belongs to. The certificate overrides name no owner and stay the default account's.
-     */
-    private void registerLegacyOwners() {
-        Function<DbSnapshot, String> snapshotOwner = snapshot -> accountOf(snapshot.getDbSnapshotArn());
-        Function<DbClusterSnapshot, String> clusterSnapshotOwner =
-                snapshot -> accountOf(snapshot.getDbClusterSnapshotArn());
-        Function<DbInstanceAutomatedBackup, String> instanceBackupOwner =
-                backup -> accountOf(backup.getDbInstanceAutomatedBackupsArn());
-        Function<DbClusterAutomatedBackup, String> clusterBackupOwner =
-                backup -> accountOf(backup.getDbClusterAutomatedBackupsArn());
-        AccountAwareStorageBackend.moveLegacyFollowers(snapshots, snapshotOwner, snapshotData,
-                (snapshotKey, snapshot) -> snapshotKey);
-        AccountAwareStorageBackend.moveLegacyFollowers(clusterSnapshots, clusterSnapshotOwner, snapshotData,
-                snapshotDataKey(RdsResourceType.DB_CLUSTER_SNAPSHOT));
-        AccountAwareStorageBackend.moveLegacyFollowers(instanceAutomatedBackups, instanceBackupOwner, snapshotData,
-                snapshotDataKey(RdsResourceType.AUTOMATED_BACKUP));
-        AccountAwareStorageBackend.moveLegacyFollowers(clusterAutomatedBackups, clusterBackupOwner, snapshotData,
-                snapshotDataKey(RdsResourceType.CLUSTER_AUTOMATED_BACKUP));
-        AccountAwareStorageBackend.registerLegacyOwner(snapshotData, dump -> null);
-        AccountAwareStorageBackend.registerLegacyOwner(snapshots, snapshotOwner);
-        AccountAwareStorageBackend.registerLegacyOwner(clusterSnapshots, clusterSnapshotOwner);
-        AccountAwareStorageBackend.registerLegacyOwner(instanceAutomatedBackups, instanceBackupOwner);
-        AccountAwareStorageBackend.registerLegacyOwner(clusterAutomatedBackups, clusterBackupOwner);
-        AccountAwareStorageBackend.registerLegacyOwner(instances, instance -> accountOf(instance.getDbInstanceArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(clusters, cluster -> accountOf(cluster.getDbClusterArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(eventSubscriptions,
-                subscription -> accountOf(subscription.getEventSubscriptionArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(clusterEndpoints,
-                endpoint -> accountOf(endpoint.getDbClusterEndpointArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(blueGreenDeployments,
-                deployment -> accountOf(deployment.getBlueGreenDeploymentArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(proxyEndpoints,
-                endpoint -> accountOf(endpoint.getDbProxyEndpointArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(parameterGroups,
-                group -> accountOf(group.getDbParameterGroupArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(clusterParameterGroups,
-                group -> accountOf(group.getDbClusterParameterGroupArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(optionGroups, group -> accountOf(group.getOptionGroupArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(subnetGroups, group -> accountOf(group.getDbSubnetGroupArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(proxies, proxy -> accountOf(proxy.getDbProxyArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(proxyTargetGroups,
-                group -> accountOf(group.getTargetGroupArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(globalClusters,
-                cluster -> accountOf(cluster.getGlobalClusterArn()));
-        AccountAwareStorageBackend.registerLegacyOwner(events, event -> accountOf(event.sourceArn()));
-    }
-
-    private static String accountOf(String arn) {
-        return AwsArnUtils.accountOrDefault(arn, null);
-    }
-
-    /**
-     * The key of the dump that goes with a record kept under {@code recordKey}: the kind's prefix goes before the
-     * record's name, after the Region.
-     */
-    private static <L> BiFunction<String, L, String> snapshotDataKey(RdsResourceType kind) {
-        return (recordKey, leader) -> {
-            int separator = recordKey.indexOf("::");
-            return separator < 0
-                    ? kind.prefix() + recordKey
-                    : recordKey.substring(0, separator + 2) + kind.prefix() + recordKey.substring(separator + 2);
-        };
     }
 
     RdsService(RdsContainerManager containerManager,

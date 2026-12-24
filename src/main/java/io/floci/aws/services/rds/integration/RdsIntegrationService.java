@@ -93,10 +93,6 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         this.redshiftServerlessService = redshiftServerlessService;
         this.regionResolver = regionResolver;
         this.clock = clock;
-        // An integration saved before stores kept accounts apart belongs to the account its ARN names.
-        AccountAwareStorageBackend.registerLegacyOwner(integrations,
-                integration -> AwsArnUtils.accountOrDefault(integration.getIntegrationArn(),
-                        integration.getAccountId()));
     }
 
     public record CreateRequest(String integrationName, String sourceArn, String targetArn, String kmsKeyId,
