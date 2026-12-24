@@ -1,5 +1,6 @@
 package io.floci.aws.services.lambda.zip;
 
+import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -495,6 +496,37 @@ class CodeStoreTest {
         assertEquals(1, packages(baseDir).size());
         store.delete(ACCOUNT_A, REGION, "fn");
         assertEquals(List.of(), packages(baseDir));
+    }
+
+    @Test
+    void whatAnUnfinishedDeploymentLeftGoesWithTheNextStart(@TempDir Path baseDir) throws IOException {
+        CodeStore store = new CodeStore(baseDir);
+        Path function = store.getCodePath(ACCOUNT_A, REGION, "fn");
+        deploy(store, function, "current");
+        Path version = store.copyForVersion(ACCOUNT_A, REGION, "fn", "1", function);
+        Path current = store.packageAt(function);
+        store.link(current, function);
+        store.link(current, version);
+        deploy(store, function.resolveSibling("new.floci-staging-1"), "of a new function");
+        writeHandler(current.resolveSibling("package.floci-staging-1"), "a part");
+        Files.writeString(function.resolveSibling(".floci-staging-1.zip"), "a ZIP");
+        Path layer = baseDir.resolve("layers").resolve(ACCOUNT_A).resolve(REGION).resolve("layer");
+        writeHandler(layer.resolve("1"), "of a layer");
+        writeHandler(layer.resolve("2.floci-staging-1"), "a part");
+        Files.writeString(baseDir.resolve("layers").resolve(".floci-staging-1.zip"), "a ZIP");
+        Path aside = function.resolveSibling("other.floci-previous-1");
+        writeHandler(aside, "the only one");
+
+        new CodeStore(baseDir).deleteUnfinished(new StartupEvent());
+
+        try (Stream<Path> paths = Files.walk(baseDir)) {
+            assertEquals(List.of(), paths.filter(path -> path.toString().contains(".floci-staging-")).toList());
+        }
+        assertEquals(1, packages(baseDir).size(), "the one that the function and its version have");
+        assertEquals("current", Files.readString(function.resolve("index.js")));
+        assertEquals("current", Files.readString(version.resolve("index.js")));
+        assertEquals("of a layer", Files.readString(layer.resolve("1/index.js")));
+        assertEquals("the only one", Files.readString(aside.resolve("index.js")));
     }
 
     private static void start(CodeStore store, String function) throws IOException {
