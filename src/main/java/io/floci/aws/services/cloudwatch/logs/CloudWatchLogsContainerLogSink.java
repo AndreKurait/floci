@@ -16,6 +16,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Sends container log lines to CloudWatch Logs. An {@link AwsException} from creating a log group or stream,
@@ -91,11 +93,17 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
         Optional<String> refusal(String operation, ObjectNode request, String ownerAccount, String region);
     }
 
+    private record StreamId(String owner, String region, String logGroup, String logStream) {
+    }
+
     /** The same store, each request decided for its writer first. */
     private final class CheckedSink implements ContainerLogSink {
 
         private final String writerAccount;
         private final Decision decision;
+        // The streams that could not be created when the workload asked, because their log group or the role's right to
+        // create them came later. A stream that was there and has been deleted since is not one of them.
+        private final Set<StreamId> unopened = ConcurrentHashMap.newKeySet();
 
         private CheckedSink(String writerAccount, Decision decision) {
             this.writerAccount = writerAccount;
@@ -129,24 +137,37 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
 
         @Override
         public void ensureStream(String accountId, String logGroup, String logStream, String region) {
-            String owner = owner(accountId);
-            if (cloudWatchLogsService.logStreamExistsForAccount(owner, logGroup, logStream, region)) {
-                return;
+            StreamId id = new StreamId(owner(accountId), region, logGroup, logStream);
+            if (!exists(id)) {
+                unopened.add(id);
+                require("logs:CreateLogStream", stream(logGroup, logStream), id.owner(), region);
+                CloudWatchLogsContainerLogSink.this.ensureStream(id.owner(), logGroup, logStream, region);
             }
-            require("logs:CreateLogStream", stream(logGroup, logStream), owner, region);
-            CloudWatchLogsContainerLogSink.this.ensureStream(owner, logGroup, logStream, region);
+            if (exists(id)) {
+                unopened.remove(id);
+            }
         }
 
         @Override
         public void putEvents(String accountId, String logGroup, String logStream, List<Event> events,
                               String region) {
             String owner = owner(accountId);
+            // Floci starts a function's environment before its first call, so maybe before its stack has made the log
+            // group. AWS starts it with the call.
+            if (unopened.contains(new StreamId(owner, region, logGroup, logStream))) {
+                ensureStream(owner, logGroup, logStream, region);
+            }
             require("logs:PutLogEvents", stream(logGroup, logStream), owner, region);
             CloudWatchLogsContainerLogSink.this.putEvents(owner, logGroup, logStream, events, region);
         }
 
         private String owner(String accountId) {
             return accountId == null ? writerAccount : accountId;
+        }
+
+        private boolean exists(StreamId id) {
+            return cloudWatchLogsService.logStreamExistsForAccount(id.owner(), id.logGroup(), id.logStream(),
+                    id.region());
         }
 
         private static ObjectNode stream(String logGroup, String logStream) {
