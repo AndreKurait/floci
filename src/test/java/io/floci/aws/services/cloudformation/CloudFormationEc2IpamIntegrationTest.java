@@ -109,6 +109,13 @@ class CloudFormationEc2IpamIntegrationTest extends CloudFormationEnforcementFixt
         assertEquals(1, inAccount(() -> ipams.describeIpams(REGION, List.of())).size());
 
         inAccount(() -> ipams.releaseIpamPoolAllocation(REGION, pool, allocation, null));
+        String within = inAccount(() -> ipams.createIpamPool(REGION, pool(null).getIpamScopeId(), REGION, pool, "ipv4",
+                "made outside the stack", account)).getIpamPoolId();
+        cfn("DeleteStack", root).when().post("/").then().statusCode(200);
+        assertEquals("DELETE_FAILED", terminal());
+        assertEquals(List.of("10.0.0.0/16"), cidrs(pool));
+
+        inAccount(() -> ipams.deleteIpamPool(REGION, within));
         deleteStack(root);
         assertEquals(List.of(), inAccount(() -> ipams.describeIpams(REGION, List.of())));
     }

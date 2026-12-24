@@ -236,6 +236,8 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
             switch (resourceType) {
                 case IPAM -> ipams.deleteIpam(region, id, false);
                 case POOL -> {
+                    // Before its CIDRs go: a pool that stays keeps them.
+                    ipams.requireUnused(ipams.requirePool(region, id));
                     for (IpamPoolCidr cidr : List.copyOf(ipams.getIpamPoolCidrs(region, id))) {
                         access.require(DEPROVISION, poolAndCidr(id, cidr.getCidr()), region);
                         ipams.deprovisionIpamPoolCidr(region, id, cidr.getCidr());

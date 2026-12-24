@@ -809,14 +809,25 @@ public class Ec2IpamService {
     public synchronized IpamPool deleteIpamPool(String region, String ipamPoolId, boolean cascade) {
         OwnedPool ownedPool = requireOwnedPoolForMutation(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
-        if (!cascade && (!pool.getProvisionedCidrs().isEmpty() || !pool.getAllocations().isEmpty()
-                || allPools().stream().anyMatch(other -> ipamPoolId.equals(other.getSourceIpamPoolId())))) {
-            throw inUse("IPAM pool " + ipamPoolId + " still has CIDRs, allocations or pools of its own.");
+        if (!cascade) {
+            requireUnused(pool);
+            if (!pool.getProvisionedCidrs().isEmpty()) {
+                throw inUse("IPAM pool " + ipamPoolId + " still has CIDRs.");
+            }
         }
         deletePool(ownedPool);
         deletePoolTags(ownedPool.accountId(), pool);
         pool.setState("delete-complete");
         return pool;
+    }
+
+    /** Refuses a pool with allocations or pools of its own, which giving up its CIDRs does not make free to delete. */
+    public void requireUnused(IpamPool pool) {
+        String id = pool.getIpamPoolId();
+        if (!pool.getAllocations().isEmpty()
+                || allPools().stream().anyMatch(other -> id.equals(other.getSourceIpamPoolId()))) {
+            throw inUse("IPAM pool " + id + " still has allocations or pools of its own.");
+        }
     }
 
     /** A pool's tags go with it, and so do those of the allocations it still held. */
