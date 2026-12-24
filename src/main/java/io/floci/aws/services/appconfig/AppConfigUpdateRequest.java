@@ -12,7 +12,6 @@ import java.util.regex.Pattern;
 
 /** Validation shared by the two native PATCH operations, before either replaces stored state. */
 final class AppConfigUpdateRequest {
-    private static final Pattern ID = Pattern.compile("[a-z0-9]{4,7}");
     private static final Pattern STRATEGY_ID = Pattern.compile("(?:[a-z0-9]{4,7}|AppConfig\\.[A-Za-z0-9]{9,40})");
 
     private AppConfigUpdateRequest() {
@@ -30,9 +29,7 @@ final class AppConfigUpdateRequest {
         }
     }
 
-    static void environment(String applicationId, String environmentId, Map<String, Object> request) {
-        identifier("ApplicationId", applicationId, ID);
-        identifier("EnvironmentId", environmentId, ID);
+    static void environment(Map<String, Object> request) {
         requireRequest(request);
         text(request, "Name", 1, 64);
         text(request, "Description", 0, 1024);

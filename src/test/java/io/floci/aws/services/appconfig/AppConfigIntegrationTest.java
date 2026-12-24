@@ -647,6 +647,62 @@ class AppConfigIntegrationTest {
                 .body("message", equalTo(message));
     }
 
+    /** AWS answers an identifier past its maximum before it looks anything up; one at its maximum is not found. */
+    @Test @Order(42)
+    void anIdentifierPastItsMaximumLengthIsRefused() {
+        String application = "/applications/{app}";
+        String environment = application + "/environments/{env}";
+        String profile = application + "/configurationprofiles/{profile}";
+        for (String route : List.of("GET " + application, "PATCH " + application, "DELETE " + application,
+                "GET " + application + "/environments", "POST " + application + "/environments",
+                "GET " + environment, "PATCH " + environment, "DELETE " + environment,
+                "GET " + environment + "/deployments", "POST " + environment + "/deployments",
+                "GET " + environment + "/deployments/1", "DELETE " + environment + "/deployments/1",
+                "GET " + application + "/configurationprofiles", "POST " + application + "/configurationprofiles",
+                "GET " + profile, "PATCH " + profile, "DELETE " + profile,
+                "POST " + profile + "/validators?configuration_version=1",
+                "GET " + profile + "/hostedconfigurationversions", "POST " + profile + "/hostedconfigurationversions",
+                "GET " + profile + "/hostedconfigurationversions/1",
+                "DELETE " + profile + "/hostedconfigurationversions/1")) {
+            String longApplication = tooLong("applicationId", 64);
+            requestWithIds(route, 65, 7, 7).statusCode(400)
+                    .body("__type", equalTo("BadRequestException"))
+                    .body("message", equalTo("1 validation error detected: " + longApplication));
+            if (!route.equals("DELETE " + application)) {
+                // Deleting an application Floci does not hold is a no-op.
+                requestWithIds(route, 64, 64, 128).statusCode(404)
+                        .body("__type", equalTo("ResourceNotFoundException"));
+            }
+            if (route.contains("{env}") || route.contains("{profile}")) {
+                String longMember = route.contains("{env}")
+                        ? tooLong("environmentId", 64) : tooLong("configurationProfileId", 128);
+                requestWithIds(route, 7, 65, 129).statusCode(400)
+                        .body("message", equalTo("1 validation error detected: " + longMember));
+                requestWithIds(route, 65, 65, 129).statusCode(400)
+                        .body("message", equalTo("2 validation errors detected: " + longMember + "; "
+                                + longApplication));
+            }
+        }
+    }
+
+    private static String tooLong(String member, int max) {
+        return "Value '" + "z".repeat(max + 1) + "' at '" + member
+                + "' failed to satisfy constraint: Member must have length less than or equal to " + max;
+    }
+
+    private static ValidatableResponse requestWithIds(String route, int application, int environment, int profile) {
+        String[] methodAndPath = route.split(" ");
+        String path = methodAndPath[1].replace("{app}", "z".repeat(application))
+                .replace("{env}", "z".repeat(environment)).replace("{profile}", "z".repeat(profile));
+        RequestSpecification request = given();
+        if ("POST".equals(methodAndPath[0]) || "PATCH".equals(methodAndPath[0])) {
+            request.contentType(ContentType.JSON).body("{\"Name\": \"long-ids\", \"LocationUri\": \"hosted\", "
+                    + "\"ConfigurationProfileId\": \"abcd123\", \"ConfigurationVersion\": \"1\", "
+                    + "\"DeploymentStrategyId\": \"AppConfig.AllAtOnce\"}");
+        }
+        return request.when().request(methodAndPath[0], path).then();
+    }
+
     // ──────────────────────────── Application tagging ────────────────────────────
 
     @Test @Order(17)

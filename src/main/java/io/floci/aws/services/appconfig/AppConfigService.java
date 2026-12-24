@@ -572,7 +572,7 @@ public class AppConfigService implements Resettable {
     /** Applies only members supplied to the native UpdateEnvironment operation. */
     public synchronized Environment updateEnvironment(String applicationId, String environmentId,
                                                        Map<String, Object> request) {
-        AppConfigUpdateRequest.environment(applicationId, environmentId, request);
+        AppConfigUpdateRequest.environment(request);
         List<Monitor> checked = monitors(request.get("Monitors"));
         requireApplicationById(applicationId);
         Environment environment = copy(environmentStore.get(environmentId)

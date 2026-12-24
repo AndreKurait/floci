@@ -18,6 +18,11 @@ not consume its token. Passing retrieval or monitor roles also requires
 and reads the environment by ID. Concurrent renames cannot redirect that request to
 another environment; deletion of the selected environment returns not found.
 
+Application, environment, configuration profile, hosted version and deployment requests accept
+application and environment identifiers of up to 64 characters in the path and configuration
+profile identifiers of up to 128. A longer one returns `BadRequestException`, naming each
+identifier that is too long, before anything is looked up.
+
 Tagged `CreateApplication` and `CreateDeploymentStrategy` requests also require
 `appconfig:TagResource` on `application/*` or `deploymentstrategy/*` in the request's
 partition, account and Region. Both the create action and tagging action evaluate
