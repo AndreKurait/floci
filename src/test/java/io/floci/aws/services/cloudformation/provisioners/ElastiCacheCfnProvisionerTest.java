@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -1548,15 +1549,10 @@ class ElastiCacheCfnProvisionerTest {
 
     /** A stack's delete of {@code app-cache} by a caller whose policy allows {@code actions} alone. */
     private void deleteAs(String type, String deletionPolicy, String... actions) {
-        String policy = """
-                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
-                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
         StackResource resource = resource(type, "Cache");
         resource.setPhysicalId("app-cache");
         resource.setDeletionPolicy(deletionPolicy);
-        new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
-                mock(CfnDynamicReferences.class), null, CfnResourceAccesses.enforcing(policy))
-                .delete(resource, "us-east-1");
+        dispatcher(allowing(actions)).delete(resource, "us-east-1");
     }
 
     private void createSnapshot(ElastiCacheService service, String type, String name) {
@@ -1645,5 +1641,122 @@ class ElastiCacheCfnProvisionerTest {
         deleteAs(type, null, mayDelete);
         deleteCache(verify(cache), type);
         verify(cache, never()).createSnapshot(any(), any(), any());
+    }
+
+    private static CfnResourceAccess allowing(String... actions) {
+        return CfnResourceAccesses.enforcing("""
+                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(","))));
+    }
+
+    private CfnResourceDispatcher dispatcher(CfnResourceAccess access) {
+        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null, access);
+    }
+
+    /** An update that replaces {@code app-cache} with {@code new-cache} under {@code updateReplacePolicy}. */
+    private StackResource replace(String type, String updateReplacePolicy, CfnResourceAccess access) {
+        when(cache.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenAnswer(call -> replicationGroup("new-cache", 1));
+        when(cache.createCacheCluster(any())).thenAnswer(call -> new CacheCluster("new-cache",
+                CacheClusterStatus.AVAILABLE, "redis", "7.1", new Endpoint("localhost", 6401), Instant.now()));
+        String before = GROUP.equals(type) ? """
+                {"ReplicationGroupId":"app-cache","ReplicationGroupDescription":"d","Engine":"redis",
+                 "CacheNodeType":"cache.t3.micro","NumCacheClusters":1}""" : """
+                {"ClusterName":"app-cache","Engine":"redis","CacheNodeType":"cache.t3.micro","NumCacheNodes":1}""";
+        StackResource resource = dispatcher(access).provision("Cache", type,
+                mapper.readTree(before.replace("app-cache", "new-cache")),
+                CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", "my-stack", mapper, value -> value),
+                "us-east-1", "000000000000", "my-stack", "app-cache", Map.of(), event -> { }, mapper.readTree(before),
+                null, null, null, null, null, updateReplacePolicy);
+        resource.setUpdateReplacePolicy(updateReplacePolicy);
+        return resource;
+    }
+
+    private UpdateCleanupResult cleanUpAfterReplacing(String type, String updateReplacePolicy) {
+        StackResource resource = replace(type, updateReplacePolicy, CfnResourceAccesses.unchecked());
+        assertEquals("CREATE_COMPLETE", resource.getStatus(), resource.getStatusReason());
+        verify(cache, never()).createSnapshot(any(), any(), any());
+        deleteCache(verify(cache, never()), type);
+        return dispatcher(CfnResourceAccesses.unchecked()).completeUpdate(resource, "us-east-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aReplacedCacheUnderSnapshotIsSnapshotBeforeItIsDeleted(String type) {
+        holdCache(type, false);
+
+        assertTrue(cleanUpAfterReplacing(type, "Snapshot").complete());
+
+        InOrder order = inOrder(cache);
+        createSnapshot(order.verify(cache), type, FINAL_SNAPSHOT);
+        deleteCache(order.verify(cache), type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aReplacedCacheWhoseSnapshotCannotBeTakenStaysOwedItsDeleteWithTheEarlierSnapshot(String type) {
+        holdCache(type, false, FINAL_SNAPSHOT);
+        when(cache.createSnapshot(any(), any(), any()))
+                .thenThrow(new AwsException("InvalidCacheClusterState", "no running backend", 400));
+
+        UpdateCleanupResult cleanup = cleanUpAfterReplacing(type, "Snapshot");
+
+        assertFalse(cleanup.complete());
+        assertEquals("app-cache", cleanup.previousPhysicalId());
+        assertTrue(cleanup.failureReason().contains("so it was not deleted: no running backend"),
+                cleanup.failureReason());
+        verify(cache, never()).deleteSnapshot(any());
+        deleteCache(verify(cache, never()), type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aRetriedCleanupTakesAFreshSnapshotAndOnlyThenRemovesTheEarlierOne(String type) {
+        holdCache(type, false, FINAL_SNAPSHOT);
+
+        assertTrue(cleanUpAfterReplacing(type, "Snapshot").complete());
+
+        InOrder order = inOrder(cache);
+        createSnapshot(order.verify(cache), type, FINAL_SNAPSHOT + "-2");
+        order.verify(cache).deleteSnapshot(FINAL_SNAPSHOT);
+        deleteCache(order.verify(cache), type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aReplacedCacheUnderAnotherPolicyIsNotSnapshot(String type) {
+        holdCache(type, false);
+
+        assertTrue(cleanUpAfterReplacing(type, "Retain").complete());
+        deleteCache(verify(cache, never()), type);
+
+        assertTrue(cleanUpAfterReplacing(type, "Delete").complete());
+        deleteCache(verify(cache), type);
+        verify(cache, never()).createSnapshot(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {GROUP, CLUSTER})
+    void aReplacementIsRefusedBeforeTheNewCacheIsMadeWhenTheOldOneMayNotBeSnapshotOrDeleted(String type) {
+        holdCache(type, false);
+        String[] mayCreate = {"elasticache:CreateReplicationGroup", "elasticache:CreateCacheCluster"};
+        String[] mayDelete = {mayCreate[0], mayCreate[1], "elasticache:DeleteReplicationGroup",
+                "elasticache:DeleteCacheCluster"};
+
+        StackResource noDelete = replace(type, "Snapshot", allowing(mayCreate));
+        StackResource noSnapshot = replace(type, "Snapshot", allowing(mayDelete));
+
+        assertEquals("AccessDenied", noDelete.getErrorCode());
+        assertTrue(noDelete.getStatusReason().contains("elasticache:Delete"), noDelete.getStatusReason());
+        assertEquals("AccessDenied", noSnapshot.getErrorCode());
+        assertTrue(noSnapshot.getStatusReason().contains("elasticache:CreateSnapshot"), noSnapshot.getStatusReason());
+        verify(cache, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
+        verify(cache, never()).createCacheCluster(any());
+
+        StackResource retained = replace(type, "Retain", allowing(mayCreate));
+        assertEquals("CREATE_COMPLETE", retained.getStatus(), retained.getStatusReason());
+        StackResource deleted = replace(type, "Delete", allowing(mayDelete));
+        assertEquals("CREATE_COMPLETE", deleted.getStatus(), deleted.getStatusReason());
     }
 }

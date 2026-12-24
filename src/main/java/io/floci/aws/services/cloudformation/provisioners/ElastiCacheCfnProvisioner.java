@@ -27,6 +27,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -66,6 +67,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             "PrimaryEndPoint.Address", "PrimaryEndPoint.Port", "ReaderEndPoint.Address", "ReaderEndPoint.Port",
             "ReadEndPoint.Addresses", "ReadEndPoint.Addresses.List", "ReadEndPoint.Ports", "ReadEndPoint.Ports.List",
             "ConfigurationEndPoint.Address", "ConfigurationEndPoint.Port");
+    private static final String SNAPSHOT_POLICY = "Snapshot";
+    private static final String CREATE_SNAPSHOT = "elasticache:CreateSnapshot";
     private static final int CLUSTER_ID_MAX_LENGTH = 50;
     private static final int REPLICATION_GROUP_ID_MAX_LENGTH = 40;
     private static final int SUBNET_GROUP_NAME_MAX_LENGTH = 255;
@@ -117,6 +120,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         return ReplacementCleanup.cleanupPhysicalId(resource);
     }
 
+    /**
+     * Deletes the cache a committed update replaced. {@code UpdateReplacePolicy: Snapshot}: only once its snapshot
+     * exists, and a snapshot that cannot be taken keeps it owed its delete, for the engine's retries.
+     */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
@@ -125,7 +132,13 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
         }
-        return ReplacementCleanup.complete(resource, this::delete);
+        boolean snapshot = SNAPSHOT_POLICY.equals(resource.getUpdateReplacePolicy());
+        return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) -> {
+            if (snapshot) {
+                takeFinalSnapshot(resourceType, physicalId);
+            }
+            delete(resourceType, physicalId, region);
+        });
     }
 
     @Override
@@ -250,6 +263,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 warnIgnoredClusterChanges(id, cluster, props, ctx);
             }
         } else {
+            requireDisplacedSnapshot(r, ctx);
             cluster = createCluster(id, engine, port, props, ctx);
         }
 
@@ -425,6 +439,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 group = updateReplicationGroupSettings(r, group, props, ctx);
             }
         } else {
+            requireDisplacedSnapshot(r, ctx);
             group = createReplicationGroup(id, description, props, ctx);
         }
 
@@ -854,37 +869,60 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public void delete(StackResource resource, String region) {
-        String id = resource.getPhysicalId();
-        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(resource);
-        if (snapshot != null) {
-            boolean group = REPLICATION_GROUP.equals(resource.getResourceType());
-            snapshot.take(group ? "ElastiCache replication group" : "ElastiCache cache cluster", id,
-                    name -> elastiCacheService.createSnapshot(name, group ? id : null, group ? null : id),
-                    elastiCacheService::deleteSnapshot);
+        if (CfnFinalSnapshots.owed(resource)) {
+            takeFinalSnapshot(resource.getResourceType(), resource.getPhysicalId());
         }
-        delete(resource.getResourceType(), id, region);
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     @Override
     public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
-        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(resource);
-        return snapshot == null ? Map.of() : Map.of("elasticache:CreateSnapshot", MAPPER.createObjectNode()
-                .put(REPLICATION_GROUP.equals(resource.getResourceType()) ? "ReplicationGroupId" : "CacheClusterId",
-                        resource.getPhysicalId())
-                .put("SnapshotName", snapshot.id()));
+        CfnFinalSnapshots.Numbered snapshot = CfnFinalSnapshots.owed(resource)
+                ? finalSnapshot(resource.getResourceType(), resource.getPhysicalId()) : null;
+        return snapshot == null ? Map.of() : Map.of(CREATE_SNAPSHOT,
+                snapshotRequest(resource.getResourceType(), resource.getPhysicalId(), snapshot));
     }
 
     /**
-     * The snapshot the stack's delete of {@code resource} takes first, or null when it takes none: another policy or
-     * type, a cache already gone, or one being deleted whose snapshot is taken. It is named after the cache and the
-     * time it was created, which tells it from another of the same name.
+     * Asks, before an update makes the new cache, for what the cleanup after it does to the one it replaces under
+     * {@code UpdateReplacePolicy: Snapshot}: the delete, and the snapshot taken before it. A role that may not should
+     * fail the update before anything is made, not there.
      */
-    private CfnFinalSnapshots.Numbered finalSnapshot(StackResource resource) {
-        if (!CfnFinalSnapshots.owed(resource)) {
-            return null;
+    private void requireDisplacedSnapshot(StackResource r, ProvisionContext ctx) {
+        if (!ctx.isUpdate() || !SNAPSHOT_POLICY.equals(ctx.updateReplacePolicy())) {
+            return;
         }
-        String id = resource.getPhysicalId();
-        return switch (resource.getResourceType()) {
+        ctx.requireDelete(r);
+        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(r.getResourceType(), ctx.priorPhysicalId());
+        if (snapshot != null) {
+            ctx.requireUpdateCall(r, CREATE_SNAPSHOT,
+                    snapshotRequest(r.getResourceType(), ctx.priorPhysicalId(), snapshot));
+        }
+    }
+
+    private static ObjectNode snapshotRequest(String resourceType, String id, CfnFinalSnapshots.Numbered snapshot) {
+        return MAPPER.createObjectNode()
+                .put(REPLICATION_GROUP.equals(resourceType) ? "ReplicationGroupId" : "CacheClusterId", id)
+                .put("SnapshotName", snapshot.id());
+    }
+
+    private void takeFinalSnapshot(String resourceType, String id) {
+        CfnFinalSnapshots.Numbered snapshot = finalSnapshot(resourceType, id);
+        if (snapshot != null) {
+            boolean group = REPLICATION_GROUP.equals(resourceType);
+            snapshot.take(group ? "ElastiCache replication group" : "ElastiCache cache cluster", id,
+                    name -> elastiCacheService.createSnapshot(name, group ? id : null, group ? null : id),
+                    elastiCacheService::deleteSnapshot);
+        }
+    }
+
+    /**
+     * The snapshot a cache about to be deleted gets, or null when it gets none: another type, a cache already gone, or
+     * one being deleted whose snapshot is taken. It is named after the cache and the time it was created, which tells
+     * it from another of the same name.
+     */
+    private CfnFinalSnapshots.Numbered finalSnapshot(String resourceType, String id) {
+        return switch (resourceType) {
             case REPLICATION_GROUP -> {
                 ReplicationGroup group = findReplicationGroup(id);
                 yield group == null ? null : finalSnapshot(id, group.getCreatedAt(),

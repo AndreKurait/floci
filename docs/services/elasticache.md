@@ -475,7 +475,8 @@ replication groups and of standalone Redis and Valkey cache clusters. A cluster-
 a cache without a running backend are refused, as is seeding a cluster-mode-enabled group. A Memcached
 cluster is refused with `SnapshotFeatureNotSupportedFault`, as on AWS. Automatic snapshots,
 `CopySnapshot` and `FinalSnapshotIdentifier` are not modeled; a CloudFormation stack that deletes a
-cache under [`DeletionPolicy: Snapshot`](cloudformation.md#deletion-policies) takes a manual one first.
+cache under [`DeletionPolicy: Snapshot`](cloudformation.md#deletion-policies), or replaces one under
+`UpdateReplacePolicy: Snapshot`, takes a manual one first.
 
 [`AWS::ElastiCache::Snapshot`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-snapshot.html)
 takes one in a CloudFormation stack, with the same limits. `Ref` returns its ARN, only `Tags` update in place, and it

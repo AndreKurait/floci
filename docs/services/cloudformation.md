@@ -3438,15 +3438,16 @@ Deviations from AWS to be aware of:
   snapshot under the next number and then deletes the earlier one. The stack's role needs
   `elasticache:CreateSnapshot` as well as the action that deletes the cache.
 - `UpdateReplacePolicy: Snapshot` takes a snapshot only for an `AWS::RDS::DBInstance`, an
-  `AWS::RDS::DBCluster`, an `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster` or an
-  `AWS::Neptune::DBCluster`. A cluster snapshot is taken before the displaced cluster is deleted, and a
-  snapshot that cannot be taken (a paused Redshift cluster, or an RDS, DocumentDB or Neptune cluster that is
-  not available) keeps the cluster, which the stack retries deleting. The snapshot is named as for
-  `DeletionPolicy`. A retry takes a fresh one under a new name first, because the cluster went on running, and
-  keeps the earlier one when that fails. The stack's role needs `rds:CreateDBClusterSnapshot` or
-  `redshift:CreateClusterSnapshot` and the action that deletes the cluster, which are asked before the update
-  writes anything; `Retain` asks neither. A displaced `AWS::RDS::DBCluster` whose template said
-  `DeleteAutomatedBackups: false` keeps its automated backups.
+  `AWS::RDS::DBCluster`, an `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster`, an
+  `AWS::Neptune::DBCluster`, an `AWS::ElastiCache::ReplicationGroup` or an `AWS::ElastiCache::CacheCluster`.
+  The snapshot is taken before the displaced resource is deleted, and one that cannot be taken (a paused
+  Redshift cluster, an RDS, DocumentDB or Neptune cluster that is not available, a cache Floci takes no
+  snapshot of, such as Memcached) keeps the resource, which the stack retries deleting. The snapshot is named
+  as for `DeletionPolicy`. A retry takes a fresh one under a new name first, because the resource went on
+  running, and keeps the earlier one when that fails. The stack's role needs `rds:CreateDBClusterSnapshot`,
+  `redshift:CreateClusterSnapshot` or `elasticache:CreateSnapshot` and the action that deletes the resource,
+  which are asked before the update writes anything; `Retain` asks neither. A displaced `AWS::RDS::DBCluster`
+  whose template said `DeleteAutomatedBackups: false` keeps its automated backups.
 - A template that sets no `DeletionPolicy` gets `Delete`, except for an `AWS::RDS::DBCluster` and an
   `AWS::RDS::DBInstance` without a `DBClusterIdentifier`, which get `Snapshot` as on AWS. The snapshot stays
   after the stack is deleted; `DeletionPolicy: Delete` takes none. Under this default, unlike under a

@@ -502,6 +502,37 @@ class ElastiCacheCfnIntegrationTest {
     }
 
     @Test
+    void anUpdateLeavesASnapshotOfTheCacheItReplacesUnderSnapshot() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String stack = "elasticache-cfn-replaced-snapshot-it";
+        String template = """
+            {
+              "Resources": {
+                "Cluster": {"Type": "AWS::ElastiCache::CacheCluster", "UpdateReplacePolicy": "Snapshot",
+                            "Properties": {"ClusterName": "cfn-it-replaced-cluster", "Engine": "redis",
+                                           "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1}}
+              }
+            }
+            """;
+        cloudFormation(stack, "CreateStack", template);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        cloudFormation(stack, "UpdateStack", template.replace("cfn-it-replaced-cluster", "cfn-it-replacing-cluster"));
+        describeStacks(stack, "UPDATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            assertThrows(CacheClusterNotFoundException.class,
+                    () -> client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-replaced-cluster")));
+            List<Snapshot> snapshots = client.describeSnapshots(r -> r.cacheClusterId("cfn-it-replaced-cluster"))
+                    .snapshots();
+            assertEquals(1, snapshots.size());
+            client.deleteSnapshot(r -> r.snapshotName(snapshots.getFirst().snapshotName()));
+        }
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
     void cacheClusterIsRestoredFromTheSnapshotItNames() throws Exception {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
         String source = "elasticache-cfn-snapsource-it";
