@@ -130,6 +130,8 @@ AWS::Redshift::Snapshot	NumberOfNodes	not published: Floci does not keep it with
 AWS::Redshift::Snapshot	VpcId	not published: Floci does not keep it with the snapshot
 AWS::RedshiftServerless::Namespace	Namespace	the whole Namespace object has no scalar GetAtt form; its members are set under the dotted Namespace.* attributes instead, the form AWS's GetAtt exposes
 AWS::RedshiftServerless::Snapshot	Snapshot	the whole structure has no text; its members are answered
+AWS::Route53Resolver::FirewallDomainList	ManagedOwnerName	only what AWS manages for the account has an owner other than the account
+AWS::Route53Resolver::FirewallRuleGroupAssociation	ManagedOwnerName	only what AWS manages for the account has an owner other than the account
 AWS::SageMaker::Domain	HomeEfsFileSystemId	Floci creates no file system for a domain
 AWS::SageMaker::Domain	SecurityGroupIdForDomainBoundary	Floci creates no security groups for a domain
 AWS::SageMaker::Domain	SingleSignOnApplicationArn	Floci creates no IAM Identity Center application for a domain

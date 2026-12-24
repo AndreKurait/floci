@@ -232,8 +232,15 @@
     "AWS::ResourceGroups::Group": "AWS::ResourceGroups::Group",
     "AWS::Route53::DelegationSet": "AWS::Route53::DelegationSet",
     "AWS::Route53::QueryLoggingConfig": "AWS::Route53::QueryLoggingConfig",
+    "AWS::Route53Resolver::FirewallConfig": "AWS::Route53Resolver::FirewallConfig",
+    "AWS::Route53Resolver::FirewallDomainList": "AWS::Route53Resolver::FirewallDomainList",
+    "AWS::Route53Resolver::FirewallRuleGroup": "AWS::Route53Resolver::FirewallRuleGroup",
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation": "AWS::Route53Resolver::FirewallRuleGroupAssociation",
+    "AWS::Route53Resolver::ResolverConfig": "AWS::Route53Resolver::ResolverConfig",
     "AWS::Route53Resolver::ResolverDNSSECConfig": "AWS::Route53Resolver::ResolverDNSSECConfig",
     "AWS::Route53Resolver::ResolverEndpoint": "AWS::Route53Resolver::ResolverEndpoint",
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig": "AWS::Route53Resolver::ResolverQueryLoggingConfig",
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation": "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation",
     "AWS::Route53Resolver::ResolverRule": "AWS::Route53Resolver::ResolverRule",
     "AWS::Route53Resolver::ResolverRuleAssociation": "AWS::Route53Resolver::ResolverRuleAssociation",
     "AWS::S3Tables::Table": "AWS::S3Tables::Table",
@@ -23782,6 +23789,455 @@
       "minLength": 1,
       "maxLength": 36
     },
+    "AWS::Route53Resolver::FirewallConfig": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "Id": "AWS::Route53Resolver::FirewallConfig.Id",
+        "ResourceId": "AWS::Route53Resolver::FirewallConfig.ResourceId",
+        "OwnerId": "AWS::Route53Resolver::FirewallConfig.OwnerId",
+        "FirewallFailOpen": "String"
+      },
+      "required": [
+        "ResourceId",
+        "FirewallFailOpen"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallConfig.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallConfig.OwnerId": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 32
+    },
+    "AWS::Route53Resolver::FirewallConfig.ResourceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallDomainList": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::Route53Resolver::FirewallDomainList.Id",
+        "Arn": "AWS::Route53Resolver::FirewallDomainList.Arn",
+        "Name": "AWS::Route53Resolver::FirewallDomainList.Name",
+        "DomainCount": "Integer",
+        "Status": "String",
+        "StatusMessage": "String",
+        "ManagedOwnerName": "AWS::Route53Resolver::FirewallDomainList.ManagedOwnerName",
+        "CreatorRequestId": "AWS::Route53Resolver::FirewallDomainList.CreatorRequestId",
+        "CreationTime": "AWS::Route53Resolver::FirewallDomainList.CreationTime",
+        "ModificationTime": "AWS::Route53Resolver::FirewallDomainList.ModificationTime",
+        "Domains": "AWS::Route53Resolver::FirewallDomainList/Domains",
+        "DomainFileUrl": "AWS::Route53Resolver::FirewallDomainList.DomainFileUrl",
+        "Tags": "AWS::Route53Resolver::FirewallDomainList.Tags"
+      }
+    },
+    "AWS::Route53Resolver::FirewallDomainList.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "AWS::Route53Resolver::FirewallDomainList.CreationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::FirewallDomainList.CreatorRequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::FirewallDomainList.DomainFileUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::Route53Resolver::FirewallDomainList.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallDomainList.ManagedOwnerName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::Route53Resolver::FirewallDomainList.ModificationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::FirewallDomainList.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "(?!^[0-9]+$)([a-zA-Z0-9\\-_' ']+)"
+    },
+    "AWS::Route53Resolver::FirewallDomainList.Tags": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::FirewallDomainList/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Route53Resolver::FirewallDomainList/Domains": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::FirewallDomainList/Domains[]",
+      "uniqueItems": true
+    },
+    "AWS::Route53Resolver::FirewallDomainList/Domains[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::FirewallDomainList/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Route53Resolver::FirewallDomainList/Tag.Key",
+        "Value": "AWS::Route53Resolver::FirewallDomainList/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallDomainList/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::Route53Resolver::FirewallDomainList/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::Route53Resolver::FirewallRuleGroup.Id",
+        "Arn": "AWS::Route53Resolver::FirewallRuleGroup.Arn",
+        "Name": "AWS::Route53Resolver::FirewallRuleGroup.Name",
+        "RuleCount": "Integer",
+        "Status": "String",
+        "StatusMessage": "String",
+        "OwnerId": "AWS::Route53Resolver::FirewallRuleGroup.OwnerId",
+        "ShareStatus": "String",
+        "CreatorRequestId": "AWS::Route53Resolver::FirewallRuleGroup.CreatorRequestId",
+        "CreationTime": "AWS::Route53Resolver::FirewallRuleGroup.CreationTime",
+        "ModificationTime": "AWS::Route53Resolver::FirewallRuleGroup.ModificationTime",
+        "FirewallRules": "AWS::Route53Resolver::FirewallRuleGroup.FirewallRules",
+        "Tags": "AWS::Route53Resolver::FirewallRuleGroup.Tags"
+      }
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.CreationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.CreatorRequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.FirewallRules": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule",
+      "uniqueItems": true
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.ModificationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "(?!^[0-9]+$)([a-zA-Z0-9\\-_' ']+)"
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.OwnerId": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 32
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup.Tags": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::FirewallRuleGroup/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/AutoAllowlistConfig": {
+      "type": "structure",
+      "members": {
+        "InitialDataTimeframeHours": "Integer",
+        "ImportFromFirewallDomainListId": "AWS::Route53Resolver::FirewallRuleGroup/AutoAllowlistConfig.ImportFromFirewallDomainListId",
+        "AutoAllowlistFirewallDomainListId": "AWS::Route53Resolver::FirewallRuleGroup/AutoAllowlistConfig.AutoAllowlistFirewallDomainListId"
+      },
+      "required": [
+        "InitialDataTimeframeHours"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/AutoAllowlistConfig.AutoAllowlistFirewallDomainListId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/AutoAllowlistConfig.ImportFromFirewallDomainListId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedContentCategoryConfig": {
+      "type": "structure",
+      "members": {
+        "Category": "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedContentCategoryConfig.Category"
+      },
+      "required": [
+        "Category"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedContentCategoryConfig.Category": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedThreatCategoryConfig": {
+      "type": "structure",
+      "members": {
+        "Category": "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedThreatCategoryConfig.Category"
+      },
+      "required": [
+        "Category"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedThreatCategoryConfig.Category": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule": {
+      "type": "structure",
+      "members": {
+        "FirewallDomainListId": "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.FirewallDomainListId",
+        "FirewallThreatProtectionId": "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.FirewallThreatProtectionId",
+        "Priority": "Integer",
+        "Action": "String",
+        "BlockResponse": "String",
+        "BlockOverrideDomain": "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.BlockOverrideDomain",
+        "BlockOverrideDnsType": "String",
+        "BlockOverrideTtl": "Integer",
+        "Qtype": "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.Qtype",
+        "ConfidenceThreshold": "String",
+        "DnsThreatProtection": "String",
+        "FirewallDomainRedirectionAction": "String",
+        "FirewallRuleType": "AWS::Route53Resolver::FirewallRuleGroup/FirewallRuleType",
+        "Status": "String"
+      },
+      "required": [
+        "Priority",
+        "Action"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.BlockOverrideDomain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.FirewallDomainListId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.FirewallThreatProtectionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallRule.Qtype": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/FirewallRuleType": {
+      "type": "structure",
+      "members": {
+        "PartnerThreatProtection": "AWS::Route53Resolver::FirewallRuleGroup/PartnerThreatProtectionConfig",
+        "FirewallAdvancedContentCategory": "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedContentCategoryConfig",
+        "FirewallAdvancedThreatCategory": "AWS::Route53Resolver::FirewallRuleGroup/FirewallAdvancedThreatCategoryConfig",
+        "AutoAllowlist": "AWS::Route53Resolver::FirewallRuleGroup/AutoAllowlistConfig"
+      }
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/PartnerThreatProtectionConfig": {
+      "type": "structure",
+      "members": {
+        "Partner": "AWS::Route53Resolver::FirewallRuleGroup/PartnerThreatProtectionConfig.Partner"
+      },
+      "required": [
+        "Partner"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/PartnerThreatProtectionConfig.Partner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Route53Resolver::FirewallRuleGroup/Tag.Key",
+        "Value": "AWS::Route53Resolver::FirewallRuleGroup/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::Route53Resolver::FirewallRuleGroupAssociation.Id",
+        "Arn": "AWS::Route53Resolver::FirewallRuleGroupAssociation.Arn",
+        "FirewallRuleGroupId": "AWS::Route53Resolver::FirewallRuleGroupAssociation.FirewallRuleGroupId",
+        "VpcId": "AWS::Route53Resolver::FirewallRuleGroupAssociation.VpcId",
+        "Name": "AWS::Route53Resolver::FirewallRuleGroupAssociation.Name",
+        "Priority": "Integer",
+        "MutationProtection": "String",
+        "ManagedOwnerName": "AWS::Route53Resolver::FirewallRuleGroupAssociation.ManagedOwnerName",
+        "Status": "String",
+        "StatusMessage": "String",
+        "CreatorRequestId": "AWS::Route53Resolver::FirewallRuleGroupAssociation.CreatorRequestId",
+        "CreationTime": "AWS::Route53Resolver::FirewallRuleGroupAssociation.CreationTime",
+        "ModificationTime": "AWS::Route53Resolver::FirewallRuleGroupAssociation.ModificationTime",
+        "Tags": "AWS::Route53Resolver::FirewallRuleGroupAssociation.Tags"
+      },
+      "required": [
+        "FirewallRuleGroupId",
+        "VpcId",
+        "Priority"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.CreationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.CreatorRequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.FirewallRuleGroupId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.ManagedOwnerName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.ModificationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.Name": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 64,
+      "pattern": "(?!^[0-9]+$)([a-zA-Z0-9\\-_' ']+)"
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.Tags": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::FirewallRuleGroupAssociation/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation.VpcId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Route53Resolver::FirewallRuleGroupAssociation/Tag.Key",
+        "Value": "AWS::Route53Resolver::FirewallRuleGroupAssociation/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::ResolverConfig": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::Route53Resolver::ResolverConfig.Id",
+        "OwnerId": "AWS::Route53Resolver::ResolverConfig.OwnerId",
+        "ResourceId": "AWS::Route53Resolver::ResolverConfig.ResourceId",
+        "AutodefinedReverse": "String",
+        "AutodefinedReverseFlag": "String"
+      },
+      "required": [
+        "ResourceId",
+        "AutodefinedReverseFlag"
+      ]
+    },
+    "AWS::Route53Resolver::ResolverConfig.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverConfig.OwnerId": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 32
+    },
+    "AWS::Route53Resolver::ResolverConfig.ResourceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
     "AWS::Route53Resolver::ResolverDNSSECConfig": {
       "type": "structure",
       "members": {
@@ -23874,6 +24330,116 @@
         "Key",
         "Value"
       ]
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::Route53Resolver::ResolverQueryLoggingConfig.Id",
+        "OwnerId": "AWS::Route53Resolver::ResolverQueryLoggingConfig.OwnerId",
+        "Status": "String",
+        "ShareStatus": "String",
+        "AssociationCount": "Integer",
+        "Arn": "AWS::Route53Resolver::ResolverQueryLoggingConfig.Arn",
+        "Name": "AWS::Route53Resolver::ResolverQueryLoggingConfig.Name",
+        "CreatorRequestId": "AWS::Route53Resolver::ResolverQueryLoggingConfig.CreatorRequestId",
+        "DestinationArn": "AWS::Route53Resolver::ResolverQueryLoggingConfig.DestinationArn",
+        "CreationTime": "AWS::Route53Resolver::ResolverQueryLoggingConfig.CreationTime",
+        "Tags": "AWS::Route53Resolver::ResolverQueryLoggingConfig.Tags"
+      }
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.CreationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.CreatorRequestId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.DestinationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 600
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "(?!^[0-9]+$)([a-zA-Z0-9\\-_' ']+)"
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.OwnerId": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 32
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig.Tags": {
+      "type": "list",
+      "member": "AWS::Route53Resolver::ResolverQueryLoggingConfig/Tag",
+      "uniqueItems": true
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Route53Resolver::ResolverQueryLoggingConfig/Tag.Key",
+        "Value": "AWS::Route53Resolver::ResolverQueryLoggingConfig/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.Id",
+        "ResolverQueryLogConfigId": "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.ResolverQueryLogConfigId",
+        "ResourceId": "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.ResourceId",
+        "Status": "String",
+        "Error": "String",
+        "ErrorMessage": "String",
+        "CreationTime": "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.CreationTime"
+      }
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.CreationTime": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.ResolverQueryLogConfigId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation.ResourceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
     },
     "AWS::Route53Resolver::ResolverRule": {
       "type": "structure",

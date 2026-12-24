@@ -478,8 +478,15 @@ AWS::Route53::HostedZone	none:the update makes several calls and clears by the p
 AWS::Route53::QueryLoggingConfig	own
 AWS::Route53::RecordSet	own
 AWS::Route53::RecordSetGroup	own
+AWS::Route53Resolver::FirewallConfig	own
+AWS::Route53Resolver::FirewallDomainList	own
+AWS::Route53Resolver::FirewallRuleGroup	own
+AWS::Route53Resolver::FirewallRuleGroupAssociation	own
+AWS::Route53Resolver::ResolverConfig	own
 AWS::Route53Resolver::ResolverDNSSECConfig	own
 AWS::Route53Resolver::ResolverEndpoint	own
+AWS::Route53Resolver::ResolverQueryLoggingConfig	own
+AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation	own
 AWS::Route53Resolver::ResolverRule	own
 AWS::Route53Resolver::ResolverRuleAssociation	own
 AWS::S3::Bucket	own

@@ -478,8 +478,15 @@ AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without di
 AWS::Route53::QueryLoggingConfig	own:The earlier configuration is deleted before the new one is made, as a zone has room for one.
 AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zone.
 AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.
+AWS::Route53Resolver::FirewallConfig	engine
+AWS::Route53Resolver::FirewallDomainList	engine
+AWS::Route53Resolver::FirewallRuleGroup	engine
+AWS::Route53Resolver::FirewallRuleGroupAssociation	engine
+AWS::Route53Resolver::ResolverConfig	engine
 AWS::Route53Resolver::ResolverDNSSECConfig	engine
 AWS::Route53Resolver::ResolverEndpoint	engine
+AWS::Route53Resolver::ResolverQueryLoggingConfig	engine
+AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation	engine
 AWS::Route53Resolver::ResolverRule	engine
 AWS::Route53Resolver::ResolverRuleAssociation	engine
 AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.

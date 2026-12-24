@@ -2030,6 +2030,53 @@
     "a": {"RouteTableIds": [{"Ref": "Left"}, {"Ref": "Mid"}]},
     "b": {"RouteTableIds": [{"Ref": "Mid"}, {"Ref": "Right"}]}
   },
+  "FirewallConfig": {
+    "type": "AWS::Route53Resolver::FirewallConfig",
+    "extra": {"Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.41.0.0/16"}}},
+    "fixed": {"ResourceId": {"Ref": "Net"}},
+    "a": {"FirewallFailOpen": "ENABLED"},
+    "b": {"FirewallFailOpen": "DISABLED"}
+  },
+  "FirewallDomainList": {
+    "type": "AWS::Route53Resolver::FirewallDomainList",
+    "fixed": {"Name": "l-{S}"},
+    "a": {"Domains": ["one.example", "two.example"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Domains": ["Two.example.", "*.three.example"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "FirewallRuleGroup": {
+    "type": "AWS::Route53Resolver::FirewallRuleGroup",
+    "extra": {"One": {"Type": "AWS::Route53Resolver::FirewallDomainList", "Properties": {"Name": "one-{S}", "Domains": ["one.example"]}}, "Two": {"Type": "AWS::Route53Resolver::FirewallDomainList", "Properties": {"Name": "two-{S}", "Domains": ["two.example"]}}},
+    "fixed": {"Name": "g-{S}"},
+    "a": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}], "FirewallRules": [{"FirewallDomainListId": {"Ref": "One"}, "Priority": 100, "Action": "BLOCK", "BlockResponse": "NXDOMAIN"}, {"FirewallDomainListId": {"Ref": "Two"}, "Priority": 200, "Action": "ALERT", "Qtype": "A"}]},
+    "b": {"Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "FirewallRules": [{"FirewallDomainListId": {"Ref": "One"}, "Priority": 200, "Action": "BLOCK", "BlockResponse": "OVERRIDE", "BlockOverrideDomain": "sink.example", "BlockOverrideDnsType": "CNAME", "BlockOverrideTtl": 60}, {"DnsThreatProtection": "DGA", "ConfidenceThreshold": "HIGH", "Priority": 100, "Action": "ALERT"}]}
+  },
+  "FirewallRuleGroupAssociation": {
+    "type": "AWS::Route53Resolver::FirewallRuleGroupAssociation",
+    "extra": {"Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.40.0.0/16"}}, "Rules": {"Type": "AWS::Route53Resolver::FirewallRuleGroup", "Properties": {"Name": "rules-{S}"}}},
+    "fixed": {"VpcId": {"Ref": "Net"}, "FirewallRuleGroupId": {"Ref": "Rules"}, "MutationProtection": "DISABLED"},
+    "a": {"Name": "old", "Priority": 101, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Name": "new", "Priority": 102, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "ResolverConfig": {
+    "type": "AWS::Route53Resolver::ResolverConfig",
+    "extra": {"One": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.42.0.0/16"}}, "Two": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.43.0.0/16"}}},
+    "fixed": {"AutodefinedReverseFlag": "DISABLE"},
+    "a": {"ResourceId": {"Ref": "One"}},
+    "b": {"ResourceId": {"Ref": "Two"}}
+  },
+  "ResolverQueryLoggingConfig": {
+    "type": "AWS::Route53Resolver::ResolverQueryLoggingConfig",
+    "fixed": {"Name": "q-{S}"},
+    "a": {"DestinationArn": "arn:aws:s3:::old-logs", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"DestinationArn": "arn:aws:s3:::new-logs", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "ResolverQueryLoggingAssociation": {
+    "type": "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation",
+    "extra": {"Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.44.0.0/16"}}, "One": {"Type": "AWS::Route53Resolver::ResolverQueryLoggingConfig", "Properties": {"Name": "one-{S}", "DestinationArn": "arn:aws:s3:::query-logs"}}, "Two": {"Type": "AWS::Route53Resolver::ResolverQueryLoggingConfig", "Properties": {"Name": "two-{S}", "DestinationArn": "arn:aws:s3:::query-logs"}}},
+    "fixed": {"ResourceId": {"Ref": "Net"}},
+    "a": {"ResolverQueryLogConfigId": {"Ref": "One"}},
+    "b": {"ResolverQueryLogConfigId": {"Ref": "Two"}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

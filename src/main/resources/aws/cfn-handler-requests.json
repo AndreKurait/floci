@@ -28475,6 +28475,257 @@
         ]
       }
     },
+    "AWS::Route53Resolver::FirewallConfig": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53resolver:UpdateFirewallConfig",
+            "call": "route53resolver:UpdateFirewallConfig",
+            "members": {
+              "ResourceId": "ResourceId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "route53resolver:UpdateFirewallConfig",
+            "call": "route53resolver:UpdateFirewallConfig",
+            "members": {
+              "ResourceId": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53resolver:UpdateFirewallConfig",
+            "call": "route53resolver:UpdateFirewallConfig",
+            "members": {
+              "ResourceId": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Route53Resolver::FirewallDomainList": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53resolver:CreateFirewallDomainList",
+            "call": "route53resolver:CreateFirewallDomainList",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "route53resolver:ImportFirewallDomains",
+            "call": "route53resolver:ImportFirewallDomains",
+            "members": {
+              "FirewallDomainListId": "Id"
+            }
+          },
+          {
+            "action": "route53resolver:UpdateFirewallDomains",
+            "call": "route53resolver:UpdateFirewallDomains",
+            "members": {
+              "FirewallDomainListId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53resolver:DeleteFirewallDomainList",
+            "call": "route53resolver:DeleteFirewallDomainList",
+            "members": {
+              "FirewallDomainListId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "route53resolver:TagResource",
+            "call": "route53resolver:TagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "route53resolver:UntagResource",
+            "call": "route53resolver:UntagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "route53resolver:UpdateFirewallDomains": [
+          "Domains"
+        ]
+      }
+    },
+    "AWS::Route53Resolver::FirewallRuleGroup": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53resolver:CreateFirewallRuleGroup",
+            "call": "route53resolver:CreateFirewallRuleGroup",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "route53resolver:CreateFirewallRule",
+            "call": "route53resolver:CreateFirewallRule"
+          },
+          {
+            "action": "route53resolver:UpdateFirewallRule",
+            "call": "route53resolver:UpdateFirewallRule"
+          },
+          {
+            "action": "route53resolver:DeleteFirewallRule",
+            "call": "route53resolver:DeleteFirewallRule"
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53resolver:DeleteFirewallRuleGroup",
+            "call": "route53resolver:DeleteFirewallRuleGroup",
+            "members": {
+              "FirewallRuleGroupId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "route53resolver:TagResource",
+            "call": "route53resolver:TagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "route53resolver:UntagResource",
+            "call": "route53resolver:UntagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "route53resolver:CreateFirewallRule": [
+          "FirewallRules"
+        ],
+        "route53resolver:UpdateFirewallRule": [
+          "FirewallRules",
+          "Name"
+        ]
+      },
+      "drops": {
+        "route53resolver:DeleteFirewallRule": [
+          "FirewallRules"
+        ]
+      },
+      "creating": {
+        "FirewallRules": [
+          {
+            "action": "route53resolver:CreateFirewallRule",
+            "call": "route53resolver:CreateFirewallRule"
+          }
+        ]
+      }
+    },
+    "AWS::Route53Resolver::FirewallRuleGroupAssociation": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53resolver:AssociateFirewallRuleGroup",
+            "call": "route53resolver:AssociateFirewallRuleGroup",
+            "members": {
+              "Name": "Name"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "route53resolver:UpdateFirewallRuleGroupAssociation",
+            "call": "route53resolver:UpdateFirewallRuleGroupAssociation",
+            "members": {
+              "FirewallRuleGroupAssociationId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53resolver:DisassociateFirewallRuleGroup",
+            "call": "route53resolver:DisassociateFirewallRuleGroup",
+            "members": {
+              "FirewallRuleGroupAssociationId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "route53resolver:TagResource",
+            "call": "route53resolver:TagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "route53resolver:UntagResource",
+            "call": "route53resolver:UntagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Route53Resolver::ResolverConfig": {
+      "identifier": [
+        "ResourceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53resolver:UpdateResolverConfig",
+            "call": "route53resolver:UpdateResolverConfig",
+            "members": {
+              "ResourceId": "ResourceId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53resolver:UpdateResolverConfig",
+            "call": "route53resolver:UpdateResolverConfig",
+            "members": {
+              "ResourceId": "ResourceId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Route53Resolver::ResolverDNSSECConfig": {
       "identifier": [
         "Id"
@@ -28595,6 +28846,72 @@
             }
           ]
         }
+      }
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfig": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53resolver:CreateResolverQueryLogConfig",
+            "call": "route53resolver:CreateResolverQueryLogConfig",
+            "members": {
+              "DestinationArn": "DestinationArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53resolver:DeleteResolverQueryLogConfig",
+            "call": "route53resolver:DeleteResolverQueryLogConfig"
+          }
+        ],
+        "tag": [
+          {
+            "action": "route53resolver:TagResource",
+            "call": "route53resolver:TagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "route53resolver:UntagResource",
+            "call": "route53resolver:UntagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "route53resolver:AssociateResolverQueryLogConfig",
+            "call": "route53resolver:AssociateResolverQueryLogConfig",
+            "members": {
+              "ResolverQueryLogConfigId": "ResolverQueryLogConfigId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "route53resolver:DisassociateResolverQueryLogConfig",
+            "call": "route53resolver:DisassociateResolverQueryLogConfig",
+            "members": {
+              "ResolverQueryLogConfigId": "ResolverQueryLogConfigId"
+            }
+          }
+        ]
       }
     },
     "AWS::Route53Resolver::ResolverRule": {

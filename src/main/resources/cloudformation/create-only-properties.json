@@ -2213,6 +2213,23 @@
     "HostedZoneName",
     "HostedZoneId"
   ],
+  "AWS::Route53Resolver::FirewallConfig": [
+    "ResourceId"
+  ],
+  "AWS::Route53Resolver::FirewallDomainList": [
+    "Name"
+  ],
+  "AWS::Route53Resolver::FirewallRuleGroup": [
+    "Name"
+  ],
+  "AWS::Route53Resolver::FirewallRuleGroupAssociation": [
+    "FirewallRuleGroupId",
+    "VpcId"
+  ],
+  "AWS::Route53Resolver::ResolverConfig": [
+    "AutodefinedReverseFlag",
+    "ResourceId"
+  ],
   "AWS::Route53Resolver::ResolverDNSSECConfig": [
     "ResourceId"
   ],
@@ -2221,6 +2238,15 @@
     "OutpostArn",
     "PreferredInstanceType",
     "SecurityGroupIds"
+  ],
+  "AWS::Route53Resolver::ResolverQueryLoggingConfig": [
+    "DestinationArn",
+    "Name",
+    "Tags"
+  ],
+  "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation": [
+    "ResolverQueryLogConfigId",
+    "ResourceId"
   ],
   "AWS::Route53Resolver::ResolverRule": [
     "RuleType"

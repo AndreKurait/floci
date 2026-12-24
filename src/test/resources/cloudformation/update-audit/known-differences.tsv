@@ -86,6 +86,7 @@ QueueFifo	ba	sqs-queues.attributes.MaximumMessageSize	the queue has the default 
 QueueFifo	ba	sqs-queues.attributes.ReceiveMessageWaitTimeSeconds	the queue has the default without storing it
 QueueFifo	ba	sqs-queues.attributes.VisibilityTimeout	the queue has the default without storing it
 QueueSse	both	sqs-queues.attributes	the queue has the default without storing it
+ResolverConfig	both	route53resolver-resolver-configs	the VPC whose rules are on again stays a configured one
 ResourceShare	both	ram-resource-share-invitations	the invitation of a principal taken off the share stays, as after DisassociateResourceShare
 RestApi	ba	apigateway-apis.apiKeySource	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.binaryMediaTypes	open: no AWS page says what dropping it does

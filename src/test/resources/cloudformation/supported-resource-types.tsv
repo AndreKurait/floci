@@ -478,8 +478,15 @@ AWS::Route53::HostedZone	Route53CfnProvisioner
 AWS::Route53::QueryLoggingConfig	Route53DelegationCfnProvisioner
 AWS::Route53::RecordSet	Route53CfnProvisioner
 AWS::Route53::RecordSetGroup	Route53CfnProvisioner
+AWS::Route53Resolver::FirewallConfig	DnsFirewallCfnProvisioner
+AWS::Route53Resolver::FirewallDomainList	DnsFirewallCfnProvisioner
+AWS::Route53Resolver::FirewallRuleGroup	DnsFirewallCfnProvisioner
+AWS::Route53Resolver::FirewallRuleGroupAssociation	DnsFirewallCfnProvisioner
+AWS::Route53Resolver::ResolverConfig	ResolverQueryLogCfnProvisioner
 AWS::Route53Resolver::ResolverDNSSECConfig	Route53ResolverCfnProvisioner
 AWS::Route53Resolver::ResolverEndpoint	Route53ResolverCfnProvisioner
+AWS::Route53Resolver::ResolverQueryLoggingConfig	ResolverQueryLogCfnProvisioner
+AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation	ResolverQueryLogCfnProvisioner
 AWS::Route53Resolver::ResolverRule	Route53ResolverCfnProvisioner
 AWS::Route53Resolver::ResolverRuleAssociation	Route53ResolverCfnProvisioner
 AWS::S3::Bucket	S3CfnProvisioner

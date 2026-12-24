@@ -65,7 +65,21 @@
 
 A stack makes `AWS::Route53Resolver::ResolverEndpoint`, `ResolverRule`, `ResolverRuleAssociation` and
 `ResolverDNSSECConfig`. A forwarding rule applies to the queries of the VPCs it is associated with, as one made by the
-API does. Other `IpAddresses` of an endpoint change it in place. DNS Firewall types are not made.
+API does. Other `IpAddresses` of an endpoint change it in place.
+
+It also makes the DNS Firewall types and the ones for a VPC's query logging and reverse DNS:
+
+- `FirewallDomainList` reads `DomainFileUrl` from S3 (`s3://bucket/key`) with the rights of the stack's caller at every
+  update that changes the resource, and adds `Domains` to the file's domains. Without a file, `Domains` replaces the
+  list's domains.
+- `FirewallRuleGroup` changes its rules in place. A rule is named after the list or detector it is for, as the type has
+  no name for it.
+- `FirewallRuleGroupAssociation` changes its name, priority and protection in place. While `MutationProtection` is
+  `ENABLED`, deleting the stack fails.
+- `FirewallConfig` changes the VPC's `FirewallFailOpen`, and its delete puts `DISABLED` back. `Ref` is its ARN.
+- `ResolverQueryLoggingConfig` and `ResolverQueryLoggingConfigAssociation` are replaced by every change.
+- `ResolverConfig` turns the autodefined reverse DNS rules of a VPC off, and its delete turns them on again. A VPC that
+  has them off already fails the create.
 
 ## Design notes
 
@@ -247,7 +261,8 @@ resource and are checked on `*`.
   it through RAM; Floci reports every rule as `NOT_SHARED` and models no rule policy, so a rule and
   its associations always live in one account and resolution only ever consults that account's own.
 - **Query logging, a VPC's reverse DNS setting and DNSSEC validation do not affect resolution.** No query is logged.
-- **DNS Firewall's `ImportFirewallDomains`, its batch calls, rule group policies and partner rules are missing.**
+- **DNS Firewall's `ImportFirewallDomains`, its batch calls, rule group policies and partner rules are missing.** A
+  stack's `DomainFileUrl` does import a file.
 
 Tags passed to `CreateResolverEndpoint`, `CreateResolverRule`, `CreateFirewallDomainList`, `CreateFirewallRuleGroup`,
 `AssociateFirewallRuleGroup` and `CreateResolverQueryLogConfig` are stored and read back through `ListTagsForResource`;

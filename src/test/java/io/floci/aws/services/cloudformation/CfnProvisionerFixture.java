@@ -120,6 +120,7 @@ import io.floci.aws.services.cloudformation.provisioners.DataSyncCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DataSyncLocationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DlmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DmsCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.DnsFirewallCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
@@ -268,6 +269,7 @@ import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnPr
 import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftSnapshotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RekognitionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ResolverQueryLogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourceExplorer2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourceGroupsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
@@ -455,6 +457,9 @@ import io.floci.aws.services.rekognition.RekognitionCollectionService;
 import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Service;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53resolver.DnsFirewallService;
+import io.floci.aws.services.route53resolver.ResolverConfigService;
+import io.floci.aws.services.route53resolver.ResolverQueryLogService;
 import io.floci.aws.services.route53resolver.Route53ResolverService;
 import io.floci.aws.services.rum.RumService;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
@@ -873,6 +878,11 @@ final class CfnProvisionerFixture {
                     mock(RegionResolver.class), mock(CfnResourceAccess.class)));
             discovered.add(new Route53ResolverCfnProvisioner(mock(Route53ResolverService.class),
                     mock(RegionResolver.class)));
+            discovered.add(new DnsFirewallCfnProvisioner(mock(Route53ResolverService.class),
+                    mock(DnsFirewallService.class), CfnResourceAccesses.uncheckedDocuments(mock(S3Service.class)),
+                    CfnResourceAccesses.unchecked(), mock(RegionResolver.class)));
+            discovered.add(new ResolverQueryLogCfnProvisioner(mock(ResolverQueryLogService.class),
+                    mock(ResolverConfigService.class), CfnResourceAccesses.unchecked(), mock(RegionResolver.class)));
             discovered.add(new BudgetsCfnProvisioner(mock(BudgetsService.class), mock(BudgetsJsonHandler.class),
                     mock(RegionResolver.class)));
             discovered.add(new NeptuneCfnProvisioner(mock(NeptuneService.class)));
