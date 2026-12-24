@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +29,7 @@ import java.util.Set;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,6 +65,32 @@ class ResourceExplorer2IntegrationTest {
     private String trackIndex(String auth, String arn) {
         indexArnsToCleanup.add(new IndexRef(auth, arn));
         return arn;
+    }
+
+    /**
+     * Every resource {@code ListResources} answers for {@code filter}, over all its pages: the keys and roles
+     * other classes leave in the shared emulator can fill the first page by themselves.
+     */
+    private static List<Map<String, Object>> everyResource(String filter) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        Map<String, Object> request = new HashMap<>(
+                Map.of("MaxResults", 500, "Filters", Map.of("FilterString", filter)));
+        String nextToken;
+        do {
+            JsonPath page = given()
+                .header("Authorization", AUTH)
+                .contentType("application/json")
+                .body(request)
+            .when()
+                .post("/ListResources")
+            .then()
+                .statusCode(200)
+                .extract().jsonPath();
+            found.addAll(page.getList("Resources"));
+            nextToken = page.getString("NextToken");
+            request.put("NextToken", nextToken);
+        } while (nextToken != null);
+        return found;
     }
 
     @AfterEach
@@ -553,18 +582,12 @@ class ResourceExplorer2IntegrationTest {
             "rum,         rum:appmonitor"
         })
         void resourceSurfacesViaListResources(String service, String resourceType) {
-            given()
-                .header("Authorization", AUTH)
-                .contentType("application/json")
-                .body("{\"Filters\": {\"FilterString\": \"service:" + service + "\"}}")
-            .when()
-                .post("/ListResources")
-            .then()
-                .statusCode(200)
-                .body("Resources.size()", greaterThan(0))
-                .body("Resources.findAll { it.Service != '" + service + "' }.size()", equalTo(0))
-                .body("Resources.findAll { it.ResourceType == '" + resourceType
-                        + "' && it.Region == 'us-east-1' }.size()", greaterThan(0));
+            List<Map<String, Object>> resources = everyResource("service:" + service);
+
+            assertFalse(resources.isEmpty());
+            assertTrue(resources.stream().allMatch(it -> service.equals(it.get("Service"))));
+            assertTrue(resources.stream().anyMatch(it -> resourceType.equals(it.get("ResourceType"))
+                    && "us-east-1".equals(it.get("Region"))));
         }
     }
 
@@ -572,22 +595,14 @@ class ResourceExplorer2IntegrationTest {
     class IamResources {
         @Test
         void iamResourcesSurfaceViaListResources() {
-            given()
-                .header("Authorization", AUTH)
-                .contentType("application/json")
-                .body("""
-                    {"Filters": {"FilterString": "service:iam"}}
-                    """)
-            .when()
-                .post("/ListResources")
-            .then()
-                .statusCode(200)
-                .body("Resources.size()", greaterThan(0))
-                .body("Resources.findAll { it.Service != 'iam' }.size()", equalTo(0))
-                // IAM is global: Resource Explorer reports these with Region "global", never empty/null.
-                .body("Resources.findAll { it.Region != 'global' }.size()", equalTo(0))
-                .body("Resources.findAll { it.ResourceType == 'iam:user' && it.Region == 'global' }.size()", greaterThan(0))
-                .body("Resources.findAll { it.ResourceType == 'iam:role' && it.Region == 'global' }.size()", greaterThan(0));
+            List<Map<String, Object>> resources = everyResource("service:iam");
+
+            assertFalse(resources.isEmpty());
+            assertTrue(resources.stream().allMatch(it -> "iam".equals(it.get("Service"))));
+            // IAM is global: Resource Explorer reports these with Region "global", never empty/null.
+            assertTrue(resources.stream().allMatch(it -> "global".equals(it.get("Region"))));
+            assertTrue(resources.stream().anyMatch(it -> "iam:user".equals(it.get("ResourceType"))));
+            assertTrue(resources.stream().anyMatch(it -> "iam:role".equals(it.get("ResourceType"))));
         }
     }
 
