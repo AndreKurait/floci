@@ -4794,7 +4794,8 @@ public class CloudFormationService implements ResourceProvider {
                                     }
                                 },
                                 priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine,
-                                resDef.get("UpdatePolicy"), previousDefinition.get("UpdatePolicy"));
+                                resDef.get("UpdatePolicy"), previousDefinition.get("UpdatePolicy"),
+                                JsonNodes.asText(resDef.path("UpdateReplacePolicy"), null));
                         if (resource.getStatus() != null && resource.getStatus().endsWith("_COMPLETE")) {
                             CfnResolvedChanges.remember(resource, lookupValues);
                         }

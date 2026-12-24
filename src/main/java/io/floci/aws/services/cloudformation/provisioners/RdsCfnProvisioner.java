@@ -152,6 +152,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final CreateOnlyInputs DB_INSTANCE_DELETE_BACKUPS = new CreateOnlyInputs(
             "__FlociDbInstanceDeleteAutomatedBackups", "__FlociDbInstanceDeleteAutomatedBackupsPrior");
 
+    /** The note a displaced instance owed its delete carries when its template said not to delete its backups. */
+    private static final String KEEP_BACKUPS_NOTE = "deleteAutomatedBackups";
+
     /**
      * The {@code DeleteAutomatedBackups} a DB cluster resource was last provisioned with, {@code true} when the
      * template leaves it out, as DeleteDBCluster reads it. The delete has the resource and not its template.
@@ -261,8 +264,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String id = resource.getPhysicalId();
         if ("AWS::RDS::DBInstance".equals(resource.getResourceType())
                 && "false".equals(DB_INSTANCE_DELETE_BACKUPS.read(resource.getAttributes()))) {
-            CfnDeletes.safeDelete("DB instance", id, () -> rdsService.deleteDbInstance(id, region, false),
-                    "DBInstanceNotFound");
+            deleteInstanceKeepingBackups(id, region);
             return;
         }
         if ("AWS::RDS::DBCluster".equals(resource.getResourceType())
@@ -272,6 +274,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         delete(resource.getResourceType(), id, region);
+    }
+
+    private void deleteInstanceKeepingBackups(String id, String region) {
+        CfnDeletes.safeDelete("DB instance", id, () -> rdsService.deleteDbInstance(id, region, false),
+                "DBInstanceNotFound");
     }
 
     // ── replacement lifecycle: every type records a replacement through ReplacementCleanup, and a
@@ -293,28 +300,39 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // replacement: the records a rollback would have spent go here, or the next update's
         // rollback would put back the ones this update replaced.
         clearPriorRecords(resource);
-        ReplacementCleanup.Deleter deleter = "Snapshot".equals(resource.getUpdateReplacePolicy())
-                ? this::deleteAfterSnapshot : this::delete;
-        return ReplacementCleanup.complete(resource, deleter);
+        return ReplacementCleanup.complete(resource, displacedDeleter(resource));
     }
 
     /**
-     * {@code UpdateReplacePolicy: Snapshot}: a displaced DB instance is deleted only once its snapshot
-     * exists. A snapshot that cannot be taken keeps the instance owed its delete, for the engine's retries.
+     * What deletes an entity a committed update displaced. {@code UpdateReplacePolicy: Snapshot}: a DB instance is
+     * deleted only once its snapshot exists, and a snapshot that cannot be taken keeps the instance owed its delete,
+     * for the engine's retries. An instance whose template said {@code DeleteAutomatedBackups: false} keeps them.
      */
-    private void deleteAfterSnapshot(String resourceType, String physicalId, String region) {
-        if ("AWS::RDS::DBInstance".equals(resourceType)) {
-            snapshotDisplacedInstance(physicalId, region);
-        }
-        delete(resourceType, physicalId, region);
+    private ReplacementCleanup.Deleter displacedDeleter(StackResource resource) {
+        boolean snapshot = "Snapshot".equals(resource.getUpdateReplacePolicy());
+        return (resourceType, physicalId, region) -> {
+            if (!"AWS::RDS::DBInstance".equals(resourceType)) {
+                delete(resourceType, physicalId, region);
+                return;
+            }
+            if (snapshot) {
+                snapshotDisplacedInstance(physicalId, region);
+            }
+            if ("false".equals(ReplacementCleanup.noted(resource, physicalId, KEEP_BACKUPS_NOTE))) {
+                deleteInstanceKeepingBackups(physicalId, region);
+            } else {
+                delete(resourceType, physicalId, region);
+            }
+        };
     }
 
     /**
-     * Takes the snapshot of an instance about to be deleted. It is named after the instance and its resource
-     * id, so that a retry after a failed delete finds its snapshot taken, and a later instance of the same
-     * name gets its own. A cluster member has no data of its own to snapshot, and one already gone has none left.
+     * The id of the snapshot an instance about to be deleted gets, or null when it gets none. It is named after the
+     * instance and its resource id, so that a retry after a failed delete finds its snapshot taken, and a later
+     * instance of the same name gets its own. A cluster member has no data of its own to snapshot, and one already
+     * gone has none left.
      */
-    private void snapshotDisplacedInstance(String instanceId, String region) {
+    private String displacedInstanceSnapshotId(String instanceId, String region) {
         DbInstance instance;
         try {
             instance = rdsService.getDbInstance(instanceId, region);
@@ -322,14 +340,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (!"DBInstanceNotFound".equals(notFound.getErrorCode())) {
                 throw notFound;
             }
-            return;
+            return null;
         }
         if (blankToNull(instance.getDbClusterIdentifier()) != null) {
-            return;
+            return null;
         }
         String resourceId = instance.getDbiResourceId();
-        String snapshotId = instanceId + "-" + (resourceId == null ? "replaced"
+        return instanceId + "-" + (resourceId == null ? "replaced"
                 : resourceId.replace("db-", "").toLowerCase(Locale.ROOT));
+    }
+
+    private void snapshotDisplacedInstance(String instanceId, String region) {
+        String snapshotId = displacedInstanceSnapshotId(instanceId, region);
+        if (snapshotId == null) {
+            return;
+        }
         try {
             rdsService.createDbSnapshot(snapshotId, instanceId, Map.of(), region);
         } catch (AwsException failure) {
@@ -659,6 +684,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             group = rdsService.modifyDbSubnetGroup(name, subnetIds, region);
         } else {
             ctx.requireCreate(r, props);
+            requireDisplacedDelete(r, ctx, name, attributesBefore);
             group = rdsService.createDbSubnetGroup(name, description, subnetIds, region, tags);
         }
         r.setPhysicalId(group.getDbSubnetGroupName());
@@ -681,6 +707,37 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                    Map<String, String> declared, TagUndo undo) {
         recordDeclaredTags(r, ctx, attributesBefore, declared);
         recordTagUndo(r, undo);
+    }
+
+    /**
+     * Asks, before the update makes the new entity, for what deleting the one it displaces takes: the cleanup after
+     * the update does that delete, and a role that may not should fail the update before anything is made, not
+     * there. {@code UpdateReplacePolicy: Retain} keeps the displaced entity and asks nothing.
+     *
+     * @return whether the displaced entity is to be deleted
+     */
+    private static boolean requireDisplacedDelete(StackResource r, ProvisionContext ctx, String newPhysicalId,
+                                                  Map<String, String> attributesBefore) {
+        String prior = ctx.priorPhysicalId();
+        if (!ctx.isUpdate() || prior.equals(newPhysicalId) || CfnResourceDispatcher.isStub(prior, attributesBefore)
+                || "Retain".equals(ctx.updateReplacePolicy())) {
+            return false;
+        }
+        ctx.requireDelete(r);
+        return true;
+    }
+
+    /** Asks for the snapshot the cleanup takes of a displaced instance under {@code UpdateReplacePolicy: Snapshot}. */
+    private void requireDisplacedSnapshot(StackResource r, ProvisionContext ctx, String region) {
+        if (!"Snapshot".equals(ctx.updateReplacePolicy())) {
+            return;
+        }
+        String instanceId = ctx.priorPhysicalId();
+        String snapshotId = displacedInstanceSnapshotId(instanceId, region);
+        if (snapshotId != null) {
+            ctx.requireUpdateCall(r, "rds:CreateDBSnapshot", MAPPER.createObjectNode()
+                    .put("DBInstanceIdentifier", instanceId).put("DBSnapshotIdentifier", snapshotId));
+        }
     }
 
     private void provisionDbParameterGroup(StackResource r, JsonNode props, CloudFormationTemplateEngine engine,
@@ -712,6 +769,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             updateParameters(r, props, ctx, name, region);
         } else {
             ctx.requireCreate(r, props);
+            requireDisplacedDelete(r, ctx, name, attributesBefore);
             // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
             setParameters(r, props, engine, name, region,
@@ -754,6 +812,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             updateParameters(r, props, ctx, name, region);
         } else {
             ctx.requireCreate(r, props);
+            requireDisplacedDelete(r, ctx, name, attributesBefore);
             group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
                     region);
             setParameters(r, props, engine, name, region,
@@ -882,6 +941,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean created = instance == null;
         if (created) {
             ctx.requireCreate(r, props);
+            if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
+                requireDisplacedSnapshot(r, ctx, region);
+            }
         }
         String caCertificate = resolveOptional(props, "CACertificateIdentifier", engine);
         Integer promotionTier = parseOptionalIntProp(props, "PromotionTier", engine);
@@ -1033,6 +1095,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // commits (UpdateReplacePolicy: Retain keeps it, Snapshot takes its snapshot first), or kept if
         // it rolls back.
         ReplacementCleanup.record(r, ctx, attributesBefore);
+        // What the displaced instance's template said of its automated backups: the delete after the commit has
+        // the displaced instance and not the resource, which names its replacement by then.
+        if ("false".equals(DB_INSTANCE_DELETE_BACKUPS.read(attributesBefore))) {
+            ReplacementCleanup.note(r, priorPhysicalId, KEEP_BACKUPS_NOTE, "false");
+        }
     }
 
     private boolean namesSource(JsonNode props, CloudFormationTemplateEngine engine) {

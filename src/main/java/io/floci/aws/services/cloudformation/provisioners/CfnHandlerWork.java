@@ -213,11 +213,16 @@ public final class CfnHandlerWork {
      * the provisioner writes anything.
      */
     void requireCall(StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
+        requireCall(resource, operation, body, ctx, true);
+    }
+
+    /** @param undone whether the rollback of the update asks for the request again, as it makes it too */
+    void requireCall(StackResource resource, String operation, JsonNode body, ProvisionContext ctx, boolean undone) {
         if (restores || !access.enforces()) {
             return;
         }
         access.require(operation, body, ctx.region());
-        if (ctx.isUpdate()) {
+        if (undone && ctx.isUpdate()) {
             ArrayNode calls = calls(resource);
             calls.addObject().put("operation", operation).set("body", body);
             resource.getAttributes().put(CALLS_ATTR, calls.toString());

@@ -52,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -69,6 +70,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -150,6 +152,38 @@ class RdsCfnProvisionerTest {
     }
 
     /**
+     * An update by {@code dispatcher} of the resource {@code physicalId} under {@code updateReplacePolicy}, whose
+     * previous template is {@code json} with the old names: the update changes only the name.
+     */
+    private StackResource provisionReplacing(CfnResourceDispatcher dispatcher, String logicalId, String type,
+                                             String json, String region, String physicalId,
+                                             Map<String, String> attributes, String updateReplacePolicy) {
+        JsonNode previous = props(json.replace("newdb", "olddb").replace("new-group", "old-group"));
+        return dispatcher.provision(logicalId, type, props(json), engine(), region, "000000000000", "my-stack",
+                physicalId, attributes, event -> { }, previous, null, null, null, null, null, updateReplacePolicy);
+    }
+
+    /** A dispatcher that checks access, for a caller whose policy allows {@code actions} alone. */
+    private CfnResourceDispatcher dispatcherAllowing(String... actions) {
+        String policy = """
+                {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                Stream.of(actions).map(action -> "\"" + action + "\"").collect(Collectors.joining(",")));
+        return CfnProvisionerFixture.builder()
+                .ssm(ssmService)
+                .secretsManager(secretsManagerService)
+                .objectMapper(mapper)
+                .rds(rdsService, operationCaller)
+                .access(CfnResourceAccesses.enforcing(policy))
+                .build();
+    }
+
+    private static void assertRefusedFor(StackResource resource, String action) {
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals("AccessDenied", resource.getErrorCode());
+        assertTrue(resource.getStatusReason().contains(action), resource.getStatusReason());
+    }
+
+    /**
      * Simulates an UpdateStack re-invocation: {@code provision()} is called again for the same
      * resource with the physical id it was already assigned, exactly as CloudFormationService does
      * on every update regardless of whether the resource's properties actually changed.
@@ -167,6 +201,13 @@ class RdsCfnProvisionerTest {
     private void stubCreateDbInstance(Answer<DbInstance> answer) {
         when(rdsService.createDbInstance(any(), any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), anyMap(), anyList(), nullable(String.class), nullable(String.class), anyBoolean(), any(DbInstanceSettings.class), any(), any(), any(),
                 isNull())).thenAnswer(answer);
+    }
+
+    private void verifyCreateDbInstance(VerificationMode mode) {
+        verify(rdsService, mode).createDbInstance(any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                anyBoolean(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), any(), anyMap(), anyList(),
+                nullable(String.class), nullable(String.class), anyBoolean(), any(DbInstanceSettings.class), any(),
+                any(), any(), isNull());
     }
 
     /** Any {@code createDbInstance} call returns an instance named {@code id}, which this returns. */
@@ -1264,6 +1305,12 @@ class RdsCfnProvisionerTest {
 
     /** An update in {@code region} that renames the group of {@code type} from old-group to new-group, uncommitted. */
     private StackResource renameGroup(String type, String region) {
+        return renameGroup(provisioner, type, region, null);
+    }
+
+    /** As {@link #renameGroup(String, String)}, run by {@code dispatcher} under {@code updateReplacePolicy}. */
+    private StackResource renameGroup(CfnResourceDispatcher dispatcher, String type, String region,
+                                      String updateReplacePolicy) {
         String json = switch (type) {
             case "AWS::RDS::DBSubnetGroup" -> {
                 DbSubnetGroup group = mock(DbSubnetGroup.class);
@@ -1289,7 +1336,8 @@ class RdsCfnProvisionerTest {
             }
             default -> throw new IllegalArgumentException(type);
         };
-        return provisionExisting("Group", type, json, region, "old-group", Map.of());
+        return provisionReplacing(dispatcher, "Group", type, json, region, "old-group", Map.of(),
+                updateReplacePolicy);
     }
 
     private void verifyGroupDeleted(String type, String id, String region, VerificationMode mode) {
@@ -2196,11 +2244,17 @@ class RdsCfnProvisionerTest {
 
     /** An update in {@code region} that renames the instance {@code olddb} to {@code newdb}; it has not committed. */
     private StackResource renameInstance(String region) {
+        return renameInstance(provisioner, region, null, Map.of("DBInstanceIdentifier", "olddb"));
+    }
+
+    /** As {@link #renameInstance(String)}, run by {@code dispatcher} under {@code updateReplacePolicy}. */
+    private StackResource renameInstance(CfnResourceDispatcher dispatcher, String region, String updateReplacePolicy,
+                                         Map<String, String> priorAttributes) {
         stubCreatedInstance("newdb");
-        return provisionExisting("Db", "AWS::RDS::DBInstance", """
+        return provisionReplacing(dispatcher, "Db", "AWS::RDS::DBInstance", """
                 {"DBInstanceIdentifier":"newdb","Engine":"postgres","MasterUsername":"admin",
                  "MasterUserPassword":"secret"}
-                """, region, "olddb", Map.of("DBInstanceIdentifier", "olddb"));
+                """, region, "olddb", priorAttributes, updateReplacePolicy);
     }
 
     /** RdsService has the renamed instance's predecessor on file, with the resource id its snapshot is named for. */
@@ -2310,6 +2364,143 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
         verify(rdsService).deleteDbInstance("olddb", "us-east-1");
+    }
+
+    @Test
+    void aRenamedDbInstanceIsRefusedBeforeItIsMadeWhenItsPredecessorMayNotBeDeleted() {
+        StackResource refused = renameInstance(dispatcherAllowing("rds:CreateDBInstance"), "us-east-1", null,
+                Map.of("DBInstanceIdentifier", "olddb"));
+
+        assertRefusedFor(refused, "rds:DeleteDBInstance");
+        verifyCreateDbInstance(never());
+        verify(rdsService, never()).deleteDbInstance(any(), any());
+
+        StackResource allowed = renameInstance(dispatcherAllowing("rds:CreateDBInstance", "rds:DeleteDBInstance"),
+                "us-east-1", null, Map.of("DBInstanceIdentifier", "olddb"));
+
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        verifyCreateDbInstance(times(1));
+    }
+
+    @Test
+    void aRenamedDbInstanceUnderRetainIsAskedNothingForItsPredecessor() {
+        StackResource kept = renameInstance(dispatcherAllowing("rds:CreateDBInstance"), "us-east-1", "Retain",
+                Map.of("DBInstanceIdentifier", "olddb"));
+
+        assertEquals("CREATE_COMPLETE", kept.getStatus(), kept.getStatusReason());
+        verifyCreateDbInstance(times(1));
+    }
+
+    @Test
+    void aRenamedDbInstanceUnderSnapshotIsRefusedBeforeItIsMadeWhenNobodyMaySnapshotIt() {
+        stubPredecessorOnFile();
+
+        StackResource refused = renameInstance(dispatcherAllowing("rds:CreateDBInstance", "rds:DeleteDBInstance"),
+                "us-east-1", "Snapshot", Map.of("DBInstanceIdentifier", "olddb"));
+
+        assertRefusedFor(refused, "rds:CreateDBSnapshot");
+        verifyCreateDbInstance(never());
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
+
+        StackResource allowed = renameInstance(
+                dispatcherAllowing("rds:CreateDBInstance", "rds:DeleteDBInstance", "rds:CreateDBSnapshot"),
+                "us-east-1", "Snapshot", Map.of("DBInstanceIdentifier", "olddb"));
+
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        verifyCreateDbInstance(times(1));
+    }
+
+    @Test
+    void aRenamedClusterMemberUnderSnapshotIsNotAskedForASnapshot() {
+        when(stubPredecessorOnFile().getDbClusterIdentifier()).thenReturn("cluster");
+
+        StackResource member = renameInstance(dispatcherAllowing("rds:CreateDBInstance", "rds:DeleteDBInstance"),
+                "us-east-1", "Snapshot", Map.of("DBInstanceIdentifier", "olddb"));
+
+        assertEquals("CREATE_COMPLETE", member.getStatus(), member.getStatusReason());
+    }
+
+    /** Undoing the update deletes the replacement and never snapshots it, so the snapshot is asked once, up front. */
+    @Test
+    void undoingARenamedInstanceDoesNotAskForTheSnapshotItNeverTakes() {
+        stubPredecessorOnFile();
+        StackResource renamed = renameInstance(
+                dispatcherAllowing("rds:CreateDBInstance", "rds:DeleteDBInstance", "rds:CreateDBSnapshot"),
+                "us-east-1", "Snapshot", Map.of("DBInstanceIdentifier", "olddb"));
+        assertEquals("CREATE_COMPLETE", renamed.getStatus(), renamed.getStatusReason());
+
+        assertTrue(dispatcherAllowing("rds:CreateDBInstance", "rds:DeleteDBInstance")
+                .rollbackUpdate(renamed, "us-east-1", event -> { }));
+
+        assertEquals("olddb", renamed.getPhysicalId());
+        verify(rdsService).deleteDbInstance("newdb", "us-east-1");
+        verify(rdsService, never()).createDbSnapshot(any(), any(), anyMap(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "AWS::RDS::DBSubnetGroup, rds:CreateDBSubnetGroup, rds:DeleteDBSubnetGroup",
+            "AWS::RDS::DBParameterGroup, rds:CreateDBParameterGroup, rds:DeleteDBParameterGroup",
+            "AWS::RDS::DBClusterParameterGroup, rds:CreateDBClusterParameterGroup, rds:DeleteDBClusterParameterGroup"})
+    void aRenamedGroupIsRefusedBeforeItIsMadeWhenItsPredecessorMayNotBeDeleted(String type, String create,
+                                                                                 String delete) {
+        StackResource refused = renameGroup(dispatcherAllowing(create), type, "us-east-1", null);
+
+        assertRefusedFor(refused, delete);
+        verifyGroupDeleted(type, "old-group", "us-east-1", never());
+        verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
+        verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), anyMap(), any());
+        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), anyMap(), any());
+
+        StackResource allowed = renameGroup(dispatcherAllowing(create, delete), type, "us-east-1", null);
+
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        StackResource kept = renameGroup(dispatcherAllowing(create), type, "us-east-1", "Retain");
+        assertEquals("CREATE_COMPLETE", kept.getStatus(), kept.getStatusReason());
+    }
+
+    @Test
+    void aDisplacedInstanceWhoseTemplateKeptItsBackupsIsDeletedKeepingThem() {
+        StackResource r = renameInstance(provisioner, "us-east-1", null, Map.of("DBInstanceIdentifier", "olddb",
+                "__FlociDbInstanceDeleteAutomatedBackups", "false"));
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        verify(rdsService).deleteDbInstance("olddb", "us-east-1", false);
+        verify(rdsService, never()).deleteDbInstance("olddb", "us-east-1");
+        verify(rdsService, never()).deleteDbInstance("olddb");
+    }
+
+    @Test
+    void aDisplacedInstanceThatKeptItsBackupsKeepsThemThroughARetryAndASnapshot() {
+        stubPredecessorOnFile();
+        doThrow(new AwsException("InvalidDBInstanceState", "busy", 400))
+                .when(rdsService).deleteDbInstance("olddb", "us-east-1", false);
+        StackResource r = renameInstance(provisioner, "us-east-1", "Snapshot", Map.of("DBInstanceIdentifier", "olddb",
+                "__FlociDbInstanceDeleteAutomatedBackups", "false"));
+
+        assertFalse(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        doNothing().when(rdsService).deleteDbInstance("olddb", "us-east-1", false);
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        verify(rdsService, times(2)).deleteDbInstance("olddb", "us-east-1", false);
+        verify(rdsService, never()).deleteDbInstance("olddb", "us-east-1");
+    }
+
+    /** The template that made the displaced instance said so, not the one that replaces it. */
+    @Test
+    void aDisplacedInstanceTakesItsBackupsWithItWhenOnlyItsReplacementKeepsThem() {
+        stubCreatedInstance("newdb");
+        StackResource r = provisionReplacing(provisioner, "Db", "AWS::RDS::DBInstance", """
+                {"DBInstanceIdentifier":"newdb","Engine":"postgres","MasterUsername":"admin",
+                 "MasterUserPassword":"secret","DeleteAutomatedBackups":false}
+                """, "us-east-1", "olddb", Map.of("DBInstanceIdentifier", "olddb"), null);
+
+        assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
+
+        verify(rdsService).deleteDbInstance("olddb", "us-east-1");
+        verify(rdsService, never()).deleteDbInstance("olddb", "us-east-1", false);
     }
 
     @Test

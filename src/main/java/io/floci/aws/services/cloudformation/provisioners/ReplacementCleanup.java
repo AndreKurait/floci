@@ -534,6 +534,39 @@ public final class ReplacementCleanup {
         write(into, target);
     }
 
+    /**
+     * Notes a fact about an entity this resource owes a delete that its delete needs and its public attributes do
+     * not say. The note stays with the entity through retries and goes with it; an entity not owed takes none.
+     */
+    static void note(StackResource r, String physicalId, String name, String value) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return;
+        }
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                ObjectNode owed = (ObjectNode) entry;
+                (owed.path("notes") instanceof ObjectNode notes ? notes : owed.putObject("notes")).put(name, value);
+                write(r, cleanup);
+                return;
+            }
+        }
+    }
+
+    /** What {@link #note} recorded for an entity owed a delete, or null when it holds none of that name. */
+    static String noted(StackResource r, String physicalId, String name) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return null;
+        }
+        for (JsonNode entry : cleanup.path("displaced")) {
+            if (physicalId.equals(JsonNodes.asText(entry.path("physicalId"), null))) {
+                return JsonNodes.asText(entry.path("notes").path(name), null);
+            }
+        }
+        return null;
+    }
+
     /** @param attributes those the entity had, whose public ones say what a delete is allowed on ({@link #refuse}) */
     private static void addDisplaced(ObjectNode cleanup, String physicalId, String resourceType, String region,
                                      boolean retainable, Map<String, String> attributes) {

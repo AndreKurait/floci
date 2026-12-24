@@ -1840,8 +1840,9 @@ back.
 - A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it.
 - With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs
   [`iam:PassRole`](#permissions-for-a-stacks-resources) on the role.
-- `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance. An instance that a
-  replacement displaces is deleted with its backups.
+- `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance, and when an update
+  replaces it and deletes it once the update commits. The replacement that a failed update deletes is deleted with its
+  backups.
 - A changed `Port` moves the port the endpoint reports when `FLOCI_SERVICES_RDS_ADVERTISE_REQUESTED_PORT` is on. It is
   refused for a cluster member, for an instance served in its VPC, and for a port of the auth proxy range.
 - `StorageType: standard` fails the resource, as [`CreateDBInstance` refuses it](rds.md).
@@ -1963,11 +1964,15 @@ create-only.
   with the new one deleted, when the update rolls back. `UpdateReplacePolicy: Retain` keeps the old
   instance. `UpdateReplacePolicy: Snapshot` takes a DB snapshot of it first, named after the instance and
   its resource id, and a snapshot that cannot be taken keeps the instance, still owed its delete. A
-  cluster member has no data of its own, so it is deleted without one.
+  cluster member has no data of its own, so it is deleted without one. With [IAM enforcement](iam.md) on, the update
+  asks [`rds:DeleteDBInstance`](#permissions-for-a-stacks-resources) for the old instance, and `rds:CreateDBSnapshot`
+  under `UpdateReplacePolicy: Snapshot`, before it creates the new one, so a role without them fails the update before
+  anything is made. `UpdateReplacePolicy: Retain` asks for neither.
 - Another name of an `AWS::RDS::DBSubnetGroup`, `AWS::RDS::DBParameterGroup` or
   `AWS::RDS::DBClusterParameterGroup` is a replacement too: the group under the new name is created, and the old one is
   deleted once the update commits, or kept, with the new one deleted, when the update rolls back.
-  `UpdateReplacePolicy: Retain` keeps the old group. A group that is already gone counts as deleted.
+  `UpdateReplacePolicy: Retain` keeps the old group. A group that is already gone counts as deleted. With
+  [IAM enforcement](iam.md) on, the update asks the action that deletes the old group before it creates the new one.
 
 ## ELBv2 target group targets
 

@@ -490,6 +490,36 @@ class ReplacementCleanupTest {
     }
 
     /** Replaces subnet-1 with subnet-2, then rolls back with a delete of subnet-2 that fails. */
+    /** A fact the displaced entity's delete needs stays with it through a failed delete, and goes with it. */
+    @Test
+    void aNoteStaysWithTheDisplacedEntityThroughRetriesAndGoesWithIt() {
+        StackResource r = resource("subnet-2");
+        ReplacementCleanup.record(r, update("subnet-1"), Map.of("VpcId", "vpc-old"));
+
+        ReplacementCleanup.note(r, "subnet-1", "fact", "yes");
+        ReplacementCleanup.note(r, "subnet-9", "fact", "no");
+
+        assertEquals("yes", ReplacementCleanup.noted(r, "subnet-1", "fact"));
+        assertNull(ReplacementCleanup.noted(r, "subnet-1", "other"));
+        assertNull(ReplacementCleanup.noted(r, "subnet-9", "fact"), "an entity not owed takes no note");
+        assertFalse(ReplacementCleanup.complete(r, (type, id, region) -> {
+            throw new IllegalStateException("still in use");
+        }).complete());
+        assertEquals("yes", ReplacementCleanup.noted(r, "subnet-1", "fact"));
+        assertTrue(ReplacementCleanup.complete(r, (type, id, region) -> { }).complete());
+        assertNull(ReplacementCleanup.noted(r, "subnet-1", "fact"));
+    }
+
+    @Test
+    void aNoteOnAResourceThatDisplacedNothingIsNotKept() {
+        StackResource r = resource("subnet-1");
+
+        ReplacementCleanup.note(r, "subnet-1", "fact", "yes");
+
+        assertNull(ReplacementCleanup.noted(r, "subnet-1", "fact"));
+        assertNull(r.getAttributes().get(CfnRollback.REPLACEMENT_CLEANUP_ATTR));
+    }
+
     private static StackResource failedReplacementRollback() {
         StackResource r = resource("subnet-2");
         ReplacementCleanup.record(r, update("subnet-1"), Map.of("VpcId", "vpc-old"));

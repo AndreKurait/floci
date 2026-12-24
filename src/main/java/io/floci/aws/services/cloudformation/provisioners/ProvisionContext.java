@@ -39,6 +39,9 @@ import java.util.function.UnaryOperator;
  *
  * <p>{@code passedRoles} decides {@link #passRoles}, and {@code handlerWork} {@link #requireCall} and
  * {@link #requireCreate}.
+ *
+ * <p>{@code updateReplacePolicy} is the {@code UpdateReplacePolicy} the template of this operation gives the
+ * resource, null when it gives none: the resource still holds the previous template's until the update is done.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
@@ -46,12 +49,25 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
                                CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
                                JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles,
-                               CfnHandlerWork handlerWork) {
+                               CfnHandlerWork handlerWork, String updateReplacePolicy) {
 
     public ProvisionContext {
         if (priorEngine == null) {
             priorEngine = engine;
         }
+    }
+
+    /** The context for a resource whose template gives no {@code UpdateReplacePolicy}. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
+                            JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles,
+                            CfnHandlerWork handlerWork) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, passedRoles, handlerWork,
+                null);
     }
 
     /** The context without a check of what the resource needs, which the dispatcher's own always has. */
@@ -167,6 +183,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /**
+     * As {@link #requireCall}, for a request only the update makes: the rollback that undoes it makes no such
+     * request, so it is not asked for again then.
+     */
+    void requireUpdateCall(StackResource resource, String operation, JsonNode body) {
+        if (handlerWork != null) {
+            handlerWork.requireCall(resource, operation, body, this, false);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {
@@ -213,14 +239,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
-                passedRoles, handlerWork);
+                passedRoles, handlerWork, updateReplacePolicy);
     }
 
     /** A copy of this context whose previous properties are {@code priorProperties}, read under other names. */
     ProvisionContext withPriorProperties(JsonNode priorProperties) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
-                passedRoles, handlerWork);
+                passedRoles, handlerWork, updateReplacePolicy);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */
