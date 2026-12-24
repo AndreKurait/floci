@@ -143,15 +143,18 @@ public class RoleResourceAccessAuthorizer {
      * names, one of those held where that is the only one the rest of the ARN can be, and otherwise with the rest open
      * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own, or of a resource nothing holds,
      * is open unless it is known: a tag that a resource its service holds does not have is absent. An operation AWS
-     * gives no resource type is checked on {@code *}, as the request made directly is.
+     * gives no resource type is checked on {@code *}, and one AWS is recorded to refuse on every resource of a type on
+     * those ({@link RequestResources#recordedOn}), as the request made directly is.
      */
     public Optional<String> neededRefusal(Needed needed, SentRequest request, String partition, String region,
                                           String accountId, CheckDecision decision) {
         String action = needed.decided();
         String operation = needed.operation();
-        boolean anyResource = needed.tags() == null && operation != null
-                && RequestResources.takesNoResource(operation) && RequestResources.actsOnNoResource(operation);
+        boolean own = needed.tags() == null && operation != null;
         for (RequestChecks.Check check : neededChecks(needed, request, partition, region, accountId)) {
+            boolean anyResource = own && (RequestResources.takesNoResource(operation)
+                    && RequestResources.actsOnNoResource(operation)
+                    || RequestResources.recordedOn(operation, check.resource()));
             String resource = anyResource ? check.resource() : settled(operation, check.resource(), needed.held());
             List<Map<String, List<String>>> carried = operation == null || needed.tags() != null ? List.of(Map.of())
                     : checkContexts(operation, request, region, accountId, check);

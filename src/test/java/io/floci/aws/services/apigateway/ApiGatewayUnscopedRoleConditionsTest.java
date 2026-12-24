@@ -124,8 +124,9 @@ class ApiGatewayUnscopedRoleConditionsTest {
             ObjectNode request = JacksonConfig.jsonMapper().createObjectNode()
                     .put("DomainName", "example.test").put("ValidationMethod", "DNS");
             request.putArray("Tags").addObject().put("Key", "Purpose").put("Value", tagValue);
-            assertEquals("*", resources.requestChecks("acm:RequestCertificate", request,
-                    "aws", REGION, ACCOUNT, new PassedRoleLookups(null, List.of())).getFirst().resource());
+            assertEquals("arn:aws:acm:" + REGION + ":" + ACCOUNT + ":certificate/*", resources.requestChecks(
+                    "acm:RequestCertificate", request, "aws", REGION, ACCOUNT, new PassedRoleLookups(null, List.of()))
+                    .getFirst().resource());
             assertEquals(List.of(tagValue), resources.requestChecks("acm:RequestCertificate", request,
                     "aws", REGION, ACCOUNT, new PassedRoleLookups(null,
                             List.of())).getFirst().context().get("aws:RequestTag/Purpose"));

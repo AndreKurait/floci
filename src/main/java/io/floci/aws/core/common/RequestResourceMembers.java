@@ -29,7 +29,8 @@ import java.util.stream.Stream;
  * lists the resource types each action acts on and each type's ARN formats, and from botocore's model of the
  * request, which gives the members that name them. A namespace AWS authorizes as the HTTP method of a request, on the
  * resource its path names, also has the ARN formats its developer guide gives the paths of resources the Service
- * Reference gives no type ({@code pathFormats}: API Gateway's), read as the reference's types are.
+ * Reference gives no type ({@code pathFormats}: API Gateway's), read as the reference's types are, as the resources of
+ * no type AWS is recorded to refuse an operation on are ({@code recordedFormats}: IAM's {@code role/}).
  * {@code make iam-request-resources-check} re-derives every operation from botocore and
  * {@code make iam-request-resources-verify} checks them against AWS.
  *
@@ -909,7 +910,8 @@ final class RequestResourceMembers {
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits,
                  Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
-                 Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources) {
+                 Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
+                 Set<String> recorded) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -1047,8 +1049,9 @@ final class RequestResourceMembers {
         validateVariables("withoutLeadingSlash", document.path("withoutLeadingSlash"), document.path("arnFormats"));
         validateVariables("lowercasedVariables", document.path("lowercasedVariables"), document.path("arnFormats"));
         Map<String, Map<String, ArnFormat>> formats = new LinkedHashMap<>();
-        // A route type the developer guide gives a path of is a resource type as the Service Reference's are.
-        for (String section : List.of("arnFormats", "pathFormats")) {
+        // A route type the developer guide gives a path of is a resource type as the Service Reference's are, and so is
+        // the resource of no type AWS is recorded to refuse an operation on.
+        for (String section : List.of("arnFormats", "pathFormats", "recordedFormats")) {
             document.path(section).properties().forEach(namespace -> {
                 Set<String> unqualified = names(document.path("unqualified").path(namespace.getKey()));
                 Set<String> minted = names(document.path("mintedIds").path(namespace.getKey()));
@@ -1373,7 +1376,29 @@ final class RequestResourceMembers {
                 containerTagKeys(document, formats), Map.copyOf(inherits),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
-                keyResources(document.path("keyResources"), entries, formats, actsOn));
+                keyResources(document.path("keyResources"), entries, formats, actsOn), recorded(operations, entries));
+    }
+
+    /**
+     * The operations whose resources AWS is recorded to refuse them on, by its evaluation suite or a public log of its
+     * refusals ({@code recorded}), where the Service Reference gives none a request names. One with no resource is no
+     * such operation, and fails the table.
+     */
+    private static Set<String> recorded(JsonNode operations, Map<String, List<Resource>> entries) {
+        Set<String> recorded = new LinkedHashSet<>();
+        operations.properties().forEach(operation -> {
+            JsonNode mark = operation.getValue().path("recorded");
+            if (mark.isMissingNode()) {
+                return;
+            }
+            if (!mark.isBoolean() || !mark.booleanValue()
+                    || entries.getOrDefault(operation.getKey(), List.of()).isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " records " + operation.getKey() + " as " + mark
+                        + ", which is not true beside resources");
+            }
+            recorded.add(operation.getKey());
+        });
+        return Set.copyOf(recorded);
     }
 
     /**
@@ -2130,7 +2155,8 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " fills " + type + " for " + operation
                     + " from more than one list");
         }
-        Map<String, List<String>> when = values(operation, type, resource.path("when"), true, false);
+        Map<String, List<String>> when = values(operation, type, resource.path("when"), true,
+                !resource.has("find"));
         Map<String, List<String>> unless = values(operation, type, resource.path("unless"), true, true);
         // A field of each of a list's structures names the resource for each of them, so only beside a find by one
         // member of that list, which is read for each of them too.
@@ -2381,9 +2407,10 @@ final class RequestResourceMembers {
      * The values each member named in {@code when} or {@code unless} may have, an empty one for the member absent; a
      * field of each of a list's structures only where {@code elementWise}, for a resource the caller then checks is
      * found by that list ({@link #elementWise}), and never for one read through another or as the signer. A list of
-     * values ({@code Name[]}) only where {@code listAbsent}, for {@code unless}, and only absent, its first value read:
-     * a resource named unless the request gives the list none (GetClusterCredentials' {@code dbgroup}, its
-     * documentation needing redshift:JoinGroup "If the DbGroups parameter is specified").
+     * values ({@code Name[]}) only where {@code listAbsent}, and only absent, its first value read: a resource named
+     * unless the request gives the list none (GetClusterCredentials' {@code dbgroup}, its documentation needing
+     * redshift:JoinGroup "If the DbGroups parameter is specified"), or when it does (every repository, of a
+     * DescribeRepositories giving no {@code repositoryNames}).
      */
     private static Map<String, List<String>> values(String operation, String type, JsonNode members,
                                                     boolean elementWise, boolean listAbsent) {

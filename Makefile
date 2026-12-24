@@ -1417,6 +1417,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_verifiedpermissions_alias_permissions.py \
 	tools/aws/sources/required-resource-types.json tools/aws/fetch_required_resource_types.py \
 	tools/aws/test_fetch_required_resource_types.py \
+	tools/aws/sources/recorded-refusals.json tools/aws/fetch_recorded_refusals.py \
+	tools/aws/test_fetch_recorded_refusals.py tools/aws/fetch_access_denied_forms.py \
 	tools/aws/sources/apigateway-tag-inheritance.json tools/aws/fetch_apigateway_tag_inheritance.py \
 	tools/aws/test_fetch_apigateway_tag_inheritance.py \
 	tools/aws/sources/s3-tag-inheritance.json tools/aws/fetch_s3_tag_inheritance.py \

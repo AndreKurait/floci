@@ -71,6 +71,29 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * An operation is marked as one AWS is recorded to refuse on the resources it has, which may be of a format recorded
+     * beside the reference's, and named when the request gives none of a list; a mark of no resource, or no mark at all,
+     * is none.
+     */
+    @Test
+    void anOperationIsRecordedToBeRefusedOnTheResourcesItHas() throws Exception {
+        String table = """
+                {"namespaces": {"svc": ["svc"]},
+                 "arnFormats": {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}},
+                 "recordedFormats": {"svc": {"%s": "arn:${Partition}:svc:${Region}:${Account}:rule/"}},
+                 "operations": {"svc:List": {"resources": [%s], "recorded": %s},
+                   "svc:Get": {"resources": [{"type": "thing", "fill": {"Name": "Names[]"}}]}}}""";
+        String every = "{\"type\": \"rule/\", \"fill\": {}, \"when\": {\"Names[]\": [null]}}";
+        RequestResourceMembers.Table read = parse(table.formatted("rule/", every, "true"));
+        assertEquals(Set.of("svc:List"), read.recorded());
+        assertEquals(Map.of("Names[]", List.of("")), read.operations().get("svc:List").getFirst().when());
+        for (String malformed : List.of(table.formatted("rule/", every, "false"), table.formatted("rule/", "", "true"),
+                table.formatted("rule/", every.replace("null", "\"one\""), "true"), table.formatted("thing", every, "true"))) {
+            assertThrows(IllegalStateException.class, () -> parse(malformed), malformed);
+        }
+    }
+
+    /**
      * A resource may be named when a field of a structure has a value, and when a field of each of a list's structures
      * has one only beside a find by a field of that list's structures, which is read for each of them apart; that list
      * may be a field of a top-level structure (RequestSpotFleet's
@@ -1646,9 +1669,11 @@ class RequestResourceMembersTest {
                 .noneMatch(unless -> unless.getValue().contains(values.getOrDefault(unless.getKey(), "")));
     }
 
+    /** The value of each member by its name, and by its path, which a condition on a list names it by. */
     private static Map<String, String> valuesByName(Map<Member, String> given) {
-        return given.entrySet().stream()
-                .collect(Collectors.toMap(entry -> entry.getKey().name(), Map.Entry::getValue, (a, b) -> a));
+        return given.entrySet().stream().flatMap(entry -> Stream.of(entry.getKey().name(), entry.getKey().path())
+                        .distinct().map(name -> Map.entry(name, entry.getValue())))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a));
     }
 
     /** Whether every request of its operation names the resource: no member names it and no member's value selects it. */

@@ -441,8 +441,9 @@ resources: a stack by its name or its stack id, at the ARN CloudFormation minted
 (`stack/<name>/<id>`), and a stack set by its name, at its ARN (`stackset/<name>:<id>`), each found in the caller's
 account and Region; a stack or stack set that does not exist yet, as a create names it, is checked with its id open
 (`stack/<name>/*`). A stack instance is checked on its stack set in the caller's account, whatever account the
-instance is in. An operation whose action has no resource type in the Service Authorization Reference (`ListStacks`,
-`ListStackSets`, `ValidateTemplate`, `CreateStackSet`, the Organizations access calls) is checked on `*`, and so is a
+instance is in. `ListStacks` is checked on `stack/*/*` and `ListStackSets` on `stackset/*`, the resources AWS
+is recorded to refuse them on. Another operation whose action has no resource type in the Service Authorization
+Reference (`ValidateTemplate`, `CreateStackSet`, the Organizations access calls) is checked on `*`, and so is a
 request naming its stack by no `StackName` (a change set by its ARN alone, `DescribeStackResources` by
 `PhysicalResourceId` alone), the generated data filling the stack from `StackName` only. The
 `stackset-target` and `type` resources the reference also lists for the stack instance and stack set update calls are

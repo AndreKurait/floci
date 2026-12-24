@@ -1011,7 +1011,8 @@ def request(operation: str, entry: dict, permissions: list[str], operations: dic
     if call not in operations:
         return f"makes {call}, which names no operation the request table reads"
     resources = operations[call]["resources"]
-    if not resources and not operations[call]["types"]:
+    if not operations[call]["types"] and not any(map(named_by, resources)):
+        # It names no resource: the call is checked on every one, or on the one AWS is recorded to refuse it on.
         return {"call": call, "members": {}}
     if operation == CREATE:
         # A create is checked on what it makes, not on another resource it names (a destination's target).

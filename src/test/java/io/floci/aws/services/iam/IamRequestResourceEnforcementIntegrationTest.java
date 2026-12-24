@@ -977,6 +977,15 @@ class IamRequestResourceEnforcementIntegrationTest {
                             .body("repositories[0].registryId", equalTo(other));
                     describeRepositoriesWith(user, numericRequest).statusCode(200)
                             .body("repositories[0].registryId", equalTo(other));
+                    // The list is of the named registry's repositories, so the caller's own are not what it needs.
+                    user.policy(allowOn("ecr:DescribeRepositories",
+                            "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
+                    describeRepositoriesWith(user, request).statusCode(200).body("repositories", hasSize(1));
+                    describeRepositoriesWith(user, numericRequest).statusCode(200).body("repositories", hasSize(1));
+                    user.policy(allowOn("ecr:DescribeRepositories",
+                            "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/*"));
+                    refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
+                    refusedJson(describeRepositoriesWith(user, numericRequest), "ecr:DescribeRepositories");
                     user.policy(allowOn("ecr:ListTagsForResource", "*"));
                     refusedJson(describeRepositoriesWith(user, request), "ecr:DescribeRepositories");
                     refusedJson(describeRepositoriesWith(user, numericRequest), "ecr:DescribeRepositories");
@@ -3447,9 +3456,9 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * A Data Exports export is checked on its ARN, and a create on the table its query selects from, not on the ARN its
-     * {@code Export.ExportArn} gives, which is the new export's own. An update is checked on both the export and the
-     * table.
+     * A Data Exports export is checked on its ARN, and a create on every export, as AWS refuses it, and on the table
+     * its query selects from, not on the ARN its {@code Export.ExportArn} gives, which is the new export's own. An
+     * update is checked on both the export and the table.
      */
     @Test
     void anExportIsCheckedOnItsArnAndOnTheTableItsQuerySelectsFrom() {
@@ -3462,9 +3471,12 @@ class IamRequestResourceEnforcementIntegrationTest {
         String tables = "arn:aws:bcm-data-exports:" + REGION + ":" + ACCOUNT + ":table/";
         String table = tables + "COST_AND_USAGE_REPORT";
         String elsewhere = tables + "FOCUS_1_2_AWS";
+        String every = "arn:aws:bcm-data-exports:" + REGION + ":" + ACCOUNT + ":export/*";
 
         User user = user("res-export");
-        user.policy(allowOn("bcm-data-exports:GetExport", arn) + "," + allowOn("bcm-data-exports:CreateExport", elsewhere));
+        user.policy(allowOn("bcm-data-exports:GetExport", arn) + ","
+                + allowOn("bcm-data-exports:CreateExport", elsewhere) + ","
+                + allowOn("bcm-data-exports:CreateExport", every));
         send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.GetExport", "1.1",
                 "{\"ExportArn\":\"" + arn + "\"}").statusCode(200);
         refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.GetExport", "1.1",
@@ -3473,6 +3485,11 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "{\"Export\":" + export(name + "-other", elsewhere) + "}"), "bcm-data-exports:CreateExport");
 
         user.policy(allowOn("bcm-data-exports:CreateExport", table) + ","
+                + allowOn("bcm-data-exports:CreateExport", arn));
+        refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport", "1.1",
+                "{\"Export\":" + export(name + "-other", null) + "}"), "bcm-data-exports:CreateExport");
+        user.policy(allowOn("bcm-data-exports:CreateExport", table) + ","
+                + allowOn("bcm-data-exports:CreateExport", every) + ","
                 + allowOn("cur:PutReportDefinition", "*") + "," + allowOn("bcm-data-exports:UpdateExport", arn));
         String made = send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport", "1.1",
                 "{\"Export\":" + export(name + "-other", null) + "}").statusCode(200).extract().path("ExportArn");

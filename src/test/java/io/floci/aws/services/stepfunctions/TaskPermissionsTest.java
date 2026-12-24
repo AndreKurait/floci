@@ -1305,8 +1305,8 @@ class TaskPermissionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"validateTemplate", "listStacks", "listExports", "describeOrganizationsAccess",
-            "activateOrganizationsAccess", "createStackSet", "listStackSets"})
+    @ValueSource(strings = {"validateTemplate", "listExports", "describeOrganizationsAccess",
+            "activateOrganizationsAccess", "createStackSet"})
     void aCloudFormationActionWithNoResourceTypeIsOnAnyResource(String api) throws Exception {
         assertEquals(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*"),
                 control("aws-sdk:cloudformation:" + api, "{}").permissions().getFirst());
@@ -1314,12 +1314,18 @@ class TaskPermissionsTest {
                 "{\"PermissionModel\":\"SERVICE_MANAGED\"}")));
     }
 
-    /** A task whose input is no object still needs its action, on any resource, as a direct request naming none. */
+    /** A task naming no stack, one whose input is no object among them, is checked as a direct request naming none. */
     @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {"listStacks|null", "listStacks|[]", "describeStacks|\"s\"",
-            "executeChangeSet|7"})
-    void aCloudFormationTaskWhoseInputIsNoObjectIsOnAnyResource(String api, String input) throws Exception {
-        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), "*")),
+    @CsvSource(delimiter = '|', value = {
+            "listStacks|{}|arn:aws:cloudformation:eu-west-1:111122223333:stack/*/*",
+            "listStacks|null|arn:aws:cloudformation:eu-west-1:111122223333:stack/*/*",
+            "listStacks|[]|arn:aws:cloudformation:eu-west-1:111122223333:stack/*/*",
+            "listStackSets|{}|arn:aws:cloudformation:eu-west-1:111122223333:stackset/*",
+            "listStackSets|\"s\"|arn:aws:cloudformation:eu-west-1:111122223333:stackset/*",
+            "describeStacks|\"s\"|*", "executeChangeSet|7|*", "validateTemplate|[\"s\"]|*"})
+    void aCloudFormationTaskNamingNothingIsCheckedAsADirectRequest(String api, String input, String resource)
+            throws Exception {
+        assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), resource)),
                 control("aws-sdk:cloudformation:" + api, input).permissions());
     }
 

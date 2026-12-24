@@ -1,0 +1,1930 @@
+{
+  "_source": {
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
+    "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
+    "license": "CC0-1.0",
+    "logs": "https://summitroute.com/downloads/flaws_cloudtrail_logs.tar",
+    "logsPage": "https://summitroute.com/blog/2020/10/09/public_dataset_of_cloudtrail_logs_from_flaws_cloud/",
+    "fetcher": "tools/aws/fetch_recorded_refusals.py",
+    "retrieved": "2026-12-24",
+    "note": "The resource AWS is recorded to refuse each action on, where the record names every resource of a type or, `${Member}`, the one a member of the request names: by a check of AWS's evaluation suite (`check`), or where no check gives one, by the CloudTrail logs of flaws.cloud, the day of the newest record beside it (`newest`)."
+  },
+  "refusals": {
+    "a4b:CreateAddressBook": [
+      {
+        "resource": "arn:${Partition}:a4b:${Region}:${Account}:*",
+        "newest": "2020-05-25"
+      }
+    ],
+    "a4b:ListSkills": [
+      {
+        "resource": "arn:${Partition}:a4b:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "a4b:ListSkillsStoreCategories": [
+      {
+        "resource": "arn:${Partition}:a4b:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "acm:AddTagsToCertificate": [
+      {
+        "resource": "arn:${Partition}:acm:${Region}:${Account}:certificate/*",
+        "check": "behavioral/acm__iam/check_import_certificate_tags_without_add_tags_permission_rejected.py"
+      }
+    ],
+    "acm:RequestCertificate": [
+      {
+        "resource": "arn:${Partition}:acm:${Region}:${Account}:certificate/*",
+        "check": "behavioral/acm__iam/check_request_certificate_key_algorithm_condition_denies_rsa_rejected.py"
+      }
+    ],
+    "apigateway:CreatePortal": [
+      {
+        "resource": "arn:${Partition}:apigateway:${Region}:${Account}:/portals/*",
+        "check": "behavioral/apigatewayv2/check_create_portal_access_denied_without_permission.py"
+      }
+    ],
+    "apigateway:DeletePortalProduct": [
+      {
+        "resource": "arn:${Partition}:apigateway:${Region}:${Account}:/portalproducts/${PortalProductId}",
+        "check": "behavioral/apigatewayv2/check_delete_portal_product_access_denied_without_permission.py"
+      }
+    ],
+    "appconfig:ListApplications": [
+      {
+        "resource": "arn:${Partition}:appconfig:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "appconfig:ListDeploymentStrategies": [
+      {
+        "resource": "arn:${Partition}:appconfig:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "appconfig:StartConfigurationSession": [
+      {
+        "resource": "arn:${Partition}:appconfig:${Region}:${Account}:application/${ApplicationIdentifier}/environment/${EnvironmentIdentifier}/configuration/${ConfigurationProfileIdentifier}",
+        "check": "behavioral/appconfigdata/check_start_session_missing_permission_access_denied.py"
+      }
+    ],
+    "appmesh:ListMeshes": [
+      {
+        "resource": "arn:${Partition}:appmesh:${Region}:${Account}:mesh/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "appstream:DescribeFleets": [
+      {
+        "resource": "arn:${Partition}:appstream:${Region}:${Account}:fleet/*",
+        "newest": "2020-09-21"
+      }
+    ],
+    "appstream:DescribeImageBuilders": [
+      {
+        "resource": "arn:${Partition}:appstream:${Region}:${Account}:image-builder/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "appstream:DescribeImages": [
+      {
+        "resource": "arn:${Partition}:appstream:${Region}:${Account}:image/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "appstream:DescribeStacks": [
+      {
+        "resource": "arn:${Partition}:appstream:${Region}:${Account}:stack/*",
+        "newest": "2020-09-21"
+      }
+    ],
+    "appsync:GetDomainName": [
+      {
+        "resource": "arn:${Partition}:appsync:${Region}:${Account}:domainnames/${domainName}",
+        "check": "behavioral/appsync/check_access_denied_get_domain_name.py"
+      }
+    ],
+    "appsync:ListApis": [
+      {
+        "resource": "arn:${Partition}:appsync:${Region}:${Account}:*",
+        "check": "behavioral/appsync/check_unauthorized_list_apis.py"
+      }
+    ],
+    "appsync:ListDomainNames": [
+      {
+        "resource": "arn:${Partition}:appsync:${Region}:${Account}:*",
+        "check": "behavioral/appsync/check_access_denied_list_domain_names.py"
+      }
+    ],
+    "appsync:ListGraphqlApis": [
+      {
+        "resource": "arn:${Partition}:appsync:${Region}:${Account}:*",
+        "check": "behavioral/appsync/check_unauthorized_list_apis.py"
+      }
+    ],
+    "autoscaling:CreateAutoScalingGroup": [
+      {
+        "resource": "arn:${Partition}:autoscaling:${Region}:${Account}:autoScalingGroup:*:autoScalingGroupName/${AutoScalingGroupName}",
+        "check": "behavioral/autoscaling/check_launch_instances_missing_iam_permission_denied.py"
+      }
+    ],
+    "aws-marketplace:GetListing": [
+      {
+        "resource": "arn:${Partition}:aws-marketplace:::catalog/AWSMarketplace/listing/${listingId}",
+        "check": "behavioral/marketplace-discovery/check_get_listing_denied_principal_rejected.py"
+      }
+    ],
+    "b2bi:CreateProfile": [
+      {
+        "resource": "arn:${Partition}:b2bi:${Region}:${Account}:profile/*",
+        "check": "behavioral/b2bi/check_access_denied_missing_iam_permission_rejected.py"
+      }
+    ],
+    "backup:StartBackupJob": [
+      {
+        "resource": "arn:${Partition}:backup:${Region}:${Account}:backup-vault:${BackupVaultName}",
+        "check": "behavioral/backup/check_start_backup_job_insufficient_role_permission_denied.py"
+      }
+    ],
+    "bcm-data-exports:CreateExport": [
+      {
+        "resource": "arn:${Partition}:bcm-data-exports:${Region}:${Account}:export/*",
+        "check": "behavioral/bcm-data-exports/check_create_export_without_iam_permission_rejected.py"
+      }
+    ],
+    "bedrock-agentcore:CreateAgentRuntime": [
+      {
+        "resource": "arn:${Partition}:bedrock-agentcore:${Region}:${Account}:runtime/*",
+        "check": "behavioral/bedrock-agentcore-control/check_create_agent_runtime_without_iam_permission_denied.py"
+      }
+    ],
+    "bedrock-agentcore:ListAgentRuntimes": [
+      {
+        "resource": "arn:${Partition}:bedrock-agentcore:${Region}:${Account}:runtime/*",
+        "check": "behavioral/bedrock-agentcore-control__iam__logs/check_agentcore_team_session_list_agent_runtimes_denied_while_granted_twin_lists.py"
+      }
+    ],
+    "bedrock:CreateBlueprint": [
+      {
+        "resource": "arn:${Partition}:bedrock:${Region}:${Account}:blueprint/*",
+        "check": "behavioral/bedrock-data-automation/check_missing_permission_create_blueprint_rejected.py"
+      }
+    ],
+    "bedrock:CreateCustomModel": [
+      {
+        "resource": "arn:${Partition}:bedrock:${Region}:${Account}:custom-model/*",
+        "check": "behavioral/bedrock/check_create_custom_model_missing_permission_denied.py"
+      }
+    ],
+    "bedrock:CreateGuardrail": [
+      {
+        "resource": "arn:${Partition}:bedrock:${Region}:${Account}:guardrail/*",
+        "check": "behavioral/bedrock/check_delete_resource_policy_access_denied.py"
+      }
+    ],
+    "bedrock:CreateModelInvocationJob": [
+      {
+        "resource": "arn:${Partition}:bedrock:${Region}:${Account}:model-invocation-job/*",
+        "check": "behavioral/bedrock/check_create_model_invocation_job_without_permission_denied.py"
+      }
+    ],
+    "bedrock:InvokeModel": [
+      {
+        "resource": "arn:${Partition}:bedrock:${Region}::foundation-model/${modelId}",
+        "check": "behavioral/bedrock-runtime/check_invoke_model_missing_permission_denied.py"
+      }
+    ],
+    "budgets:ViewBudget": [
+      {
+        "resource": "arn:${Partition}:budgets::${Account}:budget/*",
+        "newest": "2020-05-25"
+      }
+    ],
+    "chatbot:CreateCustomAction": [
+      {
+        "resource": "arn:${Partition}:chatbot::${Account}:custom-action/${ActionName}",
+        "check": "behavioral/chatbot/check_create_custom_action_missing_permission_denied.py"
+      }
+    ],
+    "chime:CreateMediaPipelineKinesisVideoStreamPool": [
+      {
+        "resource": "arn:${Partition}:chime:${Region}:${Account}:media-pipeline-kinesis-video-stream-pool/*",
+        "check": "behavioral/chime-sdk-media-pipelines/check_create_media_pipeline_kinesis_video_stream_pool_missing_permission_rejected.py"
+      }
+    ],
+    "cloudformation:CreateResource": [
+      {
+        "resource": "arn:${Partition}:cloudformation:${Region}:${Account}:resource/*",
+        "check": "behavioral/cloudcontrol/check_create_resource_without_cloudformation_create_resource_grant_refused.py"
+      }
+    ],
+    "cloudformation:CreateStack": [
+      {
+        "resource": "arn:${Partition}:cloudformation:${Region}:${Account}:stack/eksctl-prod-cluster/*",
+        "newest": "2019-11-30"
+      }
+    ],
+    "cloudformation:GetResourceRequestStatus": [
+      {
+        "resource": "arn:${Partition}:cloudformation:${Region}:${Account}:resource/*",
+        "check": "behavioral/cloudcontrol/check_get_resource_request_status_unauthorized_denied.py"
+      }
+    ],
+    "cloudformation:ListStackSets": [
+      {
+        "resource": "arn:${Partition}:cloudformation:${Region}:${Account}:stackset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "cloudformation:ListStacks": [
+      {
+        "resource": "arn:${Partition}:cloudformation:${Region}:${Account}:stack/*/*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "cloudformation:UpdateStack": [
+      {
+        "resource": "arn:${Partition}:cloudformation:${Region}:${Account}:stack/test/*",
+        "newest": "2020-01-30"
+      }
+    ],
+    "cloudsearch:DescribeDomains": [
+      {
+        "resource": "arn:${Partition}:cloudsearch:${Region}:${Account}:domain/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "cloudsearch:ListDomainNames": [
+      {
+        "resource": "arn:${Partition}:cloudsearch:${Region}:${Account}:domain/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "cloudwatch:DescribeAlarmHistory": [
+      {
+        "resource": "arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "cloudwatch:DescribeAlarms": [
+      {
+        "resource": "arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "cloudwatch:DescribeInsightRules": [
+      {
+        "resource": "arn:${Partition}:cloudwatch:${Region}:${Account}:insight-rule/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "cloudwatch:ListDashboards": [
+      {
+        "resource": "arn:${Partition}:cloudwatch::${Account}:dashboard/*",
+        "newest": "2020-09-17"
+      }
+    ],
+    "codeartifact:GetRepositoryEndpoint": [
+      {
+        "resource": "arn:${Partition}:codeartifact:${Region}:${Account}:repository/${domain}/${repository}",
+        "check": "behavioral/codeartifact/check_cross_domain_unauthorized_access_denied.py"
+      }
+    ],
+    "codeartifact:ListRepositoriesInDomain": [
+      {
+        "resource": "arn:${Partition}:codeartifact:${Region}:${Account}:domain/${domain}",
+        "check": "behavioral/codeartifact/check_domain_permissions_policy_server_enforced_on_repository_actions.py"
+      }
+    ],
+    "codedeploy:ListApplications": [
+      {
+        "resource": "arn:${Partition}:codedeploy:${Region}:${Account}:application:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codedeploy:ListDeploymentConfigs": [
+      {
+        "resource": "arn:${Partition}:codedeploy:${Region}:${Account}:deploymentconfig:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codedeploy:ListDeployments": [
+      {
+        "resource": "arn:${Partition}:codedeploy:${Region}:${Account}:deploymentgroup:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codedeploy:ListGitHubAccountTokenNames": [
+      {
+        "resource": "arn:${Partition}:codedeploy:${Region}:${Account}:githubaccounttoken:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codedeploy:ListOnPremisesInstances": [
+      {
+        "resource": "arn:${Partition}:codedeploy:${Region}:${Account}:instance:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codepipeline:DisableStageTransition": [
+      {
+        "resource": "arn:${Partition}:codepipeline:${Region}:${Account}:${pipelineName}/Approval",
+        "check": "behavioral/codepipeline/check_disable_stage_transition_without_permission_denied.py"
+      }
+    ],
+    "codepipeline:ListActionTypes": [
+      {
+        "resource": "arn:${Partition}:codepipeline:${Region}:${Account}:actiontype:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codepipeline:ListPipelines": [
+      {
+        "resource": "arn:${Partition}:codepipeline:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codepipeline:ListWebhooks": [
+      {
+        "resource": "arn:${Partition}:codepipeline:${Region}:${Account}:webhook:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "codestar-connections:ListConnections": [
+      {
+        "resource": "arn:${Partition}:codestar-connections:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "cognito-identity:DeleteIdentityPool": [
+      {
+        "resource": "arn:${Partition}:cognito-identity:${Region}:${Account}:identitypool/${IdentityPoolId}",
+        "check": "behavioral/cognito-identity/check_delete_identity_pool_not_authorized_cross_account.py"
+      }
+    ],
+    "cognito-identity:DescribeIdentity": [
+      {
+        "resource": "arn:${Partition}:cognito-identity:${Region}:${Account}:identitypool/",
+        "check": "behavioral/cognito-identity__iam/check_get_id_serves_a_caller_whose_iam_policy_denies_it_like_an_unsigned_guest.py"
+      }
+    ],
+    "cognito-identity:ListIdentityPools": [
+      {
+        "resource": "arn:${Partition}:cognito-identity:${Region}:${Account}:identitypool/",
+        "newest": "2020-04-11"
+      }
+    ],
+    "cognito-idp:AdminGetUser": [
+      {
+        "resource": "arn:${Partition}:cognito-idp:${Region}:${Account}:userpool/${UserPoolId}",
+        "check": "behavioral/cloudtrail__cognito-idp/check_obs_cognito_idp_3_failed_and_denied_admin_get_user_calls_are_audited_with_their_error_code.py"
+      }
+    ],
+    "cognito-sync:ListIdentityPoolUsage": [
+      {
+        "resource": "arn:${Partition}:cognito-sync:${Region}:${Account}:identitypool/null",
+        "newest": "2020-10-06"
+      }
+    ],
+    "connect:ListRealtimeContactAnalysisSegments": [
+      {
+        "resource": "arn:${Partition}:connect:${Region}:${Account}:instance/${InstanceId}/contact/${ContactId}",
+        "check": "behavioral/connect-contact-lens/check_missing_iam_permission_rejected.py"
+      }
+    ],
+    "controltower:ListLandingZones": [
+      {
+        "resource": "arn:${Partition}:controltower:${Region}:${Account}:landingzone/*",
+        "check": "behavioral/controltower/check_access_denied_without_permission_rejected.py"
+      }
+    ],
+    "cur:DescribeReportDefinitions": [
+      {
+        "resource": "arn:${Partition}:cur:${Region}:${Account}:definition/",
+        "newest": "2020-10-06"
+      }
+    ],
+    "datasync:ListAgents": [
+      {
+        "resource": "arn:${Partition}:datasync:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "datasync:ListLocations": [
+      {
+        "resource": "arn:${Partition}:datasync:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "datasync:ListTaskExecutions": [
+      {
+        "resource": "arn:${Partition}:datasync:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "datasync:ListTasks": [
+      {
+        "resource": "arn:${Partition}:datasync:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "datazone:ListDataSources": [
+      {
+        "resource": "arn:${Partition}:datazone:${Region}:${Account}:domain/${domainIdentifier}",
+        "check": "behavioral/datazone__iam/check_list_data_sources_owner_without_iam_allow_rejected.py"
+      }
+    ],
+    "datazone:UpdateProject": [
+      {
+        "resource": "arn:${Partition}:datazone:${Region}:${Account}:domain/${domainIdentifier}",
+        "check": "behavioral/datazone__iam/check_explicit_iam_deny_overrides_project_owner_designation_rejected.py"
+      }
+    ],
+    "dynamodb:ListBackups": [
+      {
+        "resource": "arn:${Partition}:dynamodb:${Region}:${Account}:table/*/backup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "dynamodb:ListContributorInsights": [
+      {
+        "resource": "arn:${Partition}:dynamodb:${Region}:${Account}:table/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "dynamodb:ListGlobalTables": [
+      {
+        "resource": "arn:${Partition}:dynamodb::${Account}:global-table/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "dynamodb:ListStreams": [
+      {
+        "resource": "arn:${Partition}:dynamodb:${Region}:${Account}:table/*/stream/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "dynamodb:ListTables": [
+      {
+        "resource": "arn:${Partition}:dynamodb:${Region}:${Account}:table/*",
+        "check": "behavioral/accessanalyzer__dynamodb__iam__sts/check_deny_all_dynamodb_on_resource_tag_warned_list_tables_escapes_split_deny_rejected.py"
+      }
+    ],
+    "ebs:PutSnapshotBlock": [
+      {
+        "resource": "arn:${Partition}:ec2:${Region}::snapshot/${SnapshotId}",
+        "check": "behavioral/ebs/check_missing_permission_put_snapshot_block_rejected.py"
+      }
+    ],
+    "ec2-instance-connect:SendSSHPublicKey": [
+      {
+        "resource": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+        "check": "behavioral/ec2-instance-connect/check_send_ssh_public_key_iam_deny_auth_exception_rejected.py"
+      }
+    ],
+    "ec2:CreateTags": [
+      {
+        "resource": "arn:${Partition}:ec2:${Region}::snapshot/*",
+        "check": "behavioral/ebs__ec2/check_start_snapshot_tags_without_ec2_create_tags_permission_rejected.py"
+      }
+    ],
+    "ecr-public:CreateRepository": [
+      {
+        "resource": "arn:${Partition}:ecr-public::${Account}:repository/${repositoryName}",
+        "check": "behavioral/ecr-public__iam/check_iam_policy_without_create_repository_blocks_only_that_action.py"
+      }
+    ],
+    "ecr:BatchGetImage": [
+      {
+        "resource": "arn:${Partition}:ecr:${Region}:${Account}:repository/${repositoryName}",
+        "check": "behavioral/ecr__eks__logs/check_ecr_cross_account_pull_denied_without_repo_policy_rejected.py"
+      }
+    ],
+    "ecr:CreateRepository": [
+      {
+        "resource": "arn:${Partition}:ecr:${Region}:${Account}:repository/${repositoryName}",
+        "check": "behavioral/ecr/check_e2e_registry_policy_cross_account_pull_consequence.py"
+      }
+    ],
+    "ecr:DescribeRepositories": [
+      {
+        "resource": "arn:${Partition}:ecr:${Region}:${Account}:repository/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ecs:DescribeCapacityProviders": [
+      {
+        "resource": "arn:${Partition}:ecs:${Region}:${Account}:capacity-provider/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "elasticache:DescribeCacheClusters": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:cluster:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "elasticache:DescribeCacheParameterGroups": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:parametergroup:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "elasticache:DescribeCacheSecurityGroups": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:securitygroup:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "elasticache:DescribeCacheSubnetGroups": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:subnetgroup:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "elasticache:DescribeReplicationGroups": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "elasticache:DescribeReservedCacheNodes": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:reserved-instance:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "elasticache:DescribeSnapshots": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:snapshot:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "elasticache:ListAllowedNodeTypeModifications": [
+      {
+        "resource": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "elasticfilesystem:DescribeMountTargets": [
+      {
+        "resource": "arn:${Partition}:elasticfilesystem:${Region}:${Account}:file-system/*",
+        "newest": "2019-06-27"
+      }
+    ],
+    "es:AttachDataSource": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "check": "behavioral/opensearch/check_attach_data_source_without_permission_denied.py"
+      }
+    ],
+    "es:DescribeDataSourceAttachment": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "check": "behavioral/opensearch/check_access_denied_precedes_not_found.py"
+      }
+    ],
+    "es:DescribeInboundCrossClusterSearchConnections": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "es:DescribeOutboundCrossClusterSearchConnections": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "es:DescribePackages": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "es:DescribeReservedElasticsearchInstanceOfferings": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "es:DescribeReservedElasticsearchInstances": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "es:GetCompatibleElasticsearchVersions": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "es:GetMigration": [
+      {
+        "resource": "arn:${Partition}:opensearch:${Region}:${Account}:application/*",
+        "check": "behavioral/opensearch/check_access_denied_precedes_not_found.py"
+      }
+    ],
+    "es:GetPackageVersionHistory": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "check": "behavioral/opensearch/check_get_package_version_history_access_denied_cross_account.py"
+      }
+    ],
+    "es:ListDomainNames": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "es:ListElasticsearchVersions": [
+      {
+        "resource": "arn:${Partition}:es:${Region}:${Account}:domain/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "events:ListEventBuses": [
+      {
+        "resource": "arn:${Partition}:events:${Region}:${Account}:event-bus/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "events:ListEventSources": [
+      {
+        "resource": "arn:${Partition}:events:${Region}::event-source/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "events:ListRules": [
+      {
+        "resource": "arn:${Partition}:events:${Region}:${Account}:rule/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "fms:GetAdminAccount": [
+      {
+        "resource": "arn:${Partition}:fms:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "fms:GetNotificationChannel": [
+      {
+        "resource": "arn:${Partition}:fms:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "fms:ListMemberAccounts": [
+      {
+        "resource": "arn:${Partition}:fms:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "fms:ListPolicies": [
+      {
+        "resource": "arn:${Partition}:fms:${Region}:${Account}:policy/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "fsx:DescribeBackups": [
+      {
+        "resource": "arn:${Partition}:fsx:${Region}:${Account}:backup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "fsx:DescribeDataRepositoryTasks": [
+      {
+        "resource": "arn:${Partition}:fsx:${Region}:${Account}:task/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "fsx:DescribeFileSystems": [
+      {
+        "resource": "arn:${Partition}:fsx:${Region}:${Account}:file-system/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "glacier:ListVaults": [
+      {
+        "resource": "arn:${Partition}:glacier:${Region}:${Account}:vaults/",
+        "newest": "2020-04-11"
+      }
+    ],
+    "guardduty:CreateCustomDetectionRuleAssociation": [
+      {
+        "resource": "arn:${Partition}:guardduty:${Region}:${Account}:detection-rule/custom/${RuleId}/association/*",
+        "check": "behavioral/guardduty/check_create_custom_detection_rule_association_without_permission_denied.py"
+      }
+    ],
+    "guardduty:CreateInvestigation": [
+      {
+        "resource": "arn:${Partition}:guardduty:${Region}:${Account}:detector/${DetectorId}/investigation",
+        "check": "behavioral/guardduty/check_create_investigation_without_permission_denied.py"
+      }
+    ],
+    "guardduty:GetCustomDetectionRule": [
+      {
+        "resource": "arn:${Partition}:guardduty:${Region}:${Account}:*",
+        "check": "behavioral/guardduty/check_get_custom_detection_rule_cross_account_denied.py"
+      }
+    ],
+    "guardduty:UpdateIPSet": [
+      {
+        "resource": "arn:${Partition}:guardduty:${Region}:${Account}:detector/${DetectorId}/ipset/${IpSetId}",
+        "check": "behavioral/guardduty/check_update_ipset_without_permission_denied.py"
+      }
+    ],
+    "iam:CreateUser": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:user/${UserName}",
+        "check": "behavioral/iam/check_session_policy_intersects_the_role_policy.py"
+      }
+    ],
+    "iam:ListGroups": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:group/",
+        "check": "behavioral/iam/check_op_contract_list_groups_missing_permission_denied.py"
+      }
+    ],
+    "iam:ListInstanceProfiles": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:instance-profile/",
+        "check": "behavioral/iam/check_op_contract_list_instance_profiles_missing_permission_denied.py"
+      }
+    ],
+    "iam:ListOpenIDConnectProviders": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:oidc-provider/*",
+        "check": "behavioral/iam/check_op_contract_list_open_id_connect_providers.py"
+      }
+    ],
+    "iam:ListRoles": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:role/",
+        "check": "behavioral/eks-auth/check_pod_identity_credentials_scoped_to_role_permissions_rejected.py"
+      }
+    ],
+    "iam:ListSAMLProviders": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:saml-provider/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "iam:ListServerCertificates": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:server-certificate/",
+        "newest": "2020-10-06"
+      }
+    ],
+    "iam:ListUsers": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:user${PathPrefix}",
+        "check": "behavioral/iam/check_op_contract_list_users_live_enforcement_denied.py"
+      },
+      {
+        "resource": "arn:${Partition}:iam::${Account}:user/",
+        "check": "behavioral/iam/check_op_contract_list_users_missing_permission_denied.py"
+      }
+    ],
+    "iam:ListVirtualMFADevices": [
+      {
+        "resource": "arn:${Partition}:iam::${Account}:mfa/",
+        "newest": "2020-10-06"
+      }
+    ],
+    "iot:ListTunnels": [
+      {
+        "resource": "arn:${Partition}:iot:${Region}:${Account}:tunnel/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "ivs:CreateChannel": [
+      {
+        "resource": "arn:${Partition}:ivs:${Region}:${Account}:channel/*",
+        "check": "behavioral/ivs/check_create_channel_missing_permission_rejected.py"
+      }
+    ],
+    "kafka:TagResource": [
+      {
+        "resource": "arn:${Partition}:kafka:${Region}:${Account}:replicator/*",
+        "check": "behavioral/iam__kafka/check_create_replicator_tags_without_tag_resource_permission_denied.py"
+      }
+    ],
+    "kinesis:DescribeLimits": [
+      {
+        "resource": "arn:${Partition}:kinesis:${Region}:${Account}:stream/null",
+        "newest": "2020-10-06"
+      }
+    ],
+    "kinesis:ListShards": [
+      {
+        "resource": "arn:${Partition}:kinesis:${Region}:${Account}:stream/null",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lex:GetBots": [
+      {
+        "resource": "arn:${Partition}:lex:${Region}:${Account}:bot:*",
+        "newest": "2020-05-25"
+      }
+    ],
+    "lex:GetIntents": [
+      {
+        "resource": "arn:${Partition}:lex:${Region}:${Account}:intent:*",
+        "newest": "2020-05-25"
+      }
+    ],
+    "lightsail:CreateInstances": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2019-08-11"
+      }
+    ],
+    "lightsail:CreateInstancesFromSnapshot": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-09-25"
+      }
+    ],
+    "lightsail:CreateKeyPair": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2018-11-26"
+      }
+    ],
+    "lightsail:GetActiveNames": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetBlueprints": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetBundles": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetCloudFormationStackRecords": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetDiskSnapshot": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-05-06"
+      }
+    ],
+    "lightsail:GetDiskSnapshots": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetDisks": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetDomains": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetExportSnapshotRecords": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetInstanceSnapshot": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-05-06"
+      }
+    ],
+    "lightsail:GetInstanceSnapshots": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetInstances": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetKeyPairs": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetLoadBalancers": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetOperations": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetRegions": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetRelationalDatabaseBlueprints": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetRelationalDatabaseBundles": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetRelationalDatabaseSnapshots": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetRelationalDatabases": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "lightsail:GetStaticIps": [
+      {
+        "resource": "arn:${Partition}:lightsail:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "logs:DescribeDestinations": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group::log-stream:",
+        "newest": "2020-10-06"
+      }
+    ],
+    "logs:DescribeExportTasks": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group::log-stream:",
+        "newest": "2020-10-06"
+      }
+    ],
+    "logs:DescribeLogGroups": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group::log-stream:",
+        "check": "behavioral/cloudtrail/check_lookup_events_records_a_denied_call_with_errorcode_and_correlates_the_sdk_request_id.py"
+      }
+    ],
+    "logs:DescribeMetricFilters": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group:null:log-stream:",
+        "newest": "2020-10-07"
+      }
+    ],
+    "logs:DescribeQueries": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group:null:log-stream:",
+        "newest": "2020-10-06"
+      }
+    ],
+    "logs:DescribeQueryDefinitions": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group::log-stream:",
+        "newest": "2020-07-24"
+      }
+    ],
+    "logs:DescribeResourcePolicies": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group::log-stream:",
+        "check": "behavioral/logs/check_describe_resource_policies_without_permission_denied_policy_unexposed.py"
+      }
+    ],
+    "logs:GetLogRecord": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group::log-stream:",
+        "newest": "2020-09-21"
+      }
+    ],
+    "logs:GetStorageTierPolicy": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group:*",
+        "check": "behavioral/logs/check_get_storage_tier_policy_access_denied_without_permission.py"
+      }
+    ],
+    "logs:PutMetricFilter": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group:CloudTrail/DefaultLogGroup:log-stream:",
+        "newest": "2020-02-28"
+      }
+    ],
+    "logs:TestMetricFilter": [
+      {
+        "resource": "arn:${Partition}:logs:${Region}:${Account}:log-group::log-stream:",
+        "newest": "2020-09-21"
+      }
+    ],
+    "mediapackage-vod:CreatePackagingGroup": [
+      {
+        "resource": "arn:${Partition}:mediapackage-vod:${Region}:${Account}:packaging-groups/*",
+        "check": "behavioral/mediapackage-vod/check_create_packaging_group_missing_permission_rejected.py"
+      }
+    ],
+    "mediastore:DescribeContainer": [
+      {
+        "resource": "arn:${Partition}:mediastore:${Region}:${Account}:container/null",
+        "newest": "2020-10-06"
+      }
+    ],
+    "mgh:ListApplicationStates": [
+      {
+        "resource": "arn:${Partition}:mgh:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "mgh:ListMigrationTasks": [
+      {
+        "resource": "arn:${Partition}:mgh:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "mgh:ListProgressUpdateStreams": [
+      {
+        "resource": "arn:${Partition}:mgh:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "mgn:CreateLaunchConfigurationTemplate": [
+      {
+        "resource": "arn:${Partition}:mgn:${Region}:${Account}:launch-configuration-template/*",
+        "check": "behavioral/mgn/check_create_launch_configuration_template_access_denied_rejected.py"
+      }
+    ],
+    "mgn:CreateReplicationConfigurationTemplate": [
+      {
+        "resource": "arn:${Partition}:mgn:${Region}:${Account}:replication-configuration-template/*",
+        "check": "behavioral/mgn/check_replication_configuration_template_access_denied_rejected.py"
+      }
+    ],
+    "nova-act:CreateWorkflowDefinition": [
+      {
+        "resource": "arn:${Partition}:nova-act:${Region}:${Account}:workflow-definition/${name}",
+        "check": "behavioral/nova-act/check_access_denied_without_permission_rejected.py"
+      }
+    ],
+    "opsworks-cm:DescribeBackups": [
+      {
+        "resource": "arn:${Partition}:opsworks-cm:${Region}:${Account}:backup/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "opsworks-cm:DescribeServers": [
+      {
+        "resource": "arn:${Partition}:opsworks-cm:${Region}:${Account}:server/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "osis:ValidatePipeline": [
+      {
+        "resource": "arn:${Partition}:osis:${Region}:${Account}:*",
+        "check": "behavioral/osis/check_validate_pipeline_missing_permission_rejected.py"
+      }
+    ],
+    "payments:GetAccountBalance": [
+      {
+        "resource": "arn:${Partition}:payments:${Region}:${Account}:*:*",
+        "check": "behavioral/payments/check_account_balance_malformed_request_denied_before_validation.py"
+      }
+    ],
+    "payments:GetPaymentStatus": [
+      {
+        "resource": "arn:${Partition}:payments:${Region}:${Account}:*:*",
+        "check": "behavioral/payments/check_financial_record_list_denied_without_payment_status_permission.py"
+      }
+    ],
+    "pca-connector-ad:CreateConnector": [
+      {
+        "resource": "arn:${Partition}:pca-connector-ad:${Region}:${Account}:connector/*",
+        "check": "behavioral/pca-connector-ad/check_create_connector_missing_iam_permission_rejected.py"
+      }
+    ],
+    "rds:DescribeDBClusterEndpoints": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:cluster-endpoint:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "rds:DescribeDBClusterParameterGroups": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:cluster-pg:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "rds:DescribeDBClusterSnapshots": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "rds:DescribeDBClusters": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:cluster:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "rds:DescribeDBInstances": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:db:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "rds:DescribeDBParameterGroups": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:pg:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "rds:DescribeDBSecurityGroups": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:secgrp:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "rds:DescribeDBSnapshots": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:snapshot:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "rds:DescribeDBSubnetGroups": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:subgrp:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "rds:DescribeEventSubscriptions": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:es:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "rds:DescribeGlobalClusters": [
+      {
+        "resource": "arn:${Partition}:rds::${Account}:global-cluster:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "rds:DescribeOptionGroups": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:og:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "rds:DescribeReservedDBInstances": [
+      {
+        "resource": "arn:${Partition}:rds:${Region}:${Account}:ri:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "redshift:DescribeClusterSnapshots": [
+      {
+        "resource": "arn:${Partition}:redshift:${Region}:${Account}:snapshot:*/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "redshift:DescribeClusterSubnetGroups": [
+      {
+        "resource": "arn:${Partition}:redshift:${Region}:${Account}:subnetgroup:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "redshift:DescribeClusters": [
+      {
+        "resource": "arn:${Partition}:redshift:${Region}:${Account}:cluster:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "redshift:DescribeEvents": [
+      {
+        "resource": "arn:${Partition}:redshift:${Region}:${Account}:event:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "redshift:DescribeSnapshotSchedules": [
+      {
+        "resource": "arn:${Partition}:redshift:${Region}:${Account}:snapshotschedule:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "redshift:DescribeUsageLimits": [
+      {
+        "resource": "arn:${Partition}:redshift:${Region}:${Account}:usagelimit:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "redshift:FailoverPrimaryCompute": [
+      {
+        "resource": "arn:${Partition}:redshift:${Region}:${Account}:cluster:${ClusterIdentifier}",
+        "check": "behavioral/redshift/check_failover_primary_compute_unauthorized_blocked.py"
+      }
+    ],
+    "rekognition:ListCollections": [
+      {
+        "resource": "arn:${Partition}:rekognition:${Region}:${Account}:collection/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "rum:BatchDeleteRumMetricDefinitions": [
+      {
+        "resource": "arn:${Partition}:rum:${Region}:${Account}:appmonitor/${AppMonitorName}",
+        "check": "behavioral/rum/check_batch_delete_metric_definitions_missing_permission_denied.py"
+      }
+    ],
+    "rum:PutRumMetricsDestination": [
+      {
+        "resource": "arn:${Partition}:rum:${Region}:${Account}:appmonitor/${AppMonitorName}",
+        "check": "behavioral/rum/check_put_rum_metrics_destination_access_denied.py"
+      }
+    ],
+    "sagemaker:InvokeEndpoint": [
+      {
+        "resource": "arn:${Partition}:sagemaker:${Region}:${Account}:endpoint/${EndpointName}",
+        "check": "behavioral/sagemaker-runtime/check_invoke_endpoint_missing_permission_rejected.py"
+      }
+    ],
+    "sagemaker:ListApps": [
+      {
+        "resource": "arn:${Partition}:sagemaker:${Region}:${Account}:app/*/*/*/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "sagemaker:ListDomains": [
+      {
+        "resource": "arn:${Partition}:sagemaker:${Region}:${Account}:domain/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "sagemaker:ListUserProfiles": [
+      {
+        "resource": "arn:${Partition}:sagemaker:${Region}:${Account}:user-profile/*/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "scheduler:ListSchedules": [
+      {
+        "resource": "arn:${Partition}:scheduler:${Region}:${Account}:schedule/*/*",
+        "check": "behavioral/ec2__scheduler/check_interface_endpoint_policy_serves_get_schedule_while_list_schedules_rejected.py"
+      }
+    ],
+    "servicecatalog:DescribeProduct": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "servicecatalog:DescribeProductAsAdmin": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "servicecatalog:DescribeProvisioningArtifact": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "servicecatalog:GetAWSOrganizationsAccessStatus": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "servicecatalog:ListAcceptedPortfolioShares": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "servicecatalog:ListPortfolios": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "servicecatalog:ListProvisionedProductPlans": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "servicecatalog:ListRecordHistory": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "servicecatalog:ListServiceActions": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "servicecatalog:ListTagOptions": [
+      {
+        "resource": "arn:${Partition}:servicecatalog:${Region}:${Account}:*/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "shield:DescribeEmergencyContactSettings": [
+      {
+        "resource": "arn:${Partition}:shield::${Account}:subscription/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "shield:DescribeProtection": [
+      {
+        "resource": "arn:${Partition}:shield::${Account}:protection/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "shield:DescribeSubscription": [
+      {
+        "resource": "arn:${Partition}:shield::${Account}:subscription/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "shield:GetSubscriptionState": [
+      {
+        "resource": "arn:${Partition}:shield::${Account}:subscription/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "shield:ListAttacks": [
+      {
+        "resource": "arn:${Partition}:shield::${Account}:attack/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "shield:ListProtections": [
+      {
+        "resource": "arn:${Partition}:shield::${Account}:protection/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "sns:GetSMSAttributes": [
+      {
+        "resource": "arn:${Partition}:sns:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "sns:GetSMSSandboxAccountStatus": [
+      {
+        "resource": "arn:${Partition}:sns:${Region}:${Account}:*",
+        "check": "behavioral/sns/check_authorization_error_explicit_deny_returns_correct_code.py"
+      }
+    ],
+    "sns:ListPhoneNumbersOptedOut": [
+      {
+        "resource": "arn:${Partition}:sns:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "sns:ListPlatformApplications": [
+      {
+        "resource": "arn:${Partition}:sns:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "sns:ListSubscriptions": [
+      {
+        "resource": "arn:${Partition}:sns:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "sns:ListTopics": [
+      {
+        "resource": "arn:${Partition}:sns:${Region}:${Account}:*",
+        "newest": "2020-10-07"
+      }
+    ],
+    "ssm-guiconnect:GetConnectionRecordingPreferences": [
+      {
+        "resource": "arn:${Partition}:ec2:${Region}:${Account}:instance/*",
+        "check": "behavioral/ssm-guiconnect/check_get_denied_without_iam_permission.py"
+      }
+    ],
+    "ssm-guiconnect:UpdateConnectionRecordingPreferences": [
+      {
+        "resource": "arn:${Partition}:ec2:${Region}:${Account}:instance/*",
+        "check": "behavioral/ssm-guiconnect/check_update_access_denied_reason_differs_for_iam_vs_jit_gate.py"
+      }
+    ],
+    "ssm:CreateOpsMetadata": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:opsmetadata/*",
+        "check": "behavioral/ssm/check_ops_metadata_create_duplicate_rejected.py"
+      }
+    ],
+    "ssm:DescribeActivations": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:DescribeAssociation": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:DescribeAutomationExecutions": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "ssm:DescribeAvailablePatches": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:DescribeInstanceInformation": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-07-28"
+      }
+    ],
+    "ssm:DescribeInventoryDeletions": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:DescribeMaintenanceWindowSchedule": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:DescribeMaintenanceWindows": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:DescribeOpsItems": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "ssm:DescribeParameters": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "check": "behavioral/iam__ssm__sts/check_describe_parameters_scoped_to_a_parameter_arn_denied.py"
+      }
+    ],
+    "ssm:DescribePatchBaselines": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:DescribePatchGroups": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:GetDefaultPatchBaseline": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:GetInventorySchema": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:GetParameter": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:parameter${Name}",
+        "check": "behavioral/lambda__ssm/check_function_role_scoped_to_parameter_path_reads_it_sibling_path_denied.py"
+      },
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:parameter/${Name}",
+        "check": "behavioral/cloudformation__lambda__ssm/check_sam_ssm_parameter_read_policy_other_parameter_denied.py"
+      }
+    ],
+    "ssm:ListAssociations": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "ssm:ListCommandInvocations": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:ListCommands": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:ListComplianceItems": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:ListComplianceSummaries": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:ListDocuments": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-07-28"
+      }
+    ],
+    "ssm:ListResourceComplianceSummaries": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:ListResourceDataSync": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "ssm:PutComplianceItems": [
+      {
+        "resource": "arn:${Partition}:ec2:${Region}:${Account}:instance/${ResourceId}",
+        "check": "behavioral/ssm/check_put_compliance_items_limit_exceeded_rejected.py"
+      }
+    ],
+    "ssm:PutInventory": [
+      {
+        "resource": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+        "check": "behavioral/ssm/check_put_inventory_unauthorized_principal_denied.py"
+      }
+    ],
+    "ssm:PutParameter": [
+      {
+        "resource": "arn:${Partition}:ssm:${Region}:${Account}:parameter${Name}",
+        "check": "behavioral/iam__ssm__sts/check_get_parameter_wildcard_action_authorizes_all_four_reads.py"
+      }
+    ],
+    "states:ListActivities": [
+      {
+        "resource": "arn:${Partition}:states:${Region}:${Account}:activity:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "states:ListStateMachines": [
+      {
+        "resource": "arn:${Partition}:states:${Region}:${Account}:stateMachine:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "states:RevealSecrets": [
+      {
+        "resource": "arn:${Partition}:states:${Region}:${Account}:*:*",
+        "check": "behavioral/iam__stepfunctions/check_test_state_reveal_secrets_requires_permission.py"
+      }
+    ],
+    "storagegateway:DescribeTapeArchives": [
+      {
+        "resource": "arn:${Partition}:storagegateway:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "storagegateway:ListAutomaticTapeCreationPolicies": [
+      {
+        "resource": "arn:${Partition}:storagegateway:${Region}:${Account}:*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "storagegateway:ListFileShares": [
+      {
+        "resource": "arn:${Partition}:storagegateway:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "storagegateway:ListGateways": [
+      {
+        "resource": "arn:${Partition}:storagegateway:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "storagegateway:ListTapes": [
+      {
+        "resource": "arn:${Partition}:storagegateway:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "storagegateway:ListVolumes": [
+      {
+        "resource": "arn:${Partition}:storagegateway:${Region}:${Account}:*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "swf:ListDomains": [
+      {
+        "resource": "arn:${Partition}:swf:${Region}:${Account}:/domain/*",
+        "newest": "2020-05-25"
+      }
+    ],
+    "timestream-influxdb:CreateDbParameterGroup": [
+      {
+        "resource": "arn:${Partition}:timestream-influxdb:${Region}:${Account}:db-parameter-group/*",
+        "check": "behavioral/timestream-influxdb/check_create_db_parameter_group_missing_permission_denied.py"
+      }
+    ],
+    "transfer:CreateServer": [
+      {
+        "resource": "arn:${Partition}:transfer:${Region}:${Account}:server/*",
+        "check": "behavioral/transfer/check_create_server_missing_permission_denied.py"
+      }
+    ],
+    "transfer:DescribeWebApp": [
+      {
+        "resource": "arn:${Partition}:transfer:${Region}:${Account}:webapp/${WebAppId}",
+        "check": "behavioral/transfer/check_describe_webapp_access_denied_unauthorized_caller.py"
+      }
+    ],
+    "transfer:ListServers": [
+      {
+        "resource": "arn:${Partition}:transfer:${Region}:${Account}:server/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "transfer:SendWorkflowStepState": [
+      {
+        "resource": "arn:${Partition}:transfer:${Region}:${Account}:workflow/${WorkflowId}",
+        "check": "behavioral/transfer/check_send_workflow_step_state_unauthorized_denied.py"
+      }
+    ],
+    "waf-regional:GetChangeToken": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:changetoken/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListActivatedRulesInRuleGroup": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:rulegroup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListByteMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:bytematchset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListGeoMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:geomatchset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListIPSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:ipset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListLoggingConfigurations": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:webacl/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListRateBasedRules": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:ratebasedrule/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListRegexMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:regexmatch/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListRegexPatternSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:regexpatternset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListRuleGroups": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:rulegroup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListRules": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:rule/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListSizeConstraintSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:sizeconstraintset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListSqlInjectionMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:sqlinjectionset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListSubscribedRuleGroups": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:rulegroup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf-regional:ListWebACLs": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:webacl/*",
+        "newest": "2020-06-10"
+      }
+    ],
+    "waf-regional:ListXssMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf-regional:${Region}:${Account}:xssmatchset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:GetChangeToken": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:changetoken/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListActivatedRulesInRuleGroup": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:rulegroup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListByteMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:bytematchset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListGeoMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:geomatchset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListIPSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:ipset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListLoggingConfigurations": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:webacl/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListRateBasedRules": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:ratebasedrule/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListRegexMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:regexmatch/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListRegexPatternSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:regexpatternset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListRuleGroups": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:rulegroup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListRules": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:rule/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListSizeConstraintSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:sizeconstraintset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListSqlInjectionMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:sqlinjectionset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListSubscribedRuleGroups": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:rulegroup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListWebACLs": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:webacl/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "waf:ListXssMatchSets": [
+      {
+        "resource": "arn:${Partition}:waf::${Account}:xssmatchset/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "workspaces:DescribeIpGroups": [
+      {
+        "resource": "arn:${Partition}:workspaces:${Region}:${Account}:workspaceipgroup/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "workspaces:DescribeWorkspaceBundles": [
+      {
+        "resource": "arn:${Partition}:workspaces:${Region}:${Account}:workspacebundle/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "workspaces:DescribeWorkspaceDirectories": [
+      {
+        "resource": "arn:${Partition}:workspaces:${Region}:${Account}:directory/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "workspaces:DescribeWorkspaceImages": [
+      {
+        "resource": "arn:${Partition}:workspaces:${Region}:${Account}:workspaceimage/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "workspaces:DescribeWorkspaces": [
+      {
+        "resource": "arn:${Partition}:workspaces:${Region}:${Account}:workspace/*",
+        "newest": "2020-10-06"
+      }
+    ],
+    "workspaces:DescribeWorkspacesConnectionStatus": [
+      {
+        "resource": "arn:${Partition}:workspaces:${Region}:${Account}:workspace/*",
+        "newest": "2020-10-06"
+      }
+    ]
+  }
+}

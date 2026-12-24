@@ -45,8 +45,9 @@ class SsmSourceSyncResourceArnTest {
             doAnswer(invocation -> { when(context.getEntityStream()).thenReturn(invocation.getArgument(0)); return null; })
                     .when(context).setEntityStream(any(InputStream.class));
             when(context.getHeaderString("X-Amz-Target")).thenReturn("AmazonSSM.GetParameter");
-            List<String> expected = List.of(operation.startsWith("List") ? "*"
-                    : "arn:" + partition + ":ssm:" + region + ":873033370000:resource-data-sync/ named source ");
+            // AWS is recorded to refuse the list on every Systems Manager resource of the account and Region.
+            List<String> expected = List.of("arn:" + partition + ":ssm:" + region + ":873033370000:"
+                    + (operation.startsWith("List") ? "*" : "resource-data-sync/ named source "));
             assertEquals(expected, builder.buildResources("ssm", "ssm:" + operation, context,
                     region, "873033370000", partition));
             JsonNode actualBody = mapper.readTree(context.getEntityStream());

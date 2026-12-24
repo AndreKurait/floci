@@ -5,6 +5,8 @@ import io.floci.aws.services.athena.AthenaService;
 import io.floci.aws.services.athena.AthenaStoredResourceArns;
 import io.floci.aws.services.dms.DmsService;
 import io.floci.aws.services.dms.DmsStoredResourceArns;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
@@ -17,6 +19,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -27,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -984,7 +988,7 @@ class RequestResourcesTest {
         }
         assertEquals(List.of(prefix + "enabledcontrol/*"), of("controltower:EnableControl",
                 json("{\"controlIdentifier\":\"arn:aws:controlcatalog:::control/catalog-one\"}")));
-        assertTrue(RequestResources.actsOnNoResource("controltower:ListLandingZones"));
+        assertEquals(List.of(prefix + "landingzone/*"), of("controltower:ListLandingZones", json("{}")));
         assertTrue(RequestResources.actsOnNoResource("controltower:CreateLandingZone"));
         assertEquals(List.of("arn:aws-us-gov:controltower:us-gov-west-1:111122223333:landingzone/zone-one"),
                 RequestResources.of("controltower:GetLandingZone", json("{\"landingZoneIdentifier\":\"zone-one\"}"),
@@ -1226,9 +1230,11 @@ class RequestResourcesTest {
 
     @Test
     void injectingADomainDoesNotScopeGlobalSwfOperationsOrAnUnknownOperation() {
-        for (String operation : List.of("swf:ListDomains", "swf:RegisterDomain", "swf:NoSuchOperation")) {
-            assertEquals(List.of(), of(operation, json("{\"name\":\"orders\",\"domain\":\"orders\"}")));
+        String request = "{\"name\":\"orders\",\"domain\":\"orders\"}";
+        for (String operation : List.of("swf:RegisterDomain", "swf:NoSuchOperation")) {
+            assertEquals(List.of(), of(operation, json(request)));
         }
+        assertEquals(List.of("arn:aws:swf:us-east-1:000000000000:/domain/*"), of("swf:ListDomains", json(request)));
     }
 
     @Test
@@ -2010,7 +2016,8 @@ class RequestResourcesTest {
      */
     @Test
     void aMemberIsReadAsItsHandlerReadsIt() {
-        assertEquals(List.of(), of("ecr:DescribeRepositories", json("{\"repositoryNames\":\"allowed\"}")));
+        assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/*"),
+                of("ecr:DescribeRepositories", json("{\"repositoryNames\":\"allowed\"}")));
         assertEquals(List.of("arn:aws:ecr:us-east-1:000000000000:repository/123",
                 "arn:aws:ecr:us-east-1:000000000000:repository/null"),
                 of("ecr:DescribeRepositories", json("{\"repositoryNames\":[123,{\"a\":1},null]}")));
@@ -3184,9 +3191,56 @@ class RequestResourcesTest {
                                 + "&SnapshotClusterIdentifier=source")));
     }
 
+    /** Only the resource AWS names for a request naming none is recorded, of the operation it refuses on it. */
+    @Test
+    void theRecordedResourceOfAnOperationIsEveryOneOfItsType() {
+        String servers = "arn:aws:transfer:us-east-1:000000000000:server/";
+
+        assertTrue(RequestResources.recordedOn("transfer:CreateServer", servers + "*"));
+        assertFalse(RequestResources.recordedOn("transfer:CreateServer", servers + "s-one"));
+        assertFalse(RequestResources.recordedOn("transfer:CreateServer", "*"));
+        assertFalse(RequestResources.recordedOn("transfer:DescribeServer", servers + "*"));
+        assertTrue(RequestResources.recordedOn("iam:ListRoles", "arn:aws:iam::000000000000:role/"));
+        assertTrue(RequestResources.recordedOn("bedrock:CreateGuardrail",
+                "arn:aws:bedrock:us-east-1:000000000000:guardrail/*"));
+        assertFalse(RequestResources.recordedOn("bedrock:CreateGuardrail",
+                "arn:aws:bedrock:us-east-1:000000000000:guardrail-profile/*"));
+    }
+
+    /**
+     * A request naming nothing that a statement on {@code *} allowed while it was checked on {@code *} is allowed by it
+     * on what AWS is recorded to refuse it on, which that statement covers, for every operation of the table so marked.
+     * Three of them are recorded for what each of their requests has to name, and stay on {@code *} without it.
+     */
+    @Test
+    void anAllowOnEveryResourceStillAllowsEachRecordedOperation() {
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        Set<String> recorded = RequestResourceMembers.table().recorded();
+        assertTrue(recorded.size() > 150, recorded.size() + " operations are recorded");
+        Set<String> onStar = new HashSet<>();
+        for (String operation : recorded) {
+            int colon = operation.indexOf(':');
+            String action = IamAuthorizedActions.actionFor(operation.substring(0, colon),
+                    operation.substring(colon + 1));
+            List<String> resources = RequestResources.ofBody(operation, JsonNodeFactory.instance.objectNode(), "aws",
+                    "us-east-1", "000000000000", null);
+            if (resources.isEmpty()) {
+                onStar.add(operation);
+            }
+            String everywhere = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\""
+                    + action + "\",\"Resource\":\"*\"}]}";
+            for (String resource : resources) {
+                assertEquals(IamPolicyEvaluator.Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(everywhere),
+                        action, resource, Map.of()), operation + " on " + resource);
+            }
+        }
+        assertEquals(Set.of("guardduty:CreateCustomDetectionRuleAssociation", "guardduty:CreateInvestigation",
+                "ssm:PutInventory"), onStar);
+    }
+
     @Test
     void aRequestNamingNoResourceOrOfANamespaceTheTableDoesNotReadIsCheckedOnStar() {
-        assertEquals(List.of(), of("ecr:DescribeRepositories", json("{}")));
+        assertEquals(List.of(), of("ecr:DescribeImageScanFindings", json("{}")));
         assertEquals(List.of(), of("ecr:GetAuthorizationToken", json("{}")));
         assertEquals(List.of(), of("ecr:NoSuchOperation", json("{\"repositoryName\":\"web\"}")));
         assertEquals(List.of(), of(null, json("{\"repositoryName\":\"web\"}")));

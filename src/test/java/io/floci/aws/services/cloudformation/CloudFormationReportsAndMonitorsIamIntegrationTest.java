@@ -61,24 +61,29 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
         String table = tables + "COST_AND_USAGE_REPORT";
         String create = "bcm-data-exports:CreateExport";
         String first = template(type, properties, "a", "");
-        // An export is made of the table its query selects from, and an update is of the export and of that table.
-        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, tables + "FOCUS_1_2_AWS")), first, create,
-                table);
+        String exports = "arn:aws:bcm-data-exports:us-east-1:" + account + ":export/";
+        // A create is checked on every export, as AWS refuses it, and on the table its query selects from; an update is
+        // of the export and of that table.
+        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, tables + "FOCUS_1_2_AWS"),
+                statement("Allow", create, exports + "*")), first, create, table);
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, table),
+                statement("Allow", create, exports + "one")), first, create, exports + "*");
         deleteStack(root);
         // An export of this table needs an action of CUR too, before anything is made.
         String put = "cur:PutReportDefinition";
-        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, table)), first, put, "*");
+        String makes = statement("Allow", create, exports + "*") + "," + statement("Allow", create, table);
+        assertCreateRefused(caller(STACKS_ONLY, makes), first, put, "*");
         cfnExports().body(not(containsString(name)));
         deleteStack(root);
-        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, table), statement("Allow", put, "*"),
-                statement("Deny", put, "*")), first, put, "*");
+        assertCreateRefused(caller(STACKS_ONLY, makes, statement("Allow", put, "*"), statement("Deny", put, "*")),
+                first, put, "*");
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, table), statement("Allow", put, "*")),
-                first, "CREATE_COMPLETE");
+        deploy("CreateStack", caller(STACKS_ONLY, makes, statement("Allow", put, "*")), first, "CREATE_COMPLETE");
         deleteStack(root);
         String focus = first.replace("COST_AND_USAGE_REPORT", "FOCUS_1_2_AWS");
-        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, tables + "FOCUS_1_2_AWS")), focus,
-                "CREATE_COMPLETE");
+        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, exports + "*"),
+                statement("Allow", create, tables + "FOCUS_1_2_AWS")), focus, "CREATE_COMPLETE");
         deleteStack(root);
         onlyThisOne(type, arn("bcm-data-exports", "export/"), null, List.of(table), "bcm-data-exports:UpdateExport",
                 "bcm-data-exports:TagResource", "bcm-data-exports:DeleteExport", properties);

@@ -186,14 +186,14 @@ class ApiGatewayIntegrationAuthorizerTest {
     }
 
     @Test
-    void aVerifiedCallerIsAskedForAListOnAnyResource() {
+    void aVerifiedCallerIsAskedForAListOnEveryTopic() {
         MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
         form.putSingle("Action", "ListTopics");
 
         assertEquals(Optional.empty(), tables().serviceFormRequestRefusalAs("sns", "ListTopics", form, "us-east-1",
                 "000000000000", caller));
 
-        verifyAsked("sns:ListTopics", "*");
+        verifyAsked("sns:ListTopics", "arn:aws:sns:us-east-1:000000000000:*");
     }
 
     @Test

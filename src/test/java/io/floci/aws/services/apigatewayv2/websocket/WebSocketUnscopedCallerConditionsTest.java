@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.IamConditionContextResolver;
@@ -217,8 +218,9 @@ class WebSocketUnscopedCallerConditionsTest {
                 ObjectNode request = mapper.createObjectNode().put("DomainName", "example.test")
                         .put("ValidationMethod", "DNS");
                 request.putArray("Tags").addObject().put("Key", "Purpose").put("Value", tagValue);
-                assertEquals("*", resources.requestChecks(action(), request,
-                        "aws", REGION, ACCOUNT, new PassedRoleLookups(null, List.of())).getFirst().resource());
+                assertEquals(AwsArnUtils.Arn.of("acm", REGION, ACCOUNT, "certificate/*").toString(),
+                        resources.requestChecks(action(), request, "aws", REGION, ACCOUNT,
+                                new PassedRoleLookups(null, List.of())).getFirst().resource());
                 assertEquals(List.of(tagValue), resources.requestChecks(action(), request,
                         "aws", REGION, ACCOUNT, new PassedRoleLookups(null,
                                 List.of())).getFirst().context().get("aws:RequestTag/Purpose"));

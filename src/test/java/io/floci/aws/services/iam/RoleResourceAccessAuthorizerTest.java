@@ -134,6 +134,28 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(needed(policy, "sqs:ListQueues", List.of()).isPresent(), equalTo(true));
     }
 
+    /**
+     * Every server is the resource AWS checks a CreateServer on, not one a part of the request leaves open: a grant on
+     * one server does not make another. The tags of the one made are on a server not known yet.
+     */
+    @Test
+    void anActionAwsIsRecordedToRefuseOnEveryResourceIsNeededOnThemAll() {
+        String servers = "arn:aws:transfer:us-east-1:" + ACCOUNT + ":server/";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["transfer:CreateServer","transfer:TagResource"],"Resource":"%s"}]}""";
+        String create = "transfer:CreateServer";
+
+        assertThat(needed(policy.formatted(servers + "s-one"), create, List.of()).orElse(""),
+                containsString("on resource: " + servers + "*"));
+        assertThat(needed(policy.formatted(servers + "s-one"), create, List.of(servers + "s-one")).orElse(""),
+                containsString("on resource: " + servers + "*"));
+        assertThat(needed(policy.formatted(servers + "*"), create, List.of()), equalTo(Optional.empty()));
+        assertThat(needed(policy.formatted("*"), create, List.of()), equalTo(Optional.empty()));
+        assertThat(tagged(policy.formatted(servers + "s-one"), create, "transfer:TagResource", "any"),
+                equalTo(Optional.empty()));
+    }
+
     @Test
     void aCallAuthorizedAsItsMethodIsNeededOnTheResourceItsRequestNames() {
         String policy = """

@@ -610,8 +610,11 @@ and `GetLogGroupFields` are authorized on the group `logGroupIdentifier` names a
 `AssociateKmsKey` and `DisassociateKmsKey` on the one `resourceIdentifier` names. A policy may write a log group's ARN
 with or without the trailing `:*`, as for every CloudWatch Logs action but `TagResource`, `UntagResource`,
 `ListTagsForResource`, `CreateLogStream` and `DeleteLogStream`. `StopQuery` has no resource type and is authorized
-on `*`. A request names a log group by a complete Logs ARN or by its name: a value that merely holds `:log-group:` is
-read as a name, which no log group has.
+on `*`. `DescribeLogGroups`, `DescribeDestinations`, `DescribeExportTasks`, `DescribeQueryDefinitions`,
+`DescribeResourcePolicies`, `GetLogRecord` and `TestMetricFilter` are authorized on
+`arn:aws:logs:<region>:<account>:log-group::log-stream:`, the resource AWS is recorded to refuse them on, whatever
+prefix or pattern they give. A request names a log group by a complete Logs ARN or by its name: a value that
+merely holds `:log-group:` is read as a name, which no log group has.
 
 `StartQuery` / `GetQueryResults` / `StopQuery` run a **subset** of the Logs Insights
 query language. As on AWS, `StartQuery` rejects a `queryString` longer than 10,000 characters
@@ -870,8 +873,10 @@ Reference lists for it, read from the request: an alarm by its `AlarmName` or ea
 `DashboardName` or each of its `DashboardNames`, as `arn:aws:cloudwatch::<account>:dashboard/<name>`,
 with no Region; a metric stream by its `Name` or each of its `Names`, as
 `arn:aws:cloudwatch:<region>:<account>:metric-stream/<name>`; and a tag call on its `ResourceARN`.
-`PutMetricData`, `GetMetricData`, `GetMetricStatistics`, `ListMetrics`, `ListDashboards` and
-`ListMetricStreams` name no resource and are checked on `*`, as is a `DescribeAlarms` naming no alarm.
+`PutMetricData`, `GetMetricData`, `GetMetricStatistics`, `ListMetrics` and `ListMetricStreams` name no
+resource and are checked on `*`. `ListDashboards` is checked on `dashboard/*`, `DescribeInsightRules` on
+`insight-rule/*`, and a `DescribeAlarms` or `DescribeAlarmHistory` naming no alarm on `alarm:*`, the resources
+AWS is recorded to refuse them on.
 A Query list is read as the handler reads it, every member it numbers in the order of the numbers,
 past a gap and in the bare `AlarmNames.N` spelling too, so each alarm, dashboard or stream a request
 acts on is checked, and each tag it passes is an `aws:RequestTag/<key>`.

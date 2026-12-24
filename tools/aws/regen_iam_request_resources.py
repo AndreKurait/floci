@@ -469,6 +469,11 @@ A request checked as another operation's action, giving a list of what that oper
 every resource of another, its format ending in `*` for the other's variable, names that type (`with_every_one`:
 Marketplace Discovery's SearchListings, on `AllListings`), and one listing what an account has, whose action requires a
 type (`REQUIRED_TYPE_SOURCE`), names every one of it (`with_every_required`: Budgets' DescribeBudgets, on `budget/*`).
+An action the reference gives no resource type, or none a request names, is one AWS may refuse on a resource all the
+same, which its evaluation suite and the CloudTrail logs of flaws.cloud record (`RECORDED_SOURCE`): the request is
+checked on it where it names nothing (`with_recorded`: States' ListStateMachines on `stateMachine:*`, RDS's
+DescribeDBInstances with no `DBInstanceIdentifier` on `db:*`). `recordedFormats` records the formats of those of no
+type of the reference (IAM's ListRoles on `role/`), and `recorded` marks the operations read so.
 A variable that no member fills, of a thing botocore documents with the one value it takes ("Fixed value:
 AWSMarketplace"), is that value (`fixed`, `with_single_values`: the catalog of a Discovery request).
 
@@ -536,6 +541,7 @@ import fetch_kms_conditions
 import fetch_lambda_permissions
 import fetch_mwaa_airflow_roles
 import fetch_rds_cluster_group_permissions
+import fetch_recorded_refusals
 import fetch_required_resource_types
 import fetch_resource_explorer_permissions
 import fetch_s3_tag_inheritance
@@ -1140,6 +1146,16 @@ _MEMBER_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 # (`with_used`: RunInstances' `SCENARIO: EC2-VPC-EBS` and the others). Nothing about an action is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 REQUIRED_TYPE_SOURCE = fetch_required_resource_types.OUTPUT
+# ---------------------------------------------------------------------------------------------------------------------
+# RECORDED_SOURCE: the resource AWS is recorded to refuse an action on, by its evaluation suite or by the CloudTrail logs
+# of flaws.cloud, where the record names every resource of a type or the one a member of the request names.
+#
+# The Service Reference gives such an action no resource type, or gives one no member of the request names: AWS checks
+# States' ListStateMachines on `stateMachine:*`, IAM's ListRoles on `role/` and RDS's DescribeDBInstances of no name on
+# `db:*`, where the reference would have each checked on `*`, which no statement on that resource matches. Its file is
+# written by its own script from the two, unchanged, and the generator only reads it (`with_recorded`).
+# ---------------------------------------------------------------------------------------------------------------------
+RECORDED_SOURCE = fetch_recorded_refusals.OUTPUT
 # A resource a permissions row's list names, after the action it is checked as when it names one: "kms:ReEncryptFrom
 # on the KMS key used to decrypt", "The alias (in an IAM policy)"; an action checked on no resource names none ("in an
 # IAM policy in the replica Region").
@@ -6442,16 +6458,22 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
                           | defined_types(models, operation.split(":", 1)[1], types, resources))
     resources = with_batched(resources, operation, upstream["action"], types, formats, models)
     resources = with_every_one(resources, types, formats)
+    read = resources
+    # The formats of the resources AWS is recorded to refuse it on beside the reference's, whose types alone it makes.
+    known_formats = {**recorded_formats(upstream["action"], formats), **formats}
+    if actions is None:
+        resources = with_recorded(read, operation, upstream["action"], types, known_formats, models)
+    recorded = resources != read
     resources = with_every_required(resources, operation, formats, required,
                                     account_members(models, operation.split(":", 1)[1]),
                                     uri_labels(models, operation.split(":", 1)[1]))
     resources = with_required_container(resources, formats, required)
-    resources = with_single_values(resources, formats, single_values(models))
+    resources = with_single_values(resources, known_formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
     resources = with_map_fields(resources, types, formats, held_fields(models, operation.split(":", 1)[1]))
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
-             "resources": resources}
+             "resources": resources, **({"recorded": True} if recorded else {})}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
     if unread:
         entry["unread"] = unread
@@ -6536,6 +6558,126 @@ def with_every_one(resources: list[dict], types: list[str], formats: dict[str, s
         return resources
     each = {re.sub(r"\$\{\w+}$", "*", format_) for format_ in formats.values() if format_.endswith("}")}
     return [{"type": kind, "fill": {}} for kind in types if formats.get(kind) in each]
+
+
+_RECORDED: dict[str, list[dict]] | None = None
+# What botocore documents a member a request may leave out with where AWS reads the path of every resource instead:
+# IAM's `PathPrefix`, "If it is not included, it defaults to a slash (/), listing all roles".
+EVERY_PATH_RE = re.compile(r"\bdefaults to a slash \(/\)")
+PATH_PREFIX = "${PathPrefix}"
+# Each part of an ARN's resource a request or a wildcard gives, the variable's name for one a request does.
+NAMED_PART_RE = re.compile(r"\$\{(\w+)}|\*")
+
+
+def recorded_refusals(action: str) -> list[str]:
+    """The resources AWS is recorded to refuse the action on (`RECORDED_SOURCE`), each an ARN with a variable for each
+    member of the request naming it."""
+    global _RECORDED
+    if _RECORDED is None:
+        _RECORDED = json.loads(RECORDED_SOURCE.read_text(encoding="utf-8"))["refusals"]
+    return [refusal["resource"] for refusal in _RECORDED.get(action, [])]
+
+
+def every_one_of(arn: str) -> str:
+    """The ARN or ARN format, a wildcard for each variable a request fills."""
+    return VARIABLE_RE.sub(lambda found: found[0] if found[1] in KNOWN_VARIABLES else "*", arn)
+
+
+def recorded_type(arn: str, formats: dict[str, str]) -> str:
+    """The resource type a recorded resource is of: the reference's one whose format it has, or for none, or several,
+    one named as the resource part it is recorded with (`role/`)."""
+    kinds = [kind for kind, format_ in formats.items() if every_one_of(format_) == every_one_of(arn)]
+    return kinds[0] if len(kinds) == 1 else _resource(arn)
+
+
+def recorded_formats(action: str, formats: dict[str, str]) -> dict[str, str]:
+    """The ARN format of each resource the action is recorded to be refused on that is of no type of the reference
+    (`recorded_type`), by the name it is given, and of the path a request may name in place of the slash one ends in
+    (`role/`, `role${PathPrefix}`)."""
+    recorded = [arn for arn in recorded_refusals(action) if recorded_type(arn, formats) == _resource(arn)]
+    paths = [arn.removesuffix("/") + PATH_PREFIX for arn in recorded if arn.endswith("/")]
+    return {_resource(arn): arn for arn in recorded + paths}
+
+
+def used_recorded_formats(operations: dict[str, dict], formats: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+    """The formats of the types `operations` name that are none of `formats`, the reference's and the routes', but
+    recorded ones (`recorded_formats`), by namespace."""
+    found: dict[str, dict[str, str]] = {}
+    for operation, entry in operations.items():
+        known = formats.get(namespace_of(operation), {})
+        recorded = recorded_formats(entry["action"], known)
+        for kind in sorted({kind for resource in entry["resources"] for kind in _kinds(resource)} - set(known)):
+            if kind in recorded:
+                found.setdefault(namespace_of(operation), {})[kind] = recorded[kind]
+    return {namespace: dict(sorted(kinds.items())) for namespace, kinds in sorted(found.items())}
+
+
+def members_naming(resources: list[dict]) -> set[str] | None:
+    """The members the resources are named by, each as a condition names it, none given being none of them named; None
+    where a request giving none of them may name one all the same, or a field of a list's structures names one."""
+    members: set[str] = set()
+    for resource in resources:
+        paths = [resource["arn"]] if "arn" in resource else [*resource.get("fill", {}).values(), *resource.get("find", [])]
+        if not paths or set(resource) - {"type", "types", "arn", "fill", "find", "account", "arnOf", "partialArn",
+                                         "unqualified"} \
+                or not all(LISTED_WHEN_RE.match(path) or "[" not in path and WHEN_PATH_RE.match(path) for path in paths):
+            return None
+        members |= set(paths)
+    return members
+
+
+def with_recorded(resources: list[dict], operation: str, action: str, types: list[str], formats: dict[str, str],
+                  models: dict[str, dict]) -> list[dict]:
+    """The resources, and those AWS is recorded to refuse the action on (`recorded_refusals`), for the operation of its
+    name.
+
+    One a member of the request names is it for a request giving that member. One naming every resource of a type is it
+    for a request naming none of the resources, which the reference would have checked on `*`: of any request where the
+    reference gives the action no type a member names (States' ListStateMachines, `stateMachine:*`), and of one giving
+    none of the members naming one otherwise (RDS's DescribeDBInstances with no `DBInstanceIdentifier`, `db:*`). One of
+    a type the reference does not list for the action is it beside the others where the request recorded named one of
+    them, giving a member it must, or creates it (Bedrock's CreateGuardrail, `guardrail/*`).
+
+    A member botocore documents as `/` when left out stands in the place of the slash a recorded resource ends in: a
+    check of AWS's suite has IAM's ListUsers refused on `user/`, and with a `PathPrefix` on `user<PathPrefix>`. A
+    `null`, which AWS writes for the name a request leaves out, is recorded of a request leaving it out alone."""
+    name = operation.split(":", 1)[1]
+    inputs = [model["shapes"][spec["input"]["shape"]].get("members", {}) for model in models.values()
+              if "input" in (spec := model["operations"].get(name, {}))]
+    given = set().union(*inputs)
+    named, whole = [], []
+    for arn in recorded_refusals(action) if action == operation else []:
+        kind = recorded_type(arn, formats)
+        members = [variable for variable in VARIABLE_RE.findall(arn) if variable not in KNOWN_VARIABLES]
+        if not members:
+            whole.append({"type": kind, "fill": {}})
+        elif set(members) <= given:
+            pairs = zip(NAMED_PART_RE.findall(_resource(formats[kind])), NAMED_PART_RE.findall(_resource(arn)), strict=True)
+            named.append({"type": kind, "fill": {variable: member for variable, member in pairs if member}})
+    if len(whole) > 1:
+        raise ValueError(f"{operation} is recorded to be refused on every resource of {len(whole)} types")
+    if not whole:
+        return resources or named
+    row = {**whole[0], **{"account": resource["account"] for resource in resources
+                          if "account" in resource and resource.get("type") == whole[0]["type"]}}
+    if any(resource.get("type") == row["type"] and resource["fill"] == {} for resource in resources):
+        return resources
+    naming = members_naming(resources) if resources else set()
+    required = {written for member in required_members(models, name) for written in (member, member + "[]")}
+    if resources:
+        listed = row["type"] in types or row["type"] == _resource(formats[row["type"]])
+        if not listed and (name.startswith("Create") or naming is not None and naming & required):
+            return resources + [row]
+        if naming is None or naming & required:
+            return resources
+    elif re.search(r":null(?::|$)|/null$", formats[row["type"]]):
+        return named if given else [row]
+    paths = sorted({member for members in inputs for member, spec in members.items()
+                    if EVERY_PATH_RE.search(spec.get("documentation") or "")})
+    if not resources and not named and len(paths) == 1 and formats[row["type"]].endswith("/"):
+        named = [{"type": row["type"].removesuffix("/") + PATH_PREFIX, "fill": {"PathPrefix": paths[0]}}]
+    naming |= {member for resource in named for member in resource["fill"].values()}
+    return resources + named + [{**row, "when": {member: [None] for member in sorted(naming)}} if naming else row]
 
 
 # The name of an operation answering what an account has, by the things it lists: `DescribeBudgets`, `SearchDashboards`,
@@ -11690,6 +11832,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                   if namespace not in NAMESPACES and namespace not in NOT_COVERED),
         "arnFormats": formats,
         "pathFormats": path_formats,
+        "recordedFormats": used_recorded_formats(operations, merged_formats(formats, path_formats)),
         "resourceTagKeys": tag_keys,
         "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
@@ -12177,6 +12320,12 @@ def named_by_word(word: str, formats: dict[str, str]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def merged_formats(formats: dict[str, dict[str, str]], more: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+    """Each namespace's ARN formats of both."""
+    return {namespace: {**formats.get(namespace, {}), **more.get(namespace, {})}
+            for namespace in sorted(set(formats) | set(more))}
+
+
 def _resource(arn_format: str) -> str:
     """The resource part of an ARN format, past its fifth colon."""
     return arn_format.split(":", 5)[5]
@@ -12211,7 +12360,7 @@ def _check_overrides(covered: dict[str, dict]) -> None:
 def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
-    for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
+    for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats", "recordedFormats",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys",
                 "resourceKeys", "madeResourceKeys", "unlistedResourceKeys", "unlistedResourceKeysBasis",
                 "inheritedKeys", "inheritedAs",
@@ -12257,8 +12406,8 @@ WHEN_PATH_RE = re.compile(r"^" + IN_STRUCTURE
                           + r"[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)+|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
 # A field of a structure that may hold others of its own kind, or of each of a list's, wherever in it the field is.
 ANY_DEPTH = r"[A-Za-z][A-Za-z0-9_]*(?:\[])?\.\*\*(?:\.[A-Za-z][A-Za-z0-9_]*){1,2}"
-# A top-level list of values a resource is named `unless` the request gives none of (`Name[]`, only `[None]`, only
-# for `unless`).
+# A top-level list of values a resource is named `when`, found by none itself, or `unless` the request gives none of
+# (`Name[]`, only `[None]`).
 LISTED_WHEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\[]$")
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
 BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
@@ -12308,9 +12457,17 @@ def validate(document: dict) -> list[str]:
             for namespace, kinds in path_formats.items()):
         return ["pathFormats is not an ARN format for each route type, of no reference type's name, of namespaces the "
                 "file reads routes of by their method"]
-    # A route type is a resource type as the reference's are, wherever the file names one.
-    formats = {namespace: {**formats.get(namespace, {}), **path_formats.get(namespace, {})}
-               for namespace in sorted(set(formats) | set(path_formats))}
+    # A route type is a resource type as the reference's are, wherever the file names one, and so is a recorded one.
+    formats = merged_formats(formats, path_formats)
+    recorded_kinds = document.get("recordedFormats", {})
+    if not isinstance(recorded_kinds, dict) or set(recorded_kinds) - set(namespaces) or not all(
+            isinstance(kinds, dict) and kinds and all(
+                kind not in formats.get(namespace, {}) and isinstance(arn, str) and arn.startswith("arn:${Partition}:")
+                and arn.count(":") >= 5 and _resource(arn) == kind for kind, arn in kinds.items())
+            for namespace, kinds in recorded_kinds.items()):
+        return ["recordedFormats is not the ARN format of each recorded resource of no type, by its resource part, of "
+                "namespaces the file reads"]
+    formats = merged_formats(formats, recorded_kinds)
     if list(operations) != sorted(operations):
         problems.append("operations is not sorted")
     unread = document.get("unreadActions", {})
@@ -12505,7 +12662,7 @@ def validate(document: dict) -> list[str]:
             continue
         if not isinstance(entry, dict) or not {"action", "types", "resources"} <= set(entry) <= {
                 "action", "types", "actions", "resources", "creates", "makes", "located", "locatedApart", "targets",
-                "forwarded", "ec2Query", "queryLists", "unread", "inherits"}:
+                "forwarded", "ec2Query", "queryLists", "unread", "inherits", "recorded"}:
             problems.append(f"{operation} is not an action, its types and its resources")
             continue
         if not isinstance(entry["action"], str) or not OPERATION_RE.match(entry["action"]) \
@@ -12515,6 +12672,8 @@ def validate(document: dict) -> list[str]:
         if not isinstance(types, list) or not all(isinstance(kind, str) for kind in types):
             problems.append(f"{operation} has no list of resource types")
             continue
+        if "recorded" in entry and (entry["recorded"] is not True or not entry["resources"]):
+            problems.append(f"{operation} is recorded as {entry['recorded']!r}, which is not true beside resources")
         if "inherits" in entry and not _valid_inherits(entry["inherits"], types):
             problems.append(f"{operation} takes the parameters of {entry['inherits']!r}, no thing of a type it acts on "
                             f"named by members of its request")
@@ -12544,6 +12703,11 @@ def validate(document: dict) -> list[str]:
             # A measured entry may name a type the reference omits for the action; MEASURED's admission checks
             # (see `measured_resources`) say when it may.
             measured = set(_kinds(resource)) if isinstance(resource, dict) and operation in MEASURED else set()
+            # So may a resource AWS is recorded to refuse the action on (`--check` says whether it is the one
+            # `with_recorded` reads).
+            known = formats.get(namespace, {})
+            measured |= {recorded_type(arn, known) for arn in recorded_refusals(entry["action"])} \
+                | set(recorded_formats(entry["action"], known))
             # A route authorized by its method names the type of its path, which its action may not list (`--check`
             # says whether it is the one its path is).
             routed = set(formats.get(namespace, {})) if namespace in PATH_SOURCES else set()
@@ -12826,8 +12990,9 @@ def _conditions_problems(operation: str, kinds: list[str], resource: dict) -> li
     for key in ("when", "unless"):
         when = resource.get(key, {})
         if not isinstance(when, dict) or not all(
-                key == "unless" and isinstance(path, str) and values == [None]
-                and (LISTED_WHEN_RE.match(path) or re.fullmatch(ANY_DEPTH, path))
+                isinstance(path, str) and values == [None]
+                and (LISTED_WHEN_RE.match(path) and (key == "unless" or read is None)
+                     or key == "unless" and re.fullmatch(ANY_DEPTH, path))
                 or isinstance(path, str) and WHEN_PATH_RE.match(path) and isinstance(values, list)
                 and values and all(value is None or isinstance(value, str) for value in values)
                 and ("[]" not in path or isinstance(read, str)
@@ -12982,6 +13147,11 @@ def derive(document: dict, data: Path) -> list[str]:
     if document.get("pathFormats", {}) != path_formats:
         problems.append(f"the file gives {json.dumps(document.get('pathFormats', {}))} as route types, the path "
                         f"sources and botocore give {json.dumps(path_formats)}")
+    recorded_kinds = used_recorded_formats(document["operations"],
+                                           merged_formats(document["arnFormats"], path_formats))
+    if document.get("recordedFormats", {}) != recorded_kinds:
+        problems.append(f"the file gives {json.dumps(document.get('recordedFormats', {}))} as recorded resources of no "
+                        f"type, {RECORDED_SOURCE.relative_to(REPO_ROOT)} gives {json.dumps(recorded_kinds)}")
     models_by_namespace: dict[str, dict] = {}
 
     def namespace_models(namespace: str) -> dict:
@@ -13169,6 +13339,12 @@ def verify_required_type_source() -> list[str]:
             f"{source['_source']['fetcher']}"] if changed else []
 
 
+def verify_recorded_source() -> list[str]:
+    """What the vendored refusals (`RECORDED_SOURCE`) say and AWS's evaluation suite no longer does."""
+    return [f"{claim}: run {json.loads(RECORDED_SOURCE.read_text(encoding='utf-8'))['_source']['fetcher']}"
+            for claim in fetch_recorded_refusals.verify()]
+
+
 def verify_permission_actions(vendored: dict, documents: list[dict]) -> list[str]:
     """An operation checked as several actions whose actions the Service Reference no longer gives those types."""
     actions = {f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
@@ -13300,6 +13476,7 @@ def main(argv: list[str] | None = None) -> int:
             served = namespace_of(dataset_events()["endpoint"]["action"])
             untrue += verify_sources({served: DATASET_SOURCE}, {served: fetch_cloudwatch_dataset_events})
             untrue += verify_required_type_source()
+            untrue += verify_recorded_source()
             untrue += verify_smithy_source()
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

@@ -238,7 +238,7 @@ class ResourceArnBuilderTest {
 
     @ParameterizedTest
     @CsvSource({"aws,us-east-1", "aws-us-gov,us-gov-west-1", "aws-cn,cn-north-1"})
-    void rdsGroupLifecycleUsesTheNamedGroupAndUnfilteredListsRemainWildcard(String partition, String region) {
+    void rdsGroupLifecycleUsesTheNamedGroupAndUnfilteredListsEveryOne(String partition, String region) {
         String prefix = "arn:" + partition + ":rds:" + region + ":" + ACCOUNT + ":";
         for (String[] group : List.of(new String[]{"DBParameterGroup", "pg"},
                 new String[]{"DBClusterParameterGroup", "cluster-pg"}, new String[]{"DBSubnetGroup", "subgrp"})) {
@@ -249,8 +249,8 @@ class ResourceArnBuilderTest {
                         builder.buildResources("rds", "rds:" + action, ctx, region, ACCOUNT, partition), action);
             }
             setFormBody("");
-            assertEquals(List.of("*"), builder.buildResources("rds", "rds:Describe" + group[0] + "s",
-                    ctx, region, ACCOUNT, partition));
+            assertEquals(List.of(prefix + group[1] + ":*"), builder.buildResources("rds",
+                    "rds:Describe" + group[0] + "s", ctx, region, ACCOUNT, partition));
         }
         for (String action : List.of("AddTagsToResource", "RemoveTagsFromResource", "ListTagsForResource")) {
             setFormBody("ResourceName=" + prefix + "pg:owned");
@@ -661,7 +661,7 @@ class ResourceArnBuilderTest {
      */
     @Test
     void iamFallsBackToTheWildcardWhenTheRequestNamesNoResource() {
-        for (String form : List.of("Action=ListUsers", "Action=GetAccountSummary",
+        for (String form : List.of("Action=GetAccountSummary",
                 "Action=CreateAccountAlias&AccountAlias=corp", "Action=GetUser",
                 "Action=ChangePassword", "Action=SimulateCustomPolicy")) {
             assertEquals("*", resourceOf(builder, form), form);
@@ -1049,9 +1049,6 @@ class ResourceArnBuilderTest {
     /** ListServerCertificates names no certificate, nor does a delete leaving its name out: both are on {@code *}. */
     @Test
     void iamFallsBackToTheWildcardWhenNoCertificateIsNamed() {
-        setFormBody("Action=ListServerCertificates&PathPrefix=/team/");
-        assertEquals("*", iamResource(builder, "us-east-1", "000000000000"));
-
         setFormBody("Action=DeleteServerCertificate");
         assertEquals("*", iamResource(builder, "us-east-1", "000000000000"));
     }
@@ -1620,7 +1617,7 @@ class ResourceArnBuilderTest {
     void kinesisLeavesAListShardsWithoutAShardsTokenToTheTable() {
         assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/order-events"),
                 kinesisResources("kinesis:ListShards", "{\"StreamName\":\"order-events\"}"));
-        assertEquals(List.of("*"),
+        assertEquals(List.of("arn:aws:kinesis:us-east-1:000000000000:stream/null"),
                 kinesisResources("kinesis:ListShards", "{\"NextToken\":\"" + shardsToken("ListStreams|us-east-1") + "\"}"));
     }
 
@@ -2189,7 +2186,7 @@ class ResourceArnBuilderTest {
         assertEquals(List.of("arn:aws:cloudwatch:us-west-2:000000000000:alarm:high-cpu"),
                 builder.buildResources("cloudwatch", "cloudwatch:SetAlarmState", ctx, "us-west-2", ACCOUNT, "aws"));
         setFormBody("Action=DescribeAlarms&Version=2010-08-01&AlarmNamePrefix=high");
-        assertEquals(List.of("*"),
+        assertEquals(List.of("arn:aws:cloudwatch:us-west-2:000000000000:alarm:*"),
                 builder.buildResources("cloudwatch", "cloudwatch:DescribeAlarms", ctx, "us-west-2", ACCOUNT, "aws"));
     }
 
@@ -2404,8 +2401,8 @@ class ResourceArnBuilderTest {
                 builder.buildResources("elasticache", "elasticache:ListTagsForResource", ctx, "us-west-2", ACCOUNT,
                         "aws"));
         setFormBody("Action=DescribeCacheClusters&Version=2015-02-02");
-        assertEquals(List.of("*"), builder.buildResources("elasticache", "elasticache:DescribeCacheClusters", ctx,
-                "us-west-2", ACCOUNT, "aws"));
+        assertEquals(List.of("arn:aws:elasticache:us-west-2:000000000000:cluster:*"), builder.buildResources(
+                "elasticache", "elasticache:DescribeCacheClusters", ctx, "us-west-2", ACCOUNT, "aws"));
         // A user group's change is checked on the group and on each user it adds or removes.
         setFormBody("Action=ModifyUserGroup&Version=2015-02-02&UserGroupId=admins&UserIdsToAdd.member.1=alice"
                 + "&UserIdsToRemove.member.1=bob");
@@ -2573,6 +2570,54 @@ class ResourceArnBuilderTest {
         assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:endpoint-config/churn-config",
                         "arn:aws:sagemaker:us-east-1:000000000000:endpoint/churn"),
                 builder.buildResources("sagemaker", "sagemaker:CreateEndpoint", ctx, "us-east-1", ACCOUNT, "aws"));
+    }
+
+    // ── Recorded refusals ───────────────────────────────────────────────────────
+
+    /**
+     * A request naming nothing is checked on the resource AWS is recorded to refuse it on, whichever way its namespace
+     * reads its other requests: DynamoDB, IAM, SSM and SNS build their own ARNs, States and RDS read the table.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "dynamodb, ListContributorInsights, '{\"TableName\":\"mine\"}', arn:aws:dynamodb:us-east-1:000000000000:table/*",
+            "dynamodb, ListBackups, '{\"TableName\":\"mine\"}', arn:aws:dynamodb:us-east-1:000000000000:table/*/backup/*",
+            "dynamodb, ListGlobalTables, {}, arn:aws:dynamodb::000000000000:global-table/*",
+            "ssm, DescribeParameters, {}, arn:aws:ssm:us-east-1:000000000000:*",
+            "ssm, PutInventory, '{\"InstanceId\":\"i-1\"}', arn:aws:ec2:us-east-1:000000000000:instance/i-1",
+            "kinesis, DescribeLimits, {}, arn:aws:kinesis:us-east-1:000000000000:stream/null",
+            "states, ListStateMachines, {}, arn:aws:states:us-east-1:000000000000:stateMachine:*",
+            "codedeploy, ListDeployments, {}, arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:*",
+            "ecr, DescribeRepositories, {}, arn:aws:ecr:us-east-1:000000000000:repository/*",
+            "ecr, DescribeRepositories, '{\"repositoryNames\":[]}', arn:aws:ecr:us-east-1:000000000000:repository/*",
+            "ecr, DescribeRepositories, '{\"repositoryNames\":[\"mine\"]}', arn:aws:ecr:us-east-1:000000000000:repository/mine",
+            "logs, DescribeLogGroups, '{\"logGroupNamePrefix\":\"mine\"}', arn:aws:logs:us-east-1:000000000000:log-group::log-stream:"})
+    void aJsonRequestNamingNothingIsCheckedOnWhatAwsIsRecordedToRefuseItOn(String service, String operation, String body,
+                                                                           String checked) {
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/");
+        setJsonBody(body);
+        assertEquals(List.of(checked), builder.buildResources(service, service + ":" + operation, ctx, "us-east-1",
+                "000000000000", "aws"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "iam, ListRoles, '', arn:aws:iam::000000000000:role/",
+            "iam, ListRoles, &PathPrefix=/team/, arn:aws:iam::000000000000:role/team/",
+            "iam, ListUsers, &MaxItems=5, arn:aws:iam::000000000000:user/",
+            "iam, ListServerCertificates, &PathPrefix=/team/, arn:aws:iam::000000000000:server-certificate/team/",
+            "iam, ListOpenIDConnectProviders, '', arn:aws:iam::000000000000:oidc-provider/*",
+            "sns, ListTopics, '', arn:aws:sns:us-east-1:000000000000:*",
+            "rds, DescribeDBInstances, '', arn:aws:rds:us-east-1:000000000000:db:*",
+            "rds, DescribeDBInstances, &DBInstanceIdentifier=mine, arn:aws:rds:us-east-1:000000000000:db:mine",
+            "cloudformation, ListStacks, '', arn:aws:cloudformation:us-east-1:000000000000:stack/*/*"})
+    void aFormRequestNamingNothingIsCheckedOnWhatAwsIsRecordedToRefuseItOn(String service, String operation,
+                                                                           String parameters, String checked) {
+        request("/");
+        setFormBody("Action=" + operation + parameters);
+        assertEquals(List.of(checked), builder.buildResources(service, service + ":" + operation, ctx, "us-east-1",
+                "000000000000", "aws"));
     }
 
     // ── Transcribe ──────────────────────────────────────────────────────────────
@@ -3321,7 +3366,11 @@ class ResourceArnBuilderTest {
         queryParams.putSingle("TagKeys", "team");
         assertEquals(List.of(group), schedulerResources(backed, "DELETE", encoded + "?TagKeys=team", "UntagResource"));
         queryParams.clear();
-        assertEquals(List.of("*"), schedulerResources(backed, "GET", "/schedules", "ListSchedules"));
+        assertEquals(List.of(schedule + "*/*"), schedulerResources(backed, "GET", "/schedules", "ListSchedules"));
+        queryParams.putSingle("ScheduleGroup", "reports");
+        assertEquals(List.of(schedule + "*/*"),
+                schedulerResources(backed, "GET", "/schedules?ScheduleGroup=reports", "ListSchedules"));
+        queryParams.clear();
         assertEquals(List.of("*"), schedulerResources(backed, "GET", "/schedule-groups", "ListScheduleGroups"));
     }
 
@@ -3653,10 +3702,12 @@ class ResourceArnBuilderTest {
 
     @Test
     void unscopedLogsActionsKeepWildcardResources() {
-        for (String action : List.of("logs:DescribeLogGroups", "logs:StopQuery", "logs:StopLiveTail")) {
-            setJsonBody("{\"logGroupName\":\"group\",\"logStreamName\":\"stream\"}");
+        setJsonBody("{\"logGroupName\":\"group\",\"logStreamName\":\"stream\"}");
+        for (String action : List.of("logs:StopQuery", "logs:StopLiveTail")) {
             assertEquals(List.of("*"), builder.buildLogResources(action, ctx, "us-east-1", ACCOUNT, "aws"));
         }
+        assertEquals(List.of("arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group::log-stream:"),
+                builder.buildLogResources("logs:DescribeLogGroups", ctx, "us-east-1", ACCOUNT, "aws"));
     }
 
 

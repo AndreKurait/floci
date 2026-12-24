@@ -1050,7 +1050,8 @@ as [messaging tasks](#messaging-tasks-under-iam-enforcement):
 The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforcement is:
 
 - **Most APIs:** `dynamodb:<Api>` on the table, stream or other resource the request names, an ARN as
-  given, or on `*` when it names none, which includes a `putItem` with no `TableName`.
+  given, or on `*` when it names none, which includes a `putItem` with no `TableName`; a list on every resource of
+  its kind (`listTables` and `listContributorInsights` on `table/*`, `listBackups` on `table/*/backup/*`).
 - **`batchGetItem`, `batchWriteItem`:** the API's action on each table in `RequestItems`.
 - **`transactWriteItems`, `transactGetItems`:** no action of their own. Each item needs its own, one of
   `dynamodb:PutItem`, `DeleteItem`, `UpdateItem`, `ConditionCheckItem` or `GetItem`, on its table, with
@@ -1235,8 +1236,9 @@ stands for are one resource: `stack/<StackName>/<id>` and `stackset/<StackSetNam
 CloudFormation does not hold has its id open, `stack/<StackName>/*` or `stackset/<StackSetName>:*`, and a stack
 id it does not hold is evaluated as given. A request naming its stack by no `StackName` (a change set by its ARN
 alone, a `describeStackResources` by `PhysicalResourceId` alone, a `describeStacks` or `getTemplateSummary` with
-none) is on `*`, as are `validateTemplate`, `listStacks`, `listExports`, `createStackSet`, `listStackSets`,
-`describeOrganizationsAccess` and `activateOrganizationsAccess`, which have no resource type. An API the handler
+none) is on `*`, as are `validateTemplate`, `listExports`, `createStackSet`, `describeOrganizationsAccess` and
+`activateOrganizationsAccess`, which have no resource type; `listStacks` is on `stack/*/*` and `listStackSets` on
+`stackset/*`. An API the handler
 does not serve is evaluated the same way, and CloudFormation then answers it with `UnknownAction`.
 
 The roles and tags a Scheduler or CloudFormation API sends are checked from the same generated tables a direct

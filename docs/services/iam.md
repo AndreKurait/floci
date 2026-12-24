@@ -3011,9 +3011,11 @@ for another account's catalog, and read no catalog but the one checked. Cost Exp
 reads are checked on the billing view their `BillingViewArn` gives, and on `*` when they give none.
 Floci answers the costs of the caller's primary billing view alone, which it takes as `billingview/primary`
 since AWS does not document that view's ARN, and refuses any other with `ResourceNotFoundException`, as AWS
-does a view it does not hold. Data Exports' `CreateExport` is not checked on the
-ARN its `Export.ExportArn` gives, which is the new export's own, and an export of `COST_AND_USAGE_REPORT` or
-`COST_AND_USAGE_DASHBOARD` needs `cur:PutReportDefinition` on `*` too. CloudTrail's `StartLogging`,
+does a view it does not hold. Data Exports' `CreateExport` is checked on `export/*` and on the table its query
+selects from, [as its user guide lists them](https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html),
+not on the ARN its `Export.ExportArn` gives, which is the new export's own, and an export of
+`COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` needs `cur:PutReportDefinition` on `*` too. CloudTrail's
+`StartLogging`,
 `StopLogging` and `GetTrailStatus` are checked on the trail their bare `Name` names, by name or by
 ARN, its tag operations on the resource whose ARN their `ResourceId` gives, and its dashboard
 operations on the dashboard their `DashboardId` names, by name or by ARN.
@@ -3188,11 +3190,19 @@ Center's `ListApplicationProviders` on `applicationProvider/*` and Bedrock's `Li
 kept in another resource it requires is checked on that one too: AgentCore's `ListWorkloadIdentities` on
 `workload-identity-directory/default/workload-identity/*` and on `workload-identity-directory/default`. So is a
 request for one of them, as `GetWorkloadIdentity` is. A type the
-reference lists without requiring it is not one a list is checked on, as `dataset` for CloudWatch's `ListMetrics`.
-Every other request is checked on `*`, as is an operation whose action acts on no resource type or whose request names
-none, where AWS checks `*` too. `make iam-request-resources-check` re-derives the table from the pinned botocore,
-`make iam-request-resources-verify` checks it against AWS, and the namespaces it does not read yet are listed in it
-with their reason.
+reference lists without requiring it is not one a list is checked on, as `dataset` for CloudWatch's `ListMetrics`. A
+request naming no resource, whatever the reference lists for its action, is checked on the one AWS is recorded to
+refuse the action on: Step Functions' `ListStateMachines` on `stateMachine:*`, RDS's `DescribeDBInstances` with no
+`DBInstanceIdentifier` on `db:*`, CloudWatch Logs' `DescribeLogGroups` on `log-group::log-stream:`, Systems Manager's
+`DescribeParameters` on `arn:aws:ssm:<region>:<account>:*`, and IAM's `ListRoles` on `role/`, or on `role<PathPrefix>`
+with a `PathPrefix`. What a request filters its answer by does not change it: DynamoDB's `ListContributorInsights` is
+checked on `table/*` with a `TableName` too. `tools/aws/fetch_recorded_refusals.py` reads these from [AWS's evaluation
+suite](https://github.com/aws/aws-emulator-evaluation-suite) and from the [CloudTrail logs flaws.cloud
+published](https://summitroute.com/blog/2020/10/09/public_dataset_of_cloudtrail_logs_from_flaws_cloud/), and
+`recorded` in `iam-request-resources.json` marks each operation it decides. Every other request is checked on `*`, as
+is an operation whose action acts on no resource type or whose request names none. `make iam-request-resources-check`
+re-derives the table from the pinned botocore, `make iam-request-resources-verify` checks it against AWS, and the
+namespaces it does not read yet are listed in it with their reason.
 
 A REST request is authorized as the operation of the route it reached. An `X-Amz-Target` header, a
 Query `Action` field or a `smithy-protocol` header on it does not change the action it is checked
@@ -4974,9 +4984,9 @@ and `ChangePassword`, which always does, are checked on that user's stored ARN, 
 account root's ARN for a key of the root. A session credential names no user, so the request names
 nothing and is checked on `*`.
 
-What resolves to `*` is what the reference gives no resource type, such as `ListUsers`,
-`GetAccountSummary` and `SimulateCustomPolicy`. Every other mapped action takes its parameter as a
-required member, so it always resolves.
+What resolves to `*` is what the reference gives no resource type and AWS is not recorded to refuse on a
+resource, such as `GetAccountSummary` and `SimulateCustomPolicy`; `ListUsers` is checked on `user/`, or on
+`user<PathPrefix>`. Every other mapped action takes its parameter as a required member, so it always resolves.
 
 A resource of `*` is matched as that literal string, because the evaluator globs the statement's
 pattern against the request's resource and not the other way round. So a statement whose `Resource`

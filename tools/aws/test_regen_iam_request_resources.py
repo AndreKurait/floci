@@ -996,6 +996,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(r, "PERMISSION_SOURCES", {})
     monkeypatch.setattr(r, "verify_sources", lambda sources, fetchers: [])
     monkeypatch.setattr(r, "verify_required_type_source", list)
+    monkeypatch.setattr(r, "verify_recorded_source", list)
     monkeypatch.setattr(r, "verify_smithy_source", list)
     monkeypatch.setattr(r, "KEY_RESOURCE_SOURCES", ())
     monkeypatch.setattr(r, "DEFAULT_SOURCES", ())
@@ -2874,7 +2875,8 @@ def test_the_vendored_file_is_well_formed():
         {"type": "targetgroup", "fill": {"TargetGroupName": "Name"}}]
     assert without_apis(operations["states:DescribeStateMachine"]["resources"]) == [{"types": ["statemachine"], "arn": "stateMachineArn"}]
     assert without_apis(operations["ecr:DescribeRepositories"]["resources"]) == [
-        {"type": "repository", "fill": {"RepositoryName": "repositoryNames[]"}, "account": "registryId"}]
+        {"type": "repository", "fill": {"RepositoryName": "repositoryNames[]"}, "account": "registryId"},
+        {"type": "repository", "fill": {}, "account": "registryId", "when": {"repositoryNames[]": [None]}}]
     # Its request has no registryId, so the repositories are the caller's.
     assert without_apis(operations["ecr:BatchGetRepositoryScanningConfiguration"]["resources"]) == [
         {"type": "repository", "fill": {"RepositoryName": "repositoryNames[]"}}]
@@ -3654,7 +3656,8 @@ def test_verify_reports_a_rest_models_operation_whose_action_aws_no_longer_has(i
     assert r.main(["--verify", "--source-dir", str(sources), "--botocore-data", str(tmp_path), "--output", str(output)]) == 1
 
 
-@pytest.mark.parametrize("check", ["verify_sources", "verify_required_type_source", "verify_smithy_source"])
+@pytest.mark.parametrize("check", ["verify_sources", "verify_required_type_source", "verify_recorded_source",
+                                   "verify_smithy_source"])
 def test_verify_fails_when_a_source_check_reports_drift(isolated, tmp_path, check):
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}})})
     sources = tmp_path / "reference"
@@ -10917,6 +10920,136 @@ def test_a_create_is_of_what_its_request_names_by_an_arn_and_does_not_make_it():
         "DataSet": shape(DatasetArn="Text", Joined="DataSets"), "Text": {"type": "string"}}}}
     assert r.given_by_arn(models, "CreateTopic", {"dataset", "topic"}) == {"dataset"}
     assert r.given_by_arn(models, "UpdateTopic", {"dataset"}) == set()
+
+
+RECORDED_FORMATS = {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${ThingName}",
+                    "blueprint": "arn:${Partition}:svc:${Region}:${Account}:blueprint/${BlueprintId}"}
+
+
+@pytest.fixture
+def recorded(monkeypatch):
+    """What AWS is recorded to refuse each action on, given by its resource part."""
+    def of(**refusals: list[str]):
+        monkeypatch.setattr(r, "_RECORDED", {
+            f"svc:{action}": [{"resource": "arn:${Partition}:svc:${Region}:${Account}:" + part} for part in parts]
+            for action, parts in refusals.items()})
+    return of
+
+
+def read_recorded(name: str, fields: dict[str, str], resources: list[dict], types: list[str],
+                  required: tuple[str, ...] = (), docs: dict[str, str] | None = None) -> list[dict]:
+    made = model({name: fields})
+    made["shapes"][name + "In"]["required"] = list(required)
+    for member, said in (docs or {}).items():
+        made["shapes"][name + "In"]["members"][member]["documentation"] = said
+    operation = f"svc:{name}"
+    formats = {**r.recorded_formats(operation, RECORDED_FORMATS), **RECORDED_FORMATS}
+    return r.with_recorded(resources, operation, operation, types, formats, {"svc": made})
+
+
+def test_a_list_is_checked_on_the_resource_aws_is_recorded_to_refuse_it_on(recorded):
+    recorded(ListThings=["thing/*"], ListRules=["rule/*"])
+    # Whatever it filters by: AWS's suite has ListContributorInsights of one table refused on every one.
+    assert read_recorded("ListThings", {"ThingName": "String"}, [], []) == [{"type": "thing", "fill": {}}]
+    assert read_recorded("ListOthers", {}, [], []) == []
+    # A resource of no type of the reference is one named as it is recorded.
+    assert read_recorded("ListRules", {}, [], []) == [{"type": "rule/*", "fill": {}}]
+    assert r.recorded_formats("svc:ListRules", RECORDED_FORMATS) == {
+        "rule/*": "arn:${Partition}:svc:${Region}:${Account}:rule/*"}
+    assert r.recorded_formats("svc:ListThings", RECORDED_FORMATS) == {}
+    every = {"type": "thing", "fill": {}}
+    assert read_recorded("ListThings", {}, [every], ["thing"]) == [every]
+
+
+@pytest.mark.parametrize("naming, member", [
+    ({"type": "thing", "fill": {"ThingName": "ThingName"}}, "ThingName"),
+    ({"type": "thing", "fill": {"ThingName": "ThingNames[]"}}, "ThingNames[]"),
+    ({"types": ["thing"], "arn": "ThingArn"}, "ThingArn")])
+def test_a_request_naming_none_of_what_it_may_name_is_checked_on_every_one(recorded, naming: dict, member: str):
+    recorded(DescribeThings=["thing/*"])
+    fields = {member.removesuffix("[]"): "Strings" if member.endswith("[]") else "String"}
+    assert read_recorded("DescribeThings", fields, [naming], ["thing"]) == [
+        naming, {"type": "thing", "fill": {}, "when": {member: [None]}}]
+    # One it must name is never left out, so the record is of a request naming one in a way the rules do not read.
+    assert read_recorded("DescribeThings", fields, [naming], ["thing"], (member.removesuffix("[]"),)) == [naming]
+    # Nor does a request leaving it out name none where the resource is read by more than that member.
+    chosen = dict(naming, when={"Kind": ["a"]})
+    assert read_recorded("DescribeThings", fields, [chosen], ["thing"]) == [chosen]
+
+
+def test_a_type_the_reference_does_not_list_is_checked_beside_what_the_request_must_name(recorded):
+    recorded(CreateBlueprint=["blueprint/*"], AttachBlueprint=["blueprint/*"], GetThing=["blueprint/*"])
+    thing = {"type": "thing", "fill": {"ThingName": "ThingName"}}
+    every = {"type": "blueprint", "fill": {}}
+    assert read_recorded("CreateBlueprint", {"ThingName": "String"}, [thing], ["thing"]) == [thing, every]
+    assert read_recorded("AttachBlueprint", {"ThingName": "String"}, [thing], ["thing"], ("ThingName",)) == [
+        thing, every]
+    assert read_recorded("GetThing", {"ThingName": "String"}, [thing], ["thing"]) == [
+        thing, dict(every, when={"ThingName": [None]})]
+
+
+def test_a_member_named_in_a_recorded_resource_names_it(recorded):
+    recorded(StartScan=["thing/${ThingName}/scan"], ListUsers=["user${PathPrefix}", "user/"], PutThing=["thing/${Other}"])
+    assert read_recorded("StartScan", {"ThingName": "String"}, [], []) == [
+        {"type": "thing/${ThingName}/scan", "fill": {"ThingName": "ThingName"}}]
+    assert read_recorded("ListUsers", {"PathPrefix": "String"}, [], []) == [
+        {"type": "user${PathPrefix}", "fill": {"PathPrefix": "PathPrefix"}},
+        {"type": "user/", "fill": {}, "when": {"PathPrefix": [None]}}]
+    # One the request has no such member of names nothing.
+    assert read_recorded("PutThing", {"ThingName": "String"}, [], []) == []
+    named = [{"type": "thing", "fill": {"ThingName": "ThingName"}}]
+    assert read_recorded("StartScan", {"ThingName": "String"}, named, ["thing"]) == named
+
+
+def test_a_path_documented_as_a_slash_when_left_out_stands_in_its_place(recorded):
+    recorded(ListRoles=["role/"], ListThings=["thing/*"])
+    said = {"PathPrefix": "<p>The path prefix. If it is not included, it defaults to a slash (/), listing all.</p>"}
+    fields = {"PathPrefix": "String", "Marker": "String"}
+    assert read_recorded("ListRoles", fields, [], [], docs=said) == [
+        {"type": "role${PathPrefix}", "fill": {"PathPrefix": "PathPrefix"}},
+        {"type": "role/", "fill": {}, "when": {"PathPrefix": [None]}}]
+    assert read_recorded("ListRoles", fields, [], []) == [{"type": "role/", "fill": {}}]
+    assert read_recorded("ListThings", fields, [], [], docs=said) == [{"type": "thing", "fill": {}}]
+
+
+def test_a_recorded_null_is_what_a_request_giving_nothing_is_checked_on(recorded):
+    recorded(DescribeLimits=["thing/null"], DescribeQueries=["thing:null:part:"], ListShards=["thing/null"])
+    assert read_recorded("DescribeLimits", {}, [], []) == [{"type": "thing/null", "fill": {}}]
+    # It stands for a name a request may give, and nothing here says which member gives it.
+    assert read_recorded("DescribeQueries", {"ThingName": "String"}, [], []) == []
+    named = {"type": "thing", "fill": {"ThingName": "ThingName"}}
+    assert read_recorded("ListShards", {"ThingName": "String"}, [named], ["thing"]) == [
+        named, {"type": "thing/null", "fill": {}, "when": {"ThingName": [None]}}]
+
+
+def test_recorded_formats_are_the_resource_parts_of_no_type():
+    document = with_apis_named(good_document())
+    document["recordedFormats"] = {"svc": {"role/": "arn:${Partition}:svc::${Account}:role/"}}
+    assert r.validate(document) == []
+    for kinds in ({"svc": {"role": "arn:${Partition}:svc::${Account}:role/"}}, {"other": {}},
+                  {"svc": {"thing": FORMATS["thing"]}}, {"svc": {"role/": "role/"}}, {"svc": {}}, []):
+        document["recordedFormats"] = kinds
+        assert any(problem.startswith("recordedFormats is not") for problem in r.validate(document)), kinds
+
+
+def test_the_vendored_table_checks_a_request_naming_nothing_on_what_aws_refuses_it_on():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    formats = r.merged_formats(r.merged_formats(table["arnFormats"], table["pathFormats"]), table["recordedFormats"])
+
+    def acts_on(operation: str) -> list[tuple[str, dict | None]]:
+        assert table["operations"][operation]["recorded"] is True
+        return [(r.every_one_of(formats[r.namespace_of(operation)][row["type"]]).split(":", 5)[5], row.get("when"))
+                for row in table["operations"][operation]["resources"] if not row["fill"]]
+
+    for operation, part, when in (
+            ("states:ListStateMachines", "stateMachine:*", None), ("cloudformation:ListStacks", "stack/*/*", None),
+            ("scheduler:ListSchedules", "schedule/*/*", None), ("dynamodb:ListContributorInsights", "table/*", None),
+            ("logs:DescribeLogGroups", "log-group::log-stream:", None), ("ssm:DescribeParameters", "*", None),
+            ("iam:ListUsers", "user/", {"PathPrefix": [None]}),
+            ("rds:DescribeDBInstances", "db:*", {"DBInstanceIdentifier": [None]}),
+            ("codedeploy:ListDeployments", "deploymentgroup:*",
+             {"applicationName": [None], "deploymentGroupName": [None]})):
+        assert acts_on(operation) == [(part, when)], operation
 
 
 def test_a_variable_no_member_fills_takes_the_one_value_its_thing_is_documented_with():

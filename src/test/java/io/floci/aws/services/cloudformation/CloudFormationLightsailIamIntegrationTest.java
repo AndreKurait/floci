@@ -72,7 +72,8 @@ class CloudFormationLightsailIamIntegrationTest extends CloudFormationEnforcemen
         String type = "AWS::Lightsail::KeyPair";
         String pair = "\"KeyPairName\": \"k-" + suffix + "\", \"Tags\": [{\"Key\": \"%s\", \"Value\": \"1\"}]";
         assertCreateRefused(caller(STACKS_ONLY, allow("lightsail:CreateKeyPair")),
-                resource(type, pair.formatted("one")), "lightsail:TagResource", "resource: *");
+                resource(type, pair.formatted("one")), "lightsail:TagResource",
+                "resource: arn:aws:lightsail:us-east-1:" + account + ":*");
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, allow("lightsail:CreateKeyPair", "lightsail:TagResource")),
                 resource(type, pair.formatted("one")), "CREATE_COMPLETE");

@@ -55,7 +55,8 @@ Lightsail stores for it, `arn:aws:lightsail:<region>:<account>:Instance/<id>`, a
 `resourceArn`, `GetSetupHistory` or `GetCostEstimate`, is checked on the ARN of the resource of that
 name whose type the action acts on, and on both when an instance and a disk share the name. The reads
 (`GetInstance`, `GetDisk` and the like) and the creates are checked on `*`, as the generated table
-reads them. An
+reads them, or, where AWS is recorded to refuse them on it (`GetInstances`, `GetDisks`, `CreateInstances`,
+`CreateKeyPair` and others), on `arn:aws:lightsail:<region>:<account>:*`. An
 `aws:ResourceTag` condition reads the tags Floci keeps on the instance, disk, static IP or key pair.
 
 ## Examples

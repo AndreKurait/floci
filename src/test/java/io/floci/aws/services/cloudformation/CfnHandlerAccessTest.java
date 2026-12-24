@@ -448,7 +448,10 @@ class CfnHandlerAccessTest {
         }
     }
 
-    /** The query inside an export's structures names a table, which making and updating the export are checked on. */
+    /**
+     * The query inside an export's structures names a table, which making and updating the export are checked on. One
+     * is made by who may make every export, not by who may make one of them.
+     */
     @Test
     void theTableAnExportsQuerySelectsFromIsAskedForToo() {
         String service = "arn:aws:bcm-data-exports:" + REGION + ":" + CfnResourceAccesses.ACCOUNT + ":";
@@ -468,8 +471,13 @@ class CfnHandlerAccessTest {
         String create = "bcm-data-exports:CreateExport";
         String update = "bcm-data-exports:UpdateExport";
 
-        assertDoesNotThrow(() -> creating.accept(on("Allow", create, table)));
-        assertTrue(assertRefused(() -> creating.accept(on("Allow", create, table + "_2"))).getMessage().contains(table));
+        String every = service + "export/*";
+        String anyExport = on("Allow", create, every) + ",";
+        assertDoesNotThrow(() -> creating.accept(anyExport + on("Allow", create, table)));
+        assertTrue(assertRefused(() -> creating.accept(anyExport + on("Allow", create, table + "_2"))).getMessage()
+                .contains(table));
+        assertTrue(assertRefused(() -> creating.accept(on("Allow", create, arn) + "," + on("Allow", create, table)))
+                .getMessage().contains(every));
         assertRefused(() -> creating.accept(on("Allow", create, "*") + "," + on("Deny", create, table)));
         assertDoesNotThrow(() -> updating.accept(on("Allow", update, arn) + "," + on("Allow", update, table)));
         assertRefused(() -> updating.accept(on("Allow", update, arn)));

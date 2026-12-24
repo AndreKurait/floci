@@ -112,6 +112,35 @@ public final class RequestResources {
     }
 
     /**
+     * Whether the resources the table gives the operation are the ones AWS is recorded to refuse it on, the reference
+     * giving none its request names: States' ListStateMachines on {@code stateMachine:*}. A namespace that builds its
+     * own ARNs has no other word on what such an operation acts on.
+     */
+    public static boolean recorded(String operation) {
+        return operation != null && RequestResourceMembers.table().recorded().contains(operation);
+    }
+
+    /**
+     * Whether {@code resource} is what AWS is recorded to check a request for {@code operation} naming none on, every
+     * one of a type ({@code server/*} for Transfer Family's CreateServer): the resource itself, which a statement has
+     * to match, and not one of which a part is not known.
+     */
+    public static boolean recordedOn(String operation, String resource) {
+        if (!recorded(operation) || !AwsArnUtils.isArn(resource)) {
+            return false;
+        }
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = formats(table, operation);
+        AwsArnUtils.Arn checked = AwsArnUtils.parse(resource);
+        return table.operations().get(operation).stream()
+                .filter(row -> row.fill().isEmpty() && row.find().isEmpty() && row.arn() == null
+                        && row.through() == null && !row.byDefault() && !row.made() && !row.used())
+                .map(row -> AwsArnUtils.parse(formats.get(row.types().getFirst()).format()))
+                .anyMatch(every -> every.service().equals(checked.service())
+                        && VARIABLE.matcher(every.resource()).replaceAll("*").equals(checked.resource()));
+    }
+
+    /**
      * Whether the table checks the operation as actions its request's parts each take ({@link #targets}) instead of
      * its own action.
      */

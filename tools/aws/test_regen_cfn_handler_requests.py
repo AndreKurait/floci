@@ -63,6 +63,13 @@ def test_a_call_on_no_resource_type_names_none():
     assert r.request("create", entry(), PERMISSIONS, table(types=()))["members"] == {}
 
 
+def test_a_call_checked_on_the_resource_aws_is_recorded_to_refuse_it_on_names_none():
+    assert r.request("read", entry("read", ["logs:DescribeLogGroups"]), ["logs:DescribeLogGroups"],
+                     {"logs:DescribeLogGroups": {"action": "logs:DescribeLogGroups", "types": [], "recorded": True,
+                                                 "resources": [{"type": "log-group::log-stream:", "fill": {}}]}}
+                     ) == {"call": "logs:DescribeLogGroups", "members": {}}
+
+
 @pytest.mark.parametrize("made, permissions, operations", [
     (entry(calls=("test:CreateThing", "test:TagThing")), PERMISSIONS, table(fill("ThingName", "Name"))),
     (entry(), ["test:DeleteThing"], table(fill("ThingName", "Name"))),

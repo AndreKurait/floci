@@ -793,19 +793,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     /**
      * The checks the same call made directly gets ({@link #requestChecks}), read from the Query form the integration
-     * sends ({@link AslExecutor#queryParams}), {@code stored} finding the stack or the stack set a name names; on any
-     * resource when the request names none, whatever its input is, as a direct request naming none is checked. The
+     * sends ({@link AslExecutor#queryParams}), {@code stored} finding the stack or the stack set a name names. A
+     * request naming none, one whose input is no object among them, is checked as a direct request naming none is. The
      * service role a stack operation names and a StackSet's administration role need {@code iam:PassRole}, and the
      * tags a stack or stack set operation sends need {@code cloudformation:TagResource}, the operation itself being
-     * checked with them, as they do made directly. An input that is no object names nothing, and is checked on any
-     * resource alone.
+     * checked with them, as they do made directly.
      */
     private static TaskPermissions cloudFormation(String operation, JsonNode input, StateMachine machine,
                                                   StoredResourceArns stored, RequestLookups lookups) {
-        if (!input.isObject()) {
-            return accessDenied(CLOUDFORMATION_PREFIX, List.of(new Permission(
-                    IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE)));
-        }
         MultivaluedMap<String, String> sent = AslExecutor.queryParams(input);
         sent.putSingle("Action", operation);
         return accessDenied(CLOUDFORMATION_PREFIX, requestChecks("cloudformation:" + operation,
