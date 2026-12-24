@@ -30,6 +30,12 @@ returns `NamespaceNotFound`, `ServiceNotFound`, `OperationNotFound` or
 `ResourceNotFoundException` for one created in another region. A record stored
 before Floci recorded its region is answered in every region.
 
+With IAM enforcement on, `GetOperation` is authorized on the namespace its operation acts on and, for
+`RegisterInstance` and `DeregisterInstance`, on the service and the service's namespace, as the Service
+Authorization Reference lists a required `namespace` and an optional `service` for it. The operation of an
+instance names its service in `Targets` beside the instance. An instance's operation stored before Floci recorded
+its service is authorized on `*`.
+
 CloudFormation uses the stack Region for namespace and service updates, tags,
 rollback and deletion. ECS instance cleanup and Service Connect target refresh
 use the owning resource's Region. HTTP API private integrations discover only

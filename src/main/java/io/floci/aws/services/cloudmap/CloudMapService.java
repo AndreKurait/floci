@@ -54,6 +54,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * Cloud Map (AWS service discovery) business logic. Mirrors the EventBridge service
@@ -125,7 +126,7 @@ public class CloudMapService implements StoredResourceArns {
                                          String description, Map<String, String> tags, String region) {
         Namespace ns = newNamespace(name, "HTTP", description, creatorRequestId, tags, region);
         namespaceStore.put(ns.getId(), ns);
-        return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("CREATE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     public Operation createPublicDnsNamespace(String name, String creatorRequestId,
@@ -140,7 +141,7 @@ public class CloudMapService implements StoredResourceArns {
         applySoaTtl(ns, soaTtl);
         ns.setHostedZoneId(createZone(ns, null));
         namespaceStore.put(ns.getId(), ns);
-        return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("CREATE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     public Operation createPrivateDnsNamespace(String name, String vpc, String creatorRequestId,
@@ -160,7 +161,7 @@ public class CloudMapService implements StoredResourceArns {
         ns.setVpc(vpc);
         ns.setHostedZoneId(createZone(ns, new VpcAssociation(vpc, region)));
         namespaceStore.put(ns.getId(), ns);
-        return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("CREATE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     private Namespace newNamespace(String name, String type, String description,
@@ -320,7 +321,7 @@ public class CloudMapService implements StoredResourceArns {
             }
         }
         namespaceStore.delete(id);
-        return submitOperation("DELETE_NAMESPACE", "NAMESPACE", id, region);
+        return submitOperation("DELETE_NAMESPACE", id, Map.of("NAMESPACE", id), region);
     }
 
     // ──────────────────────────── Services ────────────────────────────
@@ -539,7 +540,8 @@ public class CloudMapService implements StoredResourceArns {
         }
         service.setRevision(service.getRevision() + 1);
         serviceStore.put(service.getId(), service);
-        return submitOperation("REGISTER_INSTANCE", "INSTANCE", instanceId, region);
+        return submitOperation("REGISTER_INSTANCE", service.getNamespaceId(),
+                Map.of("SERVICE", service.getId(), "INSTANCE", instanceId), region);
     }
 
     public Operation deregisterInstance(String serviceId, String instanceId, String region) {
@@ -551,7 +553,8 @@ public class CloudMapService implements StoredResourceArns {
         service.setInstanceCount(Math.max(0, service.getInstanceCount() - 1));
         service.setRevision(service.getRevision() + 1);
         serviceStore.put(service.getId(), service);
-        return submitOperation("DEREGISTER_INSTANCE", "INSTANCE", instanceId, region);
+        return submitOperation("DEREGISTER_INSTANCE", service.getNamespaceId(),
+                Map.of("SERVICE", service.getId(), "INSTANCE", instanceId), region);
     }
 
     public Instance getInstance(String serviceId, String instanceId, String region) {
@@ -1048,14 +1051,15 @@ public class CloudMapService implements StoredResourceArns {
         return true;
     }
 
-    private Operation submitOperation(String type, String targetType, String targetId, String region) {
+    private Operation submitOperation(String type, String namespaceId, Map<String, String> targets, String region) {
         Operation op = new Operation();
         op.setId(randomId(32) + "-" + randomId(8));
         op.setType(type);
         op.setCreateDate(Instant.now());
         op.setUpdateDate(Instant.now());
         op.setRegion(region);
-        op.getTargets().put(targetType, targetId);
+        op.setNamespaceId(namespaceId);
+        op.getTargets().putAll(targets);
         if (scheduler == null) {
             op.setStatus("SUCCESS");
             operationStore.put(op.getId(), op);
@@ -1153,6 +1157,28 @@ public class CloudMapService implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The namespace and the service the caller's operation an {@code OperationId} names acts on, by the ids it was
+     * submitted with, one deleted since included: the namespace itself, or a service's namespace and the service for
+     * an instance registered in it or removed from it.
+     */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        if (!"OperationId".equals(member)) {
+            return List.of();
+        }
+        return operationStore.get(value).filter(operation -> answeredIn(operation.getRegion(), region)).stream()
+                .flatMap(operation -> Stream.of(
+                        resource(NAMESPACE_RESOURCE, Objects.requireNonNullElseGet(operation.getNamespaceId(),
+                                () -> operation.getTargets().getOrDefault("NAMESPACE", ""))),
+                        resource(SERVICE_RESOURCE, operation.getTargets().getOrDefault("SERVICE", ""))))
+                .flatMap(Optional::stream).map(resource -> regionResolver.buildArn(SERVICE, region, resource)).toList();
+    }
+
+    private static Optional<String> resource(String prefix, String id) {
+        return id.isEmpty() ? Optional.empty() : Optional.of(prefix + id);
     }
 
     /**
