@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -111,6 +112,23 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertDeleteRefused(revoke, statement("Allow", revoke, arn("security-group/sg-0123456789abcdef0")));
         deleteStack(caller(STACKS_ONLY, statement("Allow", revoke, arn("security-group/" + id))));
         assertEquals(Set.of(), sources(id, egress));
+    }
+
+    /** Of two sources that are groups, neither has a CIDR the rules could be told apart by. */
+    @Test
+    void aRuleTakesAnotherSourceGroupOnlyWhereTheOldRuleMayBeRevoked() {
+        List<String> groups = Stream.of("shared-", "first-", "second-").map(name -> ec2.createSecurityGroup(
+                request -> request.groupName(name + suffix).description("shared")).groupId()).toList();
+        String rule = resource("AWS::EC2::SecurityGroupIngress", "\"GroupId\":\"" + groups.getFirst()
+                + "\",\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"SourceSecurityGroupId\":\"%s\"");
+        deploy("CreateStack", caller(STACKS_ONLY, allow(AUTHORIZE)), rule.formatted(groups.get(1)), "CREATE_COMPLETE");
+
+        assertUpdateRefused(rule.formatted(groups.get(2)), REVOKE, allow(AUTHORIZE, REVOKE), statement("Deny", REVOKE,
+                arn("security-group/" + groups.getFirst())));
+        assertEquals(List.of(groups.get(1)), ec2.describeSecurityGroupRules(request -> request.filters(
+                filter("group-id", groups.getFirst()))).securityGroupRules().stream().filter(made -> !made.isEgress())
+                .map(made -> made.referencedGroupInfo().groupId()).toList());
+        deleteStack(root);
     }
 
     @ParameterizedTest
