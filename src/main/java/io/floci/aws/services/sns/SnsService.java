@@ -28,8 +28,6 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.firehose.FirehoseResourceType;
-import io.floci.aws.services.firehose.FirehoseService;
-import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PolicyDocument;
@@ -219,7 +217,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private final SqsService sqsService;
     private final LambdaService lambdaService;
     private final ServiceCallAuthorizer serviceCallAuthorizer;
-    private final FirehoseService firehoseService;
+    private final SnsFirehoseDelivery firehoseDelivery;
 
     /** Decides whether SNS may use the key an encrypted queue it delivers to is encrypted with. */
     private final Provider<SqsKeyAuthorizer> sqsKeyAuthorizer;
@@ -242,7 +240,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     @Inject
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
-                      LambdaService lambdaService, FirehoseService firehoseService,
+                      LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                       ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                       ServiceCallAuthorizer serviceCallAuthorizer,
                       Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
@@ -271,7 +269,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 regionResolver,
                 sqsService,
                 lambdaService,
-                firehoseService,
+                firehoseDelivery,
                 config.effectiveBaseUrl(),
                 objectMapper,
                 messageSigner,
@@ -294,10 +292,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     SnsService(StorageBackend<String, Topic> topicStore,
                StorageBackend<String, Subscription> subscriptionStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                regionResolver, sqsService, lambdaService, firehoseService, serviceCallAuthorizer, sqsKeyAuthorizer);
+                regionResolver, sqsService, lambdaService, firehoseDelivery, serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -316,10 +314,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, PlatformApplication> platformAppStore,
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, regionResolver, sqsService,
-                lambdaService, firehoseService, serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC());
+                lambdaService, firehoseDelivery, serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC());
     }
 
     /** As above, with the clock that dates messages and measures the FIFO deduplication window. */
@@ -328,7 +326,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, PlatformApplication> platformAppStore,
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
                Clock clock) {
         this.clock = clock;
@@ -345,7 +343,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.lambdaService = lambdaService;
         this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
         this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
-        this.firehoseService = firehoseService;
+        this.firehoseDelivery = firehoseDelivery;
         this.baseUrl = "http://localhost:4566";
         this.objectMapper = JacksonConfig.jsonMapper();
         this.httpClient = null;
@@ -373,11 +371,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, SentSms> smsStore,
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                String baseUrl, ObjectMapper objectMapper,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
-                smsAttributesStore, regionResolver, sqsService, lambdaService, firehoseService,
+                smsAttributesStore, regionResolver, sqsService, lambdaService, firehoseDelivery,
                 baseUrl, objectMapper, SnsMessageSigner.inMemory(baseUrl), serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
@@ -388,12 +386,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, SentSms> smsStore,
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService,
-                lambdaService, firehoseService, baseUrl, objectMapper, messageSigner,
+                lambdaService, firehoseDelivery, baseUrl, objectMapper, messageSigner,
                 serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
@@ -405,12 +403,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, sqsKeyAuthorizer,
+                firehoseDelivery, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, sqsKeyAuthorizer,
                 Clock.systemUTC(), null, RetryScheduler.daemon());
     }
 
@@ -422,13 +420,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, SentSms> smsStore,
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                RetryScheduler retryScheduler,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, sqsKeyAuthorizer,
+                firehoseDelivery, baseUrl, objectMapper, messageSigner, serviceCallAuthorizer, sqsKeyAuthorizer,
                 Clock.systemUTC(), null, retryScheduler);
     }
 
@@ -440,7 +438,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
                Clock clock, SSLContext sslContext, RetryScheduler retryScheduler) {
@@ -458,7 +456,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.lambdaService = lambdaService;
         this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
         this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
-        this.firehoseService = firehoseService;
+        this.firehoseDelivery = firehoseDelivery;
         this.baseUrl = baseUrl;
         this.objectMapper = objectMapper;
         this.httpClient = deliveryClient(sslContext);
@@ -494,6 +492,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             return subscription.getAccountId();
         }
         return accountOfArn(subscription.getSubscriptionArn());
+    }
+
+    /** The role SNS puts a Firehose subscription's records as; null for one saved without attributes. */
+    private static String subscriptionRole(Subscription subscription) {
+        return subscription.getAttributes() == null ? null : subscription.getAttributes().get(SUBSCRIPTION_ROLE_ARN);
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default
@@ -3421,7 +3424,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     LOG.debugv("Delivered SNS message to platform endpoint: {0}", endpointArn);
                 }
                 case "firehose" -> {
-                    if (firehoseService == null) {
+                    if (firehoseDelivery == null) {
                         break;
                     }
                     String streamName;
@@ -3452,8 +3455,18 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                             ? protocolMessage
                             : buildSnsEnvelope(protocolMessage, subject, messageAttributes, topicArn, notification,
                                     null);
-                    byte[] data = body.getBytes(StandardCharsets.UTF_8);
-                    firehoseService.putRecord(accountId, region, streamName, new Record(data));
+                    Optional<String> refusal = firehoseDelivery.put(
+                            new SnsFirehoseDelivery.Stream(accountId, region, streamName),
+                            body.getBytes(StandardCharsets.UTF_8), subscriptionRole(sub), subscriptionHolder(sub),
+                            topicArn);
+                    if (refusal.isPresent()) {
+                        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId,
+                                messageDeduplicationId, Collections.emptyMap(), region,
+                                "a refusal of its role")) {
+                            LOG.warnv("SNS did not deliver to {0}: {1}", sub.getEndpoint(), refusal.get());
+                        }
+                        break;
+                    }
                     LOG.debugv("Delivered SNS message to Firehose: {0} ({1}) raw={2}", sub.getEndpoint(), streamName, rawDelivery);
                 }
                 case "email", "email-json" -> LOG.infov("SNS email delivery (stub): to={0}, subject={1}, message={2}",

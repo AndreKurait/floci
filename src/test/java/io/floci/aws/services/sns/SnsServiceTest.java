@@ -9,6 +9,8 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.sns.model.SentSms;
@@ -41,6 +43,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -52,6 +55,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -1941,7 +1945,7 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService,
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-topic", null, null, REGION);
@@ -1978,7 +1982,7 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService,
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-topic-raw", null, null, REGION);
@@ -2007,7 +2011,7 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService,
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-bare-topic", null, null, REGION);
@@ -2019,6 +2023,28 @@ class SnsServiceTest {
         ArgumentCaptor<Record> recordCaptor = ArgumentCaptor.forClass(Record.class);
         verify(firehoseService).putRecord(eq(ACCOUNT), eq(REGION), eq("bare-stream"), recordCaptor.capture());
         assertEquals("bare-msg", new String(recordCaptor.getValue().getData(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void publish_deliversToFirehoseOnlyAsARoleSnsMayPutTheRecordAs() {
+        FirehoseService firehoseService = mock(FirehoseService.class);
+        ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver, null, null,
+                new SnsFirehoseDelivery(firehoseService, roles, regionResolver), allowServiceCalls(),
+                AllowingAuthorizers::allowQueueKeys);
+        String topicArn = service.createTopic("firehose-role-topic", null, null, REGION).getTopicArn();
+        String streamArn = "arn:aws:firehose:eu-west-1:000000000000:deliverystream/records";
+        service.subscribe(topicArn, "firehose", streamArn, REGION, Map.of("SubscriptionRoleArn", FIREHOSE_ROLE_ARN));
+        when(roles.refusal(FIREHOSE_ROLE_ARN, ACCOUNT, "sns.amazonaws.com", topicArn, ACCOUNT,
+                List.of(new Permission("firehose:PutRecord", streamArn))))
+                .thenReturn(Optional.of("The role does not trust sns.amazonaws.com."), Optional.empty());
+
+        assertNotNull(service.publish(topicArn, null, "refused", null, REGION));
+        verifyNoInteractions(firehoseService);
+
+        service.publish(topicArn, null, "delivered", null, REGION);
+        verify(firehoseService).putRecord(eq(ACCOUNT), eq("eu-west-1"), eq("records"), any());
     }
 
     @Test
@@ -2034,7 +2060,7 @@ class SnsServiceTest {
                 regionResolver,
                 null,
                 null,
-                firehoseService,
+                new SnsFirehoseDelivery(firehoseService, allowServiceRoles(), regionResolver),
                 allowServiceCalls(), AllowingAuthorizers::allowQueueKeys);
 
         Topic topic = service.createTopic("firehose-fail-topic", null, null, REGION);
