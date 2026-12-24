@@ -1,6 +1,6 @@
 name: CloudFormation Schema Drift
 # Checks the vendored CloudFormation property types, the schema surface CfnSchemaCoverageTest
-# reads, the create-only properties CfnCreateOnlyProperties reads, and the handler permissions
+# reads, the create-only properties and primary identifiers, and the handler permissions
 # CfnHandlerPermissions reads, against the resource schemas AWS publishes, the calls of Cloud
 # Control's resource handlers against AWS's emulator, and what the actions the schemas list do
 # against AWS's Service Reference. The handler permissions
@@ -29,6 +29,8 @@ on:
       - 'tools/aws/regen_cfn_schema_surface.py'
       - 'tools/aws/test_regen_cfn_schema_surface.py'
       - 'src/main/resources/cloudformation/create-only-properties.json'
+      - 'src/main/resources/cloudformation/conditional-create-only-properties.json'
+      - 'src/main/resources/cloudformation/primary-identifiers.json'
       - 'src/test/resources/cloudformation/supported-resource-types.tsv'
       - 'tools/aws/regen_cfn_create_only.py'
       - 'tools/aws/test_regen_cfn_create_only.py'
@@ -61,7 +63,7 @@ concurrency:
 
 jobs:
   cfn-schema-drift:
-    name: Vendored CloudFormation property types, schema surface, create-only properties and handler permissions still match AWS
+    name: Vendored CloudFormation property types, schema surface, create-only properties, primary identifiers and handler permissions still match AWS
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -81,7 +83,7 @@ jobs:
         if: always()
         run: make cfn-schema-surface-verify
 
-      - name: Check the committed create-only properties still match AWS's schemas
+      - name: Check the committed create-only properties and primary identifiers still match AWS's schemas
         if: always()
         run: make cfn-create-only-verify
 
