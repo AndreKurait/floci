@@ -76,7 +76,7 @@ class ProvisionContextTest {
         ProvisionContext original = new ProvisionContext(engine, "eu-west-1", "123456789012", "stack",
                 "old-id", event -> {}, props("{\"A\":1}"), changes, "boundary-arn",
                 mock(CloudFormationTemplateEngine.class), props("{\"current\":true}"), props("{\"prior\":true}"),
-                new CfnPassedRoles(null, false), new CfnHandlerWork(null, null, false));
+                new CfnPassedRoles(null, false), new CfnHandlerWork(null, null, null, false));
 
         for (String replacement : new String[] {"new-id", null}) {
             ProvisionContext copy = original.withPriorPhysicalId(replacement);

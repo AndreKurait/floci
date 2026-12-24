@@ -310,7 +310,7 @@ public class CfnResourceDispatcher {
                     // then rolls back.
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
-                CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, restores);
+                CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
                         updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,
@@ -885,7 +885,7 @@ public class CfnResourceDispatcher {
         if (owner == null) {
             return false;
         }
-        if (!new CfnHandlerWork(access, handlers, true).requireUndo(resource, region)) {
+        if (!new CfnHandlerWork(access, handlers, owner, true).requireUndo(resource, region)) {
             return true;
         }
         String replacement = handlers.enforces() ? ReplacementCleanup.rollbackDeletes(resource) : null;

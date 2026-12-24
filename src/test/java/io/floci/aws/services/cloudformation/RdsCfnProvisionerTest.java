@@ -2919,6 +2919,21 @@ class RdsCfnProvisionerTest {
         createUnnamedCluster(template);
     }
 
+    /** The cluster is then made empty, which the right to copy one is none to do. */
+    @Test
+    void aClusterWhoseSourceIsNotCopiedNeedsTheRightToCreateOne() {
+        String template = """
+                {"Engine":"aurora-mysql","SourceDBClusterIdentifier":"source","UseLatestRestorableTime":true}
+                """;
+
+        provisioner = dispatcherAllowing("rds:RestoreDBClusterToPointInTime", "rds:RestoreDBClusterFromSnapshot");
+        assertRefusedFor(provision("Cluster", "AWS::RDS::DBCluster", template), "rds:CreateDBCluster");
+        assertEquals(0, calls("createDbCluster").count());
+
+        provisioner = dispatcherAllowing("rds:CreateDBCluster");
+        createUnnamedCluster(template);
+    }
+
     @Test
     void aRestoredClusterThatCannotBeChangedIsDeleted() {
         restoredClustersAreChanged();

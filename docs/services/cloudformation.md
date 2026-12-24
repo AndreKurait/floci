@@ -1964,7 +1964,7 @@ resource fails. A source or snapshot that does not exist fails the resource.
 - An update that names another source or snapshot replaces the cluster. One that drops it makes an empty cluster, as
   AWS does.
 - `RestoreDBClusterToPointInTime` copies PostgreSQL clusters only. A cluster of another engine with a source is created
-  empty, and the status reason names the source as one of the
+  empty, which needs `rds:CreateDBCluster`, and the status reason names the source as one of the
   [properties Floci does not apply](#properties-floci-does-not-apply).
 
 ## RDS Associated Roles

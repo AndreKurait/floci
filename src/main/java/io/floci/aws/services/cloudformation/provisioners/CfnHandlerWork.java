@@ -51,13 +51,16 @@ public final class CfnHandlerWork {
 
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
+    private final CfnResourceProvisioner owner;
     private final boolean restores;
     private boolean asksCreate;
 
     /** @param restores whether the resource is put back by a rollback, which {@link #requireUndo} asked for */
-    CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, boolean restores) {
+    CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, CfnResourceProvisioner owner,
+                   boolean restores) {
         this.access = access;
         this.handlers = handlers;
+        this.owner = owner;
         this.restores = restores;
     }
 
@@ -307,9 +310,15 @@ public final class CfnHandlerWork {
     void requireCreate(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (!asksCreate && handlers.asks(resource.getResourceType())) {
             asksCreate = true;
-            handlers.requireCreate(resource.getResourceType(), properties, ctx.engine()::resolveNode,
-                    ctx.engine().stackTagKeys(), ctx.region());
+            handlers.requireCreate(resource.getResourceType(), applied(resource, properties, ctx),
+                    ctx.engine()::resolveNode, ctx.engine().stackTagKeys(), ctx.region());
         }
+    }
+
+    /** {@code properties} without those that have no effect on the resource: they don't say what it is made from. */
+    private JsonNode applied(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+        List<String> ignored = owner.ignoredProperties(resource.getResourceType(), properties, ctx.engine());
+        return ignored.isEmpty() ? properties : ((ObjectNode) properties.deepCopy()).remove(ignored);
     }
 
     /** Requires what changing the resource that the create in flight made takes. */

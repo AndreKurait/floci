@@ -152,7 +152,7 @@ class StackSetCfnProvisionerTest {
                 "my-stack", JacksonConfig.jsonMapper(), null);
         provisioner.provision(r, properties, new ProvisionContext(engine, "us-east-1",
                 "000000000000", "my-stack", priorPhysicalId, event -> { }, null, null, null, null, null, null,
-                new CfnPassedRoles(null, false), new CfnHandlerWork(access, handlers, false)));
+                new CfnPassedRoles(null, false), new CfnHandlerWork(access, handlers, provisioner, false)));
         return asked;
     }
 
