@@ -285,6 +285,8 @@ Floci provisions these resource types:
 - `AWS::BedrockAgentCore::Memory`
 - `AWS::BedrockAgentCore::BrowserCustom`, `AWS::BedrockAgentCore::BrowserProfile` and
   `AWS::BedrockAgentCore::CodeInterpreterCustom`
+- `AWS::BedrockAgentCore::Gateway`, `AWS::BedrockAgentCore::GatewayTarget` and
+  `AWS::BedrockAgentCore::GatewayRule`
 - [`AWS::BedrockAgentCore::ResourcePolicy`](cloudformation.md#resource-policy-types)
 
 `Ref` follows each registry schema's `primaryIdentifier`: the runtime's `AgentRuntimeId`, the
@@ -335,6 +337,14 @@ whole declaration, so dropping them clears them.
 A browser, a browser profile or a code interpreter has its ID as `Ref`. Only its `Tags` change in place; any other changed
 property replaces it, and as its name is always custom, the replacement needs a new `Name`. No session is ever saved to a
 profile, so its `LastSaved` attributes are empty. The secret of a certificate is not read.
+
+A gateway's update sends its whole configuration to `UpdateGateway`, so a dropped property is reset,
+and a changed `Name` fails, as in the API. A target's and a rule's update leave a dropped property as
+it is. Another `GatewayIdentifier` replaces them. `Ref` of a target is `<gateway ID>|<target ID>`, as
+the template reference shows it, and of a rule `<gateway ID>|<rule ID>`, which it does not say. A
+target needs a `GatewayIdentifier`: Floci makes no default gateway. A create refuses a gateway or
+target name that is taken. The calls on a gateway, its targets and its rules are checked on the
+gateway's ARN (`CreateGateway` on `*`), and its `RoleArn` needs `iam:PassRole`.
 
 ## Examples
 

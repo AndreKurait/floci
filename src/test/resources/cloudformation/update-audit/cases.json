@@ -2145,6 +2145,26 @@
     "a": {"Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
     "b": {"Tags": {"kept": "1", "changed": "new", "added": "y"}}
   },
+  "AgentCoreGateway": {
+    "type": "AWS::BedrockAgentCore::Gateway",
+    "fixed": {"Name": "g-{S}"},
+    "a": {"AuthorizerType": "CUSTOM_JWT", "AuthorizerConfiguration": {"CustomJWTAuthorizer": {"DiscoveryUrl": "https://idp.example.com/.well-known/openid-configuration", "AllowedClients": ["web"], "AdvertisedScopeMapping": {"Read": "api/read"}}}, "RoleArn": "@{RoleAArn}", "Description": "old", "ProtocolType": "MCP", "ProtocolConfiguration": {"Mcp": {"Instructions": "old", "SearchType": "SEMANTIC", "SessionConfiguration": {"SessionTimeoutInSeconds": 900}}}, "KmsKeyArn": "@{KeyAArn}", "ExceptionLevel": "DEBUG", "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"AuthorizerType": "AWS_IAM", "RoleArn": "@{RoleBArn}", "Description": "new", "InterceptorConfigurations": [{"Interceptor": {"Lambda": {"Arn": "@{FunctionAArn}"}}, "InterceptionPoints": ["REQUEST"], "InputConfiguration": {"PassRequestHeaders": true}}], "PolicyEngineConfiguration": {"Arn": "arn:aws:bedrock-agentcore:us-east-1:000000000000:policy-engine/engine-0123456789", "Mode": "ENFORCE"}, "WafConfiguration": {"FailureMode": "FAIL_OPEN"}, "DomainOverride": {"DefaultDomain": "gw.example.com"}, "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "AgentCoreGatewayRule": {
+    "type": "AWS::BedrockAgentCore::GatewayRule",
+    "extra": {"Gateway": {"Type": "AWS::BedrockAgentCore::Gateway", "Properties": {"Name": "parent-{S}", "AuthorizerType": "NONE", "RoleArn": "@{RoleAArn}"}}},
+    "fixed": {"GatewayIdentifier": {"Ref": "Gateway"}},
+    "a": {"Priority": 10, "Description": "old", "Actions": [{"RouteToTarget": {"StaticRoute": {"TargetName": "old"}}}], "Conditions": [{"MatchPaths": {"AnyOf": ["/old/*"]}}]},
+    "b": {"Priority": 20, "Description": "new", "Actions": [{"RouteToTarget": {"WeightedRoute": {"TrafficSplit": [{"Name": "a", "Weight": 10, "TargetName": "old"}, {"Name": "b", "Weight": 90, "TargetName": "new"}]}}}], "Conditions": [{"MatchModels": {"AnyOf": [{"Value": "anthropic.claude-*", "Operator": "StringLike"}]}}, {"MatchPrincipals": {"AnyOf": [{"IamPrincipal": {"Arn": "@{RoleAArn}", "Operator": "StringEquals"}}]}}]}
+  },
+  "AgentCoreGatewayTarget": {
+    "type": "AWS::BedrockAgentCore::GatewayTarget",
+    "extra": {"Gateway": {"Type": "AWS::BedrockAgentCore::Gateway", "Properties": {"Name": "parent-{S}", "AuthorizerType": "NONE", "RoleArn": "@{RoleAArn}"}}},
+    "fixed": {"GatewayIdentifier": {"Ref": "Gateway"}},
+    "a": {"Name": "old", "Description": "old", "TargetConfiguration": {"Mcp": {"Lambda": {"LambdaArn": "@{FunctionAArn}", "ToolSchema": {"InlinePayload": [{"Name": "weather", "Description": "by city", "InputSchema": {"Type": "object", "Properties": {"City": {"Type": "string"}}, "Required": ["City"]}}]}}}}, "CredentialProviderConfigurations": [{"CredentialProviderType": "GATEWAY_IAM_ROLE"}], "MetadataConfiguration": {"AllowedRequestHeaders": ["x-old"]}},
+    "b": {"Name": "new", "Description": "new", "TargetConfiguration": {"Http": {"AgentcoreRuntime": {"Arn": "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/web-0123456789", "Qualifier": "DEFAULT"}}}, "CredentialProviderConfigurations": [{"CredentialProviderType": "JWT_PASSTHROUGH"}], "MetadataConfiguration": {"AllowedQueryParameters": ["q"]}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

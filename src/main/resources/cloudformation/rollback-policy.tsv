@@ -84,6 +84,9 @@ AWS::Bedrock::ResourcePolicy	own
 AWS::BedrockAgentCore::BrowserCustom	own
 AWS::BedrockAgentCore::BrowserProfile	own
 AWS::BedrockAgentCore::CodeInterpreterCustom	own
+AWS::BedrockAgentCore::Gateway	own
+AWS::BedrockAgentCore::GatewayRule	own
+AWS::BedrockAgentCore::GatewayTarget	own
 AWS::BedrockAgentCore::Memory	own
 AWS::BedrockAgentCore::ResourcePolicy	own
 AWS::BedrockAgentCore::Runtime	own

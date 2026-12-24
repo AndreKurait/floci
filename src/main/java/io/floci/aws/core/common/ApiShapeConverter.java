@@ -36,6 +36,9 @@ public final class ApiShapeConverter {
                     result.put(apiName, JsonNodes.asInt(value, 0));
                 } else if (rules.opaqueFields().contains(name)) {
                     result.set(apiName, value.deepCopy());
+                } else if (rules.mapFields().contains(name) && value.isObject()) {
+                    ObjectNode map = result.putObject(apiName);
+                    value.properties().forEach(entry -> map.set(entry.getKey(), convert(entry.getValue(), rules)));
                 } else {
                     result.set(apiName, convert(value, rules));
                 }
@@ -92,7 +95,16 @@ public final class ApiShapeConverter {
         return name == null || name.isEmpty() ? name : Character.toLowerCase(name.charAt(0)) + name.substring(1);
     }
 
+    /**
+     * How a request's names and values differ from the declared ones: {@code opaqueFields} are kept as they are, and
+     * {@code mapFields} are maps, whose keys are kept and whose values are converted.
+     */
     public record Rules(Map<String, String> names, Set<String> opaqueFields, Set<String> integerTextFields,
-                 boolean omitNullProperties) {
+                 boolean omitNullProperties, Set<String> mapFields) {
+
+        public Rules(Map<String, String> names, Set<String> opaqueFields, Set<String> integerTextFields,
+                     boolean omitNullProperties) {
+            this(names, opaqueFields, integerTextFields, omitNullProperties, Set.of());
+        }
     }
 }

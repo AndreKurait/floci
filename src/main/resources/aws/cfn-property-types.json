@@ -37,6 +37,9 @@
     "AWS::BedrockAgentCore::BrowserCustom": "AWS::BedrockAgentCore::BrowserCustom",
     "AWS::BedrockAgentCore::BrowserProfile": "AWS::BedrockAgentCore::BrowserProfile",
     "AWS::BedrockAgentCore::CodeInterpreterCustom": "AWS::BedrockAgentCore::CodeInterpreterCustom",
+    "AWS::BedrockAgentCore::Gateway": "AWS::BedrockAgentCore::Gateway",
+    "AWS::BedrockAgentCore::GatewayRule": "AWS::BedrockAgentCore::GatewayRule",
+    "AWS::BedrockAgentCore::GatewayTarget": "AWS::BedrockAgentCore::GatewayTarget",
     "AWS::Budgets::Budget": "AWS::Budgets::Budget",
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CE::AnomalyMonitor": "AWS::CE::AnomalyMonitor",
@@ -3391,6 +3394,495 @@
         "SecurityGroups",
         "Subnets"
       ]
+    },
+    "AWS::BedrockAgentCore::Gateway": {
+      "type": "structure",
+      "members": {
+        "AuthorizerConfiguration": "AWS::BedrockAgentCore::Gateway/AuthorizerConfiguration",
+        "AuthorizerType": "AWS::BedrockAgentCore::Gateway/AuthorizerType",
+        "CreatedAt": "String",
+        "Description": "AWS::BedrockAgentCore::Gateway.Description",
+        "DomainOverride": "AWS::BedrockAgentCore::Gateway/DomainOverride",
+        "ExceptionLevel": "AWS::BedrockAgentCore::Gateway/ExceptionLevel",
+        "GatewayArn": "AWS::BedrockAgentCore::Gateway.GatewayArn",
+        "GatewayIdentifier": "AWS::BedrockAgentCore::Gateway.GatewayIdentifier",
+        "GatewayUrl": "AWS::BedrockAgentCore::Gateway.GatewayUrl",
+        "InterceptorConfigurations": "AWS::BedrockAgentCore::Gateway.InterceptorConfigurations",
+        "KmsKeyArn": "AWS::BedrockAgentCore::Gateway.KmsKeyArn",
+        "Name": "AWS::BedrockAgentCore::Gateway.Name",
+        "PolicyEngineConfiguration": "AWS::BedrockAgentCore::Gateway/GatewayPolicyEngineConfiguration",
+        "ProtocolConfiguration": "AWS::BedrockAgentCore::Gateway/GatewayProtocolConfiguration",
+        "ProtocolType": "String",
+        "RoleArn": "AWS::BedrockAgentCore::Gateway.RoleArn",
+        "Status": "AWS::BedrockAgentCore::Gateway/GatewayStatus",
+        "StatusReasons": "AWS::BedrockAgentCore::Gateway.StatusReasons",
+        "Tags": "AWS::BedrockAgentCore::Gateway/TagsMap",
+        "UpdatedAt": "String",
+        "WafConfiguration": "AWS::BedrockAgentCore::Gateway/WafConfiguration",
+        "WebAclArn": "AWS::BedrockAgentCore::Gateway.WebAclArn",
+        "WorkloadIdentityDetails": "AWS::BedrockAgentCore::Gateway/WorkloadIdentityDetails",
+        "WorkloadIdentityTemplateArn": "AWS::BedrockAgentCore::Gateway.WorkloadIdentityTemplateArn"
+      },
+      "required": [
+        "AuthorizerType",
+        "Name",
+        "RoleArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Gateway.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "AWS::BedrockAgentCore::Gateway.GatewayArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(-[a-z]+)*):bedrock-agentcore:[a-z0-9-]{1,20}:[0-9]{12}:gateway/([0-9a-z][-]?){1,48}-[a-z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::Gateway.GatewayIdentifier": {
+      "type": "string",
+      "pattern": "^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$"
+    },
+    "AWS::BedrockAgentCore::Gateway.GatewayUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::BedrockAgentCore::Gateway.InterceptorConfigurations": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Gateway/GatewayInterceptorConfiguration",
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "AWS::BedrockAgentCore::Gateway.KmsKeyArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws(-[a-z]+)*):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$"
+    },
+    "AWS::BedrockAgentCore::Gateway.Name": {
+      "type": "string",
+      "pattern": "^([0-9a-zA-Z][-]?){1,48}$"
+    },
+    "AWS::BedrockAgentCore::Gateway.RoleArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$"
+    },
+    "AWS::BedrockAgentCore::Gateway.StatusReasons": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Gateway.StatusReasons[]",
+      "maxItems": 100
+    },
+    "AWS::BedrockAgentCore::Gateway.StatusReasons[]": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::Gateway.WebAclArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:[a-z0-9\\-]+:wafv2:[a-z0-9\\-]+:[0-9]{12}:regional/webacl/.+$"
+    },
+    "AWS::BedrockAgentCore::Gateway.WorkloadIdentityTemplateArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws(-[^:]+)?:iam::([0-9]{12}|o-[a-z0-9]{10,32}):workload-identity-template/[a-zA-Z0-9_+=,.@/-]+$"
+    },
+    "AWS::BedrockAgentCore::Gateway/AuthorizerConfiguration": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::Gateway/AuthorizerType": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Gateway/DomainOverride": {
+      "type": "structure",
+      "members": {
+        "DefaultDomain": "AWS::BedrockAgentCore::Gateway/DomainOverride.DefaultDomain",
+        "AlternateDomains": "AWS::BedrockAgentCore::Gateway/DomainOverride.AlternateDomains"
+      },
+      "required": [
+        "DefaultDomain"
+      ]
+    },
+    "AWS::BedrockAgentCore::Gateway/DomainOverride.AlternateDomains": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Gateway/DomainOverride.AlternateDomains[]",
+      "minItems": 1,
+      "maxItems": 10
+    },
+    "AWS::BedrockAgentCore::Gateway/DomainOverride.AlternateDomains[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "pattern": "^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))+$"
+    },
+    "AWS::BedrockAgentCore::Gateway/DomainOverride.DefaultDomain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "pattern": "^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))+$"
+    },
+    "AWS::BedrockAgentCore::Gateway/ExceptionLevel": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayInterceptionPoint": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayInterceptorConfiguration": {
+      "type": "structure",
+      "members": {
+        "Interceptor": "AWS::BedrockAgentCore::Gateway/InterceptorConfiguration",
+        "InterceptionPoints": "AWS::BedrockAgentCore::Gateway/GatewayInterceptorConfiguration.InterceptionPoints",
+        "InputConfiguration": "AWS::BedrockAgentCore::Gateway/InterceptorInputConfiguration",
+        "ResponseInterceptionMode": "AWS::BedrockAgentCore::Gateway/ResponseInterceptionMode",
+        "ResponseStreamingConfiguration": "AWS::BedrockAgentCore::Gateway/ResponseStreamingConfiguration"
+      },
+      "required": [
+        "InterceptionPoints",
+        "Interceptor"
+      ]
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayInterceptorConfiguration.InterceptionPoints": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Gateway/GatewayInterceptionPoint",
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayPolicyEngineConfiguration": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::BedrockAgentCore::Gateway/GatewayPolicyEngineConfiguration.Arn",
+        "Mode": "AWS::BedrockAgentCore::Gateway/GatewayPolicyEngineMode"
+      },
+      "required": [
+        "Arn",
+        "Mode"
+      ]
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayPolicyEngineConfiguration.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 170,
+      "pattern": "^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:policy-engine\\/[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9_]{10}$"
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayPolicyEngineMode": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayProtocolConfiguration": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::Gateway/GatewayStatus": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Gateway/InterceptorConfiguration": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::Gateway/InterceptorInputConfiguration": {
+      "type": "structure",
+      "members": {
+        "PassRequestHeaders": "Boolean",
+        "PayloadFilter": "AWS::BedrockAgentCore::Gateway/InterceptorPayloadFilter"
+      },
+      "required": [
+        "PassRequestHeaders"
+      ]
+    },
+    "AWS::BedrockAgentCore::Gateway/InterceptorPayloadExclusionSelector": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::Gateway/InterceptorPayloadFilter": {
+      "type": "structure",
+      "members": {
+        "Exclude": "AWS::BedrockAgentCore::Gateway/InterceptorPayloadFilter.Exclude"
+      },
+      "required": [
+        "Exclude"
+      ]
+    },
+    "AWS::BedrockAgentCore::Gateway/InterceptorPayloadFilter.Exclude": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::Gateway/InterceptorPayloadExclusionSelector",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::BedrockAgentCore::Gateway/ResponseInterceptionMode": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Gateway/ResponseStreamingConfiguration": {
+      "type": "structure",
+      "members": {
+        "MaxEventsPerInvocation": "Integer"
+      }
+    },
+    "AWS::BedrockAgentCore::Gateway/TagsMap": {
+      "type": "map",
+      "value": "AWS::BedrockAgentCore::Gateway/TagsMap.*"
+    },
+    "AWS::BedrockAgentCore::Gateway/TagsMap.*": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9\\s._:/=+@-]*$"
+    },
+    "AWS::BedrockAgentCore::Gateway/WafConfiguration": {
+      "type": "structure",
+      "members": {
+        "FailureMode": "AWS::BedrockAgentCore::Gateway/WafFailureMode"
+      }
+    },
+    "AWS::BedrockAgentCore::Gateway/WafFailureMode": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::Gateway/WorkloadIdentityDetails": {
+      "type": "structure",
+      "members": {
+        "WorkloadIdentityArn": "AWS::BedrockAgentCore::Gateway/WorkloadIdentityDetails.WorkloadIdentityArn"
+      },
+      "required": [
+        "WorkloadIdentityArn"
+      ]
+    },
+    "AWS::BedrockAgentCore::Gateway/WorkloadIdentityDetails.WorkloadIdentityArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::BedrockAgentCore::GatewayRule": {
+      "type": "structure",
+      "members": {
+        "Actions": "AWS::BedrockAgentCore::GatewayRule.Actions",
+        "Conditions": "AWS::BedrockAgentCore::GatewayRule.Conditions",
+        "CreatedAt": "String",
+        "Description": "AWS::BedrockAgentCore::GatewayRule.Description",
+        "GatewayArn": "AWS::BedrockAgentCore::GatewayRule.GatewayArn",
+        "GatewayIdentifier": "AWS::BedrockAgentCore::GatewayRule.GatewayIdentifier",
+        "Priority": "Double",
+        "RuleId": "AWS::BedrockAgentCore::GatewayRule.RuleId",
+        "Status": "AWS::BedrockAgentCore::GatewayRule/GatewayRuleStatus",
+        "System": "AWS::BedrockAgentCore::GatewayRule/SystemManagedBlock",
+        "UpdatedAt": "String"
+      },
+      "required": [
+        "Actions",
+        "Priority"
+      ]
+    },
+    "AWS::BedrockAgentCore::GatewayRule.Actions": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayRule/Action",
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "AWS::BedrockAgentCore::GatewayRule.Conditions": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayRule/Condition",
+      "minItems": 0,
+      "maxItems": 3
+    },
+    "AWS::BedrockAgentCore::GatewayRule.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::BedrockAgentCore::GatewayRule.GatewayArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(-[a-z]+)*):bedrock-agentcore:[a-z0-9-]{1,20}:[0-9]{12}:gateway/([0-9a-z][-]?){1,48}-[a-z0-9]{10}$"
+    },
+    "AWS::BedrockAgentCore::GatewayRule.GatewayIdentifier": {
+      "type": "string",
+      "pattern": "^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$"
+    },
+    "AWS::BedrockAgentCore::GatewayRule.RuleId": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "AWS::BedrockAgentCore::GatewayRule/Action": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::GatewayRule/Condition": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::GatewayRule/GatewayRuleStatus": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::GatewayRule/SystemManagedBlock": {
+      "type": "structure",
+      "members": {
+        "ManagedBy": "String"
+      },
+      "required": [
+        "ManagedBy"
+      ]
+    },
+    "AWS::BedrockAgentCore::GatewayTarget": {
+      "type": "structure",
+      "members": {
+        "AuthorizationData": "AWS::BedrockAgentCore::GatewayTarget/AuthorizationData",
+        "CertificateConfigurations": "AWS::BedrockAgentCore::GatewayTarget.CertificateConfigurations",
+        "CreatedAt": "String",
+        "CredentialProviderConfigurations": "AWS::BedrockAgentCore::GatewayTarget.CredentialProviderConfigurations",
+        "Description": "AWS::BedrockAgentCore::GatewayTarget.Description",
+        "GatewayArn": "AWS::BedrockAgentCore::GatewayTarget.GatewayArn",
+        "GatewayIdentifier": "AWS::BedrockAgentCore::GatewayTarget.GatewayIdentifier",
+        "LastSynchronizedAt": "String",
+        "MetadataConfiguration": "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration",
+        "Name": "AWS::BedrockAgentCore::GatewayTarget.Name",
+        "PrivateEndpoint": "AWS::BedrockAgentCore::GatewayTarget/PrivateEndpoint",
+        "PrivateEndpointManagedResources": "AWS::BedrockAgentCore::GatewayTarget.PrivateEndpointManagedResources",
+        "ProtocolType": "AWS::BedrockAgentCore::GatewayTarget/TargetProtocolType",
+        "Status": "AWS::BedrockAgentCore::GatewayTarget/TargetStatus",
+        "StatusReasons": "AWS::BedrockAgentCore::GatewayTarget.StatusReasons",
+        "TargetConfiguration": "AWS::BedrockAgentCore::GatewayTarget/TargetConfiguration",
+        "TargetId": "AWS::BedrockAgentCore::GatewayTarget.TargetId",
+        "UpdatedAt": "String"
+      },
+      "required": [
+        "TargetConfiguration"
+      ]
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.CertificateConfigurations": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayTarget/CertificateConfiguration",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.CredentialProviderConfigurations": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayTarget/CredentialProviderConfiguration",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.GatewayArn": {
+      "type": "string",
+      "pattern": "^arn:(aws(-[a-z]+)*):bedrock-agentcore:[a-z0-9-]{1,20}:[0-9]{12}:gateway/(([0-9a-z][-]?){1,48}-[a-z0-9]{10}|[0-9]{12}-default-v1)$"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.GatewayIdentifier": {
+      "type": "string",
+      "pattern": "^(([0-9a-z][-]?){1,100}-[0-9a-z]{10}|[0-9]{12}-default-v1)$"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.Name": {
+      "type": "string",
+      "pattern": "^([0-9a-zA-Z][-]?){1,100}$"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.PrivateEndpointManagedResources": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayTarget/ManagedResourceDetails"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.StatusReasons": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayTarget.StatusReasons[]",
+      "maxItems": 100
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.StatusReasons[]": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "AWS::BedrockAgentCore::GatewayTarget.TargetId": {
+      "type": "string",
+      "pattern": "^[0-9a-zA-Z]{10}$"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/AuthorizationData": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/CertificateConfiguration": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/CredentialProvider": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/CredentialProviderConfiguration": {
+      "type": "structure",
+      "members": {
+        "CredentialProviderType": "AWS::BedrockAgentCore::GatewayTarget/CredentialProviderType",
+        "CredentialProvider": "AWS::BedrockAgentCore::GatewayTarget/CredentialProvider"
+      },
+      "required": [
+        "CredentialProviderType"
+      ]
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/CredentialProviderType": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/ManagedResourceDetails": {
+      "type": "structure",
+      "members": {
+        "Domain": "String",
+        "ResourceGatewayArn": "AWS::BedrockAgentCore::GatewayTarget/ManagedResourceDetails.ResourceGatewayArn",
+        "ResourceAssociationArn": "AWS::BedrockAgentCore::GatewayTarget/ManagedResourceDetails.ResourceAssociationArn"
+      }
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/ManagedResourceDetails.ResourceAssociationArn": {
+      "type": "string",
+      "pattern": "^(arn:[a-z0-9\\-]+:vpc-lattice:[a-zA-Z0-9\\-]+:\\d{12}:servicenetworkresourceassociation/)?snra-[0-9a-f]{17}$"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/ManagedResourceDetails.ResourceGatewayArn": {
+      "type": "string",
+      "pattern": "^arn:[a-z0-9\\-]+:vpc-lattice:[a-zA-Z0-9\\-]+:\\d{12}:resourcegateway/rgw-[0-9a-z]{17}$"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration": {
+      "type": "structure",
+      "members": {
+        "AllowedRequestHeaders": "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedRequestHeaders",
+        "AllowedQueryParameters": "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedQueryParameters",
+        "AllowedResponseHeaders": "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedResponseHeaders"
+      }
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedQueryParameters": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedQueryParameters[]",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedQueryParameters[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedRequestHeaders": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedRequestHeaders[]",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedRequestHeaders[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedResponseHeaders": {
+      "type": "list",
+      "member": "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedResponseHeaders[]",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/MetadataConfiguration.AllowedResponseHeaders[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/PrivateEndpoint": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/TargetConfiguration": {
+      "type": "json"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/TargetProtocolType": {
+      "type": "string"
+    },
+    "AWS::BedrockAgentCore::GatewayTarget/TargetStatus": {
+      "type": "string"
     },
     "AWS::Budgets::Budget": {
       "type": "structure",

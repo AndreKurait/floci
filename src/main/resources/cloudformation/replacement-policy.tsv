@@ -84,6 +84,9 @@ AWS::Bedrock::ResourcePolicy	engine
 AWS::BedrockAgentCore::BrowserCustom	engine
 AWS::BedrockAgentCore::BrowserProfile	engine
 AWS::BedrockAgentCore::CodeInterpreterCustom	engine
+AWS::BedrockAgentCore::Gateway	engine
+AWS::BedrockAgentCore::GatewayRule	engine
+AWS::BedrockAgentCore::GatewayTarget	engine
 AWS::BedrockAgentCore::Memory	provisioner
 AWS::BedrockAgentCore::ResourcePolicy	engine
 AWS::BedrockAgentCore::Runtime	provisioner

@@ -637,7 +637,8 @@ public class CloudControlService {
             // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
             // resource alone.
             model.put(primaryIdentifierField(typeName), switch (typeName) {
-                case "AWS::EC2::ClientVpnTargetNetworkAssociation", "AWS::EC2::IPAMPoolCidr",
+                case "AWS::BedrockAgentCore::GatewayRule", "AWS::BedrockAgentCore::GatewayTarget",
+                        "AWS::EC2::ClientVpnTargetNetworkAssociation", "AWS::EC2::IPAMPoolCidr",
                         "AWS::IoT::SoftwarePackageVersion", "AWS::ServiceDiscovery::Instance",
                         "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
@@ -895,6 +896,9 @@ public class CloudControlService {
             case "AWS::BedrockAgentCore::BrowserCustom" -> "BrowserId";
             case "AWS::BedrockAgentCore::CodeInterpreterCustom" -> "CodeInterpreterId";
             case "AWS::BedrockAgentCore::BrowserProfile" -> "ProfileId";
+            case "AWS::BedrockAgentCore::Gateway" -> "GatewayIdentifier";
+            case "AWS::BedrockAgentCore::GatewayRule" -> "RuleId";
+            case "AWS::BedrockAgentCore::GatewayTarget" -> "TargetId";
             default -> "Id";
         };
     }

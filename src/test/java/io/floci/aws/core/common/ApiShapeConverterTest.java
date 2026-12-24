@@ -63,6 +63,21 @@ class ApiShapeConverterTest {
     }
 
     @Test
+    void aMapKeepsItsKeysAndHasItsValuesConverted() {
+        JsonNode properties = mapper.readTree("""
+                {"InputSchema":{"Type":"object","Properties":{"City":{"Type":"string"},
+                    "Tags":{"Type":"object","Properties":{"Kind":{"Type":"string"}}}}}}
+                """);
+        ApiShapeConverter.Rules rules =
+                new ApiShapeConverter.Rules(Map.of(), Set.of("Tags"), Set.of(), true, Set.of("Properties"));
+
+        assertEquals(mapper.readTree("""
+                {"inputSchema":{"type":"object","properties":{"City":{"type":"string"},
+                    "Tags":{"type":"object","properties":{"Kind":{"type":"string"}}}}}}
+                """), ApiShapeConverter.convert(properties, rules));
+    }
+
+    @Test
     void nullPropertiesAreOmittedWithoutRemovingNullArrayEntries() throws Exception {
         JsonNode properties = mapper.readTree("""
                 {"NetworkConfiguration":{"NetworkMode":"PUBLIC","Unused":null,

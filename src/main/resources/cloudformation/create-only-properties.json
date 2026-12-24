@@ -370,6 +370,13 @@
     "Name",
     "NetworkConfiguration"
   ],
+  "AWS::BedrockAgentCore::Gateway": [],
+  "AWS::BedrockAgentCore::GatewayRule": [
+    "GatewayIdentifier"
+  ],
+  "AWS::BedrockAgentCore::GatewayTarget": [
+    "GatewayIdentifier"
+  ],
   "AWS::BedrockAgentCore::Memory": [
     "Name",
     "EncryptionKeyArn"

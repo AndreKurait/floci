@@ -84,6 +84,9 @@ AWS::Bedrock::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::BedrockAgentCore::BrowserCustom	BedrockAgentCoreToolCfnProvisioner
 AWS::BedrockAgentCore::BrowserProfile	BedrockAgentCoreToolCfnProvisioner
 AWS::BedrockAgentCore::CodeInterpreterCustom	BedrockAgentCoreToolCfnProvisioner
+AWS::BedrockAgentCore::Gateway	BedrockAgentCoreGatewayCfnProvisioner
+AWS::BedrockAgentCore::GatewayRule	BedrockAgentCoreGatewayCfnProvisioner
+AWS::BedrockAgentCore::GatewayTarget	BedrockAgentCoreGatewayCfnProvisioner
 AWS::BedrockAgentCore::Memory	BedrockAgentCoreCfnProvisioner
 AWS::BedrockAgentCore::ResourcePolicy	ResourcePolicyCfnProvisioner
 AWS::BedrockAgentCore::Runtime	BedrockAgentCoreCfnProvisioner

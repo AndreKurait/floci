@@ -697,6 +697,10 @@ PAGES = {
     ("AWS::EC2::EIP", CREATE): ADDRESS | {"needs": "ec2:AllocateAddress", "covers": ("Address",),
                                           "own": {"InstanceId": ("ec2:AssociateAddress",)}},
     ("AWS::EC2::EIP", DELETE): ADDRESS | {"needs": "ec2:ReleaseAddress"},
+    # "Updates an existing gateway target", where the handler's access tokens are those the gateway gets for the target.
+    ("AWS::BedrockAgentCore::GatewayTarget", UPDATE): {
+        "page": "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_UpdateGatewayTarget.html",
+        "needs": "bedrock-agentcore:UpdateGatewayTarget"},
     # "create or update the customer managed configuration recorder", which "CloudFormation starts" besides.
     ("AWS::Config::ConfigurationRecorder", CREATE): {
         "page": REFERENCE.format("config"), "needs": "config:PutConfigurationRecorder"},

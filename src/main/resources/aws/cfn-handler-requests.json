@@ -4797,6 +4797,127 @@
         ]
       }
     },
+    "AWS::BedrockAgentCore::Gateway": {
+      "identifier": [
+        "GatewayIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateGateway",
+            "call": "bedrock-agentcore:CreateGateway",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "bedrock-agentcore:UpdateGateway",
+            "call": "bedrock-agentcore:UpdateGateway",
+            "members": {
+              "workloadIdentityTemplateArn": "WorkloadIdentityTemplateArn",
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteGateway",
+            "call": "bedrock-agentcore:DeleteGateway",
+            "members": {
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "bedrock-agentcore:TagResource",
+            "call": "bedrock-agentcore:TagResource",
+            "members": {
+              "resourceArn": "GatewayIdentifier"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "bedrock-agentcore:UntagResource",
+            "call": "bedrock-agentcore:UntagResource",
+            "members": {
+              "resourceArn": "GatewayIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::BedrockAgentCore::GatewayRule": {
+      "identifier": [
+        "GatewayIdentifier",
+        "RuleId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateGatewayRule",
+            "call": "bedrock-agentcore:CreateGatewayRule",
+            "members": {
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "bedrock-agentcore:UpdateGatewayRule",
+            "call": "bedrock-agentcore:UpdateGatewayRule",
+            "members": {
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteGatewayRule",
+            "call": "bedrock-agentcore:DeleteGatewayRule",
+            "members": {
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::BedrockAgentCore::GatewayTarget": {
+      "identifier": [
+        "GatewayIdentifier",
+        "TargetId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "bedrock-agentcore:CreateGatewayTarget",
+            "call": "bedrock-agentcore:CreateGatewayTarget",
+            "members": {
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "bedrock-agentcore:UpdateGatewayTarget",
+            "call": "bedrock-agentcore:UpdateGatewayTarget",
+            "members": {
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "bedrock-agentcore:DeleteGatewayTarget",
+            "call": "bedrock-agentcore:DeleteGatewayTarget",
+            "members": {
+              "gatewayIdentifier": "GatewayIdentifier"
+            }
+          }
+        ]
+      }
+    },
     "AWS::BedrockAgentCore::Memory": {
       "identifier": [
         "MemoryArn"

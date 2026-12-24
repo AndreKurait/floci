@@ -31,6 +31,8 @@ import io.floci.aws.services.bcmdataexports.BcmDataExportsJsonHandler;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreGatewayRuleService;
+import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreGatewayService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreToolsService;
@@ -73,6 +75,7 @@ import io.floci.aws.services.cloudformation.provisioners.BackupVaultCfnProvision
 import io.floci.aws.services.cloudformation.provisioners.BatchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BatchSchedulingPolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreGatewayCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreToolCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.BedrockGuardrailCfnProvisioner;
@@ -1267,6 +1270,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new BedrockAgentCoreCfnProvisioner(bedrockAgentCoreControlService,
                         bedrockAgentCoreMemoryService));
                 discovered.add(new BedrockAgentCoreToolCfnProvisioner(mock(BedrockAgentCoreToolsService.class)));
+                discovered.add(new BedrockAgentCoreGatewayCfnProvisioner(mock(BedrockAgentCoreGatewayService.class),
+                        mock(BedrockAgentCoreGatewayRuleService.class)));
             }
             return discovered;
         }
