@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -45,7 +46,7 @@ class Ec2LifecycleBackpressureTest {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 1, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(1), Ec2ContainerManager.BLOCKING_BACKPRESSURE);
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.port()).thenReturn(4566);
         when(config.docker().resourceNamespace()).thenReturn(Optional.of("recovery"));
         Instance instance = instance("native");

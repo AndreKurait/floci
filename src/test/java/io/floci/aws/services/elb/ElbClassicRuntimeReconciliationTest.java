@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
@@ -56,7 +57,7 @@ class ElbClassicRuntimeReconciliationTest {
     private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
 
     ElbClassicRuntimeReconciliationTest() throws Exception {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services().elb().vpcFrontends()).thenReturn(true);
         when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);

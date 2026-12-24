@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -202,7 +203,7 @@ class Ec2StartRequestScopeIntegrationTest {
                 when(helper.getConfig()).thenReturn(new ContainerConfig().withLabels(Map.of(
                         Ec2MetadataNamespace.HELPER_LABEL, "true", "io.floci.service", "ec2",
                         "io.floci.resource-id", instance.getInstanceId(), "io.floci.owner", "4566")));
-                EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+                EmulatorConfig config = StateDirectories.config();
                 when(config.port()).thenReturn(4566);
                 VpcNetworkManager networks = mock(VpcNetworkManager.class);
                 when(networks.isolatesAddressSpaces()).thenReturn(true);

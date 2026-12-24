@@ -61,6 +61,7 @@ import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.StateDirectories;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.model.Instance;
@@ -326,7 +327,7 @@ class Ec2ContainerManagerTest {
         SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
         when(firewall.enabled()).thenReturn(true);
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.port()).thenReturn(4566);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         TestTime time = TestTime.create();
@@ -422,7 +423,7 @@ class Ec2ContainerManagerTest {
         SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
         when(firewall.enabled()).thenReturn(true);
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.port()).thenReturn(4566);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         VpcNetworkManager vpc = mock(VpcNetworkManager.class);
@@ -1608,7 +1609,7 @@ class Ec2ContainerManagerTest {
         when(inspectHelper.exec()).thenReturn(helper);
         when(dockerClient.inspectContainerCmd("helper-1")).thenReturn(inspectHelper);
 
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.port()).thenReturn(4566);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(config.services().ec2().imdsPort()).thenReturn(9169);
@@ -8800,7 +8801,7 @@ class Ec2ContainerManagerTest {
         when(inspectHelper.exec()).thenReturn(helper);
         when(dockerClient.inspectContainerCmd("helper-1")).thenReturn(inspectHelper);
 
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.port()).thenReturn(4566);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
 

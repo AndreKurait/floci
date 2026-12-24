@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.LambdaLayerService;
@@ -294,7 +295,7 @@ class ContainerLauncherCopyHelperTest {
     }
 
     private ContainerLauncher launcher(int copiesAtOnce) {
-        EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.services().lambda().codeVolumePopulateConcurrency()).thenReturn(Optional.of(copiesAtOnce));
         when(config.services().lambda().containerNamePrefix()).thenReturn(Optional.empty());
         when(config.services().lambda().dockerFlags()).thenReturn(Optional.empty());

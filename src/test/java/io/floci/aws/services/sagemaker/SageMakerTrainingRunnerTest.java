@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
@@ -156,7 +157,7 @@ class SageMakerTrainingRunnerTest {
         job.vpcConfig = Map.of("Subnets", List.of("subnet-1"), "SecurityGroupIds", List.of("sg-1"));
 
         runAndAwait(new SageMakerTrainingRunner(containerBuilder, mock(ContainerLifecycleManager.class),
-                mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ContainerLogStreamer.class), StateDirectories.config(),
                 mock(ContainerDetector.class), mock(S3Service.class), JacksonConfig.jsonMapper(),
                 mock(SageMakerGpuResolver.class), mock(SageMakerImagePullService.class)), job);
 
@@ -170,7 +171,7 @@ class SageMakerTrainingRunnerTest {
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         SageMakerTrainingRunner runner = new SageMakerTrainingRunner(containerBuilder,
                 mock(ContainerLifecycleManager.class), mock(ContainerLogStreamer.class), config,
@@ -556,7 +557,7 @@ class SageMakerTrainingRunnerTest {
         private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
         private final ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        private final EmulatorConfig config = StateDirectories.config();
         private final SageMakerService service = mock(SageMakerService.class);
         private final SageMakerTrainingRunner runner;
 
@@ -628,7 +629,7 @@ class SageMakerTrainingRunnerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         return new SageMakerTrainingRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class),
+                StateDirectories.config(), mock(ContainerDetector.class), mock(S3Service.class),
                 JacksonConfig.jsonMapper(), mock(SageMakerGpuResolver.class), imagePulls);
     }
 

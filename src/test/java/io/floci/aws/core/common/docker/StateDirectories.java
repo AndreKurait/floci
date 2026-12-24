@@ -30,6 +30,17 @@ public final class StateDirectories {
     private StateDirectories() {
     }
 
+    /**
+     * A configuration with deep stubs and no state directory, for tests in which several threads reach
+     * {@link FlociOwnership}. It asks for the directory, and Mockito cannot make up that answer for one thread while
+     * another one asks the same mock.
+     */
+    public static EmulatorConfig config() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(null);
+        return config;
+    }
+
     /** The configuration of a Floci on {@code directory} and {@code port}. */
     public static EmulatorConfig config(Path directory, String namespace, int port) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);

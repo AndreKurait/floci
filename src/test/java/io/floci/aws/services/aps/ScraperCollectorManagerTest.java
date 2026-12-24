@@ -18,6 +18,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -1454,7 +1455,7 @@ class ScraperCollectorManagerTest {
         final ContainerCredentialsEndpoint endpoint = Mockito.mock(ContainerCredentialsEndpoint.class);
         final Clock clock = Mockito.mock(Clock.class);
         final MskService msk = Mockito.mock(MskService.class);
-        final EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        final EmulatorConfig config = StateDirectories.config();
         final DockerClient client = Mockito.mock(DockerClient.class);
         final Map<String, String> copied = new HashMap<>();
         final Scraper scraper = scraper("s-1");

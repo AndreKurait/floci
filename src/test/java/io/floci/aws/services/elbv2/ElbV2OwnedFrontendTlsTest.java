@@ -9,6 +9,7 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -62,7 +63,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -105,7 +105,7 @@ class ElbV2OwnedFrontendTlsTest {
             }
             return server;
         }).when(localBindings).createHttpServer(any(HttpServerOptions.class));
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         int sharedPort = FreePorts.anyInterfacePort();
         when(config.tls().enabled()).thenReturn(true);
@@ -220,7 +220,7 @@ class ElbV2OwnedFrontendTlsTest {
                 .requestHandler(request -> request.response().end("native-api"))
                 .listen().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         int sharedPort = FreePorts.anyInterfacePort();
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         ElbV2MergeTestFixtures.endpointConfiguration(config, config.services());
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().httpsPort()).thenReturn(sharedPort);

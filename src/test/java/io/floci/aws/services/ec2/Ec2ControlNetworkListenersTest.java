@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.net.Ec2ControlNetwork;
 import io.floci.aws.testing.ManualRetryTimer;
 import io.floci.aws.testing.ParallelLocks;
@@ -45,7 +46,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -63,7 +63,7 @@ class Ec2ControlNetworkListenersTest {
     private static final String DOCKER0 = "127.0.0.4";
     private static final long LIMIT_SECONDS = 15;
 
-    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final EmulatorConfig config = StateDirectories.config();
     private final Vertx vertx = Vertx.vertx();
     private final DockerBridgeAddress docker0 = mock(DockerBridgeAddress.class);
     private final BridgeGatewayRelay relay = mock(BridgeGatewayRelay.class);

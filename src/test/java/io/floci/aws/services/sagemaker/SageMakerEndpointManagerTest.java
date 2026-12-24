@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -121,7 +122,7 @@ class SageMakerEndpointManagerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
                 config, mock(ContainerDetector.class), mock(S3Service.class));
         SageMakerService service = mock(SageMakerService.class);
@@ -160,7 +161,7 @@ class SageMakerEndpointManagerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
                 config, mock(ContainerDetector.class), mock(S3Service.class));
@@ -221,7 +222,7 @@ class SageMakerEndpointManagerTest {
             when(lifecycleManager.startCreated(anyString(), any())).thenAnswer(invocation -> new ContainerInfo(
                     invocation.getArgument(0), Map.of(8080, new EndpointInfo("127.0.0.1", ping.getAddress().getPort()))));
             SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                    mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class));
+                    StateDirectories.config(), mock(ContainerDetector.class), mock(S3Service.class));
             SageMakerService service = mock(SageMakerService.class);
             ModelResource model = new ModelResource();
             model.primaryContainer.put("Image", "example/serve:1");
@@ -333,7 +334,7 @@ class SageMakerEndpointManagerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         return new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class),
+                StateDirectories.config(), mock(ContainerDetector.class), mock(S3Service.class),
                 imagePulls);
     }
 
@@ -544,7 +545,7 @@ class SageMakerEndpointManagerTest {
         private final DockerClient docker = mock(DockerClient.class);
         private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         private final ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-        private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        private final EmulatorConfig config = StateDirectories.config();
         private final SageMakerService service = mock(SageMakerService.class);
         private final SageMakerEndpointManager manager;
 

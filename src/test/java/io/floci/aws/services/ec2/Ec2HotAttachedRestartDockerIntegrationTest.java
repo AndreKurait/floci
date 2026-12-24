@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -48,7 +49,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -68,7 +68,7 @@ class Ec2HotAttachedRestartDockerIntegrationTest {
     void attachedDeviceCarriesItsMacAndPacketsAndDetachRemovesOnlyThatEndpoint() throws Exception {
         assumeTrue(DockerAvailability.isAvailable(), "Docker must be available for the hot-attach packet test");
         String namespace = "root-mainmac-" + UUID.randomUUID();
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.port()).thenReturn(4650);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services().ec2().mock()).thenReturn(false);

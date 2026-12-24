@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.model.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,7 +37,7 @@ class Ec2SystemdV1RuntimeLifecycleTest {
     private static final String GUEST = "owned-guest";
     private static final String HELPER = "owned-helper";
     private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
-    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final EmulatorConfig config = StateDirectories.config();
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private final Instance instance = new Instance();
     private final InspectContainerResponse helper = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);

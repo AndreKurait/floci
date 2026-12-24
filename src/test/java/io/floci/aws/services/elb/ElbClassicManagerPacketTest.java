@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.FlociDockerHttpClient;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
@@ -75,7 +76,7 @@ class ElbClassicManagerPacketTest {
                      .withDockerHost(host.toString()).build(), transport)) {
             List<String> created = new ArrayList<>();
             try {
-                EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+                EmulatorConfig config = StateDirectories.config();
                 when(config.docker().resourceNamespace()).thenReturn(Optional.of(prefix));
                 when(config.port()).thenReturn(4566);
                 when(config.defaultAccountId()).thenReturn("111111111111");

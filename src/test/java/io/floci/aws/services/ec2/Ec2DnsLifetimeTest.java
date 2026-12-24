@@ -21,6 +21,7 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -42,7 +43,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Answers.RETURNS_SELF;
 import static org.mockito.Mockito.*;
 
@@ -452,7 +452,7 @@ class Ec2DnsLifetimeTest {
                     Ec2ContainerManager.LABEL_RESOURCE_ID, "i-dns"));
             when(docker.listContainersCmd()).thenReturn(listing);
             when(listing.exec()).thenReturn(List.of(container));
-            EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+            EmulatorConfig config = StateDirectories.config();
             actualLifecycle = new ContainerLifecycleManager(docker, docker, null, null, config);
             when(config.port()).thenReturn(4566);
             when(config.services().ec2().reconcileContainersOnStartup()).thenReturn(true);

@@ -15,6 +15,7 @@ import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testutil.LogCapture;
@@ -65,7 +66,7 @@ class TransitGatewayRoutersTest {
     private static final VpcRouters.Side C = new VpcRouters.Side("000000000000", "us-east-1", "vpc-c");
     private static final VpcRouters.Side D = new VpcRouters.Side("000000000000", "us-east-1", "vpc-d");
 
-    private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final EmulatorConfig config = StateDirectories.config();
     private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final VpcNetworkManager networks = mock(VpcNetworkManager.class);
     private TransitGatewayRouters routers;

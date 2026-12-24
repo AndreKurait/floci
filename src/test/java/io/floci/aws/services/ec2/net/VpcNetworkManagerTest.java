@@ -39,6 +39,7 @@ import io.floci.aws.core.common.docker.DockerNetworkSubnets;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.StateDirectories;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.ec2.ContainerNetworkReachability;
@@ -133,7 +134,7 @@ class VpcNetworkManagerTest {
         existingNetworks = new ArrayList<>();
         removedNetworks = new ArrayList<>();
         docker = mock(DockerClient.class);
-        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        config = StateDirectories.config();
         when(config.port()).thenReturn(4650);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services().ec2().mock()).thenReturn(false);

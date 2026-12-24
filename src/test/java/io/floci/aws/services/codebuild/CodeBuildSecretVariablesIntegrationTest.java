@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.BuildPhase;
 import io.floci.aws.services.codebuild.model.Project;
@@ -54,7 +55,6 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
@@ -116,7 +116,7 @@ class CodeBuildSecretVariablesIntegrationTest {
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
         when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
                 anyString())).thenReturn(mock(Closeable.class));
-        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        config = StateDirectories.config();
         when(config.services().codebuild().dockerNetwork()).thenReturn(Optional.empty());
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         CodeBuildRoleCredentials roleCredentials = mock(CodeBuildRoleCredentials.class);
