@@ -479,11 +479,21 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                     "Provided CurrentApplicationVersionId " + currentApplicationVersionId
                             + " does not match the current version " + app.getApplicationVersionId(), 400);
         }
+        boolean codeChanged = codeS3Bucket != null && !codeS3Bucket.isBlank()
+                && codeS3Key != null && !codeS3Key.isBlank();
+        boolean redeploys = codeChanged && app.getApplicationStatus() == ApplicationStatus.RUNNING
+                && !config.services().kinesisAnalytics().mock();
+        if (redeploys && app.getTaskManagerContainerId() == null) {
+            // The application is running as a bare cluster (no code yet); attaching code to an
+            // already-running cluster for the first time is not yet emulated.
+            throw new AwsException("InvalidRequestException",
+                    "Adding code to a running bare-cluster application is not supported; "
+                            + "stop and start " + applicationName + " instead", 400);
+        }
+        UpdatedSettings previous = UpdatedSettings.of(app);
         if (serviceExecutionRole != null && !serviceExecutionRole.isBlank()) {
             app.setServiceExecutionRole(serviceExecutionRole);
         }
-        boolean codeChanged = codeS3Bucket != null && !codeS3Bucket.isBlank()
-                && codeS3Key != null && !codeS3Key.isBlank();
         if (codeChanged) {
             app.setCodeS3Bucket(codeS3Bucket);
             app.setCodeS3Key(codeS3Key);
@@ -496,15 +506,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
             app.setSnapshotsEnabled(snapshotsEnabled);
         }
 
-        if (codeChanged && app.getApplicationStatus() == ApplicationStatus.RUNNING
-                && !config.services().kinesisAnalytics().mock()) {
-            if (app.getTaskManagerContainerId() == null) {
-                // The application is running as a bare cluster (no code yet); attaching code to an
-                // already-running cluster for the first time is not yet emulated.
-                throw new AwsException("InvalidRequestException",
-                        "Adding code to a running bare-cluster application is not supported; "
-                                + "stop and start " + applicationName + " instead", 400);
-            }
+        if (redeploys) {
             try {
                 // In-place redeploy: cancel the current job and swap in the new JAR without tearing
                 // down the JobManager/TaskManager containers. The readiness poller resubmits it, the
@@ -512,8 +514,10 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                 containerManager.redeployCode(app);
                 app.setApplicationStatus(ApplicationStatus.STARTING);
             } catch (AwsException e) {
+                previous.restore(app);
                 throw e;
             } catch (RuntimeException e) {
+                previous.restore(app);
                 // Same AWS-wide "InternalFailure" generic 500 as startApplication's catch above.
                 LOG.errorv(e, "Failed to redeploy code for application {0}", applicationName);
                 throw new AwsException("InternalFailure",
@@ -527,6 +531,25 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
         LOG.infov("Updated Kinesis Analytics V2 application {0} to version {1}",
                 applicationName, app.getApplicationVersionId());
         return app;
+    }
+
+    /** What UpdateApplication changes of a stored application, for an update that fails to put back. */
+    private record UpdatedSettings(String serviceExecutionRole, String codeS3Bucket, String codeS3Key,
+                                   String codeS3ObjectVersion, int parallelism, boolean snapshotsEnabled) {
+
+        static UpdatedSettings of(FlinkApplication app) {
+            return new UpdatedSettings(app.getServiceExecutionRole(), app.getCodeS3Bucket(), app.getCodeS3Key(),
+                    app.getCodeS3ObjectVersion(), app.getParallelism(), app.isSnapshotsEnabled());
+        }
+
+        void restore(FlinkApplication app) {
+            app.setServiceExecutionRole(serviceExecutionRole);
+            app.setCodeS3Bucket(codeS3Bucket);
+            app.setCodeS3Key(codeS3Key);
+            app.setCodeS3ObjectVersion(codeS3ObjectVersion);
+            app.setParallelism(parallelism);
+            app.setSnapshotsEnabled(snapshotsEnabled);
+        }
     }
 
     public void deleteApplication(String applicationName, Instant createTimestamp) {

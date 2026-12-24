@@ -872,6 +872,30 @@ class KinesisAnalyticsV2ServiceTest {
     }
 
     @Test
+    void anUpdateWhoseCodeCannotBeReadChangesNothing() {
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        Mockito.doThrow(new AwsException("InvalidApplicationConfigurationException", "no", 400))
+                .when(manager).redeployCode(Mockito.any());
+        KinesisAnalyticsV2Service realMode = buildService(false, manager);
+        realMode.createApplication("demo", "FLINK-1_18", ROLE, null, null, "bucket", "app.jar", "v1", 1);
+        FlinkApplication app = realMode.describeApplication("demo");
+        app.setApplicationStatus(ApplicationStatus.RUNNING);
+        app.setTaskManagerContainerId("tm-1");
+
+        assertThrows(AwsException.class, () -> realMode.updateApplication("demo", 1L, ROLE + "-2", "other", "v2.jar",
+                "v2", 4, false));
+
+        FlinkApplication held = realMode.describeApplication("demo");
+        assertEquals(ROLE, held.getServiceExecutionRole());
+        assertEquals(List.of("bucket", "app.jar", "v1"),
+                List.of(held.getCodeS3Bucket(), held.getCodeS3Key(), held.getCodeS3ObjectVersion()));
+        assertEquals(1, held.getParallelism());
+        assertTrue(held.isSnapshotsEnabled());
+        assertEquals(1, held.getApplicationVersionId());
+        assertEquals(ApplicationStatus.RUNNING, held.getApplicationStatus());
+    }
+
+    @Test
     void updateApplicationRejectsCodeChangeOnRunningBareCluster() {
         FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
         KinesisAnalyticsV2Service realMode = buildService(false, manager);
@@ -882,6 +906,7 @@ class KinesisAnalyticsV2ServiceTest {
         AwsException ex = assertThrows(AwsException.class, () -> realMode.updateApplication(
                 "demo", 1L, null, "bucket", "app.jar", null, null));
         assertEquals("InvalidRequestException", ex.getErrorCode());
+        assertNull(realMode.describeApplication("demo").getCodeS3Key());
         Mockito.verify(manager, Mockito.never()).redeployCode(Mockito.any());
     }
 
