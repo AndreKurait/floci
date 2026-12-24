@@ -8473,6 +8473,9 @@
             "with": [
               "SourceDBClusterIdentifier"
             ],
+            "without": [
+              "SnapshotIdentifier"
+            ],
             "requestTags": true
           }
         ],
@@ -21269,6 +21272,9 @@
             "with": [
               "SourceDBClusterIdentifier"
             ],
+            "without": [
+              "SnapshotIdentifier"
+            ],
             "requestTags": true
           }
         ],
@@ -22979,12 +22985,13 @@
               "PubliclyAccessible": "PubliclyAccessible"
             },
             "with": [
-              "SourceDBInstanceIdentifier",
-              "SourceDBClusterIdentifier"
+              "SourceDBInstanceIdentifier"
             ],
             "without": [
               "RestoreTime",
-              "UseLatestRestorableTime"
+              "UseLatestRestorableTime",
+              "SourceDbiResourceId",
+              "SourceDBInstanceAutomatedBackupsArn"
             ],
             "requestTags": true
           },
@@ -23008,6 +23015,13 @@
             "with": [
               "DBSnapshotIdentifier",
               "DBClusterSnapshotIdentifier"
+            ],
+            "without": [
+              "RestoreTime",
+              "UseLatestRestorableTime",
+              "SourceDbiResourceId",
+              "SourceDBInstanceAutomatedBackupsArn",
+              "SourceDBInstanceIdentifier"
             ],
             "requestTags": true
           },

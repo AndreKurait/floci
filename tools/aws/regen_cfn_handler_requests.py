@@ -247,7 +247,10 @@ TEMPLATE = "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReferen
 # "Point-in-time recovery": "include the SourceDBClusterIdentifier property or SourceDbClusterResourceId property".
 RESTORED_CLUSTER = {"with": {"rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier",),
                              "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier",)}}
-POINT_IN_TIME = ("RestoreTime", "UseLatestRestorableTime")
+# A DocumentDB or Neptune cluster with both is made from the snapshot.
+SNAPSHOT_FIRST = {"without": {"rds:RestoreDBClusterToPointInTime": ("SnapshotIdentifier",)}}
+INSTANCE_IN_TIME = ("RestoreTime", "UseLatestRestorableTime", "SourceDbiResourceId",
+                    "SourceDBInstanceAutomatedBackupsArn")
 ADDRESS = {"page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-eip.html"}
 GATEWAY = {
     # "Attaches an internet gateway, or a virtual private gateway to a VPC, enabling connectivity between the internet
@@ -700,18 +703,21 @@ PAGES = {
     # property, RDS restores the DB instance to the requested point in time", and otherwise it is a read replica's.
     ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES) | {"with": {
         "rds:RestoreDBInstanceFromDBSnapshot": ("DBSnapshotIdentifier", "DBClusterSnapshotIdentifier"),
-        "rds:CreateDBInstanceReadReplica": ("SourceDBInstanceIdentifier", "SourceDBClusterIdentifier"),
-        "rds:RestoreDBInstanceToPointInTime": (*POINT_IN_TIME, "SourceDbiResourceId",
-                                               "SourceDBInstanceAutomatedBackupsArn")},
-        "without": {"rds:CreateDBInstanceReadReplica": POINT_IN_TIME}},
+        "rds:CreateDBInstanceReadReplica": ("SourceDBInstanceIdentifier",),
+        "rds:RestoreDBInstanceToPointInTime": INSTANCE_IN_TIME},
+        # "Read replica" and "Restore from snapshot" are each "without the following properties". Floci does not read the
+        # SourceDBClusterIdentifier of a replica, so what it makes with one is what the others say.
+        "without": {"rds:CreateDBInstanceReadReplica": INSTANCE_IN_TIME,
+                    "rds:RestoreDBInstanceFromDBSnapshot": (*INSTANCE_IN_TIME, "SourceDBInstanceIdentifier")}},
     ("AWS::RDS::DBCluster", CREATE): {"page": TEMPLATE.format("rds-dbcluster"), "with": {
         **RESTORED_CLUSTER["with"],
         "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier", "SourceDbClusterResourceId")}},
-    ("AWS::DocDB::DBCluster", CREATE): {"page": TEMPLATE.format("docdb-dbcluster"), **RESTORED_CLUSTER},
+    ("AWS::DocDB::DBCluster", CREATE): {
+        "page": TEMPLATE.format("docdb-dbcluster"), **RESTORED_CLUSTER, **SNAPSHOT_FIRST},
     # "SourceDBClusterIdentifier": "Creates a new DB cluster from a DB snapshot or DB cluster snapshot."
     ("AWS::Neptune::DBCluster", CREATE): {"page": TEMPLATE.format("neptune-dbcluster"), "with": {
         **RESTORED_CLUSTER["with"],
-        "rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier", "SourceDBClusterIdentifier")}},
+        "rds:RestoreDBClusterFromSnapshot": ("SnapshotIdentifier", "SourceDBClusterIdentifier")}, **SNAPSHOT_FIRST},
     ("AWS::RDS::DBInstance", UPDATE): reference("rds", by(
         "rds:ModifyDBInstance", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port") | BACKUP_COPIES,
         **INSTANCE_ROLES),

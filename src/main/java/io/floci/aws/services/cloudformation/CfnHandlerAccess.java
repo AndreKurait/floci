@@ -145,17 +145,22 @@ public final class CfnHandlerAccess {
                         open), bodies(create, given), region)));
     }
 
-    /**
-     * Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. A switch that
-     * is off is no such thing.
-     */
+    /** Of the requests that make a resource, those for what {@code given} makes it from, as a snapshot is. */
     private static List<Need> making(List<Need> needs, Function<String, JsonNode> given) {
-        Predicate<String> set = property -> gives(given.apply(property))
-                && !"false".equals(given.apply(property).asString(""));
+        Predicate<String> set = property -> isSource(property, given.apply(property));
         Map<Boolean, List<Need>> from = needs.stream().filter(need -> need.without().stream().noneMatch(set)
                         && (need.with().isEmpty() || need.with().stream().anyMatch(set)))
                 .collect(Collectors.partitioningBy(need -> !need.with().isEmpty()));
         return from.get(true).isEmpty() ? from.get(false) : from.get(true);
+    }
+
+    /** A blank name and a switch that is off are no source, but a snapshot may have the name false. */
+    private static boolean isSource(String property, JsonNode value) {
+        if (!gives(value)) {
+            return false;
+        }
+        String text = value.asString("a structure");
+        return !text.isBlank() && !("UseLatestRestorableTime".equals(property) && "false".equalsIgnoreCase(text));
     }
 
     /** Whether a property has a value: {@code AWS::NoValue} resolves to nothing, and an empty list is none. */

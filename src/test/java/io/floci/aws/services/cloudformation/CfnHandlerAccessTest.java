@@ -25,6 +25,7 @@ import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -201,7 +202,8 @@ class CfnHandlerAccessTest {
     @CsvSource(delimiter = ';', textBlock = """
             "RestoreTime": "2026-01-01T00:00:00Z"; true
             "UseLatestRestorableTime": true; true
-            "UseLatestRestorableTime": "false"; false
+            "UseLatestRestorableTime": "False"; false
+            "RestoreTime": " "; false
             "UseLatestRestorableTime": false; false
             """)
     void aTimeToRestoreMakesTheSourceNoneOfAReadReplica(String property, boolean restores) {
@@ -212,6 +214,36 @@ class CfnHandlerAccessTest {
 
         assertDoesNotThrow(() -> create(restores ? restore : replica, type, template));
         assertRefused(() -> create(restores ? replica : restore, type, template));
+    }
+
+    /** Of two sources the stack uses one, and the right to the other one is none to that. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', textBlock = """
+            RDS::DBInstance; DBSnapshotIdentifier; one; RestoreDBInstanceFromDBSnapshot
+            RDS::DBInstance; DBSnapshotIdentifier,SourceDBInstanceIdentifier; one; CreateDBInstanceReadReplica
+            RDS::DBInstance; DBSnapshotIdentifier,SourceDBClusterIdentifier; one; RestoreDBInstanceFromDBSnapshot
+            RDS::DBInstance; SourceDBClusterIdentifier; one; CreateDBInstance
+            RDS::DBInstance; DBSnapshotIdentifier,RestoreTime; one; RestoreDBInstanceToPointInTime
+            RDS::DBInstance; SourceDBInstanceIdentifier,SourceDbiResourceId; one; RestoreDBInstanceToPointInTime
+            RDS::DBInstance; DBSnapshotIdentifier,SourceDBInstanceAutomatedBackupsArn; one; \
+            RestoreDBInstanceToPointInTime
+            RDS::DBInstance; DBSnapshotIdentifier; false; RestoreDBInstanceFromDBSnapshot
+            DocDB::DBCluster; SnapshotIdentifier,SourceDBClusterIdentifier; one; RestoreDBClusterFromSnapshot
+            Neptune::DBCluster; SnapshotIdentifier,SourceDBClusterIdentifier; one; RestoreDBClusterFromSnapshot
+            """)
+    void ofTwoSourcesTheOneTheStackUsesSaysWhichActionItNeeds(String type, String properties, String value,
+                                                             String needed) {
+        ObjectNode template = JacksonConfig.jsonMapper().createObjectNode();
+        for (String property : properties.split(",")) {
+            template.put(property, value);
+        }
+        List<String> others = Stream.of("CreateDBInstance", "CreateDBInstanceReadReplica", "CreateDBCluster",
+                        "RestoreDBInstanceFromDBSnapshot", "RestoreDBInstanceToPointInTime",
+                        "RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime")
+                .filter(action -> !action.equals(needed)).map(action -> statement("Allow", "rds:" + action)).toList();
+
+        assertDoesNotThrow(() -> create(statement("Allow", "rds:" + needed), "AWS::" + type, template.toString()));
+        assertRefused(() -> create(String.join(",", others), "AWS::" + type, template.toString()));
     }
 
     /** Of what detaches a gateway, the action for the other kind does nothing to the one the template named. */
