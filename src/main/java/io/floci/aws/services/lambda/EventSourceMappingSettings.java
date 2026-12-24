@@ -25,6 +25,7 @@ final class EventSourceMappingSettings {
     private static final Pattern DYNAMODB_STREAM = Pattern.compile(
             DynamoDbResourceType.TABLE.resource("[^/]+" + DynamoDbResourceType.STREAM.nestedPrefix() + "[^/]+"));
     private static final Pattern BROKER = Pattern.compile(AmazonMqResourceType.BROKER.resource("[^:]+:[^:]+"));
+    private static final int UUID_LENGTH = 36;
     private static final int DEFAULT_MAXIMUM_POLLERS = 200;
     private static final int MAX_MINIMUM_POLLERS = 200;
     private static final int MAX_POLLER_GROUP_NAME_LENGTH = 128;
@@ -40,6 +41,17 @@ final class EventSourceMappingSettings {
     private static final Set<String> SYSTEM_LOG_LEVELS = Set.of("DEBUG", "INFO", "WARN");
 
     private EventSourceMappingSettings() {
+    }
+
+    /** Refuses a path that cannot hold a mapping's UUID, before the mapping is looked up. */
+    static void requireUuid(String uuid) {
+        // The recorded texts name the bound that is broken, though both are the same.
+        String violation = uuid.length() < UUID_LENGTH
+                ? SmithyValidationErrors.lengthTooShort("uUID", uuid, UUID_LENGTH)
+                : SmithyValidationErrors.lengthOutOfRange("uUID", uuid, 0, UUID_LENGTH);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
     }
 
     /**

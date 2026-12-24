@@ -426,6 +426,7 @@ public class LambdaController {
     @Path("/event-source-mappings/{uuid}")
     public Response getEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                           @PathParam("uuid") String uuid) {
+        EventSourceMappingSettings.requireUuid(uuid);
         EventSourceMapping esm = lambdaService.getEventSourceMapping(uuid);
         return Response.ok(buildEsmResponse(esm, caller(headers, uriInfo), "GetEventSourceMapping")).build();
     }
@@ -458,6 +459,7 @@ public class LambdaController {
 
     /** UpdateEventSourceMapping as {@code caller}, such as the role a Step Functions task calls it as. */
     public Response updateEventSourceMapping(String uuid, String body, Caller caller) {
+        EventSourceMappingSettings.requireUuid(uuid);
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
@@ -474,6 +476,7 @@ public class LambdaController {
     @Path("/event-source-mappings/{uuid}")
     public Response deleteEventSourceMapping(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                              @PathParam("uuid") String uuid) {
+        EventSourceMappingSettings.requireUuid(uuid);
         EventSourceMapping esm = lambdaService.getEventSourceMapping(uuid);
         lambdaService.deleteEventSourceMapping(uuid);
         return Response.status(202)

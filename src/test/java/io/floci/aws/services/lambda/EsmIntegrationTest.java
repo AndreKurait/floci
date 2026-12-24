@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.Method;
 import io.restassured.path.json.JsonPath;
 import io.restassured.path.json.config.JsonPathConfig;
 import io.restassured.response.ValidatableResponse;
@@ -795,9 +796,28 @@ class EsmIntegrationTest {
     void getEventSourceMappingNotFound() {
         given()
         .when()
-            .get(LAMBDA_BASE + "/event-source-mappings/non-existent-uuid")
+            .get(LAMBDA_BASE + "/event-source-mappings/00000000-0000-4000-8000-000000000000")
         .then()
             .statusCode(404);
+    }
+
+    @ParameterizedTest
+    @Order(12)
+    @CsvSource({"orders, greater", "00000000-0000-4000-8000-00000000000, greater",
+            "00000000-0000-4000-8000-0000000000000, less"})
+    void eventSourceMappingUuidOfAnotherLength(String uuid, String bound) {
+        for (Method method : List.of(Method.GET, Method.PUT, Method.DELETE)) {
+            given()
+                .contentType("application/json")
+                .body("{\"Enabled\": false}")
+            .when()
+                .request(method, LAMBDA_BASE + "/event-source-mappings/" + uuid)
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value '" + uuid + "' at 'uUID' failed to "
+                        + "satisfy constraint: Member must have length " + bound + " than or equal to 36"));
+        }
     }
 
     @Test
