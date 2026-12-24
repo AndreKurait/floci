@@ -26700,6 +26700,10 @@
           {
             "action": "rds:CreateGlobalCluster",
             "call": "rds:CreateGlobalCluster",
+            "members": {
+              "SourceDBClusterIdentifier": "SourceDBClusterIdentifier",
+              "GlobalClusterIdentifier": "GlobalClusterIdentifier"
+            },
             "requestTags": true
           }
         ],

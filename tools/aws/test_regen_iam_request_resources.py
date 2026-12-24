@@ -5810,6 +5810,16 @@ def test_a_rename_names_the_resource_by_its_current_name():
         {"type": "group", "fill": {"AppName": "appName", "GroupName": "currentGroupName"}}]
 
 
+def test_a_member_named_for_one_type_of_the_action_does_not_name_another_its_name_ends_as():
+    formats = {"cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster:${DbClusterInstanceName}",
+               "global-cluster": "arn:${Partition}:svc::${Account}:global-cluster:${GlobalCluster}"}
+    for member in ("DbClusterIdentifier", "TargetDbClusterIdentifier", "SourceDBClusterIdentifier"):
+        assert r.resources_for("svc:FailoverGlobalCluster", ["cluster", "global-cluster"], formats,
+                               members("GlobalClusterIdentifier", member)) == [
+            {"type": "cluster", "fill": {"DbClusterInstanceName": member}},
+            {"type": "global-cluster", "fill": {"GlobalCluster": "GlobalClusterIdentifier"}}]
+
+
 def test_a_type_named_as_a_things_configuration_does_not_name_the_thing():
     formats = {"rolloutconfig": "arn:${Partition}:svc:${Region}:${Account}:rolloutconfig:${RolloutConfigName}",
                "rolloutgroup": "arn:${Partition}:svc:${Region}:${Account}:rolloutgroup:${GroupName}"}

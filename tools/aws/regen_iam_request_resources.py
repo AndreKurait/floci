@@ -4905,6 +4905,10 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
                 fill[variable] = used[kind] = choice
             variables = [variable]
         unlabelled = variables if labelled is None else []
+        # A member named for another of the action's types, whose name only ends as this one's, names that one: RDS's
+        # `GlobalClusterIdentifier` its `global-cluster`, never the `cluster` a `TargetDbClusterIdentifier` names.
+        others = {stem(other) for other in types if other in formats and stem(other) != kind_stem
+                  and stem(other).endswith(kind_stem)}
         for variable in sorted(unlabelled, key=lambda v: (v == in_slot, kind_of(v) == "", v)):
             # Reserve a top-level member, a string or a list, naming a more qualified variable for that type. A
             # cluster parameter group cannot also fill the instance parameter group's shorter ParameterGroupName
@@ -4914,7 +4918,7 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
                          and stem(v).endswith(stem(variable))}
             # A member whose name says no kind takes the kind of the shape it or each element of its list holds:
             # RunInstances' `SecurityGroups` holds `SecurityGroupName`s, which fill no `${SecurityGroupId}`.
-            eligible = {m: p for m, p in names.items() if m not in fill.values()
+            eligible = {m: p for m, p in names.items() if m not in fill.values() and stem(m) not in others
                         and not ("." not in p
                                  and any(stem(m).endswith(stem(v)) and compatible(m, v) for v in qualified))
                         and (kind_of(m) or compatible((elements or {}).get(m, ""), variable))}

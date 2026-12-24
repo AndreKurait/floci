@@ -355,6 +355,55 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    @Test
+    void makingAGlobalClusterOfAClusterAndPromotingAMemberAuthorizeBothOfThem() {
+        String name = "iam-promote-" + UUID.randomUUID().toString().substring(0, 8);
+        String globalArn = "arn:aws:rds::" + ACCOUNT + ":global-cluster:" + name;
+        String user = "promote-user-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+                RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                        credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String clusterArn = create(root, "cluster", name, "us-east-1", "team-a");
+            List<Runnable> promotions = List.of(
+                    () -> limited.failoverGlobalCluster(r -> r.globalClusterIdentifier(name)
+                            .targetDbClusterIdentifier(clusterArn).allowDataLoss(true)),
+                    () -> limited.switchoverGlobalCluster(r -> r.globalClusterIdentifier(name)
+                            .targetDbClusterIdentifier(name)));
+            Runnable create = () -> limited.createGlobalCluster(r -> r.globalClusterIdentifier(name)
+                    .sourceDBClusterIdentifier(clusterArn));
+            boolean created = false;
+            try {
+                for (String one : List.of(globalArn, clusterArn)) {
+                    onGlobalClusters(user, "\"" + one + "\"");
+                    denied(create);
+                    promotions.forEach(this::denied);
+                }
+                onGlobalClusters(user, "\"" + globalArn + "\",\"" + clusterArn + "\"");
+                create.run();
+                created = true;
+                // The grants reach the state check: the cluster is the only member, so none can take its place.
+                for (Runnable promotion : promotions) {
+                    assertEquals("InvalidGlobalClusterStateFault", assertThrows(RdsException.class, promotion::run)
+                            .awsErrorDetails().errorCode());
+                }
+            } finally {
+                delete(root, "cluster", name);
+                if (created) {
+                    root.deleteGlobalCluster(r -> r.globalClusterIdentifier(name));
+                }
+            }
+        }
+    }
+
+    private void onGlobalClusters(String user, String resources) {
+        policy(user, """
+                [{"Effect":"Allow","Action":["rds:CreateGlobalCluster","rds:FailoverGlobalCluster",
+                  "rds:SwitchoverGlobalCluster"],"Resource":[%s]}]
+                """.formatted(resources));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void clusterSnapshotRestoresFindTheStoredSnapshotByNameOrArn(boolean useArn) {
