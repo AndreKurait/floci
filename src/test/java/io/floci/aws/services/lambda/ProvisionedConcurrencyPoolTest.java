@@ -590,7 +590,17 @@ class ProvisionedConcurrencyPoolTest {
     @Test
     void aLimitIsReadyOnlyOnceEveryEnvironmentItStartsCanBeTaken() throws Exception {
         limitEnvironments(2, new LambdaConcurrencyLimiter());
-        put(20);
+        readyOnlyOnceBothCanBeTaken(20);
+    }
+
+    @Test
+    void withoutALimitTooItIsReadyOnlyOnceEveryEnvironmentCanBeTaken() throws Exception {
+        readyOnlyOnceBothCanBeTaken(2);
+    }
+
+    /** Asks for {@code requested} environments, of which two start. */
+    private void readyOnlyOnceBothCanBeTaken(int requested) throws Exception {
+        put(requested);
         Environment first = launched();
         Environment second = launched();
         first.initializationGate = new CompletableFuture<>();
@@ -606,7 +616,8 @@ class ProvisionedConcurrencyPoolTest {
             assertNull(pool.acquire(version, "live"));
             second.initializationGate.complete(null);
             ready();
-            assertCapacity("READY", 20, 19, get());
+            assertEquals(requested, get().allocated());
+            assertEquals(requested - 1, get().available());
             assertNotNull(pool.acquire(version, "live"));
             assertNull(pool.acquire(version, "live"));
         } finally {
@@ -2221,29 +2232,6 @@ class ProvisionedConcurrencyPoolTest {
     private void awaitAvailable(int expected) {
         polled(Duration.ofSeconds(5))
                 .until(() -> get().available() == expected);
-    }
-
-    @Test
-    void readyStatusCanPrecedeTheLastInitializationWorker() throws Exception {
-        put(2);
-        Environment first = launched();
-        Environment second = launched();
-        first.initializationGate = new CompletableFuture<>();
-        second.initializationGate = new CompletableFuture<>();
-        try {
-            second.initialized.complete(null);
-            first.initialized.complete(null);
-            await().atMost(Duration.ofSeconds(5)).until(() -> get().allocated() == 2);
-            first.initializationGate.complete(null);
-            ready();
-            assertEquals(1, get().available(), "The parked initializer has not admitted its idle environment");
-            second.initializationGate.complete(null);
-            awaitAvailable(2);
-            assertEquals(2, get().available());
-        } finally {
-            first.initializationGate.complete(null);
-            second.initializationGate.complete(null);
-        }
     }
 
     @Test
