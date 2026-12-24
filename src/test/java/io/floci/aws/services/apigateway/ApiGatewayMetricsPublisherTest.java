@@ -73,7 +73,8 @@ class ApiGatewayMetricsPublisherTest {
             assertAll(
                     () -> assertEquals(3, latency.sampleCount(), "SampleCount"),
                     () -> assertEquals("Milliseconds", latency.unit(), "Unit"),
-                    () -> assertTrue(latency.minimum() <= latency.maximum(), "Minimum <= Maximum"));
+                    () -> assertTrue(latency.minimum() <= latency.maximum(), "Minimum <= Maximum"),
+                    () -> assertTrue(latency.extendedStatistics().get("p50") <= latency.maximum(), "percentile"));
         }
     }
 
@@ -357,7 +358,7 @@ class ApiGatewayMetricsPublisherTest {
     private Datapoint datapoint(String metricName, List<Dimension> dimensions, Instant tick) {
         Instant minute = tick.minusSeconds(30).truncatedTo(ChronoUnit.MINUTES);
         List<Datapoint> points = cloudWatch.getMetricStatistics(NAMESPACE, metricName, dimensions, minute,
-                minute.plusSeconds(60), 60, List.of("Sum"), null, REGION);
+                minute.plusSeconds(60), 60, List.of("Sum", "p50"), null, REGION);
         assertTrue(points.size() <= 1, metricName + " has " + points.size() + " datapoints");
         return points.isEmpty() ? null : points.getFirst();
     }

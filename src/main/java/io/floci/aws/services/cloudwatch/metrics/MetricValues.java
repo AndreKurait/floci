@@ -14,7 +14,7 @@ import java.util.stream.Stream;
 
 /** Preserve weighted samples without expanding their counts; services choose packed or per-value storage. */
 final class MetricValues {
-    private static final int MAX_VALUES = 150;
+    static final int MAX_VALUES = 150;
     private static final double MAX_VALUE = Math.scalb(1.0, 360);
 
     private MetricValues() {
@@ -95,8 +95,8 @@ final class MetricValues {
      * StatisticValues accompanying Values summarizes the same distribution. Keep the weighted samples
      * without counting that summary again; scalar Value and Values remain alternative forms.
      */
-    private static List<MetricDatum> normalize(MetricDatum template, String memberPrefix, List<Double> values,
-                                               List<Double> counts, boolean otherFormat) {
+    static List<MetricDatum> normalize(MetricDatum template, String memberPrefix, List<Double> values,
+                                       List<Double> counts, boolean otherFormat) {
         if (values == null) {
             if (counts != null) {
                 throw CloudWatchMetricsException.invalidParameterCombination("Counts requires Values.");

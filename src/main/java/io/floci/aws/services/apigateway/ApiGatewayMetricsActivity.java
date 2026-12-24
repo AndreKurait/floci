@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.util.ArrayList;
@@ -36,19 +37,6 @@ public class ApiGatewayMetricsActivity {
     static final String CACHE_MISSES = "CacheMissCount";
 
     private static final double NANOS_PER_MILLI = 1_000_000.0;
-
-    /** The samples of one metric within one tick. */
-    record Samples(long count, double sum, double minimum, double maximum) {
-
-        static final Samples NONE = new Samples(0, 0, 0, 0);
-
-        Samples add(double value) {
-            if (count == 0) {
-                return new Samples(1, value, value, value);
-            }
-            return new Samples(count + 1, sum + value, Math.min(minimum, value), Math.max(maximum, value));
-        }
-    }
 
     /**
      * A REST, HTTP or WebSocket API's stage, which the metrics it vends are attached to; an HTTP or WebSocket API's has
@@ -103,7 +91,7 @@ public class ApiGatewayMetricsActivity {
     }
 
     /** What one stage gathered since the previous drain, the samples of each metric by name per dimension set. */
-    record Drained(Stage stage, Map<Series, Map<String, Samples>> series) {
+    record Drained(Stage stage, Map<Series, Map<String, MetricSamples>> series) {
     }
 
     /**
@@ -135,7 +123,7 @@ public class ApiGatewayMetricsActivity {
 
     private final LongSupplier nanoClock;
     private final ThreadLocal<Observation> current = new ThreadLocal<>();
-    private final Map<Stage, Map<Series, Map<String, Samples>>> pending = new HashMap<>();
+    private final Map<Stage, Map<Series, Map<String, MetricSamples>>> pending = new HashMap<>();
 
     public ApiGatewayMetricsActivity() {
         this(System::nanoTime);
@@ -219,7 +207,8 @@ public class ApiGatewayMetricsActivity {
     }
 
     synchronized void record(Request request) {
-        Map<Series, Map<String, Samples>> series = pending.computeIfAbsent(request.stage(), key -> new HashMap<>());
+        Map<Series, Map<String, MetricSamples>> series =
+                pending.computeIfAbsent(request.stage(), key -> new HashMap<>());
         add(series, new Series(Scope.API, null, null), request);
         add(series, new Series(Scope.STAGE, null, null), request);
         if (request.httpMethod() != null && request.resource() != null) {
@@ -245,15 +234,15 @@ public class ApiGatewayMetricsActivity {
     private synchronized void recordWebSocket(WebSocketStage webSocketStage, String metric, double value) {
         Stage stage = new Stage(webSocketStage.accountId(), webSocketStage.region(), webSocketStage.apiId(), null,
                 webSocketStage.stageName(), false, true);
-        Map<Series, Map<String, Samples>> series = pending.computeIfAbsent(stage, key -> new HashMap<>());
+        Map<Series, Map<String, MetricSamples>> series = pending.computeIfAbsent(stage, key -> new HashMap<>());
         for (Scope scope : List.of(Scope.API, Scope.STAGE)) {
             add(series.computeIfAbsent(new Series(scope, null, null), ignored -> new LinkedHashMap<>()), metric,
                     value);
         }
     }
 
-    private static void add(Map<Series, Map<String, Samples>> series, Series key, Request request) {
-        Map<String, Samples> samples = series.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
+    private static void add(Map<Series, Map<String, MetricSamples>> series, Series key, Request request) {
+        Map<String, MetricSamples> samples = series.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
         boolean http = request.stage().http();
         add(samples, COUNT, 1);
         add(samples, http ? HTTP_CLIENT_ERRORS : CLIENT_ERRORS, request.status() / 100 == 4 ? 1 : 0);
@@ -270,14 +259,14 @@ public class ApiGatewayMetricsActivity {
         }
     }
 
-    private static void add(Map<String, Samples> samples, String metric, double value) {
-        samples.merge(metric, Samples.NONE.add(value), (held, ignored) -> held.add(value));
+    private static void add(Map<String, MetricSamples> samples, String metric, double value) {
+        samples.computeIfAbsent(metric, ignored -> new MetricSamples()).add(value);
     }
 
     /** Hands over the stages that gathered samples since the previous call and starts the next tick empty. */
     synchronized List<Drained> drain() {
         List<Drained> drained = new ArrayList<>();
-        for (Map.Entry<Stage, Map<Series, Map<String, Samples>>> entry : pending.entrySet()) {
+        for (Map.Entry<Stage, Map<Series, Map<String, MetricSamples>>> entry : pending.entrySet()) {
             drained.add(new Drained(entry.getKey(), entry.getValue()));
         }
         pending.clear();

@@ -154,6 +154,22 @@ class CloudWatchMetricValuesTest {
                 60, List.of("Sum", "p50", "p90"), "Milliseconds", REGION));
     }
 
+    /** Floci publishes such datums every minute, so one record for each value would soon fill the store. */
+    @Test
+    void whatAServicePublishesIsOneRecordWithoutTheSetting() {
+        InMemoryStorage<String, MetricDatum> store = new InMemoryStorage<>();
+        CloudWatchMetricsService unpacked = new CloudWatchMetricsService(
+                store, new InMemoryStorage<>(), new RegionResolver(REGION, "123456789012"));
+        MetricDatum template = MetricDatum.of("Latency", "Milliseconds", 0, List.of(), START.getEpochSecond());
+
+        unpacked.putVendedMetricData(null, "AWS/Test", MetricValues.fromJson(weighted(), template), REGION, null);
+
+        assertEquals(1, store.keys().size());
+        assertEquals(Map.of("p50", 7.0, "p90", 11.0), unpacked.getMetricStatistics(
+                "AWS/Test", "Latency", List.of(), START.minusSeconds(1), START.plusSeconds(1),
+                60, List.of("p50", "p90"), "Milliseconds", REGION).getFirst().extendedStatistics());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void configuredServiceUsesPackedWritesOnlyWhenEnabled(boolean enabled) {

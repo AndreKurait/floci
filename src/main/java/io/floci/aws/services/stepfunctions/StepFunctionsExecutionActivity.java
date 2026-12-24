@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -38,9 +39,8 @@ public class StepFunctionsExecutionActivity {
     record Open(List<Series> series, Map<String, String> tags) {
     }
 
-    /** What one series saw within one tick. {@code closed} is how many executions took part in the time fields. */
-    record Snapshot(long started, long succeeded, long failed, long aborted, long timedOut, long closed,
-                    long timeSumMs, long timeMinMs, long timeMaxMs) {
+    /** What one series saw within one tick. {@code times} has a sample for each execution that closed. */
+    record Snapshot(long started, long succeeded, long failed, long aborted, long timedOut, MetricSamples times) {
     }
 
     /** One subject's series of a tick, with the tags of the state machine the subject's metrics measure. */
@@ -53,14 +53,10 @@ public class StepFunctionsExecutionActivity {
         long failed;
         long aborted;
         long timedOut;
-        long closed;
-        long timeSumMs;
-        long timeMinMs = Long.MAX_VALUE;
-        long timeMaxMs;
+        final MetricSamples times = new MetricSamples();
 
         Snapshot snapshot() {
-            return new Snapshot(started, succeeded, failed, aborted, timedOut, closed, timeSumMs,
-                    closed == 0 ? 0 : timeMinMs, timeMaxMs);
+            return new Snapshot(started, succeeded, failed, aborted, timedOut, times);
         }
     }
 
@@ -112,10 +108,7 @@ public class StepFunctionsExecutionActivity {
                     case "TIMED_OUT" -> counters.timedOut++;
                     default -> throw new IllegalStateException(status);
                 }
-                counters.closed++;
-                counters.timeSumMs += timeMs;
-                counters.timeMinMs = Math.min(counters.timeMinMs, timeMs);
-                counters.timeMaxMs = Math.max(counters.timeMaxMs, timeMs);
+                counters.times.add(timeMs);
             }
         }
     }

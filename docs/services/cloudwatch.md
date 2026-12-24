@@ -1297,6 +1297,11 @@ Set `FLOCI_SERVICES_CLOUDWATCHMETRICS_PACK_WEIGHTED_VALUES=true`
 batch in one record and reduce its retained memory. Queries preserve the per-value distribution.
 Scalar metrics and single-value batches keep the existing record format.
 
+What Floci publishes itself is always packed: the latencies in `AWS/Lambda`, `AWS/ApiGateway`, `AWS/States` and
+`AWS/S3` keep the value of each call, so they have percentiles as on AWS. When a metric has more than 150 different
+values in a minute, those with the same first two digits become one, their mean. Its percentiles can then be off by a
+few percent.
+
 Packed records require a reader that supports this option: older readers cannot recover their percentiles.
 Disabling the option changes future writes only; it does not convert existing packed records.
 Keep a compatible reader for storage written while this option was enabled.

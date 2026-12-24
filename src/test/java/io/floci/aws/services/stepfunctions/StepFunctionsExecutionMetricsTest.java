@@ -56,7 +56,7 @@ class StepFunctionsExecutionMetricsTest {
                 () -> assertEquals(1, snapshot.started()),
                 () -> assertEquals(1, snapshot.succeeded()),
                 () -> assertEquals(0, snapshot.failed()),
-                () -> assertEquals(1, snapshot.closed()));
+                () -> assertEquals(1, snapshot.times().count()));
     }
 
     @Test
@@ -84,8 +84,8 @@ class StepFunctionsExecutionMetricsTest {
         Snapshot snapshot = snapshot(machine);
         assertAll(
                 () -> assertEquals(1, snapshot.timedOut()),
-                () -> assertEquals(1, snapshot.closed()),
-                () -> assertEquals(WAIT.toMillis(), snapshot.timeSumMs()));
+                () -> assertEquals(1, snapshot.times().count()),
+                () -> assertEquals(WAIT.toMillis(), snapshot.times().sum()));
     }
 
     @Test
@@ -103,7 +103,7 @@ class StepFunctionsExecutionMetricsTest {
                 () -> assertEquals(1, snapshot.started()),
                 () -> assertEquals(1, snapshot.aborted()),
                 () -> assertEquals(0, snapshot.succeeded(), "the worker's own end is not a second close"),
-                () -> assertEquals(1, snapshot.closed()));
+                () -> assertEquals(1, snapshot.times().count()));
     }
 
     @Test
@@ -116,7 +116,7 @@ class StepFunctionsExecutionMetricsTest {
         assertAll(
                 () -> assertEquals(1, snapshot.started()),
                 () -> assertEquals(1, snapshot.succeeded()),
-                () -> assertEquals(1, snapshot.closed()));
+                () -> assertEquals(1, snapshot.times().count()));
     }
 
     @Test

@@ -48,10 +48,8 @@ class StepFunctionsExecutionActivityTest {
                     () -> assertEquals(1, snapshot.started(), "started"),
                     () -> assertEquals(1, snapshot.succeeded(), "succeeded"),
                     () -> assertEquals(0, snapshot.failed(), "failed"),
-                    () -> assertEquals(1, snapshot.closed(), "closed"),
-                    () -> assertEquals(2500, snapshot.timeSumMs(), "sum"),
-                    () -> assertEquals(2500, snapshot.timeMinMs(), "min"),
-                    () -> assertEquals(2500, snapshot.timeMaxMs(), "max"));
+                    () -> assertEquals(1, snapshot.times().count(), "closed"),
+                    () -> assertEquals(2500, snapshot.times().sum(), "time"));
         }
         assertEquals(Map.of("team", "billing"), subjectOf(drained, MACHINE).tags());
     }
@@ -72,7 +70,7 @@ class StepFunctionsExecutionActivityTest {
                 () -> assertEquals(2, snapshot.failed()),
                 () -> assertEquals(1, snapshot.aborted()),
                 () -> assertEquals(1, snapshot.timedOut()),
-                () -> assertEquals(5, snapshot.closed()));
+                () -> assertEquals(5, snapshot.times().count()));
     }
 
     @Test
@@ -90,7 +88,7 @@ class StepFunctionsExecutionActivityTest {
                 () -> assertEquals(1, snapshot.started()),
                 () -> assertEquals(1, snapshot.aborted()),
                 () -> assertEquals(0, snapshot.succeeded()),
-                () -> assertEquals(1, snapshot.closed()));
+                () -> assertEquals(1, snapshot.times().count()));
     }
 
     @Test
@@ -113,11 +111,11 @@ class StepFunctionsExecutionActivityTest {
         assertAll(
                 () -> assertEquals(0, snapshot.started(), "its start was in the tick before"),
                 () -> assertEquals(1, snapshot.failed()),
-                () -> assertEquals(4000, snapshot.timeSumMs()));
+                () -> assertEquals(4000, snapshot.times().sum()));
     }
 
     @Test
-    void theTimeOfSeveralExecutionsIsTheirSumMinimumAndMaximum() {
+    void theTimeOfEachExecutionIsASample() {
         for (double seconds : new double[] {1, 3, 2}) {
             Execution exec = execution("t" + seconds);
             activity.started(exec, machine);
@@ -127,10 +125,8 @@ class StepFunctionsExecutionActivityTest {
         Snapshot snapshot = snapshot(activity.drain(), MACHINE, Dimensions.NONE);
 
         assertAll(
-                () -> assertEquals(3, snapshot.closed()),
-                () -> assertEquals(6000, snapshot.timeSumMs()),
-                () -> assertEquals(1000, snapshot.timeMinMs()),
-                () -> assertEquals(3000, snapshot.timeMaxMs()));
+                () -> assertEquals(3, snapshot.times().count()),
+                () -> assertEquals(6000, snapshot.times().sum()));
     }
 
     @Test

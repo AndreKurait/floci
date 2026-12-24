@@ -3,6 +3,7 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.cloudwatch.metrics.MinuteMetricsPublisher;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
@@ -109,18 +110,11 @@ public class ApiGatewayMetricsPublisher {
         Dimension api = stage.identifiedById() ? new Dimension("ApiId", stage.apiId())
                 : new Dimension("ApiName", apiName(stage));
         List<MetricDatum> datums = new ArrayList<>();
-        for (Map.Entry<ApiGatewayMetricsActivity.Series, Map<String, ApiGatewayMetricsActivity.Samples>> series
+        for (Map.Entry<ApiGatewayMetricsActivity.Series, Map<String, MetricSamples>> series
                 : drained.series().entrySet()) {
             List<Dimension> dimensions = dimensions(series.getKey(), api, stage.stageName());
-            for (Map.Entry<String, ApiGatewayMetricsActivity.Samples> metric : series.getValue().entrySet()) {
-                ApiGatewayMetricsActivity.Samples samples = metric.getValue();
-                MetricDatum datum = MetricDatum.of(metric.getKey(), unit(metric.getKey()), samples.sum(), dimensions,
-                        timestamp);
-                datum.setSampleCount(samples.count());
-                datum.setSum(samples.sum());
-                datum.setMinimum(samples.minimum());
-                datum.setMaximum(samples.maximum());
-                datums.add(datum);
+            for (Map.Entry<String, MetricSamples> metric : series.getValue().entrySet()) {
+                datums.add(metric.getValue().datum(metric.getKey(), unit(metric.getKey()), dimensions, timestamp));
             }
         }
         return datums;

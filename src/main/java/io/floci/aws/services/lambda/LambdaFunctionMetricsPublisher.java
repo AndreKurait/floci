@@ -96,14 +96,8 @@ public class LambdaFunctionMetricsPublisher {
             datums.add(MetricDatum.of("Invocations", COUNT, snapshot.invocations(), dimensions, timestamp));
             datums.add(MetricDatum.of("Errors", COUNT, snapshot.errors(), dimensions, timestamp));
             datums.add(MetricDatum.of("Throttles", COUNT, snapshot.throttles(), dimensions, timestamp));
-            if (snapshot.durations() > 0) {
-                MetricDatum duration = MetricDatum.of("Duration", MILLISECONDS, snapshot.durationSumMs(), dimensions,
-                        timestamp);
-                duration.setSampleCount(snapshot.durations());
-                duration.setSum(snapshot.durationSumMs());
-                duration.setMinimum(snapshot.durationMinMs());
-                duration.setMaximum(snapshot.durationMaxMs());
-                datums.add(duration);
+            if (snapshot.durations().count() > 0) {
+                datums.add(snapshot.durations().datum("Duration", MILLISECONDS, dimensions, timestamp));
             }
             if (snapshot.concurrent() > 0) {
                 datums.add(MetricDatum.of("ConcurrentExecutions", COUNT, snapshot.concurrent(), dimensions, timestamp));

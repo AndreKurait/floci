@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.cloudwatch.metrics.MinuteMetricsPublisher;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
@@ -92,15 +93,8 @@ public class S3RequestMetricsPublisher {
         List<Dimension> dimensions = List.of(new Dimension("BucketName", target.bucket()),
                 new Dimension("FilterId", target.filterId()));
         List<MetricDatum> datums = new ArrayList<>();
-        for (Map.Entry<String, S3RequestMetricsActivity.Samples> metric : drained.samples().entrySet()) {
-            S3RequestMetricsActivity.Samples samples = metric.getValue();
-            MetricDatum datum = MetricDatum.of(metric.getKey(), unit(metric.getKey()), samples.sum(), dimensions,
-                    timestamp);
-            datum.setSampleCount(samples.count());
-            datum.setSum(samples.sum());
-            datum.setMinimum(samples.minimum());
-            datum.setMaximum(samples.maximum());
-            datums.add(datum);
+        for (Map.Entry<String, MetricSamples> metric : drained.samples().entrySet()) {
+            datums.add(metric.getValue().datum(metric.getKey(), unit(metric.getKey()), dimensions, timestamp));
         }
         return datums;
     }
