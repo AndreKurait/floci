@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -54,7 +55,7 @@ class Ec2InstanceCredentialsTest {
         fixture.instance.setRegion("us-west-2");
         SessionCredential first = fixture.get(NOW);
         assertEquals("arn:aws:ec2:us-west-2:123456789012:instance/i-first", first.getEc2InstanceArn());
-        SessionCredential rotated = fixture.get(NOW.plusSeconds(3300));
+        SessionCredential rotated = fixture.get(NOW.plusSeconds(3600));
         assertEquals(first.getEc2InstanceArn(), rotated.getEc2InstanceArn());
         fixture.credentials.unregister(fixture.instance);
         verify(fixture.iam).unregisterSession(ACCOUNT, first.getAccessKeyId());
@@ -104,14 +105,16 @@ class Ec2InstanceCredentialsTest {
         assertEquals("i-first", first.getEc2InstanceId());
         assertEquals("arn:aws:ec2:us-east-1:" + ACCOUNT + ":instance/i-first", first.getEc2InstanceArn());
         assertEquals(fixture.role.getRoleId(), first.getEc2RoleId());
-        assertEquals(NOW.plusSeconds(3600), first.getExpiration());
+        assertEquals(NOW.plus(Duration.ofHours(6)), first.getExpiration());
         verify(fixture.iam).registerEc2InstanceSession(first);
-        assertSame(first, fixture.get(NOW.plusSeconds(3299)));
-        SessionCredential second = fixture.get(NOW.plusSeconds(3300));
+        assertSame(first, fixture.get(NOW.plusSeconds(3599)));
+        SessionCredential second = fixture.get(NOW.plusSeconds(3600));
         assertNotEquals(first.getAccessKeyId(), second.getAccessKeyId());
         assertNotEquals(first.getSessionToken(), second.getSessionToken());
         verify(fixture.iam, never()).unregisterSession(ACCOUNT, first.getAccessKeyId());
-        fixture.get(NOW.plusSeconds(3600));
+        fixture.get(NOW.plus(Duration.ofHours(6)).minusSeconds(1));
+        verify(fixture.iam, never()).unregisterSession(ACCOUNT, first.getAccessKeyId());
+        fixture.get(NOW.plus(Duration.ofHours(6)));
         verify(fixture.iam).unregisterSession(ACCOUNT, first.getAccessKeyId());
     }
 
@@ -129,7 +132,7 @@ class Ec2InstanceCredentialsTest {
     void profileAndIdentityKeysCarryTheirAccountAcrossRotation(String account, String encoded, String parity) {
         Fixture fixture = fixture(account);
         String format = "ASIA" + encoded + parity + "[A-Z2-7]{7}";
-        for (Instant time : List.of(NOW, NOW.plusSeconds(3300))) {
+        for (Instant time : List.of(NOW, NOW.plusSeconds(3600))) {
             assertTrue(fixture.get(time).getAccessKeyId().matches(format));
             assertTrue(fixture.credentials.identity(fixture.instance, account, time)
                     .orElseThrow().getAccessKeyId().matches(format));
@@ -166,7 +169,7 @@ class Ec2InstanceCredentialsTest {
     void unregisterRevokesEveryGenerationAndPreventsLateIssuance() {
         Fixture fixture = fixture();
         SessionCredential first = fixture.get(NOW);
-        SessionCredential second = fixture.get(NOW.plusSeconds(3300));
+        SessionCredential second = fixture.get(NOW.plusSeconds(3600));
         fixture.instance.setIamInstanceProfileArn(null);
         fixture.credentials.unregister(fixture.instance);
         verify(fixture.iam).unregisterSession(ACCOUNT, first.getAccessKeyId());
@@ -195,13 +198,13 @@ class Ec2InstanceCredentialsTest {
         SessionCredential first = fixture.get(NOW);
 
         fixture.refused(true);
-        assertSame(first, fixture.get(NOW.plusSeconds(3299)));
-        assertEquals(new MetadataHosts.Answer(null, "ec2.amazonaws.com"), fixture.answer(NOW.plusSeconds(3300)));
+        assertSame(first, fixture.get(NOW.plusSeconds(3599)));
+        assertEquals(new MetadataHosts.Answer(null, "ec2.amazonaws.com"), fixture.answer(NOW.plusSeconds(3600)));
         verify(fixture.iam, times(1)).registerEc2InstanceSession(any());
         verify(fixture.iam, never()).unregisterSession(any(), any());
 
         fixture.refused(false);
-        assertNotEquals(first.getAccessKeyId(), fixture.get(NOW.plusSeconds(3301)).getAccessKeyId());
+        assertNotEquals(first.getAccessKeyId(), fixture.get(NOW.plusSeconds(3601)).getAccessKeyId());
     }
 
     @Test
@@ -270,7 +273,7 @@ class Ec2InstanceCredentialsTest {
     void refreshKeepsProfileCredentialGenerationsAndTheirCleanupOwnership() {
         Fixture fixture = fixture();
         SessionCredential first = fixture.get(NOW);
-        SessionCredential second = fixture.get(NOW.plusSeconds(3300));
+        SessionCredential second = fixture.get(NOW.plusSeconds(3600));
         Instance refreshed = new Instance();
         refreshed.setInstanceId(fixture.instance.getInstanceId());
         refreshed.setRegion(fixture.instance.getRegion());
@@ -280,7 +283,7 @@ class Ec2InstanceCredentialsTest {
         fixture.credentials.refresh(refreshed, refreshed);
         fixture.credentials.unregister(fixture.instance);
 
-        assertSame(second, fixture.credentials.get(refreshed, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3300))
+        assertSame(second, fixture.credentials.get(refreshed, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3600))
                 .orElseThrow().credentials());
         verify(fixture.iam, never()).unregisterSession(ACCOUNT, first.getAccessKeyId());
         verify(fixture.iam, never()).unregisterSession(ACCOUNT, second.getAccessKeyId());

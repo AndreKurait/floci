@@ -1207,7 +1207,7 @@ attachments return `404`.
 
 Instance identity credentials are served for every instance, with or without an instance profile, under `identity-credentials/ec2/`, with directory listings at each level. They are a session of the instance identity role, `arn:<partition>:sts::<account>:assumed-role/aws:ec2-instance/<instance-id>` to `GetCallerIdentity`, where `<account>` is the account that launched the instance. As on AWS, no identity policy applies to that role, so with IAM enforcement on they are granted nothing beyond what needs no permission, such as `sts:GetCallerIdentity`. They follow the same lifetime, refresh and revocation rules as role credentials. The SSM Agent requests them first when it registers.
 
-Each registered instance receives its own temporary IAM session. Credentials last one hour and refresh on retrieval during the final five minutes; the previous generation remains valid until expiration. Role credentials fetched with an IMDSv2 token and without one are different sessions, and CloudTrail records each with the version that delivered it (`ec2RoleDelivery`). Floci revokes tracked sessions when the instance is unregistered or IMDS shuts down, and discards persisted EC2 sessions when Floci restarts. Restored guests obtain fresh credentials after metadata registration is rebuilt.
+Each registered instance receives its own temporary IAM session. Credentials last six hours, [as an instance role's typically do](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html#who-presigned-url), and a request that finds them an hour old gets new ones, as an EC2 instance is seen to have new ones about once an hour. `LastUpdated` says when they were made. The previous generations remain valid until they expire. Role credentials fetched with an IMDSv2 token and without one are different sessions, and CloudTrail records each with the version that delivered it (`ec2RoleDelivery`). Floci revokes tracked sessions when the instance is unregistered or IMDS shuts down, and discards persisted EC2 sessions when Floci restarts. Restored guests obtain fresh credentials after metadata registration is rebuilt.
 
 New instance-profile and instance-identity access-key IDs use the modern `ASIA`
 base32 format described in [public format research](https://awsteele.com/blog/2020/09/26/aws-access-key-format.html).
@@ -1268,8 +1268,8 @@ services:
 | `roles[].sessionName` | The name of the role's sessions, `instanceId` when it is missing. Not for `ec2.amazonaws.com`, which names them after the instance |
 | `roles[].context` | Condition keys that service would send, such as `{"hosts.example.internal:fleet": ["blue"]}`. Each has to begin with the service principal's name and a colon |
 
-`/latest/meta-data/iam/security-credentials/` lists the role names, one per line, and the credentials last one hour, as an
-instance's do. The role's trust policy decides: when it does not let the service principal assume the role, IMDS answers
+`/latest/meta-data/iam/security-credentials/` lists the role names, one per line, and the credentials last and
+renew as an instance's do. The role's trust policy decides: when it does not let the service principal assume the role, IMDS answers
 with `"Code": "AssumeRoleUnauthorizedAccess"` and no credentials. The container has no link-local route to IMDS, so point
 its SDK at Floci with `AWS_EC2_METADATA_SERVICE_ENDPOINT`. Its other metadata is what the label says: instance ID, account,
 Region, Availability Zone and private address.

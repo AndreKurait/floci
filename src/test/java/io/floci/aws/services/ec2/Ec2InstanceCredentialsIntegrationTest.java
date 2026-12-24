@@ -11,6 +11,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -132,8 +133,9 @@ class Ec2InstanceCredentialsIntegrationTest {
             JsonObject credential = new JsonObject(response.body());
             assertEquals("Success", credential.getString("Code"));
             assertEquals("AWS-HMAC", credential.getString("Type"));
-            assertTrue(Instant.parse(credential.getString("Expiration")).isAfter(Instant.now()));
-            assertNotNull(Instant.parse(credential.getString("LastUpdated")));
+            Instant made = Instant.parse(credential.getString("LastUpdated"));
+            assertFalse(made.isAfter(Instant.now()));
+            assertEquals(made.plus(Duration.ofHours(6)), Instant.parse(credential.getString("Expiration")));
             String key = credential.getString("AccessKeyId");
             assertTrue(key.matches("ASIATS5Z4K4C[A-P][A-Z2-7]{7}"));
             String sessionToken = credential.getString("Token");

@@ -142,9 +142,9 @@ class MetadataHostsTest {
         assertNotEquals(first.getAccessKeyId(),
                 granted(hosts.at(SECOND).orElseThrow(), "web", RoleDelivery.IMDS_V2).getAccessKeyId());
 
-        fixture.clock().advance(Duration.ofSeconds(3200));
+        fixture.clock().advance(Duration.ofSeconds(3599));
         assertSame(first, granted(host, "web", RoleDelivery.IMDS_V2));
-        fixture.clock().advance(Duration.ofSeconds(200));
+        fixture.clock().advance(Duration.ofSeconds(1));
         assertNotEquals(first.getAccessKeyId(), granted(host, "web", RoleDelivery.IMDS_V2).getAccessKeyId());
     }
 
