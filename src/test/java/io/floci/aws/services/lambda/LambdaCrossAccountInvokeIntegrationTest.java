@@ -84,6 +84,8 @@ class LambdaCrossAccountInvokeIntegrationTest {
     void stubExecutor() {
         when(executor.invoke(any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
+        when(executor.invokeStreaming(any(), any(), anyInt(), any(), any(), anyBoolean(), any()))
+                .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
     }
 
     @Test
@@ -115,19 +117,15 @@ class LambdaCrossAccountInvokeIntegrationTest {
      */
     @Test
     void aResponseStreamOfAnotherAccountsFunctionRunsThatFunction() {
-        when(executor.invokeStreaming(any(), any(), anyInt(), any(), any(), anyBoolean(), any()))
-                .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
         String name = "streamed-" + suffix();
         String functionArn = createFunction(OWNER, name);
         String ownArn = createFunction(CALLER, name);
         String caller = createUser(CALLER, "streamer-" + suffix(), INVOKE_ANYTHING);
 
-        lambda(caller).body("{}").post("/2021-11-15/functions/{name}/response-streaming-invocations", functionArn)
-                .then().statusCode(403);
+        invokeWithResponseStream(caller, functionArn).statusCode(403);
 
         addPermission(OWNER, functionArn, null, Map.of("Principal", CALLER));
-        lambda(caller).body("{}").post("/2021-11-15/functions/{name}/response-streaming-invocations", functionArn)
-                .then().statusCode(200);
+        invokeWithResponseStream(caller, functionArn).statusCode(200);
 
         verify(executor).invokeStreaming(argThat(isFunction(functionArn)), any(), anyInt(), any(), any(),
                 anyBoolean(), any());
@@ -144,6 +142,58 @@ class LambdaCrossAccountInvokeIntegrationTest {
                   {"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}""");
 
         invoke(caller, functionArn).statusCode(403);
+    }
+
+    /**
+     * The caller's policy has to allow the function it invokes, not the function of the same name in its own account,
+     * which the call does not run ("The principal's identity-based policy must allow the requested access to the
+     * resource in the trusting service",
+     * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic-cross-account.html).
+     */
+    @Test
+    void anInvokeOfAnotherAccountsFunctionIsCheckedOnThatFunctionAlone() {
+        String name = "same-name-" + suffix();
+        String foreignArn = createFunction(OWNER, name);
+        String ownArn = createFunction(CALLER, name);
+        publishVersionAndAlias(OWNER, name, "live");
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER));
+        addPermission(OWNER, foreignArn, "live", Map.of("Principal", CALLER));
+        String caller = createUser(CALLER, "one-function-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":["%s","%s:live"]}]}"""
+                .formatted(foreignArn, foreignArn));
+
+        invoke(caller, foreignArn).statusCode(200);
+        invoke(caller, OWNER + ":function:" + name).statusCode(200);
+        invoke(caller, foreignArn + ":live").statusCode(200);
+        invoke(caller, foreignArn, "live").statusCode(200);
+        invokeWithResponseStream(caller, foreignArn).statusCode(200);
+        refused(invoke(caller, name), ownArn);
+        refused(invokeWithResponseStream(caller, name), ownArn);
+
+        verify(executor, never()).invoke(argThat(isFunction(ownArn)), any(), any(), anyInt(), any(), any());
+    }
+
+    @Test
+    void anInvokeOfAnotherAccountsFunctionIsRefusedOnThatFunction() {
+        String name = "refused-" + suffix();
+        String foreignArn = createFunction(OWNER, name);
+        String ownArn = createFunction(CALLER, name);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s"}]}""";
+        String deniedItsOwn = createUser(CALLER, "own-denied-" + suffix(), policy.formatted(ownArn));
+        String deniedTheOther = createUser(CALLER, "other-denied-" + suffix(), policy.formatted(foreignArn));
+
+        refused(invoke(deniedItsOwn, foreignArn), foreignArn);
+        refused(invokeWithResponseStream(deniedItsOwn, foreignArn), foreignArn);
+
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER));
+        invoke(deniedItsOwn, foreignArn).statusCode(200);
+        deniedExplicitly(invoke(deniedItsOwn, name), ownArn);
+        deniedExplicitly(invoke(deniedTheOther, foreignArn), foreignArn);
+        deniedExplicitly(invokeWithResponseStream(deniedTheOther, foreignArn), foreignArn);
     }
 
     @Test
@@ -617,6 +667,13 @@ class LambdaCrossAccountInvokeIntegrationTest {
             spec.queryParam("Qualifier", qualifier);
         }
         return spec.when().post("/2015-03-31/functions/{name}/invocations", functionName).then();
+    }
+
+    private static ValidatableResponse invokeWithResponseStream(String accessKeyId, String functionName) {
+        return lambda(accessKeyId).body("{}")
+        .when()
+                .post("/2021-11-15/functions/{name}/response-streaming-invocations", functionName)
+        .then();
     }
 
     private String createSecret(String accessKeyId, String secretName) {
