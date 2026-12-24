@@ -74,6 +74,7 @@ public class AppSyncDomainCfnProvisioner implements CfnResourceProvisioner {
             Map<String, Object> request = new HashMap<>(Map.of("domainName", domainName,
                     "certificateArn", certificateArn, "tags", tags));
             request.put("description", description);
+            ctx.requireCreate(r, props);
             appSync.createDomainName(request);
             created(r, domainName, ctx);
         } else {
@@ -101,6 +102,7 @@ public class AppSyncDomainCfnProvisioner implements CfnResourceProvisioner {
         String priorApiId = keeps(r, ctx, replaces)
                 ? found(() -> appSync.getApiAssociation(domainName).getApiId()).orElse(null) : null;
         if (priorApiId == null) {
+            ctx.requireCreate(r, props);
             appSync.associateApi(domainName, apiId);
             created(r, domainName, ctx);
         } else {

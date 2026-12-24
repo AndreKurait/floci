@@ -166,7 +166,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         String task = template(Passing.TASK_DEFINITION, "first", "");
         deploy("CreateStack", root, task, "CREATE_COMPLETE");
 
-        deploy("UpdateStack", caller(STACKS_ONLY), task.replace("nginx", "attacker"), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(PASSES_NONE), task.replace("nginx", "attacker"), "UPDATE_ROLLBACK_COMPLETE");
 
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(first));
     }
@@ -214,7 +214,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
     @Test
     void theStacksServiceRolePassesTheRole() {
         String able = serviceRole("able", pass(first, "states"));
-        Map<String, String> caller = caller(STACKS_ONLY, pass(able, "cloudformation"));
+        Map<String, String> caller = caller(PASSES_NONE, pass(able, "cloudformation"));
 
         createAs(caller, template(Passing.STATE_MACHINE, "first", ""), able);
         assertEquals("CREATE_COMPLETE", terminal());
@@ -237,9 +237,9 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 "credentials":"%s","uri":"arn:aws:apigateway:us-east-1:sqs:path/%s/queue"}}}}}"""
                 .formatted(first.replace(account, "${AWS::AccountId}"), account));
 
-        assertCreateRefused(caller(STACKS_ONLY), indirect, "iam:PassRole", first);
+        assertCreateRefused(caller(PASSES_NONE), indirect, "iam:PassRole", first);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, pass(first, "apigateway")), indirect, "CREATE_COMPLETE");
+        deploy("CreateStack", caller(PASSES_NONE, pass(first, "apigateway")), indirect, "CREATE_COMPLETE");
     }
 
     /** The unchanged template names a parameter that now holds another role. */
@@ -253,7 +253,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
         parameter(second);
 
-        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "ssm:*", "*")), withHandle,
+        deploy("UpdateStack", caller(PASSES_NONE), withHandle,
                 "UPDATE_ROLLBACK_COMPLETE");
 
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(second));
@@ -266,7 +266,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         String failing = ",\"Fails\":{\"Type\":\"AWS::SQS::Queue\",\"DependsOn\":\"Resource\","
                 + "\"Properties\":{\"MessageRetentionPeriod\":1}}";
 
-        deploy("UpdateStack", caller(STACKS_ONLY, pass(second, "states")),
+        deploy("UpdateStack", caller(PASSES_NONE, pass(second, "states")),
                 template(Passing.STATE_MACHINE, "second", failing), "UPDATE_ROLLBACK_COMPLETE");
 
         String machine = cfn("DescribeStackResource", root).formParam("LogicalResourceId", "Resource").when().post("/")

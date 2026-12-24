@@ -595,6 +595,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 epReq.put("vpcEndpointIds", ctx.resolveStringList(endpoint, "VpcEndpointIds"));
                 req.put("endpointConfiguration", epReq);
             }
+            ctx.requireCreate(r, props);
             api = apiGatewayService.createRestApi(region, req);
         }
         r.setPhysicalId(api.getId());
@@ -988,6 +989,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 || !Objects.equals(res.getPathPart(), pathPart)) {
             Map<String, Object> req = new HashMap<>();
             req.put("pathPart", pathPart);
+            ctx.requireCreate(r, props);
             res = apiGatewayService.createResource(region, apiId, parentId, req);
         }
         r.setPhysicalId(res.getId());
@@ -1048,6 +1050,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (props != null && props.has("ProviderARNs")) {
             req.put("providerARNs", ctx.resolveStringList(props, "ProviderARNs"));
         }
+        ctx.requireCreate(r, props);
         Authorizer authorizer = apiGatewayService.createAuthorizer(region, apiId, req);
         r.setPhysicalId(authorizer.getId());
         r.getAttributes().put("AuthorizerId", authorizer.getId());
@@ -1264,6 +1267,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (schema != null) {
                 req.put("schema", schema);
             }
+            ctx.requireCreate(r, props);
             apiGatewayService.createModel(region, apiId, req);
         }
         r.setPhysicalId(name);
@@ -1311,6 +1315,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("name", ctx.resolveOptional(props, "Name"));
             req.put("validateRequestBody", body);
             req.put("validateRequestParameters", parameters);
+            ctx.requireCreate(r, props);
             validatorId = apiGatewayService.createRequestValidator(region, apiId, req).getId();
         }
         r.setPhysicalId(validatorId);
@@ -1569,6 +1574,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (!tags.isEmpty()) {
             req.put("tags", tags);
         }
+        ctx.requireCreate(r, props);
         apiGatewayService.createStage(region, apiId, req);
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));

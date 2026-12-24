@@ -105,6 +105,7 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null && ctx.reusesPriorEntity(domainName)) {
             provisioned = updateDomainInPlace(existing, desired, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             provisioned = apiGatewayService.createDomainName(ctx.region(), createDomainRequest(domainName, desired));
             if (existing != null) {
                 deleteDomain(ctx.priorPhysicalId(), ctx.region());
@@ -285,6 +286,7 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
             request.put("basePath", basePath);
             request.put("restApiId", restApiId);
             putIfPresent(request, "stage", stage);
+            ctx.requireCreate(r, props);
             apiGatewayService.createBasePathMapping(ctx.region(), domainName, request);
             if (existing != null) {
                 deleteMapping(ctx.priorPhysicalId(), ctx.region());

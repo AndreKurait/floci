@@ -338,6 +338,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
                 excludedIds = Set.of(ctx.priorPhysicalId());
                 rememberDisplacedDomain(r, ctx.priorPhysicalId(), priorDomainName);
             }
+            ctx.requireCreate(r, props);
             provisioned = apiGatewayService.createApiMapping(ctx.region(), domainName, apiMappingKey, apiId, stage,
                     excludedIds);
         }

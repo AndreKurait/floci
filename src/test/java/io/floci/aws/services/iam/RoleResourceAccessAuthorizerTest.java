@@ -135,6 +135,28 @@ class RoleResourceAccessAuthorizerTest {
     }
 
     @Test
+    void aCallAuthorizedAsItsMethodIsNeededOnTheResourceItsRequestNames() {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["apigateway:POST","apigateway:PATCH"],
+                   "Resource":["arn:aws:apigateway:us-east-1::/restapis",
+                               "arn:aws:apigateway:us-east-1::/restapis/one"]}]}""";
+
+        assertThat(method(policy, "PATCH", "UpdateRestApi", "restApiId", "one"), equalTo(Optional.empty()));
+        assertThat(method(policy, "PATCH", "UpdateRestApi", "restApiId", "two").orElse(""),
+                containsString("::/restapis/two"));
+        assertThat(method(policy, "PATCH", "UpdateRestApi", "Unknown", "two"), equalTo(Optional.empty()));
+        assertThat(method(policy, "DELETE", "DeleteRestApi", "restApiId", "one").isPresent(), equalTo(true));
+        assertThat(method(policy, "POST", "CreateRestApi", "name", "one"), equalTo(Optional.empty()));
+        assertThat(method(policy, "POST", "CreateApi", "Name", "one").orElse(""), containsString("::/apis"));
+    }
+
+    private Optional<String> method(String policy, String method, String operation, String member, String value) {
+        return neededRefusal(policy, new Needed("apigateway:" + method, "apigateway:" + operation, null, null,
+                List.of(), Map.of(), List.of()), JacksonConfig.jsonMapper().createObjectNode().put(member, value));
+    }
+
+    @Test
     void theTaggingOfWhatACreateMakesIsNeededOnTheOneResourceItMakes() {
         String policy = """
                 {"Version":"2012-10-17","Statement":[

@@ -149,7 +149,7 @@ public class RoleResourceAccessAuthorizer {
         String action = needed.decided();
         String operation = needed.operation();
         boolean anyResource = needed.tags() == null && operation != null
-                && RequestResources.takesNoResource(operation);
+                && RequestResources.takesNoResource(operation) && RequestResources.actsOnNoResource(operation);
         for (RequestChecks.Check check : neededChecks(needed, request, partition, region, accountId)) {
             String resource = anyResource ? check.resource() : settled(operation, check.resource(), needed.held());
             List<Map<String, List<String>>> carried = operation == null || needed.tags() != null ? List.of(Map.of())
@@ -192,7 +192,8 @@ public class RoleResourceAccessAuthorizer {
         List<RequestChecks.Check> checks = operation == null || !RequestResources.reads(operation) ? List.of()
                 : resourceArns.requestChecks(operation, request, partition, region, accountId, null,
                         requestConditionSpellingFor(operation), passedRoles).stream()
-                .filter(check -> needed.action().equalsIgnoreCase(check.action()) && check.unresolved() == null)
+                .filter(check -> authorizes(needed.action(), operation, check.action())
+                        && check.unresolved() == null)
                 .toList();
         if (checks.isEmpty() || needed.tags() != null && checks.size() > 1) {
             checks = List.of(new RequestChecks.Check(needed.decided(), ANY_RESOURCE, Map.of()));
@@ -203,6 +204,17 @@ public class RoleResourceAccessAuthorizer {
         String any = anyOf(operation, partition, region, accountId);
         return checks.stream().map(check -> !ANY_RESOURCE.equals(check.resource()) ? check
                 : new RequestChecks.Check(check.action(), any, check.context(), check.part())).toList();
+    }
+
+    /**
+     * Whether {@code action} is the one a request of {@code operation} is {@code checked} as, which is the operation's
+     * own name for one AWS authorizes as the method of its request ({@code apigateway:POST}).
+     */
+    private static boolean authorizes(String action, String operation, String checked) {
+        int name = operation.indexOf(':') + 1;
+        return action.equalsIgnoreCase(checked) || operation.equals(checked) && action.equals(
+                IamAuthorizedActions.actionFor(operation.substring(0, name - 1), operation.substring(name),
+                        action.substring(action.indexOf(':') + 1)));
     }
 
     /** The ARN of any resource of the one type AWS gives {@code operation}, or {@code *} where it gives several. */

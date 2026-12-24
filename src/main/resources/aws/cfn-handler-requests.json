@@ -8,12 +8,1282 @@
       "src/main/resources/aws/request-condition-keys.json",
       "tools/aws/sources/iam-action-levels.json",
       "src/main/resources/aws/iam-tag-on-create.json",
+      "src/main/resources/aws/iam-authorized-actions.json",
+      "src/main/resources/aws/rest-routes.json",
       "src/test/resources/cloudformation/schema-surface.tsv",
       "src/test/resources/cloudformation/supported-resource-types.tsv"
     ],
     "note": "make cfn-handler-requests-check checks the file against its sources, and cfn-handler-requests-verify the calls and action levels against AWS."
   },
   "types": {
+    "AWS::ApiGateway::Account": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:PATCH"
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateAccount"
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::ApiKey": {
+      "identifier": [
+        "APIKeyId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateApiKey",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateApiKey",
+            "members": {
+              "apiKey": "APIKeyId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteApiKey",
+            "members": {
+              "apiKey": "APIKeyId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::Authorizer": {
+      "identifier": [
+        "RestApiId",
+        "AuthorizerId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateAuthorizer",
+            "members": {
+              "restApiId": "RestApiId"
+            },
+            "conditions": {
+              "authorizerUri": "AuthorizerUri"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateAuthorizer",
+            "members": {
+              "restApiId": "RestApiId",
+              "authorizerId": "AuthorizerId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteAuthorizer",
+            "members": {
+              "restApiId": "RestApiId",
+              "authorizerId": "AuthorizerId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::BasePathMapping": {
+      "identifier": [
+        "DomainName",
+        "BasePath"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateBasePathMapping",
+            "members": {
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateBasePathMapping",
+            "members": {
+              "domainName": "DomainName",
+              "basePath": "BasePath"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteBasePathMapping",
+            "members": {
+              "domainName": "DomainName",
+              "basePath": "BasePath"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::Deployment": {
+      "identifier": [
+        "DeploymentId",
+        "RestApiId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateDeployment",
+            "members": {
+              "restApiId": "RestApiId"
+            },
+            "conditions": {
+              "stageName": "StageName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateDeployment",
+            "members": {
+              "restApiId": "RestApiId",
+              "deploymentId": "DeploymentId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteDeployment",
+            "members": {
+              "restApiId": "RestApiId",
+              "deploymentId": "DeploymentId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::DocumentationPart": {
+      "identifier": [
+        "DocumentationPartId",
+        "RestApiId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateDocumentationPart",
+            "members": {
+              "restApiId": "RestApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateDocumentationPart",
+            "members": {
+              "restApiId": "RestApiId",
+              "documentationPartId": "DocumentationPartId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteDocumentationPart",
+            "members": {
+              "restApiId": "RestApiId",
+              "documentationPartId": "DocumentationPartId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::DocumentationVersion": {
+      "identifier": [
+        "DocumentationVersion",
+        "RestApiId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateDocumentationVersion",
+            "members": {
+              "restApiId": "RestApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateDocumentationVersion",
+            "members": {
+              "restApiId": "RestApiId",
+              "documentationVersion": "DocumentationVersion"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteDocumentationVersion",
+            "members": {
+              "restApiId": "RestApiId",
+              "documentationVersion": "DocumentationVersion"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::DomainName": {
+      "identifier": [
+        "DomainName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateDomainName",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateDomainName",
+            "members": {
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteDomainName",
+            "members": {
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      },
+      "granting": {
+        "MutualTlsAuthentication": {
+          "create": [
+            {
+              "action": "apigateway:AddCertificateToDomain"
+            }
+          ],
+          "give": [
+            {
+              "action": "apigateway:AddCertificateToDomain"
+            }
+          ],
+          "take": [
+            {
+              "action": "apigateway:RemoveCertificateFromDomain"
+            }
+          ]
+        }
+      }
+    },
+    "AWS::ApiGateway::GatewayResponse": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:PutGatewayResponse",
+            "members": {
+              "restApiId": "RestApiId",
+              "responseType": "ResponseType"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:PutGatewayResponse",
+            "members": {
+              "restApiId": "RestApiId",
+              "responseType": "ResponseType"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteGatewayResponse"
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::Method": {
+      "identifier": [
+        "RestApiId",
+        "ResourceId",
+        "HttpMethod"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:PutMethod",
+            "members": {
+              "restApiId": "RestApiId",
+              "resourceId": "ResourceId",
+              "httpMethod": "HttpMethod"
+            },
+            "conditions": {
+              "apiKeyRequired": "ApiKeyRequired"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:PutMethod",
+            "members": {
+              "restApiId": "RestApiId",
+              "resourceId": "ResourceId",
+              "httpMethod": "HttpMethod"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteMethod",
+            "members": {
+              "restApiId": "RestApiId",
+              "resourceId": "ResourceId",
+              "httpMethod": "HttpMethod"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::Model": {
+      "identifier": [
+        "RestApiId",
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateModel",
+            "members": {
+              "restApiId": "RestApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateModel",
+            "members": {
+              "restApiId": "RestApiId",
+              "modelName": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteModel",
+            "members": {
+              "restApiId": "RestApiId",
+              "modelName": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::RequestValidator": {
+      "identifier": [
+        "RestApiId",
+        "RequestValidatorId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateRequestValidator",
+            "members": {
+              "restApiId": "RestApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateRequestValidator",
+            "members": {
+              "restApiId": "RestApiId",
+              "requestValidatorId": "RequestValidatorId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteRequestValidator",
+            "members": {
+              "restApiId": "RestApiId",
+              "requestValidatorId": "RequestValidatorId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::Resource": {
+      "identifier": [
+        "RestApiId",
+        "ResourceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateResource",
+            "members": {
+              "restApiId": "RestApiId",
+              "parentId": "ParentId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateResource",
+            "members": {
+              "restApiId": "RestApiId",
+              "resourceId": "ResourceId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteResource",
+            "members": {
+              "restApiId": "RestApiId",
+              "resourceId": "ResourceId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::RestApi": {
+      "identifier": [
+        "RestApiId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateRestApi",
+            "conditions": {
+              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateRestApi",
+            "members": {
+              "restApiId": "RestApiId"
+            }
+          },
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:PutRestApi",
+            "members": {
+              "restApiId": "RestApiId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteRestApi",
+            "members": {
+              "restApiId": "RestApiId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      },
+      "granting": {
+        "Policy": {
+          "create": [
+            {
+              "action": "apigateway:UpdateRestApiPolicy"
+            }
+          ],
+          "give": [
+            {
+              "action": "apigateway:UpdateRestApiPolicy"
+            }
+          ],
+          "take": [
+            {
+              "action": "apigateway:UpdateRestApiPolicy"
+            }
+          ]
+        }
+      }
+    },
+    "AWS::ApiGateway::Stage": {
+      "identifier": [
+        "RestApiId",
+        "StageName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateStage",
+            "members": {
+              "restApiId": "RestApiId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateStage",
+            "members": {
+              "restApiId": "RestApiId",
+              "stageName": "StageName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteStage",
+            "members": {
+              "restApiId": "RestApiId",
+              "stageName": "StageName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::UsagePlan": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateUsagePlan",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateUsagePlan",
+            "members": {
+              "usagePlanId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteUsagePlan",
+            "members": {
+              "usagePlanId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::UsagePlanKey": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateUsagePlanKey",
+            "members": {
+              "usagePlanId": "UsagePlanId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteUsagePlanKey",
+            "members": {
+              "keyId": "Id"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGateway::VpcLink": {
+      "identifier": [
+        "VpcLinkId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateVpcLink",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateVpcLink",
+            "members": {
+              "vpcLinkId": "VpcLinkId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteVpcLink",
+            "members": {
+              "vpcLinkId": "VpcLinkId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::Api": {
+      "identifier": [
+        "ApiId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateApi",
+            "conditions": {
+              "disableExecuteApiEndpoint": "DisableExecuteApiEndpoint"
+            },
+            "requestTags": true,
+            "tagsIncluded": true
+          },
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:ImportApi"
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateApi",
+            "members": {
+              "ApiId": "ApiId"
+            }
+          },
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:ReimportApi",
+            "members": {
+              "ApiId": "ApiId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteApi",
+            "members": {
+              "ApiId": "ApiId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "apart": true
+          },
+          {
+            "action": "apigateway:PATCH",
+            "apart": true
+          },
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::ApiMapping": {
+      "identifier": [
+        "ApiMappingId",
+        "DomainName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateApiMapping",
+            "members": {
+              "DomainName": "DomainName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateApiMapping",
+            "members": {
+              "DomainName": "DomainName",
+              "ApiMappingId": "ApiMappingId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteApiMapping",
+            "members": {
+              "DomainName": "DomainName",
+              "ApiMappingId": "ApiMappingId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::Authorizer": {
+      "identifier": [
+        "AuthorizerId",
+        "ApiId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateAuthorizer",
+            "members": {
+              "ApiId": "ApiId"
+            },
+            "conditions": {
+              "authorizerType": "AuthorizerType",
+              "authorizerUri": "AuthorizerUri"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateAuthorizer",
+            "members": {
+              "ApiId": "ApiId",
+              "AuthorizerId": "AuthorizerId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteAuthorizer",
+            "members": {
+              "ApiId": "ApiId",
+              "AuthorizerId": "AuthorizerId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::Deployment": {
+      "identifier": [
+        "ApiId",
+        "DeploymentId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateDeployment",
+            "members": {
+              "ApiId": "ApiId"
+            },
+            "conditions": {
+              "stageName": "StageName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateDeployment",
+            "members": {
+              "ApiId": "ApiId",
+              "DeploymentId": "DeploymentId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteDeployment",
+            "members": {
+              "ApiId": "ApiId",
+              "DeploymentId": "DeploymentId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::DomainName": {
+      "identifier": [
+        "DomainName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateDomainName",
+            "requestTags": true,
+            "tagsIncluded": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateDomainName",
+            "members": {
+              "DomainName": "DomainName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteDomainName",
+            "members": {
+              "DomainName": "DomainName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "apart": true
+          },
+          {
+            "action": "apigateway:PATCH",
+            "apart": true
+          },
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      },
+      "granting": {
+        "MutualTlsAuthentication": {
+          "create": [
+            {
+              "action": "apigateway:AddCertificateToDomain"
+            }
+          ],
+          "give": [
+            {
+              "action": "apigateway:AddCertificateToDomain"
+            }
+          ],
+          "take": [
+            {
+              "action": "apigateway:RemoveCertificateFromDomain"
+            }
+          ]
+        }
+      }
+    },
+    "AWS::ApiGatewayV2::Integration": {
+      "identifier": [
+        "ApiId",
+        "IntegrationId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateIntegration",
+            "members": {
+              "ApiId": "ApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateIntegration",
+            "members": {
+              "ApiId": "ApiId",
+              "IntegrationId": "IntegrationId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteIntegration",
+            "members": {
+              "ApiId": "ApiId",
+              "IntegrationId": "IntegrationId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::IntegrationResponse": {
+      "identifier": [
+        "ApiId",
+        "IntegrationId",
+        "IntegrationResponseId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateIntegrationResponse",
+            "members": {
+              "ApiId": "ApiId",
+              "IntegrationId": "IntegrationId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateIntegrationResponse",
+            "members": {
+              "ApiId": "ApiId",
+              "IntegrationId": "IntegrationId",
+              "IntegrationResponseId": "IntegrationResponseId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteIntegrationResponse",
+            "members": {
+              "ApiId": "ApiId",
+              "IntegrationId": "IntegrationId",
+              "IntegrationResponseId": "IntegrationResponseId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::Route": {
+      "identifier": [
+        "ApiId",
+        "RouteId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateRoute",
+            "members": {
+              "ApiId": "ApiId"
+            },
+            "conditions": {
+              "apiKeyRequired": "ApiKeyRequired"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateRoute",
+            "members": {
+              "ApiId": "ApiId",
+              "RouteId": "RouteId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteRoute",
+            "members": {
+              "ApiId": "ApiId",
+              "RouteId": "RouteId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::RouteResponse": {
+      "identifier": [
+        "ApiId",
+        "RouteId",
+        "RouteResponseId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateRouteResponse",
+            "members": {
+              "ApiId": "ApiId",
+              "RouteId": "RouteId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateRouteResponse",
+            "members": {
+              "ApiId": "ApiId",
+              "RouteId": "RouteId",
+              "RouteResponseId": "RouteResponseId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteRouteResponse",
+            "members": {
+              "ApiId": "ApiId",
+              "RouteId": "RouteId",
+              "RouteResponseId": "RouteResponseId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::Stage": {
+      "identifier": [
+        "ApiId",
+        "StageName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateStage",
+            "members": {
+              "ApiId": "ApiId"
+            },
+            "requestTags": true,
+            "tagsIncluded": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateStage",
+            "members": {
+              "ApiId": "ApiId",
+              "StageName": "StageName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteStage",
+            "members": {
+              "ApiId": "ApiId",
+              "StageName": "StageName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
+    "AWS::ApiGatewayV2::VpcLink": {
+      "identifier": [
+        "VpcLinkId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:CreateVpcLink",
+            "requestTags": true,
+            "tagsIncluded": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateVpcLink",
+            "members": {
+              "VpcLinkId": "VpcLinkId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteVpcLink",
+            "members": {
+              "VpcLinkId": "VpcLinkId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "apart": true
+          },
+          {
+            "action": "apigateway:PATCH",
+            "apart": true
+          },
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
     "AWS::AppConfig::Application": {
       "identifier": [
         "ApplicationId"
@@ -114,6 +1384,300 @@
             "ConfigurationProfileId": "ConfigurationProfileId"
           }
         }
+      }
+    },
+    "AWS::AppSync::ApiKey": {
+      "identifier": [
+        "ApiId",
+        "ApiKeyId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:CreateApiKey",
+            "call": "appsync:CreateApiKey"
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:UpdateApiKey",
+            "call": "appsync:UpdateApiKey",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "appsync:DeleteApiKey",
+            "call": "appsync:DeleteApiKey"
+          }
+        ]
+      }
+    },
+    "AWS::AppSync::DataSource": {
+      "identifier": [
+        "DataSourceArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:CreateDataSource",
+            "call": "appsync:CreateDataSource",
+            "members": {
+              "name": "Name",
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:UpdateDataSource",
+            "call": "appsync:UpdateDataSource",
+            "members": {
+              "name": "Name",
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "appsync:DeleteDataSource",
+            "call": "appsync:DeleteDataSource"
+          }
+        ]
+      }
+    },
+    "AWS::AppSync::DomainName": {
+      "identifier": [
+        "DomainName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:CreateDomainName",
+            "call": "appsync:CreateDomainName",
+            "members": {
+              "certificateArn": "CertificateArn",
+              "domainName": "DomainName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:UpdateDomainName",
+            "call": "appsync:UpdateDomainName",
+            "members": {
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "appsync:DeleteDomainName",
+            "call": "appsync:DeleteDomainName",
+            "members": {
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "appsync:TagResource",
+            "call": "appsync:TagResource",
+            "members": {
+              "resourceArn": "DomainName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "appsync:UntagResource",
+            "call": "appsync:UntagResource",
+            "members": {
+              "resourceArn": "DomainName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::AppSync::DomainNameApiAssociation": {
+      "identifier": [
+        "ApiAssociationIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:AssociateApi",
+            "call": "appsync:AssociateApi",
+            "members": {
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:AssociateApi",
+            "call": "appsync:AssociateApi",
+            "members": {
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "appsync:DisassociateApi",
+            "call": "appsync:DisassociateApi"
+          }
+        ]
+      }
+    },
+    "AWS::AppSync::FunctionConfiguration": {
+      "identifier": [
+        "FunctionArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:CreateFunction",
+            "call": "appsync:CreateFunction",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:UpdateFunction",
+            "call": "appsync:UpdateFunction",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "appsync:DeleteFunction",
+            "call": "appsync:DeleteFunction"
+          }
+        ]
+      }
+    },
+    "AWS::AppSync::GraphQLApi": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:CreateGraphqlApi",
+            "call": "appsync:CreateGraphqlApi",
+            "conditions": {
+              "visibility": "Visibility"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:UpdateGraphqlApi",
+            "call": "appsync:UpdateGraphqlApi",
+            "members": {
+              "apiId": "ApiId"
+            }
+          },
+          {
+            "action": "appsync:PutGraphqlApiEnvironmentVariables",
+            "call": "appsync:PutGraphqlApiEnvironmentVariables",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "appsync:DeleteGraphqlApi",
+            "call": "appsync:DeleteGraphqlApi",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "appsync:TagResource",
+            "call": "appsync:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "appsync:UntagResource",
+            "call": "appsync:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::AppSync::GraphQLSchema": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:StartSchemaCreation",
+            "call": "appsync:StartSchemaCreation",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:StartSchemaCreation",
+            "call": "appsync:StartSchemaCreation",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::AppSync::Resolver": {
+      "identifier": [
+        "ResolverArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "appsync:CreateResolver",
+            "call": "appsync:CreateResolver",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "appsync:UpdateResolver",
+            "call": "appsync:UpdateResolver",
+            "members": {
+              "apiId": "ApiId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "appsync:DeleteResolver",
+            "call": "appsync:DeleteResolver"
+          }
+        ]
       }
     },
     "AWS::Backup::BackupPlan": {
@@ -4009,7 +5573,7 @@
             "action": "ec2:CopyVolumes",
             "call": "ec2:CopyVolumes",
             "members": {
-              "SourceVolumeId": "VolumeId"
+              "SourceVolumeId": "SourceVolumeId"
             },
             "requestTags": true
           }
@@ -10462,6 +12026,8 @@
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
   },
   "unasked": {
+    "AWS::ApiGateway::Account delete": "its handler lists no action that changes something",
+    "AWS::AppSync::GraphQLSchema delete": "its handler lists no action that changes something",
     "AWS::Config::AggregationAuthorization update": "its handler lists no action that changes something",
     "AWS::EC2::CustomerGateway update": "its handler lists no action that changes something",
     "AWS::EC2::DHCPOptions update": "its handler lists no action that changes something",

@@ -366,6 +366,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                     Map.of("apiId", apiId, "name", dataSourceName), req, null);
             ds = updateInPlace(r, ctx, () -> appSyncService.updateDataSource(apiId, dataSourceName, req));
         } else {
+            ctx.requireCreate(r, props);
             ds = appSyncService.createDataSource(apiId, req, ctx.region());
         }
 
@@ -395,6 +396,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                     Map.of("apiId", apiId, "functionId", priorFunctionId), req, null);
             fn = updateInPlace(r, ctx, () -> appSyncService.updateFunction(apiId, priorFunctionId, req));
         } else {
+            ctx.requireCreate(r, props);
             fn = appSyncService.createFunction(apiId, req, ctx.region());
         }
 
@@ -437,6 +439,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             resolver = updateInPlace(r, ctx,
                     () -> appSyncService.updateResolver(apiId, typeName, fieldName, req));
         } else {
+            ctx.requireCreate(r, props);
             resolver = appSyncService.createResolver(apiId, req, ctx.region());
         }
 
@@ -462,6 +465,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
                     Map.of("apiId", apiId, "keyId", priorKeyId), req, null);
             key = updateInPlace(r, ctx, () -> appSyncService.updateApiKey(apiId, priorKeyId, req));
         } else {
+            ctx.requireCreate(r, props);
             key = appSyncService.createApiKey(apiId, req);
         }
 

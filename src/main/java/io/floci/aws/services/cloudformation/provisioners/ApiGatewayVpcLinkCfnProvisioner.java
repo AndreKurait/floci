@@ -49,6 +49,7 @@ public class ApiGatewayVpcLinkCfnProvisioner extends InPlaceCfnLifecycle {
             request.put("description", description);
             request.put("targetArns", texts(values, "TargetArns"));
             request.put("tags", tags);
+            ctx.requireCreate(r, props);
             r.setPhysicalId(apiGateway.createVpcLink(region, request).getId());
         } else {
             change(r, r.getPhysicalId(), tags, ctx, () -> {

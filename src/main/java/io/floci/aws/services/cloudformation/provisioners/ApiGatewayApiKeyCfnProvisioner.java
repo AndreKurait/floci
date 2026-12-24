@@ -110,6 +110,7 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
             request.put("stageKeys", stageKeys);
         }
 
+        ctx.requireCreate(r, props);
         record(r, apiGatewayService.createApiKey(ctx.region(), request));
     }
 

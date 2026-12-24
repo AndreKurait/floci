@@ -23,6 +23,7 @@ def fill(variable, member, **more):
 
 
 PERMISSIONS = ["Test:CreateThing", "test:DeleteThing"]
+NO_METHODS = {"authorizedByMethod": {}}, {"models": {}}
 
 
 def test_a_member_is_given_by_the_property_of_its_name():
@@ -86,7 +87,7 @@ def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
     built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
                     {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
                     {"operations": resources}, {"members": {}},
-                    {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, {})
+                    {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, *NO_METHODS, {})
 
     assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
 
@@ -95,14 +96,14 @@ THING = "AWS::Test::Thing"
 
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
-          tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs"):
+          tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs", methods=None):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed} - set(unknown))
     writes, tags = {}, {}
     for action in actions:
         namespace, name = action.split(":")
-        if not name.startswith(("Get", "List", "Describe")):
+        if not name.startswith(("Get", "GET", "List", "Describe")):
             (tags if "tag" in name.lower() else writes).setdefault(namespace, []).append(name)
     given = {action: {"action": action, "types": [], "resources": []} for action in actions}
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
@@ -111,7 +112,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
                     {"members": keys or {}},
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
                      "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
-                    {"operations": tagged or {}},
+                    {"operations": tagged or {}}, *(methods or NO_METHODS),
                     {resource_type: list(properties)}, services=(resource_type.split("::")[1],))
     return built["types"].get(resource_type, {}).get(part, {}), built["unasked"]
 
@@ -311,8 +312,8 @@ def test_an_action_listed_by_a_name_iam_has_none_of_is_not_replaced_by_the_other
 def test_a_type_of_a_service_that_is_not_given_yet_is_in_neither():
     built = r.build({"types": {}, "unread": []}, {"types": {THING: {"handlers": {}, "identifier": ["Id"]}}},
                     {"operations": {}}, {"members": {}},
-                    {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, {THING: []},
-                    services=("Other",))
+                    {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, *NO_METHODS,
+                    {THING: []}, services=("Other",))
 
     assert (built["types"], built["unasked"]) == ({}, {})
 
@@ -385,7 +386,7 @@ def test_ids_listed_whatever_they_are_of_are_the_resources():
 
     built = r.build({"types": {}, "unread": []}, {"types": {THING: entry}}, {"operations": {"test:TagThings": listing}},
                     {"members": {}}, {"writes": {}, "tagging": {"test": ["TagThings"]}, "permissions": {},
-                                      "unknown": {}}, {"operations": {}}, {THING: []}, services=("Test",))
+                                      "unknown": {}}, {"operations": {}}, *NO_METHODS, {THING: []}, services=("Test",))
 
     assert built["types"][THING]["needs"]["tag"] == [
         {"action": "test:TagThings", "call": "test:TagThings", "members": {"Resources[]": "Id"}}]
@@ -398,6 +399,75 @@ def test_a_page_names_the_member_of_the_requests_that_have_it(monkeypatch):
     needed, _ = needs({"update": list(operations)}, operations=operations, identifier=("Id",))
 
     assert [need["members"] for need in needed["update"]] == [{"JoinedThingId": "Id"}, {"Size": "Size"}]
+
+
+def calls_by_method(operations, version="1"):
+    """The test service's calls, each authorized as its method: an API of its own, beside a later one of its names."""
+    models = {name: {"credentialScope": "test", "apiVersion": of, "operations": {
+        operation: {"method": method} for operation, method in operations.items()}}
+        for name, of in (("test", version), ("testv2", "2"))}
+    return {"authorizedByMethod": {"test": list(operations)}}, {"models": models}
+
+
+METHODS = {"CreateThing": "POST", "ImportThing": "POST", "PutThing": "PUT", "UpdateThing": "PATCH", "PutPart": "PUT",
+           "DeleteThing": "DELETE", "TagResource": "PUT", "UntagResource": "DELETE"}
+BY_METHOD = ["test:POST", "test:PUT", "test:PATCH", "test:DELETE", "test:GET"]
+
+
+def by_method(tagged=None, tagging=("test:PUT", "test:DELETE"), handlers=None, methods=None):
+    first, second = ({"type": "thing", "fill": {"Thing": member}, "apis": [f"rest-json/{version}"]}
+                     for member, version in (("thingName", "1"), ("ThingName", "2")))
+    made = {"type": "thing", "fill": {"Size": "size"}, "apis": ["rest-json/1"]}
+    methods = {**METHODS, **(methods or {})}
+    operations = {f"test:{name}": [made] if name == "CreateThing" else [first, second] for name in methods}
+    needed, _ = needs(handlers or {operation: BY_METHOD for operation in ("create", "update", "delete")},
+                      operations=operations, identifier=("ThingName",), methods=calls_by_method(methods), tagged=tagged,
+                      tagging={"property": "/properties/Tags", "permissions": list(tagging)})
+    return needed
+
+
+def test_a_method_is_what_the_calls_of_the_types_own_api_do_with_it():
+    needed = by_method()
+
+    assert actions(needed) == {"create": ["test:POST"], "update": ["test:PUT", "test:PATCH"], "delete": ["test:DELETE"],
+                               "tag": ["test:PUT"], "untag": ["test:DELETE"]}
+    assert needed["create"] == [{"action": "test:POST", "call": "test:CreateThing", "members": {"size": "Size"}}]
+    assert needed["update"] == [
+        {"action": "test:PUT", "call": "test:PutThing", "members": {"thingName": "ThingName"}},
+        {"action": "test:PATCH", "call": "test:UpdateThing", "members": {"thingName": "ThingName"}}]
+
+
+def test_a_method_the_handler_lists_for_a_part_alone_is_none_the_type_needs():
+    methods = {"PutThing": "PATCH"}
+
+    assert actions(by_method(methods=methods))["update"] == ["test:PATCH"]
+
+
+def test_tags_go_by_the_method_of_the_tagging_call_on_what_it_acts_on():
+    through = {"taggedThrough": [{"action": "test:PUT", "apis": ["rest-json/1"]}]}
+    tags = {"tagging": [], "requestTags": True, "tags": [{"member": "tags{}"}]}
+
+    assert by_method()["tag"] == [{"action": "test:PUT", "call": "test:TagResource",
+                                   "members": {"thingName": "ThingName"}, "apart": True}]
+    assert by_method(tagged={"test:CreateThing": tags})["create"][0]["tagsIncluded"]
+    assert "tagsIncluded" not in by_method(tagged={"test:CreateThing": {**tags, **through}})["create"][0]
+
+
+def test_tags_need_any_method_the_schema_gives_them_where_it_is_not_that_of_the_tagging_call():
+    needed = by_method(tagging=("test:PATCH", "test:DELETE", "test:GET"))
+
+    assert actions(needed)["tag"] == ["test:PATCH", "test:PUT"]
+    assert actions(needed)["untag"] == ["test:DELETE"]
+    assert "tag" not in by_method(tagging=())
+
+
+def test_a_create_takes_a_member_from_the_property_of_its_name_before_the_identifier_it_makes():
+    parent = {"test:CreateThing": [fill("ThingName", "Size")], "test:UpdateThing": [fill("ThingName", "Size")]}
+    needed, _ = needs({"create": ["test:CreateThing"], "update": ["test:UpdateThing"]}, operations=parent,
+                      identifier=("ThingName",))
+
+    assert needed["create"][0]["members"] == {"Size": "Size"}
+    assert needed["update"][0]["members"] == {"Size": "ThingName"}
 
 
 def test_check_fails_on_a_changed_table(tmp_path):

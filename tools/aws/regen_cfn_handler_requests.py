@@ -10,6 +10,8 @@ the services behind their resources, from vendored sources. Cloud Control API ru
 - src/main/resources/aws/iam-request-resources.json, the members a request for the call names its resource by;
 - src/main/resources/aws/request-condition-keys.json, the members a request for the call gives its condition keys by;
 - src/main/resources/aws/iam-tag-on-create.json, what a request for the call needs for the tags it gives;
+- src/main/resources/aws/iam-authorized-actions.json, the calls whose action is the HTTP method of their request;
+- src/main/resources/aws/rest-routes.json, that method, by the API the call is of;
 - src/test/resources/cloudformation/schema-surface.tsv, the properties of each provisioned type;
 - src/test/resources/cloudformation/supported-resource-types.tsv, the types Floci provisions.
 
@@ -51,9 +53,12 @@ actions the schema lists for the handler are narrowed
    (`DeleteGroupPolicy`);
 4. or not at all: at least one of several is then needed, as an update's properties each take their own.
 
+API Gateway's actions are the methods of its calls (`apigateway:POST`), so what one does is what the calls of the type's
+own API with that method do: an update needs one of those of the calls that update the type.
+
 `tag` are the actions the schema gives the type's tagging that give a tag, any one of which a create with tags needs
-beside its own and an update that adds or changes one: a create handler "MUST NOT return SUCCESS until it has applied
-all properties included in the create request"
+beside its own, on another resource where it is `apart`, and an update that adds or changes one: a create handler
+"MUST NOT return SUCCESS until it has applied all properties included in the create request"
 (https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract.html). `untag` are those
 that take one away; an update that only does that needs any one of both, as some services put the tags as a whole. The
 request of a create with `requestTags` has the condition keys `aws:RequestTag/<key>`, and one with `tagsIncluded` takes
@@ -113,20 +118,23 @@ REQUESTS = AWS / "iam-request-resources.json"
 CONDITIONS = AWS / "request-condition-keys.json"
 LEVELS = REPO_ROOT / "tools/aws/sources/iam-action-levels.json"
 TAG_ON_CREATE = AWS / "iam-tag-on-create.json"
-SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE)
+AUTHORIZED = AWS / "iam-authorized-actions.json"
+ROUTES = AWS / "rest-routes.json"
+SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE, AUTHORIZED, ROUTES)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 ASSUMES = "sts:AssumeRole"
 # The services whose types' needs are given so far; the others follow.
-SERVICES = ("Backup", "Cognito", "Config", "DSQL", "DocDB", "DynamoDB", "EC2", "ECR", "EFS", "ElastiCache", "Events",
-            "EventsV2", "IoT", "KMS", "Kinesis", "Logs", "Neptune", "OpenSearchService", "RDS", "Redshift",
-            "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS", "SSM", "SecretsManager", "WAFv2")
+SERVICES = ("ApiGateway", "ApiGatewayV2", "AppSync", "Backup", "Cognito", "Config", "DSQL", "DocDB", "DynamoDB", "EC2",
+            "ECR", "EFS", "ElastiCache", "Events", "EventsV2", "IoT", "KMS", "Kinesis", "Logs", "Neptune",
+            "OpenSearchService", "RDS", "Redshift", "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS",
+            "SSM", "SecretsManager", "WAFv2")
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
     CREATE: ("Create", "Register", "Request", "Run", "Start", "Put", "Allocate", "Associate", "Attach", "Import",
              "Publish", "Authorize", "Add", "Set", "Enable", "Issue", "Subscribe"),
-    UPDATE: ("Update", "Modify", "Put", "Set", "Replace"),
+    UPDATE: ("Update", "Modify", "Put", "Set", "Replace", "Reimport"),
     DELETE: ("Delete", "Deregister", "Terminate", "Release", "Disassociate", "Detach", "Remove", "Revoke", "Disable",
              "Unsubscribe"),
 }
@@ -190,11 +198,21 @@ GATEWAY = {
 ENDPOINT_PERMISSIONS = {
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePermissions.html",
     "needs": "ec2:ModifyVpcEndpointServicePermissions"}
+GRAPHQL_API = {
+    # "ApiId": "Unique AWS AppSync GraphQL API identifier." The type's own identifier is its ARN.
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-appsync-graphqlapi.html",
+    "members": {"apiId": "ApiId"}}
 BUS_POLICY = {
     # "Running PutPermission permits the specified AWS account or AWS organization to put events to the specified event
     # bus", with a "Policy" for "A JSON string that describes the permission policy statement".
     "page": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutPermission.html",
     "own": {"Policy": ("events:PutPermission", "events:RemovePermission")}}
+DOMAIN_CERTIFICATES = {
+    # "Grants permission to add certificates for mutual TLS authentication to a domain name. This is an additional
+    # authorization control for managing the DomainName resource due to the sensitive nature of mTLS".
+    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html",
+    "own": {"MutualTlsAuthentication": ("apigateway:AddCertificateToDomain",
+                                        "apigateway:RemoveCertificateFromDomain")}}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
 TRANSIT_GATEWAY_ATTACHMENT = {
     # "Id": "The ID of the attachment", which "TransitGatewayAttachmentId" is in the requests on it.
@@ -240,6 +258,12 @@ PAGES = {
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
+    ("AWS::ApiGateway::DomainName", CREATE): DOMAIN_CERTIFICATES,
+    ("AWS::ApiGateway::DomainName", UPDATE): DOMAIN_CERTIFICATES,
+    ("AWS::ApiGatewayV2::DomainName", CREATE): DOMAIN_CERTIFICATES,
+    ("AWS::ApiGatewayV2::DomainName", UPDATE): DOMAIN_CERTIFICATES,
+    ("AWS::AppSync::GraphQLApi", UPDATE): GRAPHQL_API,
+    ("AWS::AppSync::GraphQLApi", DELETE): GRAPHQL_API,
     ("AWS::Events::EventBus", CREATE): BUS_POLICY,
     ("AWS::Events::EventBus", UPDATE): BUS_POLICY,
     # "To update a policy, create a new policy version."
@@ -337,11 +361,26 @@ def singular(name: str) -> str:
     return name.lower().removesuffix("s")
 
 
+class Api:
+    """An API whose calls are authorized as the method of their request, named as the service its types are of."""
+
+    def __init__(self, model: dict):
+        self.version = f"rest-json/{model['apiVersion']}"
+        self.namespace = model["credentialScope"]
+        self.actions = {f"{self.namespace}:{name}": f"{self.namespace}:{operation['method']}"
+                        for name, operation in model["operations"].items()}
+
+    def calls(self, action: str) -> list[str]:
+        return sorted(call for call, method in self.actions.items() if method == action)
+
+
 class Needs:
     """The action each handler cannot do without, or the ones it needs at least one of."""
 
     def __init__(self, permissions: dict, levels: dict, requests: dict, condition_keys: dict, tag_on_create: dict,
-                 properties: dict[str, list[str]]):
+                 authorized: dict, routes: dict, properties: dict[str, list[str]]):
+        self.apis = {name: Api(model) for name, model in routes["models"].items()
+                     if model["credentialScope"] in authorized["authorizedByMethod"]}
         self.permissions = permissions["types"]
         self.writes = {f"{namespace}:{name}".lower(): f"{namespace}:{name}"
                        for namespace, names in levels["writes"].items() for name in names}
@@ -358,6 +397,14 @@ class Needs:
             self.calls.setdefault(entry["action"].lower(), []).append(call)
         self.namespaces = self.own_namespaces()
 
+    def api(self, resource_type: str) -> Api | None:
+        return self.apis.get(service_of(resource_type).lower())
+
+    def calls_of(self, resource_type: str, action: str) -> list[str]:
+        """The calls the action authorizes, of the type's own API where that is one of several."""
+        api = self.api(resource_type)
+        return api and api.calls(action) or self.calls.get(action.lower(), [])
+
     def writing(self, resource_type: str, operation: str) -> list[str]:
         """The actions the schema lists for the handler that change something, as the Service Reference spells them."""
         meant = PAGES.get((resource_type, operation), {}).get("names", {})
@@ -372,13 +419,13 @@ class Needs:
         """The name the schema has for the action the handler makes the type's own request with, where IAM has none of
         that name and no other listed action does the same: a role that lacks what else it lists may do that."""
         page = PAGES.get((resource_type, operation), {})
-        if "needs" in page or any(self.does(action, operation) & nouns(resource_type)
+        if "needs" in page or any(self.does(resource_type, action, operation) & nouns(resource_type)
                                   for action in self.writing(resource_type, operation)):
             return None
         return next((action for action in self.listed(resource_type, operation)
                      if action.lower() in self.unknown and action not in page.get("names", {})
                      and action.split(":")[0] in self.namespaces[service_of(resource_type)]
-                     and self.does(action, operation) & nouns(resource_type)), None)
+                     and self.does(resource_type, action, operation) & nouns(resource_type)), None)
 
     def own_namespaces(self) -> dict[str, set[str]]:
         """The namespaces of each service's own actions, by the service as its types name it."""
@@ -396,10 +443,10 @@ class Needs:
         return {service: {namespace for namespace in counted if namespace.replace("-", "") == service.lower()}
                 or named.get(service) or {counted.most_common(1)[0][0]} for service, counted in used.items()}
 
-    def does(self, action: str, operation: str) -> set[str]:
+    def does(self, resource_type: str, action: str, operation: str) -> set[str]:
         """What the action does `operation` to: the rest of its name, or of those of the calls it authorizes, and what
         that is a configuration of."""
-        names = [call.split(":")[1] for call in self.calls.get(action.lower(), [action])]
+        names = [call.split(":")[1] for call in self.calls_of(resource_type, action) or [action]]
         done = {singular(name.removeprefix(verb)) for name in names for verb in VERBS[operation]
                 if name.startswith(verb)}
         return done | {name.removesuffix("configuration") for name in done}
@@ -412,23 +459,33 @@ class Needs:
             return [said]
         own = [action for action in writing
                if action.split(":")[0] in self.namespaces[service_of(resource_type)]] or writing
+        if self.api(resource_type):
+            own = [action for action in own
+                   if self.does(resource_type, action, operation) & nouns(resource_type)] or own
         if len(own) < 2 or operation not in MAKERS:
             return own
-        named = [action for action in own if self.does(action, operation) & nouns(resource_type)]
+        named = [action for action in own if self.does(resource_type, action, operation) & nouns(resource_type)]
         type_name = resource_type.split("::")[2]
         if not named:
             # A type may be named more closely than its action: DeletePolicy ends a ManagedPolicy.
             named = [action for action in own if action.split(":")[1].startswith(MAKERS[operation]) and any(
-                noun.endswith(done) for done in self.does(action, operation) for noun in nouns(resource_type) if done)]
+                noun.endswith(done) for done in self.does(resource_type, action, operation) if done
+                for noun in nouns(resource_type))]
             if len(named) == 1:
                 return named
             instead = PAGES.get((resource_type, operation), {}).get("instead", ())
             return ([action for action in own if joins(action, type_name, operation)] or own) + [
                 action for action in writing if action in instead]
-        makers = [action for action in named if action.split(":")[1].startswith(MAKERS[operation])] or named
+        makers = [action for action in named if self.makes(resource_type, action, operation)] or named
         either = EITHER.get((resource_type, operation), ())
         return makers + [action for action in own if action not in named and (action in either or operation == CREATE
                          and from_another(action.split(":")[1], type_name))]
+
+    def makes(self, resource_type: str, action: str, operation: str) -> bool:
+        """Whether an action that does the operation to the type makes it or ends it, not only something to it."""
+        calls = self.api(resource_type) and [call for call in self.calls_of(resource_type, action)
+                                             if self.does(resource_type, call, operation) & nouns(resource_type)]
+        return any(name.split(":")[1].startswith(MAKERS[operation]) for name in calls or [action])
 
     def granting(self, resource_type: str) -> dict[str, dict[str, list[dict]]]:
         """The needs of each property that says who may use the resource: of a create with that property (`create`), of
@@ -442,7 +499,7 @@ class Needs:
                 if action not in self.grants and action not in own or self.needed(resource_type, operation) == [action]:
                     continue
                 giving, taking = (GIVING + VERBS[CREATE], TAKING + VERBS[DELETE]) if action in own else (GIVING, TAKING)
-                for call in self.calls.get(action.lower(), [action]):
+                for call in self.calls_of(resource_type, action) or [action]:
                     name = call.split(":")[1]
                     verb = next((verb for verb in giving + taking if name.startswith(verb)), None)
                     if verb is None or operation == CREATE and verb in taking:
@@ -477,9 +534,9 @@ class Needs:
         page = PAGES.get((resource_type, operation), {})
         if action in page.get("instead", ()):
             return {"action": action, "on": page["on"]}
-        calls = self.calls.get(action.lower(), [])
+        calls = self.calls_of(resource_type, action)
         call = named if named in calls else action if action in calls else next(
-            (call for call in calls if self.does(call, operation) & nouns(resource_type)), None) \
+            (call for call in calls if self.does(resource_type, call, operation) & nouns(resource_type)), None) \
             if operation in VERBS else calls[0] if len(calls) == 1 else None
         if call is None:
             return {"action": action}
@@ -487,16 +544,22 @@ class Needs:
         properties = self.properties[resource_type]
         properties = properties if operation == CREATE else identifier if operation == DELETE \
             else list(dict.fromkeys(identifier + properties))
-        naming = [by_step(members) for members in map(named_by, self.requests[call]["resources"]) if members]
+        api = self.api(resource_type)
+        naming = [by_step(members) for members in map(named_by, (
+            resource for resource in self.requests[call]["resources"]
+            if api is None or api.version in resource.get("apis", [api.version]))) if members]
         others = {noun for other in self.properties if service_of(other) == service_of(resource_type)
                   for noun in nouns(other)} - nouns(resource_type)
         single = operation != CREATE and len(naming) == 1 and all(
             named_after(variable) not in others and may_name(resource_type, member, variable)
             for member, variable in naming[0].items())
         alone = page.get("alone")
-        members = {member: name for each in naming for member, name in
-                   {**giving(each, properties, False), **giving(each, identifier, single)}.items()
-                   if alone in (None, name)}
+        members = {}
+        for each in naming:
+            by_property, by_identifier = giving(each, properties, False), giving(each, identifier, single)
+            # A create makes the identifier, so `parentId` is the parent's there and not what the variable is named as.
+            members |= by_identifier | by_property if operation == CREATE else by_property | by_identifier
+        members = {member: name for member, name in members.items() if alone in (None, name)}
         members |= {member: name for member, name in page.get("members", {}).items()
                     if any(member in each for each in naming)}
         if operation in VERBS:
@@ -512,10 +575,37 @@ class Needs:
         named = {step for member in members for step in (member, member.split(".")[0])}
         read = conditions(self.condition_keys.get(call, {}), named, properties) if operation == CREATE else {}
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}
+        through = [each for each in tagged.get("taggedThrough", ()) if api is None or api.version in each["apis"]]
         return {"action": action, "call": call, **({"members": members} if members else {}),
                 **({"conditions": read} if read else {}),
                 **({"requestTags": True} if tagged.get("requestTags") else {}),
-                **({"tagsIncluded": True} if tagged and not tagged["tagging"] else {})}
+                **({"tagsIncluded": True} if tagged and not tagged["tagging"] and not through else {})}
+
+    def tagging(self, resource_type: str) -> dict[str, list[dict]]:
+        """What giving the type's tags needs, and taking them away."""
+        entry = self.permissions[resource_type]
+        tagging = entry.get("tagging", {})
+        listed = tagging.get("permissions", []) if "property" in tagging else []
+        api = self.api(resource_type)
+        if api and listed:
+            return {kind: [{**self.request(resource_type, kind, action, call), "apart": True}
+                           for action in self.tagging_methods(api.actions[call], kind, listed,
+                                                              entry["handlers"].get(UPDATE, []))]
+                    for kind, call in (("tag", f"{api.namespace}:TagResource"),
+                                       ("untag", f"{api.namespace}:UntagResource"))}
+        found: dict[str, list[dict]] = {}
+        for action in dict.fromkeys(self.tags[action.lower()] for action in listed if action.lower() in self.tags):
+            kind = "untag" if action.split(":")[1].startswith(UNTAGGING) else "tag"
+            found.setdefault(kind, []).append(self.request(resource_type, kind, action))
+        return found
+
+    def tagging_methods(self, action: str, kind: str, listed: list[str], update: list[str]) -> list[str]:
+        """The method of the tagging call; where the schema gives the type's tagging others instead, any one of all."""
+        if action in listed:
+            return [action]
+        others = [] if kind == "untag" else [each for each in listed if each.lower() in self.writes
+                                             and not each.endswith(":DELETE")]
+        return others + ([action] if action in update else [])
 
     def of(self, resource_type: str) -> tuple[dict[str, list[dict]], dict[str, str]]:
         """The needs of the type by operation, and why each operation without any has none."""
@@ -537,13 +627,7 @@ class Needs:
                 found[operation] = [self.request(resource_type, operation, action) for action in needed]
             elif needed is not None:
                 unasked[f"{resource_type} {operation}"] = "its handler lists no action that changes something"
-        tagging = entry.get("tagging", {})
-        tags = [self.tags[action.lower()] for action in tagging.get("permissions", []) if action.lower() in self.tags]
-        if tags and "property" in tagging:
-            for action in dict.fromkeys(tags):
-                kind = "untag" if action.split(":")[1].startswith(UNTAGGING) else "tag"
-                found.setdefault(kind, []).append(self.request(resource_type, kind, action))
-        return found, unasked
+        return found | {kind: needs for kind, needs in self.tagging(resource_type).items() if needs}, unasked
 
 
 def stem(name: str) -> str:
@@ -594,7 +678,8 @@ def joins(action: str, type_name: str, operation: str) -> bool:
 
 
 def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict, tag_on_create: dict,
-          properties: dict[str, list[str]], services: tuple[str, ...] = SERVICES) -> dict:
+          authorized: dict, routes: dict, properties: dict[str, list[str]],
+          services: tuple[str, ...] = SERVICES) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
@@ -614,7 +699,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         if found:
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
                                     "identifier": entry["identifier"], "operations": found}
-    needs, unasked = Needs(permissions, levels, requests, condition_keys, tag_on_create, properties), {}
+    needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties)
+    unasked: dict[str, str] = {}
     for resource_type in properties:
         if service_of(resource_type) not in services:
             continue

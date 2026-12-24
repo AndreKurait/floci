@@ -15,6 +15,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -123,6 +126,30 @@ class CloudFormationDataStoreAccessIntegrationTest {
                 "iot:UpdateDomainConfiguration", "iot:DeleteDomainConfiguration", id -> {
                     try (IotClient iot = AwsTestClients.create(IotClient.builder(), "test", Region.US_EAST_1)) {
                         iot.deleteDomainConfiguration(request -> request.domainConfigurationName(id));
+                    }
+                }),
+        REST_API("AWS::ApiGateway::RestApi", "\"Name\": \"store-access\"",
+                "\"Name\": \"store-access\", \"Description\": \"b\"", "apigateway:POST", "apigateway:PATCH",
+                "apigateway:DELETE", id -> {
+                    try (ApiGatewayClient apis = AwsTestClients.create(ApiGatewayClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        apis.deleteRestApi(request -> request.restApiId(id));
+                    }
+                }),
+        HTTP_API("AWS::ApiGatewayV2::Api", "\"Name\": \"store-access\", \"ProtocolType\": \"HTTP\"",
+                "\"Name\": \"store-access\", \"ProtocolType\": \"HTTP\", \"Description\": \"b\"",
+                "apigateway:POST", "apigateway:PATCH", "apigateway:DELETE", id -> {
+                    try (ApiGatewayV2Client apis = AwsTestClients.create(ApiGatewayV2Client.builder(), "test",
+                            Region.US_EAST_1)) {
+                        apis.deleteApi(request -> request.apiId(id));
+                    }
+                }),
+        GRAPHQL_API("AWS::AppSync::GraphQLApi", "\"Name\": \"storeaccess\", \"AuthenticationType\": \"API_KEY\"",
+                "\"Name\": \"storeaccess\", \"AuthenticationType\": \"AWS_IAM\"", "appsync:CreateGraphqlApi",
+                "appsync:UpdateGraphqlApi", "appsync:DeleteGraphqlApi", id -> {
+                    try (AppSyncClient apis = AwsTestClients.create(AppSyncClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        apis.deleteGraphqlApi(request -> request.apiId(id.substring(id.lastIndexOf('/') + 1)));
                     }
                 }),
         USER_POOL("AWS::Cognito::UserPool", "\"DeletionProtection\": \"INACTIVE\"", """

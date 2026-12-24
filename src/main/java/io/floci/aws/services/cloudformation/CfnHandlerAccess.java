@@ -111,8 +111,8 @@ public final class CfnHandlerAccess {
             return;
         }
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
-                new Needed(create.action(), call, tagging.action(), null, List.of(), known, open),
-                bodies(create, given), region)));
+                new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(), known,
+                        open), bodies(create, given), region)));
     }
 
     /** Whether a property has a value: {@code AWS::NoValue} resolves to nothing, and an empty list is none. */

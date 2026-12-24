@@ -408,6 +408,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(API_SNAPSHOT);
         if (ctx.isUpdate() && !req.get("protocolType").equals(
                 apiGatewayV2Service.getApi(region, ctx.priorPhysicalId()).getProtocolType())) {
+            ctx.requireCreate(r, props);
             replaceApi(r, body, routePrefix, ctx, req);
             return;
         }
@@ -425,6 +426,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             });
             return;
         }
+        ctx.requireCreate(r, props);
         Api api = apiGatewayV2Service.createApi(region, req);
         setApiAttributes(r, api, ctx);
         CfnRollback.guarded(r, ctx, true,
@@ -1285,6 +1287,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     () -> updateAuthorizer(region, apiId, authorizerId, req, dropped));
 
         } else {
+            ctx.requireCreate(r, props);
             authorizerId = apiGatewayV2Service.createAuthorizer(region, apiId, req).getAuthorizerId();
         }
         r.setPhysicalId(authorizerId);
@@ -1367,6 +1370,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(ROUTE_SNAPSHOT);
         String routeId;
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)) {
+            ctx.requireCreate(r, props);
             routeId = apiGatewayV2Service.createRoute(region, apiId, req).getRouteId();
         } else {
             routeId = r.getPhysicalId();
@@ -1491,6 +1495,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
         Integration integration;
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)) {
+            ctx.requireCreate(r, props);
             integration = apiGatewayV2Service.createIntegration(region, apiId, req);
         } else {
             Integration prior = apiGatewayV2Service.getIntegration(region, apiId, r.getPhysicalId());
@@ -1690,6 +1695,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)
                 || stageName != null && !stageName.equals(ctx.priorPhysicalId())) {
             req.put("tags", tags);
+            ctx.requireCreate(r, props);
             apiGatewayV2Service.createStage(region, apiId, req);
             r.setPhysicalId(stageName);
         } else {
@@ -1817,6 +1823,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         req.put("stageName", stageName);
         ObjectNode snapshot = deploymentSnapshot(region, apiId, null, stageName);
+        ctx.requireCreate(r, props);
         Deployment deployment = apiGatewayV2Service.createDeployment(region, apiId, req);
         if (stageName != null) {
             snapshot.put("deploymentId", deployment.getDeploymentId());
@@ -1919,6 +1926,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             if (!tags.isEmpty()) {
                 req.put("tags", tags);
             }
+            ctx.requireCreate(r, props);
             vpcLinkId = apiGatewayV2Service.createVpcLink(region, req).getVpcLinkId();
         }
         r.setPhysicalId(vpcLinkId);

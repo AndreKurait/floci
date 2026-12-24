@@ -100,6 +100,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         request.put("description", ctx.resolveOptional(props, "Description"));
         request.put("tags", ctx.resolveTags(props, "Tags"));
 
+        ctx.requireCreate(r, props);
         recordPlan(r, apiGatewayService.createUsagePlan(ctx.region(), request));
         if (ctx.isUpdate()) {
             CfnRollback.recordCreatedByUpdate(r, ctx, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
@@ -306,6 +307,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         Map<String, Object> request = new HashMap<>();
         request.put("keyId", keyId);
         request.put("keyType", keyType);
+        ctx.requireCreate(r, props);
         apiGatewayService.createUsagePlanKey(ctx.region(), usagePlanId, request);
         recordKey(r, keyId, usagePlanId);
     }

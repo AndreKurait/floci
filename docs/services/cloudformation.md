@@ -601,13 +601,14 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 
-The types of these services need what their handlers cannot do without: `Backup`, `Cognito`, `Config`, `DSQL`, `DocDB`,
-`DynamoDB`, `EC2`, `ECR`, `EFS`, `ElastiCache`, `Events`, `EventsV2`, `IoT`, `KMS`, `Kinesis`, `Logs`, `Neptune`,
-`OpenSearchService`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`, `S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`,
-`SecretsManager` and `WAFv2`. The [resource policy types](#resource-policy-types), `AWS::SNS::TopicPolicy` and
-`AWS::SNS::Subscription` need what each of their requests does instead. The permissions a
-[resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a
-handler are all it may need, more than one request takes, so Floci asks for less:
+The types of these services need what their handlers cannot do without: `ApiGateway`, `ApiGatewayV2`, `AppSync`,
+`Backup`, `Cognito`, `Config`, `DSQL`, `DocDB`, `DynamoDB`, `EC2`, `ECR`, `EFS`, `ElastiCache`, `Events`, `EventsV2`,
+`IoT`, `KMS`, `Kinesis`, `Logs`, `Neptune`, `OpenSearchService`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`,
+`S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`, `SecretsManager` and `WAFv2`. The [resource policy
+types](#resource-policy-types), `AWS::SNS::TopicPolicy` and `AWS::SNS::Subscription` need what each of their requests
+does instead. The permissions a [resource
+schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a handler
+are all it may need, more than one request takes, so Floci asks for less:
 
 | Work | What it needs |
 |---|---|
@@ -633,6 +634,11 @@ handler are all it may need, more than one request takes, so Floci asks for less
   revoke and to change a description. So does one that changes the subnets of a transit gateway attachment, what a VPC
   endpoint is joined to, or an endpoint service, who pays for it or who may connect to it. An
   `AWS::EC2::VPCGatewayAttachment` needs the action of the kind of gateway it names.
+- [API Gateway's actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigateway.html) are
+  the methods of its calls, so a REST API needs `apigateway:POST` on `/restapis` to be created and `apigateway:PATCH` or
+  `apigateway:PUT` to be changed. Its tags need the method of `TagResource` on `/tags`, and `Policy` and
+  `MutualTlsAuthentication` an action of their own, `apigateway:UpdateRestApiPolicy` and
+  `apigateway:AddCertificateToDomain`.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
   request that the template gives, and on a resource of EC2 with the tags and other keys it has there. What neither
   tells, such as the ID in the ARN of a web ACL to be created, refuses nothing: an `Allow` that depends on it holds and
