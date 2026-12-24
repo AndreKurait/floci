@@ -5680,7 +5680,9 @@ floci populates:
   x-amz-content-sha256 header as a query string parameter", with Signature Version 4 or 4A, since
   the S3 developer guide says of such a request "you can use either AWS Signature Version 4 or AWS
   Signature Version 4A" and that it adds the header either way. `s3:TlsVersion` is the TLS version
-  of an HTTPS connection, `1.2` or `1.3`, and absent over plain HTTP. A request counts as signed in
+  of an HTTPS connection, `1.2` or `1.3`, and absent over plain HTTP. That holds too for a request a
+  trusted reverse proxy received over TLS and passes on over plain HTTP: `aws:SecureTransport` is
+  true for it, but a deny on an old TLS version doesn't match. A request counts as signed in
   its header or query string only with a SigV4 or SigV4A credential naming its key and service, as
   S3 reads one; any other, such as one sending a token of another scheme, is anonymous and carries
   `s3:TlsVersion` alone. No page says what the same keys of `s3express:` hold, so none is put.
