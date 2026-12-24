@@ -87,7 +87,8 @@ class DockerGlueScriptRunnerTest {
     @Test
     void putsTheScriptAndItsArgumentsAfterFlocisSparkSettings() {
         List<String> command = DockerGlueScriptRunner.commandLine("/home/hadoop/workspace/job.py",
-                ENDPOINT, "us-east-1", "000000000000", List.of("--bucket", "glue-demo", "--JOB_NAME", "etl"));
+                ENDPOINT, "http://glue.us-east-1.floci:4566", "us-east-1", "000000000000",
+                List.of("--bucket", "glue-demo", "--JOB_NAME", "etl"));
 
         int script = command.indexOf("/home/hadoop/workspace/job.py");
         assertEquals(List.of("--bucket", "glue-demo", "--JOB_NAME", "etl"), command.subList(script + 1, command.size()));
@@ -101,7 +102,8 @@ class DockerGlueScriptRunnerTest {
                 + "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider,"
                 + "com.amazonaws.auth.EnvironmentVariableCredentialsProvider"));
         assertTrue(command.contains("spark.hadoop.fs.s3.impl=org.apache.hadoop.fs.s3a.S3AFileSystem"));
-        assertTrue(command.contains("spark.hadoop.aws.glue.endpoint=http://floci:4566"));
+        // Its client signs for the Region in this name.
+        assertTrue(command.contains("spark.hadoop.aws.glue.endpoint=http://glue.us-east-1.floci:4566"));
         assertTrue(command.contains("spark.hadoop.hive.metastore.glue.catalogid=000000000000"));
         assertTrue(command.contains("spark.hadoop.aws.region=us-east-1"));
     }
@@ -109,7 +111,7 @@ class DockerGlueScriptRunnerTest {
     @Test
     void enablesSslForAnHttpsEndpoint() {
         List<String> command = DockerGlueScriptRunner.commandLine("/job.py", "https://floci:4566",
-                "us-east-1", "000000000000", List.of());
+                "https://floci:4566", "us-east-1", "000000000000", List.of());
 
         assertTrue(command.contains("spark.hadoop.fs.s3a.connection.ssl.enabled=true"));
     }
@@ -304,6 +306,7 @@ class DockerGlueScriptRunnerTest {
         when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
+        when(awsEnv.flociEndpoint(eq("glue"), anyString())).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, null, null,
                 new RegionResolver("us-east-1", "000000000000"), s3, glueService, connectionResolver, config, clock,
                 Duration.ZERO);
@@ -824,6 +827,7 @@ class DockerGlueScriptRunnerTest {
         when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
+        when(awsEnv.flociEndpoint(eq("glue"), anyString())).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, iamService, authorizer,
                 regionResolver, s3, config, clock, Duration.ZERO);
     }

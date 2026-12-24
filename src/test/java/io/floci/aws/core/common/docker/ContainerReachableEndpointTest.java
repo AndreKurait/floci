@@ -58,6 +58,25 @@ class ContainerReachableEndpointTest {
     }
 
     @Test
+    void anEndpointForOneServiceHasItsRegionInANameThatFlocisDnsAnswers() {
+        hostMappedTo4811();
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));
+
+        assertEquals("http://glue.eu-west-1." + EmbeddedDnsServer.DEFAULT_SUFFIX + ":4566",
+                endpoint.baseUrl("glue", "eu-west-1"));
+
+        when(config.hostname()).thenReturn(Optional.of("floci.test"));
+        assertEquals("http://glue.eu-west-1.floci.test:4566", endpoint.baseUrl("glue", "eu-west-1"));
+    }
+
+    @Test
+    void withoutFlocisDnsAnEndpointForOneServiceIsTheBaseUrl() {
+        when(dockerHostResolver.resolve()).thenReturn("host.docker.internal");
+
+        assertEquals("http://host.docker.internal:4566", endpoint.baseUrl("glue", "eu-west-1"));
+    }
+
+    @Test
     void explicitDnsUsesDockerHostEvenWhenEmbeddedDnsIsRunning() {
         hostMappedTo4811();
         lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));

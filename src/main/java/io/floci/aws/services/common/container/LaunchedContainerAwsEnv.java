@@ -188,6 +188,11 @@ public class LaunchedContainerAwsEnv {
         return flociEndpoint(true);
     }
 
+    /** {@link #flociEndpoint()} for a client that signs for the Region its endpoint's name has. */
+    public String flociEndpoint(String service, String region) {
+        return reachableEndpoint.baseUrl(service, region);
+    }
+
     /** Selects an endpoint compatible with the container's DNS configuration. */
     public String flociEndpoint(boolean useEmbeddedDns) {
         return reachableEndpoint.baseUrl(useEmbeddedDns);

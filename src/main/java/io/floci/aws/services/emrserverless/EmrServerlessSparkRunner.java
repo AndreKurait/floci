@@ -675,6 +675,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // the cluster's network, which its container joins too, and its executors get its AWS environment.
             boolean onYarn = onYarn(job);
             String endpoint = onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
+            // The Data Catalog's client, given an endpoint, signs for the Region in its name, whatever aws.region says.
+            String catalogEndpoint = onYarn ? endpoint : awsEnv.flociEndpoint("glue", job.region());
             // Its cluster's relay answers its instance metadata where it gave the driver an address on its network.
             LaunchedContainerAwsEnv.Launch awsLaunch = LaunchedContainerAwsEnv.Launch.of("EMR Serverless")
                     .withMetadataServed(job.storage() != null && job.storage().metadataAddress() != null);
@@ -696,7 +698,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             // bash -c's script gets "floci" as its $0, and what runs after it as its arguments, "$@".
             if (job.engine() == Engine.HIVE) {
-                List<String> hive = hiveArguments(job, endpoint, executorEnvironment);
+                List<String> hive = hiveArguments(job, endpoint, catalogEndpoint, executorEnvironment);
                 List<String> entrypoint = new ArrayList<>(List.of("/bin/bash", "-c", HIVE_WRAPPER, "floci"));
                 entrypoint.addAll(job.command() != null ? job.command() : List.of(HIVE));
                 container.withUser("root")
@@ -715,7 +717,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 if (!job.sparkLog4j2().isEmpty() || job.storage() != null) {
                     sparkSubmit.addAll(List.of("/bin/bash", "-c", SPARK_CONF_WRAPPER, "floci"));
                 }
-                List<String> arguments = sparkSubmitArguments(job, endpoint, executorEnvironment);
+                List<String> arguments = sparkSubmitArguments(job, endpoint, catalogEndpoint, executorEnvironment);
                 if (job.executors() != null) {
                     sparkSubmit.addAll(List.of("/bin/bash", "-c", SparkExecutors.DRIVER_WRAPPER, "floci"));
                     container.withEnv(SparkExecutors.SECRET_VARIABLE, secret);
@@ -729,7 +731,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             } else {
                 container.withEntrypoint(unpackingFirst(archives, List.of("/bin/bash", "-c", COMMAND_WRAPPER, "floci")))
                         .withCmd(job.command())
-                        .withEnv(SPARK_DEFAULTS_VARIABLE, sparkDefaultsFile(job, endpoint, executorEnvironment));
+                        .withEnv(SPARK_DEFAULTS_VARIABLE, sparkDefaultsFile(job, endpoint, catalogEndpoint,
+                                executorEnvironment));
             }
             if (!job.sparkLog4j2().isEmpty()) {
                 container.withEnv(SPARK_LOG4J2_VARIABLE, sparkLog4j2File(job));
@@ -747,7 +750,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             // Hive's settings reach it as --hiveconf settings, so only a Spark job's container sets up Hadoop.
             if (job.storage() != null && job.engine() == Engine.SPARK) {
-                container.withEnv(HADOOP_SITE_VARIABLE, hadoopSite(job, endpoint))
+                container.withEnv(HADOOP_SITE_VARIABLE, hadoopSite(job, endpoint, catalogEndpoint))
                         .withEnv(MAPRED_SITE_VARIABLE, mapredSite(job, executorEnvironment));
                 if (onYarn) {
                     container.withEnv(HADOOP_ROOT_VARIABLE, hadoopRoot(job))
@@ -1410,6 +1413,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return sparkSubmitArguments(job, flociEndpoint, List.of());
     }
 
+    /** As below, the Data Catalog's client reaching Floci as every other one does. */
+    static List<String> sparkSubmitArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
+        return sparkSubmitArguments(job, flociEndpoint, flociEndpoint, executorEnvironment);
+    }
+
     /**
      * {@code spark-submit}'s arguments: local mode, or YARN for a step on its cluster's (see {@link #yarnSettings}),
      * or, for a run whose executors run in containers of their own, no master, which the driver's container gives
@@ -1423,12 +1431,13 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * are committed through commit data the writer keeps in memory, without which EMR's committer finds
      * none and a write is silently lost.
      */
-    static List<String> sparkSubmitArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
+    static List<String> sparkSubmitArguments(Job job, String flociEndpoint, String catalogEndpoint,
+                                             List<String> executorEnvironment) {
         List<String> arguments = new ArrayList<>();
         if (job.executors() == null) {
             arguments.addAll(List.of("--master", master(job)));
         }
-        for (SparkSetting setting : sparkSettings(job, flociEndpoint, executorEnvironment)) {
+        for (SparkSetting setting : sparkSettings(job, flociEndpoint, catalogEndpoint, executorEnvironment)) {
             conf(arguments, setting.key(), setting.value());
         }
         arguments.addAll(job.application());
@@ -1440,19 +1449,30 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return sparkDefaultsFile(job, flociEndpoint, List.of());
     }
 
+    /** As below, the Data Catalog's client reaching Floci as every other one does. */
+    static String sparkDefaultsFile(Job job, String flociEndpoint, List<String> executorEnvironment) {
+        return sparkDefaultsFile(job, flociEndpoint, flociEndpoint, executorEnvironment);
+    }
+
     /**
      * The {@code spark-defaults.conf} lines a command's own {@code spark-submit} runs with: local mode, or YARN, then
      * the settings {@link #sparkSubmitArguments} passes, a later line winning over an earlier one, and the
      * submit's own options over them all. Spark reads the file as a {@code Properties} file, so each
      * key and value is escaped for it, to reach Spark as the job gave it.
      */
-    static String sparkDefaultsFile(Job job, String flociEndpoint, List<String> executorEnvironment) {
+    static String sparkDefaultsFile(Job job, String flociEndpoint, String catalogEndpoint,
+                                    List<String> executorEnvironment) {
         StringBuilder file = new StringBuilder("spark.master " + master(job));
-        for (SparkSetting setting : sparkSettings(job, flociEndpoint, executorEnvironment)) {
+        for (SparkSetting setting : sparkSettings(job, flociEndpoint, catalogEndpoint, executorEnvironment)) {
             file.append('\n').append(propertiesEscaped(setting.key(), true)).append(' ')
                     .append(propertiesEscaped(String.valueOf(setting.value()), false));
         }
         return file.toString();
+    }
+
+    /** As below, the Data Catalog's client reaching Floci as every other one does. */
+    static List<String> hiveArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
+        return hiveArguments(job, flociEndpoint, flociEndpoint, executorEnvironment);
     }
 
     /**
@@ -1460,8 +1480,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * containers get {@code executorEnvironment} as Spark's executors do, or else in local mode, and on a cluster its
      * HDFS and metastore, each a {@code --hiveconf}, which a later one replaces, then the run's own arguments.
      */
-    static List<String> hiveArguments(Job job, String flociEndpoint, List<String> executorEnvironment) {
-        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint));
+    static List<String> hiveArguments(Job job, String flociEndpoint, String catalogEndpoint,
+                                      List<String> executorEnvironment) {
+        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint, catalogEndpoint));
         settings.addAll(onYarn(job) ? hiveOnYarnSettings(job, executorEnvironment) : HIVE_SETTINGS);
         if (job.storage() != null) {
             settings.addAll(hdfsSettings(job.storage()));
@@ -1534,8 +1555,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * {@code spark-submit} gets them, its cluster's HDFS, then the job's {@code core-site}, which wins, as a
      * later property does in one file.
      */
-    static String hadoopSite(Job job, String flociEndpoint) {
-        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint));
+    static String hadoopSite(Job job, String flociEndpoint, String catalogEndpoint) {
+        List<SparkSetting> settings = new ArrayList<>(hadoopSettings(job, flociEndpoint, catalogEndpoint));
         settings.addAll(onYarn(job) ? yarnJobHdfsSettings(job.storage()) : localJobHdfsSettings(job.storage()));
         List<String> properties = new ArrayList<>();
         for (SparkSetting setting : settings) {
@@ -1864,8 +1885,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // Floci's Hadoop settings: S3A on Floci's S3, and the Glue Data Catalog client on Floci's Glue, in the job's
     // account. Given none, the client from emr-7.10.0 asks STS for it, through a client no setting points at Floci.
-    private static List<SparkSetting> hadoopSettings(Job job, String flociEndpoint) {
-        return hadoopSettings(job.region(), job.accountId(), flociEndpoint);
+    private static List<SparkSetting> hadoopSettings(Job job, String flociEndpoint, String catalogEndpoint) {
+        return hadoopSettings(job.region(), job.accountId(), flociEndpoint, catalogEndpoint);
     }
 
     /**
@@ -1874,16 +1895,17 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     public static List<String> hiveMetastoreSettings(String region, String accountId, String flociEndpoint) {
         List<String> arguments = new ArrayList<>();
-        for (SparkSetting setting : hadoopSettings(region, accountId, flociEndpoint)) {
+        for (SparkSetting setting : hadoopSettings(region, accountId, flociEndpoint, flociEndpoint)) {
             addHiveSetting(arguments, setting.key(), setting.value());
         }
         return arguments;
     }
 
-    private static List<SparkSetting> hadoopSettings(String region, String accountId, String flociEndpoint) {
+    private static List<SparkSetting> hadoopSettings(String region, String accountId, String flociEndpoint,
+                                                     String catalogEndpoint) {
         List<SparkSetting> settings = new ArrayList<>();
         s3Settings(region, flociEndpoint).forEach((key, value) -> settings.add(new SparkSetting(key, value)));
-        settings.add(new SparkSetting("aws.glue.endpoint", flociEndpoint));
+        settings.add(new SparkSetting("aws.glue.endpoint", catalogEndpoint));
         settings.add(new SparkSetting("hive.metastore.glue.catalogid", accountId));
         settings.add(new SparkSetting("aws.region", region));
         return settings;
@@ -1963,8 +1985,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // too, as Spark's default catalog "always connects to a Hive metastore" (the Release Guide's "Use an Iceberg
     // cluster with Spark") and its "Using HCatalog" has Spark SQL read a table the HCat CLI made; a spark-hive-site
     // naming its client factory, the Glue Data Catalog's say, still wins.
-    private static List<SparkSetting> sparkSettings(Job job, String flociEndpoint, List<String> executorEnvironment) {
-        List<SparkSetting> hadoop = new ArrayList<>(hadoopSettings(job, flociEndpoint));
+    private static List<SparkSetting> sparkSettings(Job job, String flociEndpoint, String catalogEndpoint,
+                                                    List<String> executorEnvironment) {
+        List<SparkSetting> hadoop = new ArrayList<>(hadoopSettings(job, flociEndpoint, catalogEndpoint));
         List<SparkSetting> hdfs = hdfsSettings(job.storage());
         hadoop.addAll(hdfs);
         if (!hdfs.isEmpty()) {
