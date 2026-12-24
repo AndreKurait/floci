@@ -87,25 +87,24 @@ public final class CfnHandlerAccess {
         List<String> open = tags.isEmpty() || stackTagKeys == null ? ANY_TAGS
                 : Stream.concat(Stream.of(TAG_KEYS, REQUEST_TAG + "aws:*"),
                         stackTagKeys.stream().map(key -> REQUEST_TAG + key)).toList();
-        refuse(anyRefusal(needs, need -> access.neededRefusal(new Needed(need.action(), need.call(), null, null,
-                List.of(), known, need.requestTags() ? open : ANY_TAGS), body(need, given), region)));
+        refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(), known,
+                need.requestTags() ? open : ANY_TAGS), bodies(need, given), region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
         for (String property : CfnHandlerRequests.granting(resourceType)) {
             JsonNode value = given.apply(property);
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
             if (gives(value) && granting.stream().noneMatch(need -> value.asString("").equals(need.unless()))) {
-                refuse(anyRefusal(granting, need -> access.neededRefusal(new Needed(create.action(),
-                        need.apart() ? null : call, need.action(), null, List.of(), Map.of(), ANY_TAGS),
-                        body(create, given), region)));
+                refuse(anyRefusal(granting, need -> refusal(new Needed(create.action(), need.apart() ? null : call,
+                        need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, given), region)));
             }
         }
         if (known.isEmpty() || needs.stream().anyMatch(Need::tagsIncluded)) {
             return;
         }
-        refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> access.neededRefusal(
+        refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), call, tagging.action(), null, List.of(), known, open),
-                body(create, given), region)));
+                bodies(create, given), region)));
     }
 
     /** Whether a property has a value: one given {@code AWS::NoValue} resolves to nothing. */
@@ -187,8 +186,8 @@ public final class CfnHandlerAccess {
                 ? JsonNodeFactory.instance.stringNode(identified.get(property)) : properties.apply(property);
         needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.parse(arn).service()
                 .equals(need.action().substring(0, need.action().indexOf(':')))).isPresent());
-        return anyRefusal(needs, need -> access.neededRefusal(new Needed(need.action(), need.call(), null,
-                on(need, known).orElse(null), arns, Map.of(), ANY_TAGS), body(need, known), region));
+        return anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null,
+                on(need, known).orElse(null), arns, Map.of(), ANY_TAGS), bodies(need, known), region));
     }
 
     /**
@@ -212,11 +211,32 @@ public final class CfnHandlerAccess {
                 .filter(AwsArnUtils::isArn);
     }
 
-    /** The request of {@code need} as far as {@code properties} give it. */
-    private static ObjectNode body(Need need, Function<String, JsonNode> properties) {
+    private Optional<String> refusal(Needed needed, List<ObjectNode> bodies, String region) {
+        return bodies.stream().flatMap(body -> access.neededRefusal(needed, body, region).stream()).findFirst();
+    }
+
+    /**
+     * The requests of {@code need} as far as {@code properties} give them: one, or one for each value of a property
+     * that lists what a request names one of, as the queues of a policy.
+     */
+    private static List<ObjectNode> bodies(Need need, Function<String, JsonNode> properties) {
         Map<String, String> members = new HashMap<>(need.members());
         members.putAll(need.conditions());
-        return CfnHandlerRequests.body(members, properties);
+        Optional<String> listed = need.members().values().stream().filter(property -> lists(properties.apply(property)))
+                .findFirst();
+        if (listed.isEmpty()) {
+            return List.of(CfnHandlerRequests.body(members, properties));
+        }
+        List<ObjectNode> bodies = new ArrayList<>();
+        for (JsonNode value : properties.apply(listed.get())) {
+            bodies.add(CfnHandlerRequests.body(members, property -> property.equals(listed.get()) ? value
+                    : properties.apply(property)));
+        }
+        return bodies;
+    }
+
+    private static boolean lists(JsonNode value) {
+        return value != null && value.isArray() && !value.isEmpty() && value.valueStream().allMatch(JsonNode::isString);
     }
 
     /** Why none of {@code needs} is allowed, or empty when {@code asked} gives no reason for one or there is none. */

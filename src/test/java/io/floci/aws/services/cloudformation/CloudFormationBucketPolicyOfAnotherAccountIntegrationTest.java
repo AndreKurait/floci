@@ -45,7 +45,10 @@ class CloudFormationBucketPolicyOfAnotherAccountIntegrationTest extends CloudFor
         own = clientOf(account);
         theirs.createBucket(request -> request.bucket(theirBucket));
         cleanup.register(() -> theirs.deleteBucket(request -> request.bucket(theirBucket)));
-        ownerPolicy = document(owner, "Owner", theirBucket);
+        // Who has the right to put the policy, but not the bucket, gets the 405; without the right it is a 403.
+        ownerPolicy = document(owner, "Owner", theirBucket).replace("]}", ",{\"Effect\":\"Allow\",\"Principal\":"
+                + "{\"AWS\":\"arn:aws:iam::" + account + ":root\"},\"Action\":\"s3:PutBucketPolicy\","
+                + "\"Resource\":\"arn:aws:s3:::" + theirBucket + "\"}]}");
         theirs.putBucketPolicy(request -> request.bucket(theirBucket).policy(ownerPolicy));
     }
 

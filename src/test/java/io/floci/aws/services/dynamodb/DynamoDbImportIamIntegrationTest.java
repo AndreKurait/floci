@@ -180,8 +180,8 @@ class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
         String bucket = bucket(ACCOUNT);
         AwsCredentials caller = user(STACKS, DYNAMODB, LIST, READ, statement("Allow", "iam:PassRole", "*"));
         assertStackRefused(caller, stackRole(DYNAMODB, LIST), bucket, ACCOUNT, "s3:GetObject on resource");
-        assertStackRefused(caller, stackRole(LIST, READ, statement("Allow", "dynamodb:DescribeTable", "*")), bucket,
-                ACCOUNT, "dynamodb:ImportTable on resource");
+        assertStackRefused(caller, stackRole(LIST, READ, statement("Allow", "dynamodb:DescribeTable", "*"),
+                statement("Allow", "dynamodb:CreateTable", "*")), bucket, ACCOUNT, "dynamodb:ImportTable on resource");
         assertStackImports(user(STACKS, statement("Allow", "iam:PassRole", "*")), stackRole(DYNAMODB, LIST, READ),
                 bucket, ACCOUNT);
     }

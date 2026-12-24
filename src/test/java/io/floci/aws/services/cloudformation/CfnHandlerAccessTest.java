@@ -206,6 +206,20 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(statement("Allow", "kms:CreateKey"), "AWS::KMS::Key", "{\"KeyPolicy\": {}}"));
     }
 
+    @Test
+    void aPolicyOfSeveralTopicsIsAskedForOnEach() {
+        String topic = "arn:aws:sns:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String type = "AWS::SNS::TopicPolicy";
+        String topics = "{\"Topics\": [\"" + topic + "one\", \"" + topic + "two\"]}";
+        String one = on("Allow", "sns:SetTopicAttributes", topic + "one");
+
+        assertTrue(assertRefused(() -> create(one, type, topics)).getMessage().contains(topic + "two"));
+        assertDoesNotThrow(() -> create(one + "," + on("Allow", "sns:SetTopicAttributes", topic + "two"), type,
+                topics));
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(one)));
+        assertEquals(Optional.empty(), access.refusal(type, Work.DELETE, "stack-policy", Map.of(), REGION));
+    }
+
     /** CreateBucket needs s3:PutBucketAcl for any canned ACL but the private one. */
     @Test
     void aBucketIsMadePrivateWithTheActionThatMakesItAlone() {

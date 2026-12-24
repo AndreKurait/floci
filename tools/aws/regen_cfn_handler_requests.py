@@ -71,7 +71,8 @@ A handler with no published permissions, or listing no writing action, needs non
 each.
 
 A member is given by the property of its own name, or else by the property named as the ARN variable the member fills
-(`BucketName`, which S3's `Bucket` fills), letter case aside. For a create or a delete the type's `Name` or `Id` also
+(`BucketName`, which S3's `Bucket` fills), or by the one named as the thing the member says the name, the ID, the ARN
+or the URL of (`Queues`, for `QueueUrl`), letter case aside. For a create or a delete the type's `Name` or `Id` also
 gives the variable named after the type (`StreamName`, of a Stream). A create reads every property. Any other operation
 has the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property
 and the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves
@@ -215,9 +216,11 @@ def named_by(resource: dict) -> dict[str, str]:
 def giving(members: dict[str, str], properties: list[str], single: bool) -> dict[str, str]:
     """The property giving each member one gives."""
     by_name = {name.lower(): name for name in properties}
+    by_thing = {singular(name): name for name in properties}
     found = {}
     for member, variable in members.items():
-        name = by_name.get(member.removesuffix("[]").lower()) or by_name.get(variable.lower())
+        name = by_name.get(member.removesuffix("[]").lower()) or by_name.get(variable.lower()) \
+            or (by_thing.get(named_after(member)) if named_after(member) != member.lower() else None)
         if name is None and single and len(members) == 1 and len(properties) == 1:
             name = properties[0]
         if name is not None:
@@ -461,9 +464,9 @@ def stem(name: str) -> str:
 
 
 def named_after(variable: str) -> str:
-    """The thing a variable of an ARN says the name or the ID of."""
-    return next((variable[:-len(kind)] for kind in ("Name", "Identifier", "Id") if variable.endswith(kind)),
-                variable).lower()
+    """The thing a request member, or a variable of an ARN, says the name, the ID, the ARN or the URL of."""
+    return next((variable[:-len(kind)] for kind in ("Name", "Identifier", "Id", "Arn", "Url")
+                 if variable.endswith(kind)), variable).lower()
 
 
 def from_another(name: str, type_name: str) -> bool:

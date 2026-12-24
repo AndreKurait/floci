@@ -4888,7 +4888,7 @@
             "action": "sns:Unsubscribe",
             "call": "sns:Unsubscribe",
             "members": {
-              "SubscriptionArn": "TopicArn"
+              "SubscriptionArn": "Subscription"
             }
           },
           {
@@ -4970,7 +4970,10 @@
         "create": [
           {
             "action": "sns:SetTopicAttributes",
-            "call": "sns:SetTopicAttributes"
+            "call": "sns:SetTopicAttributes",
+            "members": {
+              "TopicArn": "Topics"
+            }
           }
         ],
         "update": [
@@ -4978,17 +4981,14 @@
             "action": "sns:SetTopicAttributes",
             "call": "sns:SetTopicAttributes",
             "members": {
-              "TopicArn": "Id"
+              "TopicArn": "Topics"
             }
           }
         ],
         "delete": [
           {
             "action": "sns:SetTopicAttributes",
-            "call": "sns:SetTopicAttributes",
-            "members": {
-              "TopicArn": "Id"
-            }
+            "call": "sns:SetTopicAttributes"
           }
         ]
       }
@@ -5078,7 +5078,10 @@
         "create": [
           {
             "action": "sqs:SetQueueAttributes",
-            "call": "sqs:SetQueueAttributes"
+            "call": "sqs:SetQueueAttributes",
+            "members": {
+              "QueueUrl": "Queue"
+            }
           }
         ],
         "update": [
@@ -5109,7 +5112,10 @@
         "create": [
           {
             "action": "sqs:SetQueueAttributes",
-            "call": "sqs:SetQueueAttributes"
+            "call": "sqs:SetQueueAttributes",
+            "members": {
+              "QueueUrl": "Queues"
+            }
           }
         ],
         "update": [
@@ -5117,17 +5123,14 @@
             "action": "sqs:SetQueueAttributes",
             "call": "sqs:SetQueueAttributes",
             "members": {
-              "QueueUrl": "Id"
+              "QueueUrl": "Queues"
             }
           }
         ],
         "delete": [
           {
             "action": "sqs:SetQueueAttributes",
-            "call": "sqs:SetQueueAttributes",
-            "members": {
-              "QueueUrl": "Id"
-            }
+            "call": "sqs:SetQueueAttributes"
           }
         ]
       }
