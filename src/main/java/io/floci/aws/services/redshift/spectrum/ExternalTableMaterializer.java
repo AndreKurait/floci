@@ -805,8 +805,18 @@ public class ExternalTableMaterializer {
             return null;
         }
         S3Location metadataObjectLocation = icebergFileLocation(metadata, location);
-        S3Object metadataObject = RequestScopes.callAs(accountId,
-                () -> s3Service.getObject(metadataObjectLocation.bucket(), metadataObjectLocation.key()));
+        S3Object metadataObject;
+        try {
+            metadataObject = RedshiftRoleAccess.asSession(roleSession, accountId,
+                    () -> s3Service.getObject(metadataObjectLocation.bucket(), metadataObjectLocation.key()));
+        } catch (AwsException exception) {
+            if (isAccessDenied(exception)) {
+                throw new SpectrumSqlException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                        "Access denied for the metadata of Iceberg table \"" + table.getName() + "\": "
+                                + exception.getMessage());
+            }
+            throw exception;
+        }
         if (metadataObject == null || metadataObject.getData() == null) {
             throw new SpectrumSqlException("XX000", "Unable to read Iceberg table metadata");
         }

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -27,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Role resolution and S3 authorization shared by {@code COPY}, {@code UNLOAD}, and Redshift
@@ -259,6 +261,16 @@ public final class RedshiftRoleAccess {
                     "S3 access denied for access key '" + session.accessKeyId() + "': " + action + " on "
                             + resourceArn, null);
         }
+    }
+
+    /**
+     * Makes {@code request}, an S3 request {@code session} was found to be allowed, in {@code account} as that
+     * session, anonymously when it is null: whatever S3 asks for its caller while it serves the request, such as AWS
+     * KMS for the key of an encrypted object, it then asks for the session.
+     */
+    public static <T> T asSession(RoleSession session, String account, Supplier<T> request) {
+        return session == null ? RequestScopes.callAs(account, request)
+                : RequestScopes.callAsCaller(account, null, session.accessKeyId(), session.sessionToken(), request);
     }
 
     public static void releaseRoleSession(RoleSession roleSession, String iamRoleArn, IamService iamService) {

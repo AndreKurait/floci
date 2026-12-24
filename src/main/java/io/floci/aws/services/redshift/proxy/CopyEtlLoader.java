@@ -158,11 +158,9 @@ final class CopyEtlLoader {
                 : S3CopySimulator.prepareCopy(spec, s3, iam, account, roles);
         try {
             try {
-                String keyAccount = S3CopySimulator.keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iam);
-                String effectiveAccount = keyAccount != null ? keyAccount : account;
-                return RequestScopes.callAsChecked(keyAccount, () -> {
+                return RequestScopes.callAsChecked(input.account(), () -> {
                     if (spec.parquet()) {
-                        return CopyBulkLoader.loadParquet(backend, input, parquetWriter, effectiveAccount);
+                        return CopyBulkLoader.loadParquet(backend, input, parquetWriter);
                     }
                     return spec.transforms().toleratesErrors()
                             ? loadRecords(backend, input, discovered, widths, kinds, scales, catalog, context)

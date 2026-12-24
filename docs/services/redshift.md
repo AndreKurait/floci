@@ -1504,6 +1504,10 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   `FLOCI_SERVICES_S3_ENFORCE_AUTH` off, S3 policy checks are skipped. With it on, the role's
   identity policy must allow the required S3 actions, and any bucket policy must not deny the
   request. `IAM_ROLE default` uses the cluster's default role with the same permission checks.
+- An object encrypted with SSE-KMS is read with the `kms:Decrypt` of the principal S3 is read as, the role or the
+  owner of the access key, a manifest too. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` a `COPY` whose
+  principal lacks it on the object's key fails with SQLSTATE `42501`. See [Using server-side encryption with AWS KMS
+  keys](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html).
 - `REGION '<region>'` is accepted and ignored: Floci has one S3.
 - `CREDENTIALS 'aws_iam_role=<arn>'`, optionally written `WITH CREDENTIALS` as the Spark Redshift connector
   sends it, behaves like `IAM_ROLE`. `ACCESS_KEY_ID` with `SECRET_ACCESS_KEY`
@@ -1673,7 +1677,9 @@ the result to S3 as one or more objects under `<prefix>`.
   bucket.
 - `ENCRYPTED AUTO` is accepted and writes objects as usual. `ENCRYPTED KMS_KEY_ID '<key>'` stores the
   data and manifest objects with `aws:kms` server-side encryption and that key id; Floci does not
-  encrypt the data beyond what its S3 service does for those headers. Bare `ENCRYPTED` (server-side
+  encrypt the data beyond what its S3 service does for those headers. With
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the statement's role, or the owner of its access key, needs
+  `kms:GenerateDataKey` on that key, or on the key the bucket encrypts with by default. Bare `ENCRYPTED` (server-side
   encryption with the default S3 key) and the client-side `MASTER_SYMMETRIC_KEY` form are not
   intercepted.
 - `MANIFEST` writes `<prefix>manifest` listing every object with its

@@ -179,7 +179,8 @@ public final class SpectrumS3Reader {
                                 RedshiftRoleAccess.authorizeRoleRead(s3Service, iamService, roleSession, roleArn,
                                         bucket, key);
                             }
-                            return s3Service.getObject(bucket, key);
+                            return RedshiftRoleAccess.asSession(roleSession, accountId,
+                                    () -> s3Service.getObject(bucket, key));
                         });
                         reader = new BufferedReader(new InputStreamReader(
                                 new ByteArrayInputStream(object.getData()), StandardCharsets.UTF_8));
