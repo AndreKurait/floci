@@ -60,7 +60,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -327,14 +326,10 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Streams saved before accounts sit under bare keys and go to the account their ARN names. The source checkpoint
-     * kept under a stream's key carries no account and follows its stream.
+     * store did not exist then.
      */
     private void registerLegacyOwners() {
-        Function<DeliveryStreamDescription, String> owner =
-                stream -> AwsArnUtils.accountOrDefault(stream.getDeliveryStreamARN(), null);
-        AccountAwareStorageBackend.moveLegacyFollowers(streamStore, owner, sourceIteratorStore, (key, stream) -> key);
-        sourceIteratorStore.registerLegacyOwner(iterators -> null);
-        streamStore.registerLegacyOwner(owner);
+        streamStore.registerLegacyOwner(stream -> AwsArnUtils.accountOrDefault(stream.getDeliveryStreamARN(), null));
     }
 
     void onStart(@Observes StartupEvent ignored) {

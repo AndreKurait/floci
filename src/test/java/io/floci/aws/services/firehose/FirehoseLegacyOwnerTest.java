@@ -12,9 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 
 import java.time.Clock;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -22,9 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 /**
- * Delivery streams saved before stores kept accounts apart sit under bare keys, and the source checkpoint kept for a
- * stream, which names no account, under a bare key of its own. A stream goes to the account its ARN names, and its
- * checkpoint goes with it. A stream that names no usable account is the default account's.
+ * Delivery streams saved before stores kept accounts apart sit under bare keys. A stream goes to the account its ARN
+ * names; one that names no usable account is the default account's.
  */
 class FirehoseLegacyOwnerTest extends LegacyOwnerContract {
 
@@ -40,9 +38,8 @@ class FirehoseLegacyOwnerTest extends LegacyOwnerContract {
     }
 
     @Override
-    protected List<Follower> followers() {
-        return List.of(new Follower("source-iterators.json", KEY,
-                new HashMap<>(Map.of("shardId-000000000000", "token"))));
+    protected Set<String> createdWithAnAccount() {
+        return Set.of("source-iterators.json");
     }
 
     @Override
