@@ -483,6 +483,23 @@ Use host firewalls, Docker network isolation, and published-port restrictions to
 control access to the emulator. Test AWS security-group and PrivateLink enforcement
 against AWS when that behavior is part of the application contract.
 
+## CloudWatch metrics
+
+Once a minute Floci publishes how many targets of each target group are healthy and unhealthy, for every load balancer
+that uses the group:
+
+| Namespace | Metrics | Dimensions | Unit |
+|---|---|---|---|
+| `AWS/ApplicationELB`, `AWS/NetworkELB`, `AWS/GatewayELB` | `HealthyHostCount`, `UnHealthyHostCount` | `LoadBalancer`, `TargetGroup` | `Count` |
+
+- The dimensions are the final portions of the ARNs, such as `net/my-load-balancer/50dc6c495c0c9188` and
+  `targetgroup/my-targets/73e2d6bc24d8a067`.
+- As on AWS, a group without registered targets publishes nothing. Neither does one of Lambda functions or of load
+  balancers. A target in the state `initial` counts for neither metric.
+- In mock mode no target is checked, so nothing is published. `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED=false`
+  switches the metrics off.
+- The metrics by Availability Zone and those of requests, connections and bytes are not published.
+
 ## Access Logs
 
 An Application Load Balancer whose `access_logs.s3.enabled` attribute is `true`, with a bucket in
@@ -610,6 +627,7 @@ aws elbv2 delete-target-group \
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable or disable the ELBv2 service |
+| `FLOCI_SERVICES_ELBV2_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `HealthyHostCount` and `UnHealthyHostCount` of the target groups that a load balancer uses to CloudWatch once a minute. See [CloudWatch metrics](#cloudwatch-metrics). |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
 | `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
