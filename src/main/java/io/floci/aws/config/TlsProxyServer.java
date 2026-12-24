@@ -500,7 +500,7 @@ public class TlsProxyServer {
 
         for (int port : listenPorts()) {
             NetServer server = newServer(port, port);
-            Future<NetServer> bind = server.listen();
+            Future<NetServer> bind = listen(server);
             if (port != config.port()) {
                 awsHttpsBind = bind;
             }
@@ -545,10 +545,19 @@ public class TlsProxyServer {
         return server;
     }
 
+    /** A server whose port opens after {@link #stop()} has closed the ones it knew closes again. */
+    private Future<NetServer> listen(NetServer server) {
+        return server.listen().onSuccess(bound -> {
+            if (stopped.get()) {
+                bound.close();
+            }
+        });
+    }
+
     /** Vert.x shares the bound port among servers of one address and gives each new connection to the next of them. */
     private void serveOnMoreEventLoops(int listenPort, int boundPort) {
         Supplier<Deployable> server = () -> context -> stopped.get()
-                ? Future.succeededFuture() : newServer(listenPort, boundPort).listen();
+                ? Future.succeededFuture() : listen(newServer(listenPort, boundPort));
         vertx.deployVerticle(server, new DeploymentOptions().setInstances(EVENT_LOOPS - 1))
                 .onFailure(error -> LOG.warnv("TLS proxy: port {0} is served by one thread only: {1}",
                         String.valueOf(boundPort), error.getMessage()));
