@@ -342,7 +342,10 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
             case CONDITION_ON_MAPPED_IMPORT -> "{\"Fn::If\": [\"OriginalOutput\", \"%s\", \"%s\"]}".formatted(ruleName, newName);
             case LITERAL_MAPPING -> "\"" + ruleName + "\"";
         };
-        boolean restoresFrequency = source == RulePropertySource.LITERAL_MAPPING;
+        // A condition does not read an import through a mapping, so its rule has the new name from the start.
+        boolean readsNoImport = source == RulePropertySource.CONDITION_ON_MAPPED_IMPORT;
+        String createdName = readsNoImport ? newName : ruleName;
+        boolean restoresFrequency = readsNoImport || source == RulePropertySource.LITERAL_MAPPING;
         String frequencyExpression = restoresFrequency
                 ? "{\"Fn::FindInMap\": [\"Config\", \"Rule\", \"Frequency\"]}" : "\"One_Hour\"";
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
@@ -356,7 +359,7 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
                 CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
                 CfnStackWaits.updateStack(cfn, producer, producerTemplate.formatted(newName), "UPDATE_COMPLETE");
                 assertAll(
-                        () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("", "\"" + ruleName + "\"",
+                        () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("", "\"" + createdName + "\"",
                                 "\"Six_Hours\"", CfnStackWaits.failingResourceAfter("Rule")),
                                 restoresFrequency ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_FAILED"),
                         () -> {
@@ -370,7 +373,7 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
                         () -> {
                             List<ConfigRule> rules = config.describeConfigRules().configRules().stream()
                                     .filter(rule -> List.of(ruleName, newName).contains(rule.configRuleName())).toList();
-                            assertEquals(List.of(ruleName), rules.stream().map(ConfigRule::configRuleName).toList());
+                            assertEquals(List.of(createdName), rules.stream().map(ConfigRule::configRuleName).toList());
                             assertEquals(restoresFrequency ? "One_Hour" : "Six_Hours",
                                     rules.getFirst().maximumExecutionFrequencyAsString());
                         });
