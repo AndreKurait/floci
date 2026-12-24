@@ -78,6 +78,7 @@ import io.floci.aws.services.ec2.model.SpotInstanceRequest;
 import io.floci.aws.services.ec2.model.SpotPrice;
 import io.floci.aws.services.ec2.model.SpotPriceHistoryResult;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.SubnetCidrReservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGateway;
 import io.floci.aws.services.ec2.model.TransitGatewayAssociation;
@@ -532,6 +533,9 @@ public class Ec2QueryHandler {
                 case "DescribeRouteTables" -> handleDescribeRouteTables(params, region);
                 case "DeleteRouteTable" -> handleDeleteRouteTable(params, region);
                 case "AssociateRouteTable" -> handleAssociateRouteTable(params, region);
+                case "CreateSubnetCidrReservation" -> handleCreateSubnetCidrReservation(params, region);
+                case "DeleteSubnetCidrReservation" -> handleDeleteSubnetCidrReservation(params, region);
+                case "GetSubnetCidrReservations" -> handleGetSubnetCidrReservations(params, region);
                 case "ReplaceRouteTableAssociation" -> handleReplaceRouteTableAssociation(params, region);
                 case "DisassociateRouteTable" -> handleDisassociateRouteTable(params, region);
                 case "CreateVpcPeeringConnection" -> handleCreateVpcPeeringConnection(params, region);
@@ -4478,6 +4482,60 @@ public class Ec2QueryHandler {
                 .start("subnet").raw(subnetXml(subnet)).end("subnet")
                 .end("CreateSubnetResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Response handleCreateSubnetCidrReservation(MultivaluedMap<String, String> p, String region) {
+        String type = Ec2ResourceType.SUBNET_CIDR_RESERVATION.typeName();
+        List<Tag> tags = parseTagsForResource(p, type, Set.of(type));
+        SubnetCidrReservation made = new Ec2SubnetCidrReservations(service).create(region,
+                requiredParam(p, "SubnetId"), requiredParam(p, "Cidr"), requiredParam(p, "ReservationType"),
+                p.getFirst("Description"), tags, dryRun(p), null);
+        return endResponse(startResponse("CreateSubnetCidrReservation").start("subnetCidrReservation")
+                .raw(subnetCidrReservationXml(made, tags)).end("subnetCidrReservation"), "CreateSubnetCidrReservation");
+    }
+
+    private Response handleDeleteSubnetCidrReservation(MultivaluedMap<String, String> p, String region) {
+        Ec2SubnetCidrReservations.Deleted deleted = new Ec2SubnetCidrReservations(service).delete(region,
+                requiredParam(p, "SubnetCidrReservationId"), dryRun(p));
+        return endResponse(startResponse("DeleteSubnetCidrReservation").start("deletedSubnetCidrReservation")
+                .raw(subnetCidrReservationXml(deleted.reservation(), deleted.tags()))
+                .end("deletedSubnetCidrReservation"), "DeleteSubnetCidrReservation");
+    }
+
+    private Response handleGetSubnetCidrReservations(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "SubnetId");
+        Ec2SubnetCidrReservations.Page page = new Ec2SubnetCidrReservations(service).list(region,
+                requiredParam(p, "SubnetId"), getFiltersList(p), parseOptionalInt(p.getFirst("MaxResults")),
+                p.getFirst("NextToken"));
+        XmlBuilder xml = startResponse("GetSubnetCidrReservations");
+        subnetCidrReservationSet(xml, "subnetIpv4CidrReservationSet", page.ipv4(), region);
+        subnetCidrReservationSet(xml, "subnetIpv6CidrReservationSet", page.ipv6(), region);
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
+        return endResponse(xml, "GetSubnetCidrReservations");
+    }
+
+    private void subnetCidrReservationSet(XmlBuilder xml, String name, List<SubnetCidrReservation> reservations,
+                                          String region) {
+        xml.start(name);
+        for (SubnetCidrReservation reservation : reservations) {
+            xml.start("item").raw(subnetCidrReservationXml(reservation,
+                    service.resourceTags(region, reservation.subnetCidrReservationId()))).end("item");
+        }
+        xml.end(name);
+    }
+
+    private static String subnetCidrReservationXml(SubnetCidrReservation reservation, List<Tag> tags) {
+        return new XmlBuilder()
+                .elem("subnetCidrReservationId", reservation.subnetCidrReservationId())
+                .elem("subnetId", reservation.subnetId())
+                .elem("cidr", reservation.cidr())
+                .elem("reservationType", reservation.reservationType())
+                .elem("ownerId", reservation.ownerId())
+                .elem("description", reservation.description())
+                .raw(tagSetXml(tags))
+                .build();
     }
 
     private Response handleDescribeSubnets(MultivaluedMap<String, String> p, String region) {

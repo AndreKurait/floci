@@ -666,6 +666,12 @@ PAGES = {
     ("AWS::EC2::Snapshot", "untag"): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteTags.html",
         "members": {"Resources[]": "SnapshotId"}},
+    ("AWS::EC2::SubnetCidrReservation", "tag"): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateTags.html",
+        "members": {"Resources[]": "SubnetCidrReservationId"}},
+    ("AWS::EC2::SubnetCidrReservation", "untag"): {
+        "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteTags.html",
+        "members": {"Resources[]": "SubnetCidrReservationId"}},
     # "Identifier": "The ARN of the link to delete", "The ARN of the link that you want to update", "The ARN of the sink
     # to delete", and "SinkIdentifier": "The ARN of the sink to attach this policy to".
     ("AWS::Oam::Link", UPDATE): {

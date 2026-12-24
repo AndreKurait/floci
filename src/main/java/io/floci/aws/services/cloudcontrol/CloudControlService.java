@@ -301,6 +301,7 @@ public class CloudControlService {
             "AWS::ApiGatewayV2::IntegrationResponse", List.of("ApiId", "IntegrationId"),
             "AWS::ApiGatewayV2::RouteResponse", List.of("ApiId", "RouteId"),
             "AWS::Cognito::ManagedLoginBranding", List.of("UserPoolId"),
+            "AWS::EC2::SubnetCidrReservation", List.of("SubnetId"),
             "AWS::GuardDuty::Filter", List.of("DetectorId"),
             "AWS::GuardDuty::Member", List.of("DetectorId"),
             "AWS::GuardDuty::PublishingDestination", List.of("DetectorId"));
@@ -705,6 +706,7 @@ public class CloudControlService {
     private static String primaryIdentifierField(String typeName) {
         return switch (typeName) {
             case "AWS::EC2::TransitGatewayPeeringAttachment" -> "TransitGatewayAttachmentId";
+            case "AWS::EC2::SubnetCidrReservation" -> "SubnetCidrReservationId";
             case "AWS::AutoScaling::WarmPool" -> "AutoScalingGroupName";
             case "AWS::RDS::DBClusterEndpoint" -> "DBClusterEndpointArn";
             case "AWS::CloudWatch::MetricStream" -> "Name";

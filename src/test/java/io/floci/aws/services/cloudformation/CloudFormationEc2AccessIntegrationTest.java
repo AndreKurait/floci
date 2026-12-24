@@ -258,6 +258,31 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
 
     /** The gateway is named by the association it has, for the move back too, which is asked for on the former table. */
     @Test
+    void aRangeOfASubnetIsReservedAndGivenBackOnlyByWhoMay() {
+        String create = "ec2:CreateSubnetCidrReservation";
+        String delete = "ec2:DeleteSubnetCidrReservation";
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.13.0.0/16")).vpc().vpcId();
+        String subnet = subnet(vpc, "10.13.1.0/24", "us-east-1a");
+        String on = arn("subnet/" + subnet);
+        String template = resource("AWS::EC2::SubnetCidrReservation", "\"SubnetId\":\"" + subnet
+                + "\",\"Cidr\":\"10.13.1.64/28\",\"ReservationType\":\"%s\"");
+        String tagged = template.replace("%s\"", "explicit\",\"Tags\":[{\"Key\":\"use\",\"Value\":\"x\"}]");
+        assertCreateRefused(deployer(allow(create), statement("Deny", create, on)), tagged, create, on);
+        deleteStack(root);
+        assertCreateRefused(deployer(allow(create)), tagged, "ec2:CreateTags", "");
+        deleteStack(root);
+        deploy("CreateStack", deployer(statement("Allow", create, on)), template.formatted("explicit"),
+                "CREATE_COMPLETE");
+
+        assertUpdateRefused(template.formatted("prefix"), create, allow(delete));
+        assertUpdateRefused(tagged, "ec2:CreateTags", allow(create, delete));
+        assertDeleteRefused(delete, allow(create));
+        assertEquals("explicit", ec2.getSubnetCidrReservations(request -> request.subnetId(subnet))
+                .subnetIpv4CidrReservations().getFirst().reservationTypeAsString());
+        deleteStack(deployer(allow(delete)));
+    }
+
+    @Test
     void aGatewayGetsAnotherRouteTableOnlyByWhoMayGiveItThat() {
         String associate = "ec2:AssociateRouteTable";
         String replace = "ec2:ReplaceRouteTableAssociation";

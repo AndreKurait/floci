@@ -232,6 +232,7 @@ AWS::EC2::Snapshot	own
 AWS::EC2::SnapshotBlockPublicAccess	own
 AWS::EC2::Subnet	own
 AWS::EC2::SubnetCidrBlock	own
+AWS::EC2::SubnetCidrReservation	own
 AWS::EC2::SubnetNetworkAclAssociation	own
 AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::TransitGateway	own

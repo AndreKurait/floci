@@ -11,6 +11,7 @@ public enum Ec2ResourceType implements ArnResourcePrefix {
     INSTANCE("instance/"),
     TRANSIT_GATEWAY("transit-gateway/"),
     SUBNET("subnet/"),
+    SUBNET_CIDR_RESERVATION("subnet-cidr-reservation/"),
     CAPACITY_RESERVATION("capacity-reservation/"),
     LAUNCH_TEMPLATE("launch-template/"),
     PLACEMENT_GROUP("placement-group/"),

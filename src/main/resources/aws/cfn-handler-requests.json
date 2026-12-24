@@ -13001,6 +13001,47 @@
         ]
       }
     },
+    "AWS::EC2::SubnetCidrReservation": {
+      "identifier": [
+        "SubnetId",
+        "SubnetCidrReservationId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateSubnetCidrReservation",
+            "call": "ec2:CreateSubnetCidrReservation",
+            "members": {
+              "SubnetId": "SubnetId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteSubnetCidrReservation",
+            "call": "ec2:DeleteSubnetCidrReservation"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "SubnetCidrReservationId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "SubnetCidrReservationId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::EC2::SubnetNetworkAclAssociation": {
       "identifier": [
         "AssociationId"
@@ -35731,6 +35772,7 @@
     "AWS::EC2::NetworkAcl update": "its handler lists no action that changes something",
     "AWS::EC2::RouteTable update": "its handler lists no action that changes something",
     "AWS::EC2::Snapshot update": "its handler lists no action that changes something",
+    "AWS::EC2::SubnetCidrReservation update": "its handler lists no action that changes something",
     "AWS::EC2::TransitGatewayPeeringAttachment update": "its handler lists ec2:ModifyTransitGatewayPeeringAttachment, which is no IAM action",
     "AWS::EC2::TransitGatewayRouteTable update": "its handler lists no action that changes something",
     "AWS::EC2::VPCPeeringConnection update": "its handler may make the change as a role the template names",

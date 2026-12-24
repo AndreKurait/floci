@@ -5781,6 +5781,33 @@ class Ec2ServiceTest {
         verify(fixture.vpcNetworks()).releasePrivateIp("000000000000", "us-east-1", fixture.subnetId(), "10.60.0.230");
     }
 
+    /** The VPC's network has another range than the subnet here, where the reserved one has the same place. */
+    @Test
+    void theVpcNetworkLeasesNoReservedAddressAndNoPrefixOfAnExplicitReservation() {
+        MockedNetworkFixture fixture = mockedNetworkFixture("10.60.0.0/24", "172.30.0.16", "172.30.0.17",
+                "172.30.0.32");
+        String subnet = fixture.subnetId();
+        when(fixture.vpcNetworks().effectiveSubnetCidr("000000000000", "us-east-1", subnet))
+                .thenReturn(Optional.of("172.30.0.0/24"));
+        Ec2SubnetCidrReservations reservations = new Ec2SubnetCidrReservations(fixture.service());
+        reservations.create("us-east-1", subnet, "10.60.0.16/28", "explicit", null, List.of(), false, null);
+        reservations.create("us-east-1", subnet, "10.60.0.48/28", "prefix", null, List.of(), false, null);
+
+        NatGateway nat = privateNatGateway(fixture.service(), subnet, null);
+        assertEquals("172.30.0.32", nat.getNatGatewayAddresses().getFirst().getPrivateIp());
+        assertEquals(List.of("172.30.0.16", "172.30.0.17"), fixture.released());
+
+        when(fixture.vpcNetworks().networkEndpointAddresses("000000000000", "us-east-1", subnet))
+                .thenReturn(Optional.of(Set.of()));
+        when(fixture.vpcNetworks().allocatePrefixes(any(), any(), any(), anyInt(), any())).thenReturn(List.of());
+        fixture.service().allocateVpcPrefixes("000000000000", "us-east-1", subnet, 1);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Set<String>> held = ArgumentCaptor.forClass(Set.class);
+        verify(fixture.vpcNetworks()).allocatePrefixes(any(), any(), any(), anyInt(), held.capture());
+        assertTrue(held.getValue().containsAll(List.of("172.30.0.16", "172.30.0.31")));
+        assertFalse(held.getValue().contains("172.30.0.48"));
+    }
+
     /** Without knowing which addresses Docker's containers hold, no prefix is leased or reserved. */
     @Test
     void noPrefixIsLeasedOrReservedWhenDockerCannotSayWhichAddressesItsContainersHold() {

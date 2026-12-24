@@ -232,6 +232,7 @@ AWS::EC2::Snapshot	Ec2SnapshotCfnProvisioner
 AWS::EC2::SnapshotBlockPublicAccess	Ec2SnapshotCfnProvisioner
 AWS::EC2::Subnet	Ec2NetworkCfnProvisioner
 AWS::EC2::SubnetCidrBlock	Ec2SubnetCidrBlockCfnProvisioner
+AWS::EC2::SubnetCidrReservation	Ec2TaggedResourceCfnProvisioner
 AWS::EC2::SubnetNetworkAclAssociation	Ec2NetworkAclCfnProvisioner
 AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
 AWS::EC2::TransitGateway	Ec2TransitGatewayCfnProvisioner

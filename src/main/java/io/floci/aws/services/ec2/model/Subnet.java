@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -34,6 +35,8 @@ public class Subnet {
     private String subnetArn;
     private List<Tag> tags = new ArrayList<>();
     private List<VpcIpv6CidrBlockAssociation> ipv6CidrBlockAssociationSet = new ArrayList<>();
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<SubnetCidrReservation> cidrReservations = new ArrayList<>();
 
     public Subnet() {}
 
@@ -114,4 +117,7 @@ public class Subnet {
 
     public List<VpcIpv6CidrBlockAssociation> getIpv6CidrBlockAssociationSet() { return ipv6CidrBlockAssociationSet; }
     public void setIpv6CidrBlockAssociationSet(List<VpcIpv6CidrBlockAssociation> ipv6CidrBlockAssociationSet) { this.ipv6CidrBlockAssociationSet = ipv6CidrBlockAssociationSet; }
+
+    public List<SubnetCidrReservation> getCidrReservations() { return cidrReservations; }
+    public void setCidrReservations(List<SubnetCidrReservation> cidrReservations) { this.cidrReservations = cidrReservations; }
 }

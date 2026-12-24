@@ -1460,7 +1460,19 @@ caller's policies. See [VPC gateway endpoints](iam.md#vpc-gateway-endpoints).
 | DeleteSubnet | Deletes a subnet from the local EC2 store. Fails with `DependencyViolation` while the subnet still has a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything holding a network interface in it: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version whose `VpcConfig` names the subnet. |
 | ModifySubnetAttribute | Updates supported subnet attributes. |
 | AssociateSubnetCidrBlock | Associates an IPv6 block with a subnet that has none; it is `associated` at once. The block must lie in one of the VPC's IPv6 blocks and have a [prefix length](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-associate-ipv6-cidr.html) from /44 to /64 in steps of 4 (`InvalidSubnet.Range`), and overlap no other subnet's (`InvalidSubnet.Conflict`). A second block is refused with `InvalidParameterValue`. A block from an IPAM pool (`Ipv6IpamPoolId` without `Ipv6CidrBlock`) is refused with `UnsupportedOperation`. |
-| DisassociateSubnetCidrBlock | Takes the IPv6 block from its subnet. Fails with `DependencyViolation` while a network interface in the subnet, or an interface endpoint's configuration, has an address in it. |
+| DisassociateSubnetCidrBlock | Takes the IPv6 block from its subnet. Fails with `DependencyViolation` while a network interface in the subnet, or an interface endpoint's configuration, has an address in it, or a CIDR reservation of the subnet is in it. |
+| CreateSubnetCidrReservation | Reserves an IPv4 or IPv6 range of a subnet (see [Subnet CIDR reservations](#subnet-cidr-reservations)), kept in canonical form. `ReservationType` is `prefix` or `explicit`. A range outside the subnet's blocks, or overlapping another reservation of the subnet, is refused with `InvalidParameterValue`. |
+| GetSubnetCidrReservations | Lists a subnet's reservations, IPv4 and IPv6 apart, in pages of `MaxResults` (5 to 1000), with the documented filters `reservationType`, `subnet-id`, `tag:<key>` and `tag-key`. |
+| DeleteSubnetCidrReservation | Deletes a reservation and returns it. An unknown one fails with `InvalidSubnetCidrReservationID.NotFound`. |
+
+#### Subnet CIDR reservations
+
+[AWS assigns no address of a reserved range](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-cidr-reservation.html)
+by itself, and neither does Floci: a network interface, an instance, a NAT gateway or an interface endpoint gets one
+only when the request names it. The /28 prefixes that EKS nodes take for their pods come from a `prefix` reservation or from outside of any,
+not from an `explicit` one. A `prefix` reservation lowers the subnet's `AvailableIpAddressCount` at once, an `explicit`
+one as its addresses are assigned. Addresses in use stay when their range is reserved, and a reservation goes with its
+subnet.
 
 ### Security Groups
 

@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.ec2.model.CustomerGateway;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Ec2InstanceConnectEndpoint;
 import software.amazon.awssdk.services.ec2.model.PlacementGroup;
+import software.amazon.awssdk.services.ec2.model.SubnetCidrReservation;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TransitGatewayPeeringAttachment;
 
@@ -30,7 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Customer gateways, EC2 Instance Connect Endpoints, gateway peerings and placement groups through the AWS SDK. */
+/**
+ * Customer gateways, EC2 Instance Connect Endpoints, gateway peerings, placement groups and subnet CIDR reservations
+ * through the AWS SDK.
+ */
 @QuarkusTest
 class CloudFormationEc2TaggedResourceIntegrationTest {
 
@@ -108,6 +112,39 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
 
         CfnStackWaits.deleteStack(cfn, stackName);
         assertThrows(Ec2Exception.class, () -> endpoint(replacement));
+    }
+
+    /** A changed description replaces it, and the new one has the range that the old one still has then. */
+    @Test
+    void aCidrReservationIsMadeTaggedReplacedAndRemovedWithTheStack() {
+        Stack stack = CfnStackWaits.createStack(cfn, stackName, cidrReservation("first", OLD, ""), "CREATE_COMPLETE");
+        String subnet = CfnStackWaits.output(stack, "Subnet");
+        SubnetCidrReservation made = onlyReservation(subnet);
+        String id = made.subnetCidrReservationId();
+        assertEquals(id, CfnStackWaits.output(stack, "Id"));
+        assertEquals(id, CfnStackWaits.output(stack, "ReservationId"));
+        assertEquals("arn:aws:ec2:us-east-1:" + made.ownerId() + ":subnet-cidr-reservation/" + id,
+                CfnStackWaits.output(stack, "Arn"));
+        assertEquals(made.ownerId(), CfnStackWaits.output(stack, "Owner"));
+        assertEquals("10.94.1.64/28", made.cidr());
+        assertEquals("explicit", made.reservationTypeAsString());
+        assertEquals("first", made.description());
+        assertEquals(Map.of("stage", "old", "dropped", "x"), tags(made.tags()));
+
+        CfnStackWaits.updateStack(cfn, stackName, cidrReservation("second", NEW,
+                CfnStackWaits.failingResourceAfter("It")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(made, onlyReservation(subnet));
+        CfnStackWaits.updateStack(cfn, stackName, cidrReservation("first", NEW, ""), "UPDATE_COMPLETE");
+        assertEquals(id, onlyReservation(subnet).subnetCidrReservationId());
+        assertEquals(Map.of("stage", "new"), tags(onlyReservation(subnet).tags()));
+
+        String replacement = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, stackName,
+                cidrReservation("second", NEW, ""), "UPDATE_COMPLETE"), "Id");
+        assertNotEquals(id, replacement);
+        assertEquals(replacement, onlyReservation(subnet).subnetCidrReservationId());
+        assertEquals("second", onlyReservation(subnet).description());
+        CfnStackWaits.deleteStack(cfn, stackName);
+        assertThrows(Ec2Exception.class, () -> onlyReservation(subnet));
     }
 
     /** Whether the peer accepts it is no part of the stack: AcceptTransitGatewayPeeringAttachment is another call. */
@@ -205,6 +242,27 @@ class CloudFormationEc2TaggedResourceIntegrationTest {
                     "PeerAccountId": "111122223333", "PeerRegion": "%s", %s}}%s},
                  "Outputs": {"Id": {"Value": {"Ref": "It"}}, "Gateway": {"Value": {"Ref": "Gateway"}},
                    "State": {"Value": {"Fn::GetAtt": ["It", "State"]}}}}""".formatted(peerRegion, tags, more);
+    }
+
+    private static String cidrReservation(String description, String tags, String more) {
+        return """
+                {"Resources": {
+                  "Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.94.0.0/16"}},
+                  "Part": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Net"},
+                    "CidrBlock": "10.94.1.0/24"}},
+                  "It": {"Type": "AWS::EC2::SubnetCidrReservation", "Properties": {"SubnetId": {"Ref": "Part"},
+                    "Cidr": "10.94.1.64/28", "ReservationType": "explicit", "Description": "%s", %s}}%s},
+                 "Outputs": {"Id": {"Value": {"Ref": "It"}}, "Subnet": {"Value": {"Ref": "Part"}},
+                   "ReservationId": {"Value": {"Fn::GetAtt": ["It", "SubnetCidrReservationId"]}},
+                   "Arn": {"Value": {"Fn::GetAtt": ["It", "Arn"]}},
+                   "Owner": {"Value": {"Fn::GetAtt": ["It", "OwnerId"]}}}}""".formatted(description, tags, more);
+    }
+
+    private SubnetCidrReservation onlyReservation(String subnet) {
+        List<SubnetCidrReservation> held = ec2.getSubnetCidrReservations(request -> request.subnetId(subnet))
+                .subnetIpv4CidrReservations();
+        assertEquals(1, held.size());
+        return held.getFirst();
     }
 
     private static String placementGroup(String properties) {

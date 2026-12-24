@@ -881,9 +881,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Leases up to {@code count} IPv4 /28 prefixes of a Docker-backed subnet none of whose addresses anything else holds,
      * the way a network interface is delegated them, for a container that hands their addresses out itself (an EKS
-     * cluster node's pods). Their addresses count as held from then on, so no instance, interface or other prefix gets
-     * one. Docker is asked which addresses its containers hold once, before {@link #privateIpAllocationLock} is taken,
-     * and nothing is leased when it cannot say.
+     * cluster node's pods). None is taken from a CIDR reservation of the type {@code explicit}. Their addresses count
+     * as held from then on, so no instance, interface or other prefix gets one. Docker is asked which addresses its
+     * containers hold once, before {@link #privateIpAllocationLock} is taken, and nothing is leased when it cannot say.
      *
      * @return the prefixes leased: fewer when the subnet has no other free one, none when it is not Docker-backed
      */
@@ -900,6 +900,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (privateIpAllocationLock) {
                 Set<String> held = new HashSet<>(privateIpsHeldOnVpcNetwork(region, subnetId));
                 held.addAll(attached.get());
+                subnets.get(key(region, subnetId)).ifPresent(subnet -> held.addAll(
+                        ReservedSubnetAddresses.explicitIpv4(subnet, networkRange(region, subnet))));
                 List<String> leased = new ArrayList<>();
                 for (Cidr4 prefix : vpcNetworkManager.allocatePrefixes(callerAccountId(), region, subnetId, count, held)) {
                     holdPrefixAddresses(region, subnetId, prefix);
@@ -8852,12 +8854,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Keeps the lease on {@code first}, or on the next address the network offers, unless
-     * {@code held} contains it. Callers must hold {@link #privateIpAllocationLock}.
+     * {@code held} contains it or a CIDR reservation of the subnet does. Callers must hold
+     * {@link #privateIpAllocationLock}.
      */
     private Optional<String> leaseNotHeld(String region, String subnetId, String first, Set<String> held) {
         Optional<String> allocated = Optional.of(first);
         List<String> skipped = new ArrayList<>();
-        while (allocated.isPresent() && held.contains(allocated.get())) {
+        Predicate<String> reserved = subnets.get(key(region, subnetId))
+                .map(subnet -> ReservedSubnetAddresses.reservedIpv4(subnet, networkRange(region, subnet)))
+                .orElse(address -> false);
+        while (allocated.isPresent() && (held.contains(allocated.get()) || reserved.test(allocated.get()))) {
             skipped.add(allocated.get());
             allocated = vpcNetworkManager.allocatePrivateIp(callerAccountId(), region, subnetId);
         }
@@ -8865,6 +8871,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // holders took no lease, so the network must not count one for them.
         releasePrivateIps(region, subnetId, skipped);
         return allocated;
+    }
+
+    /** The range the subnet's addresses on its VPC's Docker network come from; asked only where it has reservations. */
+    private Optional<String> networkRange(String region, Subnet subnet) {
+        return subnet.getCidrReservations().isEmpty() ? Optional.empty()
+                : vpcNetworkManager.effectiveSubnetCidr(callerAccountId(), region, subnet.getSubnetId());
     }
 
     /**
@@ -8906,8 +8918,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 return allocated.get();
             }
         }
-        Cidr4 cidr = (subnetId != null ? subnets.get(key(region, subnetId)) : Optional.<Subnet>empty())
-                .flatMap(subnet -> Cidr4.parse(subnet.getCidrBlock()))
+        Optional<Subnet> stored = subnetId != null ? subnets.get(key(region, subnetId)) : Optional.empty();
+        Cidr4 cidr = stored.flatMap(subnet -> Cidr4.parse(subnet.getCidrBlock()))
                 .or(() -> Cidr4.parse(SYNTHETIC_FALLBACK_CIDR))
                 .orElseThrow();
         // AWS reserves the first four addresses of a subnet and its last one.
@@ -8925,12 +8937,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A walk that ran the network dry skipped only held addresses, other accounts' among
             // them, so none of those is handed out here instead.
             inUse.addAll(held);
+            Predicate<String> reserved = stored
+                    .map(subnet -> ReservedSubnetAddresses.reservedIpv4(subnet, Optional.empty()))
+                    .orElse(address -> false);
             long start = Math.clamp(subnetIpCursors.getOrDefault(cursorKey, SYNTHETIC_FIRST_OFFSET), first, last);
             long span = last - first + 1;
             for (long step = 0; step < span; step++) {
                 long offset = first + (start - first + step) % span;
                 String address = cidr.addressAt(offset).orElseThrow();
-                if (!inUse.contains(address)) {
+                if (!inUse.contains(address) && !reserved.test(address)) {
                     subnetIpCursors.put(cursorKey, offset + 1);
                     return address;
                 }
@@ -13376,8 +13391,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Stores the endpoint with an address for its interface in each of its subnets that nothing else there holds,
-     * another endpoint's interface included. An interface that has its address keeps it, as on AWS, whatever comes
-     * and goes beside it. Both happen under the lock of every other allocation, so nobody takes the address in between.
+     * another endpoint's interface included, and that isn't reserved. An interface that has its address keeps it, as on
+     * AWS, whatever comes and goes beside it. Both happen under the lock of every other allocation, so nobody takes the
+     * address in between.
      */
     private void storeWithInterfaceAddresses(String region, VpcEndpoint endpoint) {
         synchronized (privateIpAllocationLock) {
@@ -13388,7 +13404,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     Set<String> taken = new HashSet<>(inUse.getOrDefault(subnetId, Set.of()));
                     taken.addAll(endpointPrivateIpsIn(region, subnetId, Set.copyOf(taken),
                             endpoint.getVpcEndpointId()));
-                    occupied.put(subnetId, addressValues(taken));
+                    Set<Long> unavailable = addressValues(taken);
+                    subnets.get(key(region, subnetId))
+                            .ifPresent(subnet -> unavailable.addAll(ReservedSubnetAddresses.reservedIpv4(subnet)));
+                    occupied.put(subnetId, unavailable);
                 }
                 Map<String, String> addresses = new HashMap<>();
                 for (NetworkInterface ni : endpointNetworkInterfacesOf(endpoint, occupied)) {
@@ -14779,9 +14798,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static int availableSubnetAddresses(Subnet subnet, Set<String> inUse) {
         return Cidr4.parse(subnet.getCidrBlock()).map(cidr -> {
-            long occupied = addressValues(inUse).stream()
-                    .filter(address -> address >= cidr.network() + 4 && address < cidr.broadcast()).count();
-            return (int) Math.max(0, cidr.size() - 5 - occupied);
+            long unavailable = ReservedSubnetAddresses.unavailableIpv4(subnet, cidr.network() + 4,
+                    cidr.broadcast() - 1, addressValues(inUse));
+            return (int) Math.max(0, cidr.size() - 5 - unavailable);
         }).orElse(0);
     }
 
@@ -14809,6 +14828,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (dryRun) {
                 throw dryRunOperation();
             }
+            subnets.get(key(region, subnetId)).map(Subnet::getCidrReservations).orElse(List.of())
+                    .forEach(reservation -> removeTags(region, reservation.subnetCidrReservationId()));
             subnets.delete(key(region, subnetId));
             removeTags(region, subnetId);
         }
@@ -14904,7 +14925,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private void exchangeIpv6Block(String region, Subnet subnet, VpcIpv6CidrBlockAssociation association) {
         for (String held : associatedIpv6Blocks(subnet)) {
-            requireNoAddressIn(region, subnet.getSubnetId(), held);
+            requireNoAddressIn(region, subnet, held);
         }
         storeSubnetIpv6Blocks(region, subnet, association == null ? List.of() : List.of(association));
     }
@@ -14937,6 +14958,42 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /** Changes the CIDR reservations of a subnet while no address of it is assigned. */
+    <T> T changeCidrReservations(String region, String subnetId, Function<Subnet, T> change) {
+        ensureDefaultResources(region);
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (privateIpAllocationLock) {
+                Subnet subnet = requireSubnet(region, subnetId);
+                T result = change.apply(subnet);
+                subnets.put(key(region, subnetId), subnet);
+                return result;
+            }
+        }
+    }
+
+    /** The subnet that holds a CIDR reservation. */
+    Subnet requireSubnetOfReservation(String region, String reservationId) {
+        ensureDefaultResources(region);
+        return subnets.scan(k -> true).stream().filter(subnet -> region.equals(subnet.getRegion()))
+                .filter(subnet -> subnet.getCidrReservations().stream()
+                        .anyMatch(held -> held.subnetCidrReservationId().equals(reservationId)))
+                .findFirst().orElseThrow(() -> reservationNotFound(reservationId));
+    }
+
+    static AwsException reservationNotFound(String reservationId) {
+        return new AwsException("InvalidSubnetCidrReservationID.NotFound",
+                "The subnet CIDR reservation ID '" + reservationId + "' does not exist", 400);
+    }
+
+    /** The IPv4 range of a subnet, if it has one, and its associated IPv6 blocks. */
+    static List<String> cidrBlocksOf(Subnet subnet) {
+        List<String> blocks = new ArrayList<>(associatedIpv6Blocks(subnet));
+        if (isSet(subnet.getCidrBlock())) {
+            blocks.add(subnet.getCidrBlock());
+        }
+        return blocks;
+    }
+
     /** A subnet with the IPv6 block that DisassociateSubnetCidrBlock took from it. */
     public record DisassociatedSubnetBlock(String subnetId, VpcIpv6CidrBlockAssociation association) {
     }
@@ -14944,7 +15001,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Takes an IPv6 block from its subnet. "You must detach or delete all gateways and resources that are associated
      * with the CIDR block before you can disassociate it", so not while an interface or an endpoint has an address in
-     * it: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DisassociateSubnetCidrBlock.html
+     * it, or a range of it is reserved:
+     * https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DisassociateSubnetCidrBlock.html
      */
     public DisassociatedSubnetBlock disassociateSubnetCidrBlock(String region, String associationId) {
         ensureDefaultResources(region);
@@ -14954,7 +15012,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         : subnet.getIpv6CidrBlockAssociationSet().stream()
                                 .filter(held -> held.getAssociationId().equals(associationId)).findFirst().orElse(null);
                 if (association != null) {
-                    requireNoAddressIn(region, subnet.getSubnetId(), association.getIpv6CidrBlock());
+                    requireNoAddressIn(region, subnet, association.getIpv6CidrBlock());
                     storeSubnetIpv6Blocks(region, subnet, subnet.getIpv6CidrBlockAssociationSet().stream()
                             .filter(held -> held != association).toList());
                     return new DisassociatedSubnetBlock(subnet.getSubnetId(), association);
@@ -14965,7 +15023,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "The subnet CIDR block association ID '" + associationId + "' does not exist", 400);
     }
 
-    private void requireNoAddressIn(String region, String subnetId, String ipv6CidrBlock) {
+    private void requireNoAddressIn(String region, Subnet subnet, String ipv6CidrBlock) {
+        String subnetId = subnet.getSubnetId();
+        if (subnet.getCidrReservations().stream()
+                .anyMatch(reservation -> CidrCanonicalizer.containsBlock(ipv6CidrBlock, reservation.cidr()))) {
+            throw new AwsException("DependencyViolation", "The CIDR block '" + ipv6CidrBlock + "' of the subnet '"
+                    + subnetId + "' has a CIDR reservation and cannot be disassociated.", 400);
+        }
         Stream<String> pinned = endpointsOnTheNetwork(region).stream()
                 .filter(endpoint -> !"deleted".equals(endpoint.getState()))
                 .flatMap(endpoint -> endpoint.getSubnetConfigurations().stream())
@@ -20670,6 +20734,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "vpc" -> getRequiredVpc(region, resourceId);
             case "dopt" -> getRequiredDhcpOptions(region, resourceId);
             case "subnet" -> requireSubnet(region, resourceId);
+            case "scr" -> requireSubnetOfReservation(region, resourceId);
             case "sg" -> getRequiredSecurityGroup(region, resourceId);
             case "sgr" -> requireFound(!describeSecurityGroupRules(region, List.of(), List.of(resourceId)).isEmpty(),
                     "InvalidSecurityGroupRuleId.NotFound", "The security group rule ID '" + resourceId + "' does not exist");
@@ -21030,7 +21095,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 : tagsOf(region, resourceId);
     }
 
-    private void putTags(String region, String resourceId, List<Tag> resourceTags) {
+    void putTags(String region, String resourceId, List<Tag> resourceTags) {
         tags.put(key(region, resourceId), resourceTags);
     }
 
@@ -21212,6 +21277,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (resourceId.startsWith("subnet-")) {
             return Ec2ResourceType.SUBNET.typeName();
+        }
+        if (resourceId.startsWith(Ec2SubnetCidrReservations.ID_PREFIX)) {
+            return Ec2ResourceType.SUBNET_CIDR_RESERVATION.typeName();
         }
         if (resourceId.startsWith("sgr-")) {
             return Ec2ResourceType.SECURITY_GROUP_RULE.typeName();
@@ -29893,7 +29961,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * {@code count} addresses no interface holds, from the subnet's first associated IPv6 block, with a random host
-     * part as AWS assigns one. The first four addresses and the last are skipped, being AWS's reserved ones.
+     * part as AWS assigns one. The first four addresses and the last are skipped, being AWS's reserved ones, and so
+     * are the ranges of the subnet's CIDR reservations.
      */
     private List<String> allocateIpv6(String region, Subnet subnet, int count) {
         return allocateIpv6(region, subnet, count, count);
@@ -29910,20 +29979,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         BigInteger network = new BigInteger(1, ipv6Bytes(parts[0]));
         BigInteger last = BigInteger.ONE.shiftLeft(hostBits).subtract(BigInteger.ONE);
         Set<String> used = usedIpv6Addresses(region);
-        long usedInBlock = used.stream().filter(address -> CidrCanonicalizer.contains(block, address)).count();
-        // Every host but the four first and the last, less those held.
-        BigInteger free = last.subtract(BigInteger.valueOf(4)).subtract(BigInteger.valueOf(usedInBlock));
+        // Every host but the four first, the last and the reserved ones, less those held.
+        List<ReservedSubnetAddresses.Hosts> open = ReservedSubnetAddresses.openIpv6(subnet, network,
+                new ReservedSubnetAddresses.Hosts(BigInteger.valueOf(4), last.subtract(BigInteger.ONE)));
+        BigInteger hosts = open.stream().map(ReservedSubnetAddresses.Hosts::count)
+                .reduce(BigInteger.ZERO, BigInteger::add);
+        long usedInOpen = used.stream().filter(address -> CidrCanonicalizer.contains(block, address))
+                .map(address -> new BigInteger(1, ipv6Bytes(address)).subtract(network))
+                .filter(host -> open.stream().anyMatch(range -> range.contains(host))).count();
+        BigInteger free = hosts.subtract(BigInteger.valueOf(usedInOpen));
         if (free.compareTo(BigInteger.valueOf(minimum)) < 0) {
             throw new AwsException("InsufficientFreeAddressesInSubnet", "There are not enough free IPv6 addresses in"
                     + " subnet '" + subnet.getSubnetId() + "' to satisfy the requested number of addresses.", 400);
         }
         int admitted = free.min(BigInteger.valueOf(count)).intValueExact();
         List<String> allocated = new ArrayList<>(admitted);
-        if (hostBits <= SEQUENTIAL_IPV6_HOST_BITS) {
+        if (hosts.bitLength() <= SEQUENTIAL_IPV6_HOST_BITS) {
             // A small block is walked in order, so a nearly full one still ends.
-            for (BigInteger host = BigInteger.valueOf(4); allocated.size() < admitted && host.compareTo(last) < 0;
-                 host = host.add(BigInteger.ONE)) {
-                String candidate = ipv6Text(network.add(host));
+            for (BigInteger index = BigInteger.ZERO; allocated.size() < admitted && index.compareTo(hosts) < 0;
+                 index = index.add(BigInteger.ONE)) {
+                String candidate = ipv6Text(network.add(ReservedSubnetAddresses.hostAt(open, index)));
                 if (used.add(candidate)) {
                     allocated.add(candidate);
                 }
@@ -29931,11 +30006,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return allocated;
         }
         while (allocated.size() < admitted) {
-            BigInteger host = new BigInteger(hostBits, ThreadLocalRandom.current());
-            if (ipv6ReservedHost(host, last)) {
+            BigInteger index = new BigInteger(hosts.bitLength(), ThreadLocalRandom.current());
+            if (index.compareTo(hosts) >= 0) {
                 continue;
             }
-            String candidate = ipv6Text(network.add(host));
+            String candidate = ipv6Text(network.add(ReservedSubnetAddresses.hostAt(open, index)));
             if (used.add(candidate)) {
                 allocated.add(candidate);
             }
@@ -29943,7 +30018,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return allocated;
     }
 
-    /** Below this many host bits a block is small enough to walk, where random draws could miss its last free hosts. */
+    /** So many bits of open hosts are few enough to walk, where random draws could miss the last free ones. */
     private static final int SEQUENTIAL_IPV6_HOST_BITS = 16;
 
     /** Whether {@code address}, inside {@code block}, is one AWS reserves: the four first and the last. */
@@ -29998,7 +30073,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return CidrCanonicalizer.canonicalize(address.trim() + "/128").map(cidr -> cidr.substring(0, cidr.indexOf('/')));
     }
 
-    private static byte[] ipv6Bytes(String literal) {
+    static byte[] ipv6Bytes(String literal) {
         try {
             return InetAddress.getByName(literal).getAddress();
         } catch (UnknownHostException e) {
@@ -31650,12 +31725,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── Pagination token encoding / decoding ──────────────────────────────────
 
-    private String encodeToken(int offset) {
+    String encodeToken(int offset) {
         String json = "{\"offset\":" + offset + "}";
         return Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
     }
 
-    private int decodeToken(String token) {
+    int decodeToken(String token) {
         if (token == null || token.isEmpty()) return 0;
         try {
             String json = new String(Base64.getDecoder().decode(token), StandardCharsets.UTF_8);

@@ -1016,6 +1016,12 @@
     "Ipv6NetmaskLength",
     "SubnetId"
   ],
+  "AWS::EC2::SubnetCidrReservation": [
+    "Cidr",
+    "Description",
+    "ReservationType",
+    "SubnetId"
+  ],
   "AWS::EC2::SubnetNetworkAclAssociation": [
     "SubnetId",
     "NetworkAclId"

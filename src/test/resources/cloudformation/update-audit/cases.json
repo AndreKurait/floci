@@ -2223,6 +2223,13 @@
     "a": {"RouteTableId": {"Ref": "Left"}},
     "b": {"RouteTableId": {"Ref": "Right"}}
   },
+  "Ec2SubnetCidrReservation": {
+    "type": "AWS::EC2::SubnetCidrReservation",
+    "extra": {"Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.42.0.0/16"}}, "Part": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Net"}, "CidrBlock": "10.42.1.0/24"}}},
+    "fixed": {"SubnetId": {"Ref": "Part"}, "Cidr": "10.42.1.64/28"},
+    "a": {"ReservationType": "prefix", "Description": "for prefixes", "Tags": [{"Key": "use", "Value": "a"}, {"Key": "gone", "Value": "x"}]},
+    "b": {"ReservationType": "explicit", "Description": "for named addresses", "Tags": [{"Key": "use", "Value": "b"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

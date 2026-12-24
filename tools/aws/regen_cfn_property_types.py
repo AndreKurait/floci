@@ -167,6 +167,7 @@ RESOURCE_TYPES = [
     'AWS::EC2::Snapshot',
     'AWS::EC2::SnapshotBlockPublicAccess',
     'AWS::EC2::SubnetCidrBlock',
+    'AWS::EC2::SubnetCidrReservation',
     'AWS::EC2::VPNConnection',
     'AWS::EC2::VPNConnectionRoute',
     'AWS::EC2::VPNGateway',

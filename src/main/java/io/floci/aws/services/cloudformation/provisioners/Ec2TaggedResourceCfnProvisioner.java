@@ -1,11 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2SubnetCidrReservations;
 import io.floci.aws.services.ec2.Ec2VpnGatewayService;
 import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
+import io.floci.aws.services.ec2.model.SubnetCidrReservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -20,8 +24,8 @@ import java.util.Set;
 
 /**
  * Provisions the EC2 types of which an update changes nothing but {@code Tags} in place:
- * {@code AWS::EC2::CustomerGateway}, {@code AWS::EC2::VPNGateway}, {@code AWS::EC2::InstanceConnectEndpoint} and
- * {@code AWS::EC2::TransitGatewayPeeringAttachment}.
+ * {@code AWS::EC2::CustomerGateway}, {@code AWS::EC2::VPNGateway}, {@code AWS::EC2::InstanceConnectEndpoint},
+ * {@code AWS::EC2::SubnetCidrReservation} and {@code AWS::EC2::TransitGatewayPeeringAttachment}.
  */
 @ApplicationScoped
 public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
@@ -30,6 +34,7 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
     private static final String VPN_GATEWAY = "AWS::EC2::VPNGateway";
     private static final String CONNECT_ENDPOINT = "AWS::EC2::InstanceConnectEndpoint";
     private static final String GATEWAY_PEERING = "AWS::EC2::TransitGatewayPeeringAttachment";
+    private static final String CIDR_RESERVATION = "AWS::EC2::SubnetCidrReservation";
     private static final String SNAPSHOT_ATTR = "__FlociEc2TaggedResourceUpdateSnapshot";
     private static final String TAG_KEYS_ATTR = "__FlociEc2TaggedResourceTagKeys";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -37,17 +42,19 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
     private final Ec2Service ec2;
     private final Ec2CustomerGatewayService customerGateways;
     private final Ec2VpnGatewayService vpnGateways;
+    private final Ec2SubnetCidrReservations cidrReservations;
 
     public Ec2TaggedResourceCfnProvisioner(Ec2Service ec2, Ec2CustomerGatewayService customerGateways,
                                            Ec2VpnGatewayService vpnGateways) {
         this.ec2 = ec2;
         this.customerGateways = customerGateways;
         this.vpnGateways = vpnGateways;
+        this.cidrReservations = new Ec2SubnetCidrReservations(ec2);
     }
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(CUSTOMER_GATEWAY, VPN_GATEWAY, CONNECT_ENDPOINT, GATEWAY_PEERING);
+        return Set.of(CUSTOMER_GATEWAY, VPN_GATEWAY, CONNECT_ENDPOINT, GATEWAY_PEERING, CIDR_RESERVATION);
     }
 
     @Override
@@ -76,6 +83,7 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
                 case VPN_GATEWAY -> createVpnGateway(r, props, ctx, newTags);
                 case CONNECT_ENDPOINT -> createConnectEndpoint(r, props, ctx, newTags);
                 case GATEWAY_PEERING -> createGatewayPeering(r, props, ctx, newTags);
+                case CIDR_RESERVATION -> createCidrReservation(r, props, ctx, newTags);
                 default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
             }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
@@ -130,6 +138,22 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("State", made.getState());
     }
 
+    /**
+     * CloudFormation deletes the reservation that a change replaces before it makes the new one, the type's
+     * {@code replacementStrategy}. Here it is deleted after it, so the new one may have the range of the old one.
+     */
+    private void createCidrReservation(StackResource r, JsonNode props, ProvisionContext ctx, List<Tag> tags) {
+        SubnetCidrReservation made = cidrReservations.create(ctx.region(), ctx.resolveOptional(props, "SubnetId"),
+                ctx.resolveOptional(props, "Cidr"), ctx.resolveOptional(props, "ReservationType"),
+                ctx.resolveOptionalWritten(props, "Description"), tags, false, ctx.priorPhysicalId());
+        String id = made.subnetCidrReservationId();
+        r.setPhysicalId(id);
+        r.getAttributes().put("SubnetCidrReservationId", id);
+        r.getAttributes().put("OwnerId", made.ownerId());
+        r.getAttributes().put("Arn", AwsArnUtils.Arn.of("ec2", ctx.region(), made.ownerId(),
+                Ec2ResourceType.SUBNET_CIDR_RESERVATION.prefix() + id).toString());
+    }
+
     private void retag(StackResource r, Map<String, String> tags, ProvisionContext ctx) {
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
@@ -163,6 +187,9 @@ public class Ec2TaggedResourceCfnProvisioner implements CfnResourceProvisioner {
             case GATEWAY_PEERING -> CfnDeletes.safeDelete("transit gateway peering attachment", physicalId,
                     () -> ec2.deleteTransitGatewayPeeringAttachment(region, physicalId),
                     "InvalidTransitGatewayAttachmentID.NotFound");
+            case CIDR_RESERVATION -> CfnDeletes.safeDelete("subnet CIDR reservation", physicalId,
+                    () -> cidrReservations.delete(region, physicalId, false),
+                    "InvalidSubnetCidrReservationID.NotFound");
             default -> CfnDeletes.safeDelete("instance connect endpoint", physicalId,
                     () -> ec2.deleteInstanceConnectEndpoint(region, physicalId),
                     "InvalidInstanceConnectEndpointId.NotFound");

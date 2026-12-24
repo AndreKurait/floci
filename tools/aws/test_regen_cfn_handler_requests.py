@@ -557,6 +557,8 @@ def test_the_id_of_a_type_named_as_a_member_ends_is_what_its_requests_reach_the_
     # Its page says that `Id` is the association's here, whose name the type does not have.
     assert member("AWS::EC2::VPCCidrBlock") == {"AssociationId": "Id"}
     assert member("AWS::EC2::SubnetCidrBlock") == {"AssociationId": "Id"}
+    # Two properties identify a reservation, and the one that is its own is what is tagged.
+    assert member("AWS::EC2::SubnetCidrReservation", "tag") == {"Resources[]": "SubnetCidrReservationId"}
     # Its identifier is the gateway, and its page names the attribute that the requests take.
     assert member("AWS::EC2::GatewayRouteTableAssociation") == {"AssociationId": "AssociationId"}
     assert member("AWS::EC2::GatewayRouteTableAssociation", "update") == {

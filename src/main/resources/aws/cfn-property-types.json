@@ -118,6 +118,7 @@
     "AWS::EC2::Snapshot": "AWS::EC2::Snapshot",
     "AWS::EC2::SnapshotBlockPublicAccess": "AWS::EC2::SnapshotBlockPublicAccess",
     "AWS::EC2::SubnetCidrBlock": "AWS::EC2::SubnetCidrBlock",
+    "AWS::EC2::SubnetCidrReservation": "AWS::EC2::SubnetCidrReservation",
     "AWS::EC2::VPNConnection": "AWS::EC2::VPNConnection",
     "AWS::EC2::VPNConnectionRoute": "AWS::EC2::VPNConnectionRoute",
     "AWS::EC2::VPNGateway": "AWS::EC2::VPNGateway",
@@ -13338,6 +13339,50 @@
     "AWS::EC2::SubnetCidrBlock.Ipv6CidrBlock": {
       "type": "string",
       "maxLength": 42
+    },
+    "AWS::EC2::SubnetCidrReservation": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "SubnetCidrReservationId": "String",
+        "SubnetId": "String",
+        "Cidr": "String",
+        "ReservationType": "String",
+        "Description": "String",
+        "OwnerId": "String",
+        "Tags": "AWS::EC2::SubnetCidrReservation.Tags"
+      },
+      "required": [
+        "SubnetId",
+        "Cidr",
+        "ReservationType"
+      ]
+    },
+    "AWS::EC2::SubnetCidrReservation.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::SubnetCidrReservation/Tag"
+    },
+    "AWS::EC2::SubnetCidrReservation/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EC2::SubnetCidrReservation/Tag.Key",
+        "Value": "AWS::EC2::SubnetCidrReservation/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EC2::SubnetCidrReservation/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?![aA][wW][sS]:).+$"
+    },
+    "AWS::EC2::SubnetCidrReservation/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::EC2::VPNConnection": {
       "type": "structure",
