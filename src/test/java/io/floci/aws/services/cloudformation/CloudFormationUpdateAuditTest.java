@@ -22,6 +22,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -30,6 +31,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -330,8 +332,8 @@ class CloudFormationUpdateAuditTest {
             }
         });
         for (Path path : paths) {
-            String name = folder.relativize(path).toString().replaceFirst("\\.json$", "");
-            if (OTHER_FILES.matcher(name).find()) {
+            String name = storeName(folder.relativize(path));
+            if (name.isEmpty() || OTHER_FILES.matcher(name).find()) {
                 continue;
             }
             StoredFile file = read(path);
@@ -345,6 +347,21 @@ class CloudFormationUpdateAuditTest {
             }
         }
         return stored;
+    }
+
+    /**
+     * The name of the store a file holds, without its ending: a store with a Region in its keys keeps its records in
+     * {@code regional-v2/<its encoded name>/<generation>/data.json}. Empty for the receipt beside them.
+     */
+    private static String storeName(Path file) {
+        String name = file.toString();
+        if (file.startsWith("regional-v2")) {
+            if (file.endsWith("ready.json")) {
+                return "";
+            }
+            name = new String(Base64.getUrlDecoder().decode(file.getName(1).toString()), StandardCharsets.UTF_8);
+        }
+        return name.replaceFirst("\\.json$", "");
     }
 
     private StoredFile read(Path path) throws IOException {
