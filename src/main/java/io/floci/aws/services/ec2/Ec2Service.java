@@ -14841,22 +14841,63 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * the block of a subnet.
      */
     public VpcIpv6CidrBlockAssociation associateSubnetCidrBlock(String region, String subnetId, String ipv6CidrBlock) {
-        String cidr = CidrCanonicalizer.canonicalize(ipv6CidrBlock).filter(block -> block.contains(":"))
-                .orElseThrow(() -> new AwsException("InvalidParameterValue",
-                        "The IPv6 CIDR block '" + ipv6CidrBlock + "' is not valid.", 400));
+        VpcIpv6CidrBlockAssociation association = newSubnetIpv6Block(ipv6CidrBlock);
         ensureDefaultResources(region);
-        VpcIpv6CidrBlockAssociation association = new VpcIpv6CidrBlockAssociation(
-                "subnet-cidr-assoc-" + randomHex(17), cidr, null);
         synchronized (attachmentTopologyLock(region)) {
             Subnet subnet = requireSubnet(region, subnetId);
             if (!associatedIpv6Blocks(subnet).isEmpty()) {
                 throw new AwsException("InvalidParameterValue", "The subnet '" + subnetId
                         + "' already has an IPv6 CIDR block associated with it.", 400);
             }
-            requireIpv6BlockForSubnet(region, subnet, cidr);
+            requireIpv6BlockForSubnet(region, subnet, association.getIpv6CidrBlock());
             storeSubnetIpv6Blocks(region, subnet, List.of(association));
         }
         return association;
+    }
+
+    private static VpcIpv6CidrBlockAssociation newSubnetIpv6Block(String ipv6CidrBlock) {
+        String cidr = CidrCanonicalizer.canonicalize(ipv6CidrBlock).filter(block -> block.contains(":"))
+                .orElseThrow(() -> new AwsException("InvalidParameterValue",
+                        "The IPv6 CIDR block '" + ipv6CidrBlock + "' is not valid.", 400));
+        return new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-" + randomHex(17), cidr, null);
+    }
+
+    /**
+     * Gives a subnet {@code ipv6CidrBlock} instead of the IPv6 block it has, or none where that is null: what a
+     * stack's update does with the two calls, in one step, so that a block it can't have leaves it the one it has.
+     */
+    public VpcIpv6CidrBlockAssociation replaceSubnetCidrBlock(String region, String subnetId, String ipv6CidrBlock) {
+        VpcIpv6CidrBlockAssociation association = ipv6CidrBlock == null ? null : newSubnetIpv6Block(ipv6CidrBlock);
+        synchronized (attachmentTopologyLock(region)) {
+            Subnet subnet = requireSubnet(region, subnetId);
+            if (association != null) {
+                requireIpv6BlockForSubnet(region, subnet, association.getIpv6CidrBlock());
+            }
+            exchangeIpv6Block(region, subnet, association);
+        }
+        return association;
+    }
+
+    /**
+     * Undoes {@link #replaceSubnetCidrBlock}: the subnet has the block it had, under the id it had, or none again.
+     * CreateSubnet doesn't look where in the VPC a block is, so it isn't looked at here either.
+     */
+    public void restoreSubnetCidrBlock(String region, String subnetId, String associationId, String ipv6CidrBlock) {
+        synchronized (attachmentTopologyLock(region)) {
+            Subnet subnet = requireSubnet(region, subnetId);
+            if (ipv6CidrBlock != null) {
+                requireIpv6BlockFree(region, subnet, ipv6CidrBlock);
+            }
+            exchangeIpv6Block(region, subnet, ipv6CidrBlock == null ? null
+                    : new VpcIpv6CidrBlockAssociation(associationId, ipv6CidrBlock, null));
+        }
+    }
+
+    private void exchangeIpv6Block(String region, Subnet subnet, VpcIpv6CidrBlockAssociation association) {
+        for (String held : associatedIpv6Blocks(subnet)) {
+            requireNoAddressIn(region, subnet.getSubnetId(), held);
+        }
+        storeSubnetIpv6Blocks(region, subnet, association == null ? List.of() : List.of(association));
     }
 
     /**
@@ -14871,6 +14912,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!ofTheVpc || prefix < 44 || prefix > 64 || prefix % 4 != 0) {
             throw new AwsException("InvalidSubnet.Range", "The CIDR '" + cidr + "' is invalid.", 400);
         }
+        requireIpv6BlockFree(region, subnet, cidr);
+    }
+
+    private void requireIpv6BlockFree(String region, Subnet subnet, String cidr) {
         boolean taken = subnets.scan(k -> true).stream()
                 .filter(other -> region.equals(other.getRegion()) && subnet.getVpcId().equals(other.getVpcId())
                         && !subnet.getSubnetId().equals(other.getSubnetId()))

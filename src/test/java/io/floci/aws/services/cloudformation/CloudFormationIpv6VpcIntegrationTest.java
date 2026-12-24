@@ -68,10 +68,9 @@ class CloudFormationIpv6VpcIntegrationTest {
                         .filter(tag -> tag.key().equals("marker")).findFirst().orElseThrow().value(),
                         "a tag change updates the gateway in place");
 
-                // AWS removes a subnet's IPv6 block in place; Floci cannot, so the update is refused and rolled back.
-                CfnStackWaits.updateStack(cfn, stack, template("two", false), "UPDATE_ROLLBACK_COMPLETE");
-                assertEquals(1, ec2.describeSubnets(request -> request.subnetIds(after.get("SubnetId"))).subnets().get(0)
-                        .ipv6CidrBlockAssociationSet().size());
+                CfnStackWaits.updateStack(cfn, stack, template("two", false), "UPDATE_COMPLETE");
+                assertEquals(0, ec2.describeSubnets(request -> request.subnetIds(after.get("SubnetId"))).subnets().get(0)
+                        .ipv6CidrBlockAssociationSet().size(), "the dropped block is taken from the subnet in place");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }

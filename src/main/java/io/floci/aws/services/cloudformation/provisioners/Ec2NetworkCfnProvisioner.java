@@ -18,6 +18,7 @@ import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -69,6 +70,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String PREFIX_LIST = "AWS::EC2::PrefixList";
     private static final String SUBNET_ROUTE_TABLE_ASSOCIATION = "AWS::EC2::SubnetRouteTableAssociation";
     private static final String ROUTE_ID_SEPARATOR = "|";
+    private static final String GIVE_IPV6_BLOCK = "ec2:AssociateSubnetCidrBlock";
+    private static final String TAKE_IPV6_BLOCK = "ec2:DisassociateSubnetCidrBlock";
     /** The route targets beyond the ones CreateRoute takes as arguments of their own. */
     private static final List<String> ROUTE_OTHER_TARGETS = List.of(
             "CarrierGatewayId", "CoreNetworkArn", "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
@@ -126,6 +129,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Map<String, Set<String>> integerAttributes() {
         return Map.of(PREFIX_LIST, Set.of("Version"));
+    }
+
+    @Override
+    public Map<String, Set<String>> listAttributes() {
+        return Map.of(SUBNET, Set.of("Ipv6CidrBlocks"));
     }
 
     @Override
@@ -221,6 +229,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             } else {
                 disassociateFromInstance(region, entityId);
             }
+        }
+        if (prior.has("ipv6Block")) {
+            ObjectNode before = (ObjectNode) prior.get("ipv6Block");
+            ec2Service.restoreSubnetCidrBlock(region, entityId, text(before, "associationId"),
+                    text(before, "cidrBlock"));
         }
         if (prior.has("subnetAttributes")) {
             prior.get("subnetAttributes").properties().forEach(attribute ->
@@ -621,27 +634,21 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         // VpcId, CidrBlock, zone selectors, Ipv6Native and OutpostArn are createOnly: unchanged, the subnet is
         // kept and only its in-place settings are applied; changed, a new subnet replaces it.
         Subnet existing = ctx.isUpdate() ? findSubnet(ctx.priorPhysicalId(), ctx.region()) : null;
-        boolean sameSubnet = existing != null && Objects.equals(vpcId, existing.getVpcId())
+        boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId())
                 // Both sides canonical: a subnet saved before canonicalization may still hold host bits.
                 && CidrCanonicalizer.sameBlock(cidr, existing.getCidrBlock())
                 && (az == null || az.equals(existing.getAvailabilityZone()))
                 && matchesSubnetZoneId(azId, existing.getAvailabilityZoneId())
                 && ipv6Native == existing.isIpv6Native()
                 && Objects.equals(outpostArn, existing.getOutpostArn());
-        boolean ipv6Dropped = sameSubnet && ipv6Cidr == null && !existing.getIpv6CidrBlockAssociationSet().isEmpty()
-                && ctx.droppedProperties(props).contains("Ipv6CidrBlock");
-        boolean reuse = sameSubnet && !ipv6Dropped && (ipv6Cidr == null
-                || existing.getIpv6CidrBlockAssociationSet().stream()
-                        .anyMatch(a -> CidrCanonicalizer.sameBlock(ipv6Cidr, a.getIpv6CidrBlock())));
-        if (sameSubnet && !reuse) {
-            // Ipv6CidrBlock updates without replacing the subnet on AWS (it is associated and disassociated), which
-            // Floci has no EC2 operation for; refuse a change or a removal instead of keeping a stale block or
-            // trying to create a second subnet on the same range.
-            throw new AwsException("ValidationError",
-                    "Changing or removing the Ipv6CidrBlock of an existing subnet is not supported by Floci", 400);
-        }
+        VpcIpv6CidrBlockAssociation heldIpv6 = reuse ? ipv6Block(existing) : null;
+        boolean ipv6Changes = reuse && (ipv6Cidr == null
+                ? heldIpv6 != null && ctx.droppedProperties(props).contains("Ipv6CidrBlock")
+                : heldIpv6 == null || !CidrCanonicalizer.sameBlock(ipv6Cidr, heldIpv6.getIpv6CidrBlock()));
         if (!reuse) {
             ctx.requireCreate(r, props);
+        } else if (ipv6Changes) {
+            requireIpv6Change(r, existing.getSubnetId(), heldIpv6, ipv6Cidr, ctx);
         }
         Subnet subnet = reuse ? existing
                 : ipv6Native || outpostArn != null
@@ -655,6 +662,25 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("AvailabilityZoneId", subnet.getAvailabilityZoneId());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
+            String ipv6Blocks = ipv6Blocks(subnet);
+            if (ipv6Changes) {
+                ObjectNode prior = inPlacePrior(r, subnet.getSubnetId(), ctx);
+                ObjectNode block = MAPPER.createObjectNode();
+                if (heldIpv6 != null) {
+                    block.put("associationId", heldIpv6.getAssociationId())
+                            .put("cidrBlock", heldIpv6.getIpv6CidrBlock());
+                }
+                prior.set("ipv6Block", block);
+                VpcIpv6CidrBlockAssociation given = ec2Service.replaceSubnetCidrBlock(ctx.region(),
+                        subnet.getSubnetId(), ipv6Cidr);
+                ipv6Blocks = given == null ? "" : given.getIpv6CidrBlock();
+                // Recorded once it is done: a refused change leaves nothing to undo.
+                writeInPlacePrior(r, prior);
+                if (given != null) {
+                    ctx.undoneBy(r, TAKE_IPV6_BLOCK, association(given));
+                }
+            }
+            r.getAttributes().put("Ipv6CidrBlocks", ipv6Blocks);
             applyTags(r, reuse, subnet.getSubnetId(), props, ctx);
             // A flag the previous template declared and this one drops goes back to false, the launch default.
             String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.changes(SUBNET, props).dropped().contains("MapPublicIpOnLaunch")
@@ -669,10 +695,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             }
             String desiredAssignIpv6 = assignIpv6 == null && reuse && ctx.droppedProperties(props)
                     .contains("AssignIpv6AddressOnCreation") ? "false" : assignIpv6;
-            if (desiredAssignIpv6 != null) {
-                ec2Service.modifySubnetAttribute(ctx.region(), subnet.getSubnetId(), "assignIpv6AddressOnCreation",
-                        desiredAssignIpv6);
-            }
+            setSubnetAttribute(r, subnet, reuse, ctx, "assignIpv6AddressOnCreation", desiredAssignIpv6,
+                    String.valueOf(subnet.isAssignIpv6AddressOnCreation()));
             // Dropping these leaves the subnet as it is: no AWS page gives a value a drop returns to.
             setSubnetAttribute(r, subnet, reuse, ctx, "enableDns64", enableDns64 == null ? null : enableDns64.toString(),
                     String.valueOf(subnet.isEnableDns64()));
@@ -687,6 +711,38 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     aaaaRecord == null ? null : aaaaRecord.toString(),
                     String.valueOf(subnet.isEnableResourceNameDnsAAAARecordOnLaunch()));
         });
+    }
+
+    private static VpcIpv6CidrBlockAssociation ipv6Block(Subnet subnet) {
+        return subnet.getIpv6CidrBlockAssociationSet().stream().findFirst().orElse(null);
+    }
+
+    static String ipv6Blocks(Subnet subnet) {
+        return subnet.getIpv6CidrBlockAssociationSet().stream().map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
+                .collect(Collectors.joining(","));
+    }
+
+    /**
+     * Requires the requests that take the block {@code held} from the subnet and give it {@code wanted}. The generated
+     * needs hold no subnet for DisassociateSubnetCidrBlock, which names it by an association whose ID no template has.
+     */
+    private static void requireIpv6Change(StackResource r, String subnetId, VpcIpv6CidrBlockAssociation held,
+                                          String wanted, ProvisionContext ctx) {
+        if (held != null) {
+            ctx.requireUpdateCall(r, TAKE_IPV6_BLOCK, association(held));
+            ctx.undoneBy(r, GIVE_IPV6_BLOCK, subnetAndBlock(subnetId, held.getIpv6CidrBlock()));
+        }
+        if (wanted != null) {
+            ctx.requireUpdateCall(r, GIVE_IPV6_BLOCK, subnetAndBlock(subnetId, wanted));
+        }
+    }
+
+    private static ObjectNode association(VpcIpv6CidrBlockAssociation block) {
+        return MAPPER.createObjectNode().put("AssociationId", block.getAssociationId());
+    }
+
+    private static ObjectNode subnetAndBlock(String subnetId, String ipv6CidrBlock) {
+        return MAPPER.createObjectNode().put("SubnetId", subnetId).put("Ipv6CidrBlock", ipv6CidrBlock);
     }
 
     /**

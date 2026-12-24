@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -52,6 +53,7 @@ public class Ec2SubnetCidrBlockCfnProvisioner implements CfnResourceProvisioner 
         // A VPC has only blocks that Amazon provides, so those of its subnets are too.
         r.getAttributes().put("IpSource", "amazon");
         r.getAttributes().put("Ipv6AddressAttribute", "public");
+        publishToSubnet(props, subnetId, ctx);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
     }
 
@@ -59,6 +61,17 @@ public class Ec2SubnetCidrBlockCfnProvisioner implements CfnResourceProvisioner 
         return ec2.subnetMetadata(region, List.of(subnetId)).stream()
                 .flatMap(subnet -> subnet.getIpv6CidrBlockAssociationSet().stream())
                 .anyMatch(association -> association.getAssociationId().equals(associationId));
+    }
+
+    /** As a CIDR block of a VPC does for its VPC: {@code Fn::GetAtt Ipv6CidrBlocks} of the subnet names the block. */
+    private void publishToSubnet(JsonNode props, String subnetId, ProvisionContext ctx) {
+        JsonNode subnet = props.path("SubnetId");
+        Map<String, String> published = subnet.has("Ref")
+                ? ctx.engine().attributesOf(subnet.get("Ref").asText()) : null;
+        if (published != null) {
+            ec2.subnetMetadata(ctx.region(), List.of(subnetId)).forEach(held ->
+                    published.put("Ipv6CidrBlocks", Ec2NetworkCfnProvisioner.ipv6Blocks(held)));
+        }
     }
 
     @Override

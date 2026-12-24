@@ -22,16 +22,19 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerSchemeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerTypeEnum;
 
+import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** A stack does to EC2's resources only what whoever runs it may do to them directly. */
 @QuarkusTest
@@ -247,6 +250,72 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deploy("UpdateStack", deployer(statement("Allow", action, on), allow("iam:PassRole")), template,
                 "UPDATE_COMPLETE");
         assertEquals(to == null ? null : to + "-" + suffix, profile(id));
+    }
+
+    /** EC2 names a subnet's IPv6 block by an association, so what the stack asks for says which subnet's it is. */
+    @Test
+    void aSubnetsBlockIsExchangedOnlyByWhoMayTakeItAndGiveAnother() throws UnknownHostException {
+        String associate = "ec2:AssociateSubnetCidrBlock";
+        String disassociate = "ec2:DisassociateSubnetCidrBlock";
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.11.0.0/16").amazonProvidedIpv6CidrBlock(true))
+                .vpc().vpcId();
+        String first = subnetPrefix(ec2.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
+                .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock()) + "::/64";
+        String second = first.replace("1::/64", "2::/64");
+        String none = "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.11.1.0/24\"";
+        String with = none + ",\"Ipv6CidrBlock\":\"%s\"";
+        String type = "AWS::EC2::Subnet";
+        deploy("CreateStack", root, resource(type, with.formatted(first)), "CREATE_COMPLETE");
+        String id = ec2.describeSubnets(request -> request.filters(filter("vpc-id", vpc))).subnets().getFirst()
+                .subnetId();
+        String on = arn("subnet/" + id);
+
+        for (String action : List.of(associate, disassociate)) {
+            assertUpdateRefused(resource(type, with.formatted(second)), action, allow(associate, disassociate),
+                    statement("Deny", action, on));
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("on resource: " + on));
+            assertEquals(first, blockOf(id));
+        }
+        deploy("UpdateStack", deployer(statement("Allow", associate, on), statement("Allow", disassociate, on)),
+                resource(type, with.formatted(second)), "UPDATE_COMPLETE");
+        assertEquals(second, blockOf(id));
+
+        assertUpdateRefused(resource(type, none), disassociate, allow(disassociate),
+                statement("Deny", disassociate, on));
+        deploy("UpdateStack", deployer(statement("Allow", disassociate, on)), withRefusedTopic(resource(type, none)),
+                "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + associate + " on resource: " + on));
+        assertNull(blockOf(id));
+        cfn("ContinueUpdateRollback", deployer(statement("Allow", associate, on))).when().post("/").then()
+                .statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals(second, blockOf(id));
+
+        deploy("UpdateStack", deployer(statement("Allow", disassociate, on)), resource(type, none),
+                "UPDATE_COMPLETE");
+        assertNull(blockOf(id));
+
+        // Taking back what the update gave is asked for too.
+        deploy("UpdateStack", deployer(statement("Allow", associate, on)),
+                withRefusedTopic(resource(type, with.formatted(first))), "UPDATE_ROLLBACK_FAILED");
+        assertEquals(first, blockOf(id));
+        cfn("ContinueUpdateRollback", deployer(statement("Allow", disassociate, on))).when().post("/").then()
+                .statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertNull(blockOf(id));
+    }
+
+    /** The template with a topic that is made after the resource and that no caller of these tests may make. */
+    private static String withRefusedTopic(String template) {
+        return template.replace("\"Resources\":{", "\"Resources\":{\"Later\":{"
+                + "\"Type\":\"AWS::SNS::Topic\",\"DependsOn\":\"Resource\"},");
+    }
+
+    /** The subnet's IPv6 block, or null for none. */
+    private String blockOf(String subnet) {
+        return ec2.describeSubnets(request -> request.subnetIds(subnet)).subnets().getFirst()
+                .ipv6CidrBlockAssociationSet().stream().map(held -> held.ipv6CidrBlock()).findFirst().orElse(null);
     }
 
     /** The name of the profile the instance has, or null for none. */

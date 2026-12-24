@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -183,8 +184,10 @@ class Ec2NetworkCfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(SUBNET_ID, r.getPhysicalId());
-        assertEquals(Set.of("SubnetId", "VpcId", "AvailabilityZone", "AvailabilityZoneId"), r.getAttributes().keySet());
+        assertEquals(Set.of("SubnetId", "VpcId", "AvailabilityZone", "AvailabilityZoneId", "Ipv6CidrBlocks"),
+                r.getAttributes().keySet());
         assertEquals("us-east-1a", r.getAttributes().get("AvailabilityZone"));
+        assertEquals("", r.getAttributes().get("Ipv6CidrBlocks"));
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "true");
     }
 
@@ -795,34 +798,47 @@ class Ec2NetworkCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
-    @Test
-    void changingAKeptSubnetsIpv6BlockIsRefusedInsteadOfKeepingAStaleBlock() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "2600:1f18:abcd:ef02::/64")
+    void aKeptSubnetsIpv6BlockIsReplacedOrTakenAwayAndPutBack(String block) {
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnetWithIpv6(IPV6_BLOCK)));
+        when(ec2.replaceSubnetCidrBlock(REGION, SUBNET_ID, block)).thenReturn(block == null ? null
+                : new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-2", block, null));
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
         ObjectNode before = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
                 .put("Ipv6CidrBlock", IPV6_BLOCK);
-        ObjectNode after = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
-                .put("Ipv6CidrBlock", "2600:1f18:abcd:ef02::/64");
+        ObjectNode after = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
+        if (block != null) {
+            after.put("Ipv6CidrBlock", block);
+        }
 
-        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, after, ctx(SUBNET_ID, before)));
+        provisioner.provision(r, after, ctx(SUBNET_ID, before));
 
-        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals(block == null ? "" : block, r.getAttributes().get("Ipv6CidrBlocks"));
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        verify(ec2).replaceSubnetCidrBlock(REGION, SUBNET_ID, block);
         verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         verify(ec2, never()).createSubnet(any(), any(), any(), any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2).restoreSubnetCidrBlock(REGION, SUBNET_ID, "subnet-cidr-assoc-1", IPV6_BLOCK);
     }
 
     @Test
-    void droppingTheIpv6BlockOfAKeptSubnetTheTemplateDeclaredIsRefused() {
+    void aRefusedChangeOfAKeptSubnetsIpv6BlockHasNothingToUndo() {
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnetWithIpv6(IPV6_BLOCK)));
+        when(ec2.replaceSubnetCidrBlock(REGION, SUBNET_ID, null))
+                .thenThrow(new AwsException("DependencyViolation", "in use", 400));
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
         ObjectNode before = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
                 .put("Ipv6CidrBlock", IPV6_BLOCK);
         ObjectNode after = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24");
 
-        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, after, ctx(SUBNET_ID, before)));
+        assertThrows(AwsException.class, () -> provisioner.provision(r, after, ctx(SUBNET_ID, before)));
 
-        assertEquals("ValidationError", refused.getErrorCode());
-        verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
+        verify(ec2, never()).restoreSubnetCidrBlock(any(), any(), any(), any());
+        verify(ec2, never()).modifySubnetAttribute(any(), any(), any(), any());
     }
 
     @Test
@@ -839,7 +855,9 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void droppingAssignIpv6AddressOnCreationGoesBackToTheLaunchDefault() {
-        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet()));
+        Subnet assigning = subnet();
+        assigning.setAssignIpv6AddressOnCreation(true);
+        when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(assigning));
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
         ObjectNode before = mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", "10.0.1.0/24")
                 .put("AssignIpv6AddressOnCreation", true);
@@ -848,6 +866,9 @@ class Ec2NetworkCfnProvisionerTest {
         provisioner.provision(r, after, ctx(SUBNET_ID, before));
 
         verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "assignIpv6AddressOnCreation", "false");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "assignIpv6AddressOnCreation", "true");
     }
 
     @Test
