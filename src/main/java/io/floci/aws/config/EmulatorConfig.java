@@ -3416,7 +3416,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Upper bound on the datapoints kept per account in each namespace a service publishes by
-         * itself, such as AWS/SQS. Every datapoint is its own entry in a store that is held in memory
+         * itself, such as AWS/SQS, or that log events declare metrics for in the embedded metric
+         * format. Every datapoint is its own entry in a store that is held in memory
          * and written out whole, and those services add some for each resource every minute, so
          * without a bound the store outgrows the heap long before the 15 days AWS keeps one-minute
          * data. Oldest datapoints are dropped first once exceeded; 0 or less keeps them all. Other
