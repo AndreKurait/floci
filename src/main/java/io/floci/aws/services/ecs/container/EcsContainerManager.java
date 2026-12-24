@@ -3066,6 +3066,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     // ── EC2 instance metadata for EC2 launch type tasks ──────────────────────
 
     static final String INSTANCE_METADATA_ENDPOINT_ENV = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
+    private static final String INSTANCE_METADATA_DISABLED_ENV = "AWS_EC2_METADATA_DISABLED";
     private static final int INSTANCE_ROUTE_SECONDS = 30;
 
     /**
@@ -3557,6 +3558,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
             envMap.put("ECS_CONTAINER_METADATA_URI", metadataBase + "/v3/" + metadataId);
             envMap.put("ECS_CONTAINER_METADATA_URI_V4", metadataBase + "/v4/" + metadataId);
         }
+        if (sets(def, override, INSTANCE_METADATA_ENDPOINT_ENV)) {
+            // The task's owner names a metadata service, such as a stand-in in another container of the task, so the
+            // container may ask it. Removed before the owner's own environment, which can still say otherwise.
+            envMap.remove(INSTANCE_METADATA_DISABLED_ENV);
+        }
         if (def.getEnvironment() != null) {
             for (KeyValuePair kv : def.getEnvironment()) {
                 envMap.put(kv.name(), kv.value());
@@ -3577,6 +3583,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
             envVars.add(entry.getKey() + "=" + entry.getValue());
         }
         return envVars;
+    }
+
+    /** Whether the container's environment, its secrets or the request's override of them set {@code variable}. */
+    private static boolean sets(ContainerDefinition def, ContainerOverride override, String variable) {
+        return def.getEnvironment() != null
+                && def.getEnvironment().stream().anyMatch(entry -> variable.equals(entry.name()))
+                || def.getSecrets() != null
+                && def.getSecrets().stream().anyMatch(secret -> variable.equals(secret.name()))
+                || override != null && override.getEnvironment() != null
+                && override.getEnvironment().stream().anyMatch(entry -> variable.equals(entry.name()));
     }
 
     private Map<String, ContainerOverride> overridesByName(List<ContainerOverride> containerOverrides) {
