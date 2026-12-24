@@ -201,6 +201,9 @@ class ElbClassicPublicNatPacketIntegrationTest extends ElbClassicVpcPacketIntegr
                 "Docker's default route must not bypass isolation between VPCs");
         assertEquals("5", exec(backendGuest, "cat", "/tmp/request-count").stdout().trim());
 
+        assertAClientOutsideEveryVpcComesInWhenTheFrontendGroupLetsIt(hostname, frontendHost, frontendGroup,
+                frontendPrivate, backendGuest, certificate.certificatePem());
+
         String natHelper = natHelper(replacement.natGatewayId());
         String natHelperName = docker.inspectContainerCmd(natHelper).exec().getName().substring(1);
         String consumer = docker.createContainerCmd(TestImages.BUSYBOX).withName("floci-nat-consumer-" + suffix)
@@ -239,6 +242,39 @@ class ElbClassicPublicNatPacketIntegrationTest extends ElbClassicVpcPacketIntegr
         cleanup.addLast(() -> assertTrue(docker.listNetworksCmd().withFilter("label", List.of(
                 ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config),
                 ContainerStorageHelper.COMPONENT_LABEL + "=vpc-public-transport")).exec().isEmpty()));
+    }
+
+    /** On the network it shares with Floci, at the address that Floci's DNS gives such a client. */
+    private void assertAClientOutsideEveryVpcComesInWhenTheFrontendGroupLetsIt(String hostname, String frontendHost,
+            String frontendGroup, String frontendPrivate, String backendGuest, String certificate) {
+        String address = dns.resolve(hostname, 1, null).orElseThrow().addresses().getFirst();
+        String network = docker.listContainersCmd().withLabelFilter(Map.of(
+                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                        ContainerStorageHelper.SERVICE_LABEL, "elb-classic")).exec().stream()
+                .flatMap(container -> docker.inspectContainerCmd(container.getId()).exec().getNetworkSettings()
+                        .getNetworks().values().stream())
+                .filter(attached -> address.equals(attached.getIpAddress())).findFirst().orElseThrow().getNetworkID();
+        String client = docker.createContainerCmd(config.network().securityGroupEnforcement().helperImage())
+                .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
+                .withHostConfig(HostConfig.newHostConfig().withNetworkMode(network))
+                .withEntrypoint("sleep").withCmd("300").exec().getId();
+        cleanup.addFirst(() -> removeContainer(client));
+        docker.startContainerCmd(client).exec();
+        String clientAddress = docker.inspectContainerCmd(client).exec().getNetworkSettings().getNetworks().values()
+                .iterator().next().getIpAddress();
+        RetryingTarCopier.copyBytes(docker, client, "/tmp", "frontend-ca.pem",
+                certificate.getBytes(StandardCharsets.UTF_8), 0600);
+        String[] request = {"curl", "--silent", "--show-error", "--fail", "--max-time", "2", "--cacert",
+                "/tmp/frontend-ca.pem", "--resolve", frontendHost + ":443:" + address,
+                "https://" + frontendHost + "/cgi-bin/request"};
+
+        assertNotEquals(0, exec(client, request).exitCode(), "The frontend's group names no rule for this client");
+        assertEquals("5", exec(backendGuest, "cat", "/tmp/request-count").stdout().trim());
+        IpPermission permission = fromAddress(443, clientAddress);
+        ec2.authorizeSecurityGroupIngress(rule -> rule.groupId(frontendGroup).ipPermissions(permission));
+        assertResponse(exec(client, request), frontendPrivate, clientAddress, 6);
+        ec2.revokeSecurityGroupIngress(rule -> rule.groupId(frontendGroup).ipPermissions(permission));
+        exec(backendGuest, "sh", "-c", "printf 5 > /tmp/request-count");
     }
 
     private String natHelper(String id) {
@@ -330,14 +366,17 @@ class ElbClassicPublicNatPacketIntegrationTest extends ElbClassicVpcPacketIntegr
     }
 
     private void assertResponse(String helper, String address, String privateAddress, String callerAddress, int count) {
-        ContainerExec.Result response = request(helper, address);
+        assertResponse(request(helper, address), privateAddress, callerAddress, count);
+    }
+
+    private void assertResponse(ContainerExec.Result response, String privateAddress, String callerAddress, int count) {
         assertEquals(0, response.exitCode(), () -> response.summary() + networkDiagnostics());
         String[] fields = response.stdout().trim().split(" ");
         assertEquals(3, fields.length, response.stdout());
         assertEquals(InetAddress.ofLiteral(privateAddress),
                 InetAddress.ofLiteral(fields[0].replace("[", "").replace("]", "")));
         assertEquals(Integer.toString(count), fields[1]);
-        assertEquals(callerAddress, fields[2], "The frontend must observe the gateway's allocated public address");
+        assertEquals(callerAddress, fields[2], "The frontend must observe the caller's public address");
     }
 
     String networkDiagnostics() {

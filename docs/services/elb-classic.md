@@ -190,7 +190,10 @@ internet-facing Classic frontends in their selected IPv4 subnets. Protected call
 native VPC routes and a public NAT gateway; the frontend sees that gateway's
 allocated Elastic IP, and its ingress rules must permit that source.
 Both VPCs need their required internet-gateway routes, including each public
-frontend subnet. See [public routing and its limits](../design/vpc-public-routing.md)
+frontend subnet. A client outside every VPC, such as a container on the Docker network that Floci uses, gets the
+address that each node has on that network from Floci's DNS server, for the load balancer's name and for a Route 53
+alias of it. It connects there to any listener, also to one on a port that Floci holds itself, and the frontend's
+ingress rules must permit the client's own address. See [public routing and its limits](../design/vpc-public-routing.md)
 and [node ownership across zones](../design/classic-multiaz.md).
 
 ## Behavior Notes
