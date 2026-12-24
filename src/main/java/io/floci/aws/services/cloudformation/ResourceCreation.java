@@ -10,7 +10,6 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -20,8 +19,8 @@ import java.util.function.Supplier;
  *
  * <p>A resource that only waits for a signal, a wait condition or one with a {@code CreationPolicy}, does not count
  * against the limit while it waits: what sends its signal may be a resource that has yet to start. Custom resources
- * count on their own, as the function of one may wait for a resource beside it. With a limit of 1 they still go one
- * after another, so that the functions of two, which may be the same one, do not meet.
+ * count on their own, as the function of one may wait for a resource beside it. Two of one function never run at once,
+ * whatever the limit: a function that makes what it does not find fails by chance when it runs twice.
  */
 final class ResourceCreation<R> {
 
@@ -43,7 +42,9 @@ final class ResourceCreation<R> {
     /** The resources not started yet, in creation order, each with the dependencies not created yet. */
     private final Map<String, Set<String>> waiting = new LinkedHashMap<>();
     private final int limit;
-    private final Predicate<String> custom;
+    private final Function<String, String> function;
+    /** The functions whose custom resource is being created. */
+    private final Set<String> busy = new HashSet<>();
     private final Kind customs = new Kind();
     private final Kind others = new Kind();
     private final BooleanSupplier stop;
@@ -63,16 +64,17 @@ final class ResourceCreation<R> {
      * @param order the resources, dependencies first; of several that may start, the first here does
      * @param dependencies what each depends on; a dependency that is not in {@code order} is ignored
      * @param limit how many custom resources, and how many others, are created at once
-     * @param custom which of them are custom resources
+     * @param function names the function of a custom resource, and is null for another resource
      * @param stop asked before each resource starts
      * @param onFailure run once, when the first resource fails, to end the waits of those still being created
      * @param workers runs each resource on a thread of its own
      * @param scope what a worker creates its resource in; one that cannot be opened fails the run as the resource would
      */
-    ResourceCreation(List<String> order, Map<String, Set<String>> dependencies, int limit, Predicate<String> custom,
-                     BooleanSupplier stop, Runnable onFailure, Executor workers, Function<Supplier<R>, R> scope) {
+    ResourceCreation(List<String> order, Map<String, Set<String>> dependencies, int limit,
+                     Function<String, String> function, BooleanSupplier stop, Runnable onFailure, Executor workers,
+                     Function<Supplier<R>, R> scope) {
         this.limit = Math.max(1, limit);
-        this.custom = custom;
+        this.function = function;
         this.stop = stop;
         this.onFailure = onFailure;
         this.workers = workers;
@@ -153,7 +155,13 @@ final class ResourceCreation<R> {
     }
 
     private Kind kindOf(String id) {
-        return custom.test(id) ? customs : others;
+        return function.apply(id) == null ? others : customs;
+    }
+
+    // Caller holds the monitor.
+    private boolean hasRoom(String id) {
+        String called = function.apply(id);
+        return called == null ? others.active < limit : customs.active < limit && !busy.contains(called);
     }
 
     /**
@@ -172,7 +180,7 @@ final class ResourceCreation<R> {
             return null;
         }
         for (Map.Entry<String, Set<String>> candidate : waiting.entrySet()) {
-            if (candidate.getValue().isEmpty() && kindOf(candidate.getKey()).active < limit) {
+            if (candidate.getValue().isEmpty() && hasRoom(candidate.getKey())) {
                 if (stop.getAsBoolean()) {
                     stopped = true;
                     return null;
@@ -190,6 +198,9 @@ final class ResourceCreation<R> {
         started++;
         Kind kind = kindOf(id);
         kind.active++;
+        if (kind == customs) {
+            busy.add(function.apply(id));
+        }
         try {
             workers.execute(() -> {
                 R failure = null;
@@ -230,6 +241,7 @@ final class ResourceCreation<R> {
             creating.remove(Thread.currentThread());
             started--;
             kindOf(id).active--;
+            busy.remove(function.apply(id));
             if (thrown != null) {
                 stopped = true;
                 if (abort == null) {
