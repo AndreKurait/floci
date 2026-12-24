@@ -475,11 +475,11 @@ final class MetricMath {
             return fillPeriods.get(fill);
         }
 
-        /** Every period start in [start, end) on the epoch-aligned grid that metric buckets use. */
+        /** Every period start in [start, end) on the grid that metric buckets use, which begins at the start. */
         List<Instant> grid(int period) {
             List<Instant> grid = grids.get(period);
             if (grid == null) {
-                long first = Math.floorDiv(start.getEpochSecond(), period) * period;
+                long first = CloudWatchMetricsService.firstPeriod(start, period);
                 long last = end.minusNanos(1).getEpochSecond();
                 if (first < Instant.MIN.getEpochSecond()) {
                     throw invalid("StartTime is outside the supported time range.");

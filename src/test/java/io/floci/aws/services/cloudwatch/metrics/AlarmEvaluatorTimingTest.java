@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmEvaluationWindow;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.testing.TestTime;
@@ -27,7 +28,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * When an alarm changes state, on a timeline the test moves: the evaluator's own tick (5 s after
- * start, then every 10 s) and the period arithmetic (a datapoint counts once its period is complete
+ * start, then every 10 s) and the period arithmetic (a datapoint counts once its minute is complete
  * and stops counting once it leaves the evaluation range), each asserted just before the instant
  * and at it, with real period lengths and the real service behind the evaluator.
  */
@@ -113,16 +114,86 @@ class AlarmEvaluatorTimingTest {
         assertEquals(0, time.pendingTasks());
     }
 
-    /** One minute, and CloudWatch's default five. */
-    @ParameterizedTest
-    @ValueSource(ints = {60, 300})
-    void aDatapointCountsOnceItsPeriodIsComplete(int period) {
-        putAlarm(period, 1, null, null);
-        breachAt(NOON.plusSeconds(period / 2));
+    @Test
+    void aDatapointCountsOnceItsPeriodIsComplete() {
+        putAlarm(60, 1, null, null);
+        breachAt(NOON.plusSeconds(30));
 
-        time.advanceTo(NOON.plusSeconds(period).minusNanos(1));
+        time.advanceTo(NOON.plusSeconds(60).minusNanos(1));
         evaluate();
         assertEquals("INSUFFICIENT_DATA", state(), "the period holding the datapoint is still accumulating");
+
+        time.advance(ONE_NANO);
+        evaluate();
+        assertEquals("ALARM", state());
+    }
+
+    /** "at the end of minute 5 the alarm evaluates based on data from minutes 1 to 5. Then at the end of minute 6 ...". */
+    @ParameterizedTest
+    @ValueSource(ints = {300, 3600, 10800})
+    void aLongerPeriodMovesOnByAMinute(int period) {
+        putAlarm(period, 1, null, null);
+        breachAt(NOON.plusSeconds(150));
+        Instant counted = NOON.plusSeconds(180 + AlarmEvaluator.SETTLED_SECONDS);
+
+        time.advanceTo(counted.minusNanos(1));
+        evaluate();
+        assertEquals("INSUFFICIENT_DATA", state(), "the minute holding the datapoint has not settled");
+
+        time.advance(ONE_NANO);
+        evaluate();
+        assertEquals("ALARM", state());
+
+        put(20, NOON.plusSeconds(210));
+        time.advance(Duration.ofMinutes(1));
+        evaluate();
+        assertEquals("OK", state(), "both datapoints are in the one period now, and their average is 50");
+    }
+
+    /** Data that comes once an hour clears an alarm with a longer period at once, not when the period is over. */
+    @Test
+    void anAlarmClearsAMinuteAfterItsDataHasCome() {
+        putAlarm(10_800, 1, null, "breaching");
+        evaluate();
+        assertEquals("ALARM", state(), "nothing has been published yet");
+
+        put(20, NOON.plusSeconds(3600));
+        time.advanceTo(NOON.plusSeconds(3660 + AlarmEvaluator.SETTLED_SECONDS));
+        evaluate();
+
+        assertEquals("OK", state());
+    }
+
+    /** "When multi-day alarms are evaluated, CloudWatch takes into account only the metrics up to the current hour". */
+    @Test
+    void aWindowOfMoreThanADayMovesOnByAnHour() {
+        putAlarm(86_400, 2, 1, null);
+        breachAt(NOON.plusSeconds(150));
+        Instant counted = NOON.plusSeconds(3600 + AlarmEvaluator.SETTLED_SECONDS);
+
+        time.advanceTo(counted.minusNanos(1));
+        evaluate();
+        assertEquals("INSUFFICIENT_DATA", state());
+
+        time.advance(ONE_NANO);
+        evaluate();
+        assertEquals("ALARM", state());
+    }
+
+    /** Noon UTC on a Thursday: in Kolkata half past five in the afternoon, in New York seven in the morning. */
+    @ParameterizedTest
+    @CsvSource({"3600,,3600", "3600,Asia/Kolkata,1800", "300,Asia/Kolkata,300", "86400,,43200",
+            "86400,America/New_York,61200", "604800,,302400", "604800,+05:30,282600"})
+    void aWallClockWindowEndsWhereTheClockOfItsZoneBeginsAPeriod(int period, String timezone, int end) {
+        MetricAlarm alarm = alarm(period, 1, null, null);
+        alarm.setEvaluationWindow(
+                new AlarmEvaluationWindow(null, new AlarmEvaluationWindow.WallClockWindow(timezone)));
+        service.putMetricAlarm(alarm, REGION);
+        breachAt(NOON.plusSeconds(150));
+
+        time.advanceTo(NOON.plusSeconds(end + AlarmEvaluator.SETTLED_SECONDS).minusNanos(1));
+        evaluate();
+        assertEquals("INSUFFICIENT_DATA", state());
 
         time.advance(ONE_NANO);
         evaluate();
@@ -212,6 +283,11 @@ class AlarmEvaluatorTimingTest {
     }
 
     private void putAlarm(int period, int evaluationPeriods, Integer datapointsToAlarm, String treatMissingData) {
+        service.putMetricAlarm(alarm(period, evaluationPeriods, datapointsToAlarm, treatMissingData), REGION);
+    }
+
+    private static MetricAlarm alarm(int period, int evaluationPeriods, Integer datapointsToAlarm,
+                                     String treatMissingData) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName(NAME);
         alarm.setNamespace(NAMESPACE);
@@ -225,7 +301,7 @@ class AlarmEvaluatorTimingTest {
         alarm.setComparisonOperator("GreaterThanThreshold");
         alarm.setActionsEnabled(true);
         alarm.setAlarmActions(List.of(ACTION));
-        service.putMetricAlarm(alarm, REGION);
+        return alarm;
     }
 
     private void breachAt(Instant timestamp) {

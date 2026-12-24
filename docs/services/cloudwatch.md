@@ -802,7 +802,11 @@ An existing native rule with the same name is not adopted by a stack.
 
 **Protocol:** Query (XML), JSON 1.0, OTLP/HTTP, and the Prometheus HTTP API ([PromQL](#promql)).
 
-`GetMetricStatistics` and `GetMetricData` exclude samples exactly at `EndTime`, so
+`GetMetricStatistics` and `GetMetricData` begin their first period at `StartTime`, rounded down to its whole minute, as on
+AWS: periods of an hour from 23:18 on give datapoints of 23:18, 00:18 and so on. A period of less than a minute begins at
+a multiple of itself.
+
+Both exclude samples exactly at `EndTime`, so
 adjacent query windows do not count their shared boundary twice. A whole-second sample
 before a fractional-second `EndTime` remains included.
 
@@ -1373,9 +1377,16 @@ A percentile SNS notification uses `StatisticType` `ExtendedStatistic` and names
 Other extended statistics, such as `tm99` or `PR(:300)`, are stored and returned on alarms but
 are not evaluated.
 
-`WarmUpConfiguration`, `EvaluationWindow` and `ActionConfiguration` on a metric alarm, and its
-`ThresholdMetricId`, are stored and returned over Query, JSON and CloudFormation (`AWS::CloudWatch::Alarm`),
-where `Tags` also follow the template. They do not change how the alarm evaluates or what it sends.
+The periods a metric alarm reads slide, as on AWS: the last one ends with the last whole minute, or with the last
+full hour when they span more than a day together, and moves on with it. A one-hour period is 13:07 to 14:07 and then
+13:08 to 14:08. A period of more than a minute ends with a minute that has been over for 30 seconds, so that the
+datapoints of its last minute are there. With an `EvaluationWindow` of `WallClockWindow`, the periods are those of the
+clock in its `Timezone`, UTC without one, and a week begins on Monday. The offset of the zone is the one of today for all
+periods read, also on the days around a change of the clocks.
+
+`WarmUpConfiguration` and `ActionConfiguration` on a metric alarm, and its `ThresholdMetricId`, are stored and returned
+over Query, JSON and CloudFormation (`AWS::CloudWatch::Alarm`), as `EvaluationWindow` is, and there `Tags` also follow
+the template. They do not change how the alarm evaluates or what it sends.
 
 ### PromQL alarms {#promql-alarms}
 
@@ -1666,7 +1677,7 @@ catalog values; this does not infer or fetch a production account's quota.
 expression that yields a time series; the filler is a scalar expression (`FILL(m, 0)`,
 `FILL(m, PERIOD(m) / 60)`), `REPEAT` (the most recent earlier value) or `LINEAR` (interpolation
 between the values on both sides of a gap). A missing value is a period of the requested range,
-on the same epoch-aligned grid the metric's datapoints use, that has no value, so `FILL(m, 0)`
+on the same grid the metric's datapoints use, that has no value, so `FILL(m, 0)`
 over a metric with no data returns zeros for every period. An alarm on such an expression
 therefore evaluates the filled values and does not reach `TreatMissingData`. As AWS warns, a
 period whose datapoints arrive after the alarm evaluates it is filled too, so a FILL alarm on a

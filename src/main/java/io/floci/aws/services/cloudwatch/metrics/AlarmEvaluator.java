@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
+import io.floci.aws.services.cloudwatch.metrics.model.AlarmEvaluationWindow;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -18,6 +19,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -71,6 +73,10 @@ public class AlarmEvaluator {
 
     /** How often the evaluator runs. */
     private static final long TICK_MILLIS = 10_000;
+    /** How long a minute has been over before it is the last one of a longer period. */
+    static final int SETTLED_SECONDS = 30;
+    private static final long HOUR_SECONDS = Duration.ofHours(1).toSeconds();
+    private static final long DAY_SECONDS = Duration.ofDays(1).toSeconds();
     /** How many accounts' PromQL alarms run at once. */
     private static final int PROMQL_THREADS = 4;
     /**
@@ -242,9 +248,10 @@ public class AlarmEvaluator {
      * back is precisely what makes that branch reachable, so widening the query narrows how often
      * the fallback applies without changing what any of its modes mean.</p>
      *
-     * <p>Only <em>complete</em> periods are considered; the period still accumulating right now
+     * <p>Only <em>complete</em> minutes are considered; the one still accumulating right now
      * is excluded, since data for it typically has not arrived yet and counting it would make it
-     * look missing on nearly every tick even under perfectly healthy reporting.</p>
+     * look missing on nearly every tick even under perfectly healthy reporting. {@link #windowEnd}
+     * says where the last period ends.</p>
      */
     void evaluate(MetricAlarm alarm) {
         if (!isEvaluable(alarm)) {
@@ -260,11 +267,8 @@ public class AlarmEvaluator {
         int period = math == null ? alarm.getPeriod() : math.alarmPeriod(band);
         int evaluationPeriods = alarm.getEvaluationPeriods();
         int range = evaluationRange(evaluationPeriods);
-        long nowBucket = (clock.instant().getEpochSecond() / period) * period;
-        long lastCompleteBucket = nowBucket - period;
-        long oldestBucket = lastCompleteBucket - (long) period * (range - 1);
-        Instant start = Instant.ofEpochSecond(oldestBucket);
-        Instant end = Instant.ofEpochSecond(lastCompleteBucket + period);
+        Instant end = windowEnd(alarm, period);
+        Instant start = end.minusSeconds((long) period * range);
         Map<Instant, Double> samples = new HashMap<>();
         Map<Instant, Double> sampleCounts = new HashMap<>();
         if (math == null) {
@@ -291,8 +295,7 @@ public class AlarmEvaluator {
         Double[] buckets = new Double[range];
         Double[] bucketSampleCounts = new Double[range];
         for (Map.Entry<Instant, Double> sample : samples.entrySet()) {
-            long bucket = (sample.getKey().getEpochSecond() / period) * period;
-            int index = (int) ((bucket - oldestBucket) / period);
+            int index = (int) Math.floorDiv(sample.getKey().getEpochSecond() - start.getEpochSecond(), period);
             if (index >= 0 && index < range) {
                 buckets[index] = sample.getValue();
                 bucketSampleCounts[index] = sampleCounts.get(sample.getKey());
@@ -365,6 +368,32 @@ public class AlarmEvaluator {
         // Read back rather than trust the local newState: a concurrent SetAlarmState can hold the
         // write above, and dispatch must follow what actually landed, not what this tick computed.
         dispatchWhileInAlarm(alarm.getAlarmName(), latestValue, region);
+    }
+
+    /**
+     * Where the last period that counts ends. The window slides, as the guide's "Alarm evaluation window" page has it:
+     * it ends with a whole minute and moves on by one each minute, or by an hour when it is longer than a day. A
+     * {@code WallClockWindow} ends where the clock of its time zone begins a period, a week's on Monday. A period of less
+     * than a minute begins at a multiple of itself.
+     *
+     * <p>A period of several minutes ends with a minute that has been over for {@link #SETTLED_SECONDS}. Its datapoints
+     * come a little after it, and without them a sum would be too small for a moment, each minute anew.
+     */
+    private Instant windowEnd(MetricAlarm alarm, int period) {
+        long now = clock.instant().getEpochSecond() - (period > 60 ? SETTLED_SECONDS : 0);
+        AlarmEvaluationWindow window = alarm.getEvaluationWindow();
+        if (window == null || window.wallClockWindow() == null) {
+            long step = (long) period * alarm.getEvaluationPeriods() > DAY_SECONDS ? HOUR_SECONDS : Math.min(period, 60);
+            return Instant.ofEpochSecond(Math.floorDiv(now, step) * step);
+        }
+        String timezone = window.wallClockWindow().timezone();
+        long ahead = timezone == null ? 0
+                : ZoneId.of(timezone).getRules().getOffset(Instant.ofEpochSecond(now)).getTotalSeconds();
+        if (period == 7 * DAY_SECONDS) {
+            // The epoch began on a Thursday.
+            ahead += 3 * DAY_SECONDS;
+        }
+        return Instant.ofEpochSecond(Math.floorDiv(now + ahead, period) * period - ahead);
     }
 
     private void dispatchWhileInAlarm(String alarmName, double metricValue, String region) {

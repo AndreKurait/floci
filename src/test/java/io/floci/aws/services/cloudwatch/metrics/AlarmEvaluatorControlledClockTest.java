@@ -10,7 +10,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
@@ -66,13 +65,14 @@ class AlarmEvaluatorControlledClockTest {
         verify(scheduler).shutdownNow();
     }
 
+    /** A period of five minutes ends with each minute, once that has been over for half of one. */
     @ParameterizedTest
-    @ValueSource(ints = {60, 300})
-    void aReadingEntersTheEvaluationOnlyWhenItsWholePeriodCompletes(int period) {
+    @CsvSource({"60,60", "300,210"})
+    void aReadingEntersTheEvaluationOnlyWhenItsWholeMinuteCompletes(int period, int counted) {
         alarm(period, 1, null);
         datum(80, START.plusSeconds(period / 2));
 
-        clock.advance(Duration.ofSeconds(period).minusNanos(1));
+        clock.advance(Duration.ofSeconds(counted).minusNanos(1));
         evaluator.evaluateAll();
         assertEquals("INSUFFICIENT_DATA", state());
         assertEquals(List.of(), dispatched);
