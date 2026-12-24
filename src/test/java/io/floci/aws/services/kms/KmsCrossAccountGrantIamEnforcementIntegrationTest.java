@@ -105,6 +105,29 @@ class KmsCrossAccountGrantIamEnforcementIntegrationTest {
     }
 
     @Test
+    void aGrantOnAnotherAccountsKeyAuthorizesDeriveSharedSecretToo() {
+        String userName = "derive-" + UUID.randomUUID().toString().substring(0, 8);
+        EnforcementFixtures.UserCredentials user = granteeUser(userName, "");
+        String userArn = "arn:aws:iam::" + GRANTEE + ":user/" + userName;
+        String keyArn = keyAgreementKey();
+        String publicKey = kms(OWNER, "GetPublicKey", "{\"KeyId\":\"" + keyArn + "\"}")
+                .then().statusCode(200).extract().path("PublicKey");
+        String derive = "{\"KeyId\":\"" + keyArn + "\",\"KeyAgreementAlgorithm\":\"ECDH\",\"PublicKey\":\""
+                + publicKey + "\"}";
+
+        kms(user.accessKeyId(), "DeriveSharedSecret", derive)
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        grant(keyArn, userArn, "[\"DeriveSharedSecret\"]");
+        kms(user.accessKeyId(), "DeriveSharedSecret", derive)
+                .then().statusCode(200).body("SharedSecret", notNullValue()).body("KeyId", equalTo(keyArn));
+    }
+
+    private static String keyAgreementKey() {
+        return kms(OWNER, "CreateKey", "{\"KeyUsage\":\"KEY_AGREEMENT\",\"KeySpec\":\"ECC_NIST_P256\"}")
+                .then().statusCode(200).extract().path("KeyMetadata.Arn");
+    }
+
+    @Test
     void aDecryptNamingNoKeyIsAuthorizedAgainstTheKeyThatEncryptedTheCiphertextInItsOwnersAccount() {
         // Decrypt's KeyId is optional: "AWS KMS gets the KMS key that was used to encrypt the data from
         // metadata in the ciphertext blob" (Decrypt API reference), and kms:Decrypt is authorized on that

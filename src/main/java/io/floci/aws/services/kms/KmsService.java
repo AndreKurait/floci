@@ -1764,7 +1764,7 @@ public class KmsService implements ResourceProvider {
     public static final Set<String> GRANT_ACTIONS = Set.of(
             "DescribeKey", "Encrypt", "Decrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext",
             "GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext", "Sign", "Verify",
-            "GenerateMac", "VerifyMac", "GetPublicKey", "CreateGrant", "RetireGrant");
+            "GenerateMac", "VerifyMac", "GetPublicKey", "DeriveSharedSecret", "CreateGrant", "RetireGrant");
 
     /** Grant operations whose constraints are checked against the request's encryption context. */
     private static final Set<String> CONTEXT_BOUND_ACTIONS = Set.of(
