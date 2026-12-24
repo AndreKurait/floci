@@ -637,8 +637,8 @@ ASKED_NOTHING = {
     *(f"{name} {operation}" for operation in ("create", "delete") for name in (
         "AWS::CDK::Metadata", "AWS::CloudFormation::CustomResource", "AWS::CloudFormation::WaitCondition",
         "AWS::CloudFormation::WaitConditionHandle", "AWS::ElasticLoadBalancingV2::ListenerCertificate",
-        "AWS::IAM::AccessKey", "AWS::IAM::UserToGroupAddition", "AWS::Redshift::ClusterSecurityGroup",
-        "AWS::Route53::RecordSetGroup", "Custom::DynamoDBReplica")),
+        "AWS::IAM::AccessKey", "AWS::IAM::UserToGroupAddition", "AWS::LakeFormation::TagAssociation",
+        "AWS::Redshift::ClusterSecurityGroup", "AWS::Route53::RecordSetGroup", "Custom::DynamoDBReplica")),
     "AWS::ApiGateway::Account delete", "AWS::AppSync::GraphQLSchema delete", "AWS::EMR::Step delete"}
 
 
