@@ -7,6 +7,7 @@ import com.github.dockerjava.core.command.LogContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -16,7 +17,8 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.core.docker.ContainerDetector;
@@ -60,7 +62,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
     private final ContainerLogStreamer logStreamer;
     private final EmulatorConfig config;
     private final ContainerDetector containerDetector;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final ObjectMapper mapper;
     private final SageMakerGpuResolver gpuResolver;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
@@ -85,23 +87,24 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
 
     SageMakerTrainingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                             ContainerLogStreamer logStreamer, EmulatorConfig config,
-                            ContainerDetector containerDetector, S3Service s3Service, ObjectMapper mapper,
+                            ContainerDetector containerDetector, ServiceRoleS3Access s3Access, ObjectMapper mapper,
                             SageMakerGpuResolver gpuResolver) {
-        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, s3Service, mapper,
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, s3Access, mapper,
                 gpuResolver, null);
     }
 
     @Inject
     public SageMakerTrainingRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                    ContainerLogStreamer logStreamer, EmulatorConfig config,
-                                   ContainerDetector containerDetector, S3Service s3Service, ObjectMapper mapper,
-                                   SageMakerGpuResolver gpuResolver, SageMakerImagePullService imagePulls) {
+                                   ContainerDetector containerDetector, ServiceRoleS3Access s3Access,
+                                   ObjectMapper mapper, SageMakerGpuResolver gpuResolver,
+                                   SageMakerImagePullService imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.config = config;
         this.containerDetector = containerDetector;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.mapper = mapper;
         this.gpuResolver = gpuResolver;
         this.imagePulls = imagePulls;
@@ -377,7 +380,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/inputdataconfig.json",
                     mapper.writeValueAsBytes(inputDataConfig(job.inputDataConfig)));
             for (Map<String, Object> channel : job.inputDataConfig) {
-                copyChannelObjects(tar, channel);
+                copyChannelObjects(tar, job, channel);
             }
         }
         byte[] tarData = out.toByteArray();
@@ -398,7 +401,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
     }
 
     @SuppressWarnings("unchecked")
-    private void copyChannelObjects(TarArchiveOutputStream tar, Map<String, Object> channel) throws Exception {
+    private void copyChannelObjects(TarArchiveOutputStream tar, TrainingJobResource job, Map<String, Object> channel)
+            throws Exception {
         String channelName = String.valueOf(channel.get("ChannelName"));
         Object dataSource = channel.get("DataSource");
         if (!(dataSource instanceof Map<?, ?> ds)) {
@@ -410,15 +414,14 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         }
         String s3Uri = String.valueOf(s3ds.get("S3Uri"));
         S3Uri uri = S3Uri.parse(s3Uri);
-        List<S3Object> objects = uri.key().isBlank()
-                ? s3Service.listObjects(uri.bucket(), "", null, 1000)
-                : s3Service.listObjects(uri.bucket(), uri.key(), null, 1000);
-        for (S3Object object : objects) {
-            S3Object full = s3Service.getObject(uri.bucket(), object.getKey());
+        ServiceRole role = executionRole(job);
+        String prefix = uri.key().isBlank() ? "" : uri.key();
+        for (S3Object object : s3Access.list(role, job.region, uri.bucket(), prefix)) {
             String relative = relativeToPrefix(uri.key(), object.getKey());
             String safeRelative = safeRelativePath(relative);
             if (safeRelative != null && !safeRelative.isBlank()) {
-                SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + safeRelative, full.getData());
+                SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + safeRelative,
+                        s3Access.read(role, job.region, uri.bucket(), object.getKey(), null).getData());
             }
         }
     }
@@ -496,12 +499,19 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         return Duration.ZERO;
     }
 
-    private String uploadModelArtifacts(String containerId, TrainingJobResource job) throws Exception {
+    /** The role SageMaker reads the job's input and writes its output as. */
+    private static ServiceRole executionRole(TrainingJobResource job) {
+        return new ServiceRole(job.roleArn, job.accountId, ServicePrincipals.of("sagemaker"), job.trainingJobArn);
+    }
+
+    String uploadModelArtifacts(String containerId, TrainingJobResource job) throws Exception {
         byte[] data = modelTarGz(containerId);
         S3Uri out = S3Uri.parse(String.valueOf(job.outputDataConfig.get("S3OutputPath")));
         String prefix = out.key().isBlank() ? "" : (out.key().endsWith("/") ? out.key() : out.key() + "/");
         String key = prefix + job.trainingJobName + "/output/model.tar.gz";
-        s3Service.putObject(out.bucket(), key, data, "application/x-tar", Map.of());
+        String kmsKeyId = job.outputDataConfig.get("KmsKeyId") instanceof String given && !given.isBlank() ? given
+                : null;
+        s3Access.write(executionRole(job), job.region, out.bucket(), key, data, "application/x-tar", kmsKeyId);
         return "s3://" + out.bucket() + "/" + key;
     }
 

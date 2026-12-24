@@ -1,0 +1,167 @@
+package io.floci.aws.services.s3;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.S3Object;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+/**
+ * Lists, reads and writes S3 objects as the role a service assumes to act for a customer, such as the execution role
+ * SageMaker reads a training job's input as. The role has to be one of the account the service acts for and to trust
+ * the service, and each call is decided as the same request made directly by the role is: by the role's policies and
+ * the bucket's, with the use of the AWS KMS key an object is encrypted with. A refusal is an {@code AccessDenied}, as
+ * S3 answers it. With IAM enforcement off nothing is checked.
+ */
+@ApplicationScoped
+public class ServiceRoleS3Access {
+
+    private static final String ACCESS_DENIED = "AccessDenied";
+    private static final String KMS_ENCRYPTION = "aws:kms";
+    private static final int PAGE_SIZE = 1000;
+
+    private final EmulatorConfig config;
+    private final ServiceRoleAuthorizer serviceRoles;
+    private final RoleResourceAccessAuthorizer roleAccess;
+    private final IamConditionContextResolver conditions;
+    private final IamService iam;
+    private final S3Service s3;
+
+    @Inject
+    public ServiceRoleS3Access(EmulatorConfig config, ServiceRoleAuthorizer serviceRoles,
+                               RoleResourceAccessAuthorizer roleAccess, IamConditionContextResolver conditions,
+                               IamService iam, S3Service s3) {
+        this.config = config;
+        this.serviceRoles = serviceRoles;
+        this.roleAccess = roleAccess;
+        this.conditions = conditions;
+        this.iam = iam;
+        this.s3 = s3;
+    }
+
+    /** The object {@code key} of {@code bucket} with its content, or its version {@code versionId}, null for none. */
+    public S3Object read(ServiceRole role, String region, String bucket, String key, String versionId) {
+        return as(role, region, () -> {
+            if (!enforced()) {
+                return versionId == null ? s3.getObject(bucket, key) : s3.getObject(bucket, key, versionId);
+            }
+            String action = S3ObjectActions.forVersion("s3:GetObject", versionId);
+            String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);
+            require(role, action, object, region, conditions.objectVersionConditions(action, object, versionId));
+            return s3.getObjectAs(session(role), bucket, key, versionId);
+        });
+    }
+
+    /** Every object of {@code bucket} under {@code prefix}, without its content. */
+    public List<S3Object> list(ServiceRole role, String region, String bucket, String prefix) {
+        return as(role, region, () -> {
+            if (enforced()) {
+                require(role, "s3:ListBucket", S3ResourceArns.bucket(s3.bucketPartition(bucket), bucket), region,
+                        S3ConditionKeys.listing(prefix));
+            }
+            List<S3Object> objects = new ArrayList<>();
+            String continuationToken = null;
+            do {
+                S3Service.ListObjectsResult page = s3.listObjectsWithPrefixes(bucket, prefix, null, PAGE_SIZE,
+                        continuationToken, null);
+                objects.addAll(page.objects());
+                continuationToken = page.isTruncated() ? page.nextContinuationToken() : null;
+            } while (continuationToken != null);
+            return objects;
+        });
+    }
+
+    /**
+     * Writes {@code data} as the object {@code key} of {@code bucket}, encrypted with the AWS KMS key {@code kmsKeyId}
+     * names, or, when it is null, as the bucket encrypts by default.
+     */
+    public void write(ServiceRole role, String region, String bucket, String key, byte[] data, String contentType,
+                      String kmsKeyId) {
+        as(role, region, () -> {
+            requireWrite(role, region, bucket, key, kmsKeyId);
+            return s3.putObject(bucket, key, data, contentType, Map.of(), writtenBy(role, kmsKeyId));
+        });
+    }
+
+    /** Refuses the very request the write is, with the encryption it names. */
+    private void requireWrite(ServiceRole role, String region, String bucket, String key, String kmsKeyId) {
+        if (!enforced()) {
+            return;
+        }
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("Bucket", bucket).put("Key", key);
+        if (kmsKeyId != null) {
+            request.put("ServerSideEncryption", KMS_ENCRYPTION).put("SSEKMSKeyId", kmsKeyId);
+        }
+        roleAccess.requestRefusal(role.arn(), "s3:PutObject", SentRequest.json(request), s3.bucketPartition(bucket),
+                region, role.accountId()).ifPresent(refusal -> {
+                    throw denied(refusal);
+                });
+    }
+
+    private PutObjectOptions writtenBy(ServiceRole role, String kmsKeyId) {
+        PutObjectOptions options = new PutObjectOptions();
+        if (enforced()) {
+            options.withCallerRole(role.arn());
+        }
+        return kmsKeyId == null ? options
+                : options.withServerSideEncryption(KMS_ENCRYPTION).withSseKmsKeyId(kmsKeyId);
+    }
+
+    private boolean enforced() {
+        return config.services().iam().enforcementEnabled();
+    }
+
+    /**
+     * Runs {@code call} in the account and Region the service acts in, with IAM enforcement on once {@code role} may be
+     * assumed there.
+     */
+    private <T> T as(ServiceRole role, String region, Supplier<T> call) {
+        if (enforced()) {
+            if (role.arn() == null || role.arn().isBlank() || role.accountId() == null) {
+                throw denied("No role is configured to use Amazon S3 as.");
+            }
+            serviceRoles.refusal(role.arn(), role.accountId(), role.servicePrincipal(), role.sourceArn(), List.of())
+                    .ifPresent(refusal -> {
+                        throw denied(refusal);
+                    });
+        }
+        return role.accountId() == null ? call.get() : RequestScopes.callAsService(role.accountId(), region, call);
+    }
+
+    private void require(ServiceRole role, String action, String resource, String region,
+                         Map<String, List<String>> requestKeys) {
+        roleAccess.refusal(role.arn(), action, resource, region,
+                conditions.withResourceContext(requestKeys == null ? Map.of() : requestKeys, action, resource))
+                .ifPresent(refusal -> {
+                    throw denied(refusal);
+                });
+    }
+
+    /** The role as the session S3 asks AWS KMS for the key of an object as: a role no request is signed by. */
+    private Caller.Session session(ServiceRole role) {
+        IamRole held = roleAccess.role(role.arn()).orElseThrow(() ->
+                denied("The role " + role.arn() + " does not exist."));
+        return new Caller.Session(iam.resolvePrincipalContext(held.getArn()), roleAccess.serviceSession(held));
+    }
+
+    private static AwsException denied(String reason) {
+        return new AwsException(ACCESS_DENIED, reason, 403);
+    }
+}

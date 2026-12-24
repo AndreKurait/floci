@@ -1,6 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
@@ -11,7 +12,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.StateDirectories;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -48,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -55,9 +59,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SageMakerArchiveRetryTest {
+    private static final String REGION = "us-east-1";
+    private static final ServiceRole MODEL_ROLE = new ServiceRole("arn:aws:iam::000000000000:role/model",
+            "000000000000", "sagemaker.amazonaws.com", "arn:aws:sagemaker:us-east-1:000000000000:*");
+    private static final ServiceRole JOB_ROLE = new ServiceRole("arn:aws:iam::000000000000:role/training",
+            "000000000000", "sagemaker.amazonaws.com",
+            "arn:aws:sagemaker:us-east-1:000000000000:training-job/retry-training");
+
     private final DockerClient docker = mock(DockerClient.class);
     private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-    private final S3Service s3 = mock(S3Service.class);
+    private final ServiceRoleS3Access s3 = mock(ServiceRoleS3Access.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final DockerArchiveUploadFixture uploads = new DockerArchiveUploadFixture(docker, "container");
     private final byte[] payload = "model-data".repeat(2000).getBytes(StandardCharsets.UTF_8);
@@ -80,16 +91,19 @@ class SageMakerArchiveRetryTest {
                 mock(ContainerDetector.class), s3, mapper, mock(SageMakerGpuResolver.class));
         job = new TrainingJobResource();
         job.trainingJobName = "retry-training";
-        job.region = "us-east-1";
+        job.region = REGION;
+        job.accountId = JOB_ROLE.accountId();
+        job.roleArn = JOB_ROLE.arn();
+        job.trainingJobArn = JOB_ROLE.sourceArn();
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
         job.hyperParameters = Map.of("epochs", "3");
         job.inputDataConfig = List.of(Map.of("ChannelName", "train", "DataSource",
                 Map.of("S3DataSource", Map.of("S3Uri", "s3://bucket/input/"))));
         S3Object input = new S3Object("bucket", "input/nested/data.csv", payload, "text/plain");
-        when(s3.getObject("bucket", "model.bin"))
+        when(s3.read(MODEL_ROLE, REGION, "bucket", "model.bin", null))
                 .thenReturn(new S3Object("bucket", "model.bin", payload, "application/octet-stream"));
-        when(s3.listObjects("bucket", "input/", null, 1000)).thenReturn(List.of(input));
-        when(s3.getObject("bucket", "input/nested/data.csv")).thenReturn(input);
+        when(s3.list(JOB_ROLE, REGION, "bucket", "input/")).thenReturn(List.of(input));
+        when(s3.read(JOB_ROLE, REGION, "bucket", "input/nested/data.csv", null)).thenReturn(input);
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn("container");
         when(lifecycle.getDockerClient()).thenReturn(docker);
     }
@@ -105,11 +119,11 @@ class SageMakerArchiveRetryTest {
     void modelUploadRetriesWithTheCompleteArchive(int consumed) throws Exception {
         failTransport(consumed);
 
-        manager.copyModelData("container", "s3://bucket/model.bin", 0);
+        manager.copyModelData("container", MODEL_ROLE, REGION, "s3://bucket/model.bin", 0);
 
         assertRetried();
         assertArchive(Map.of("opt/ml/model/model.bin", payload));
-        verify(s3).getObject("bucket", "model.bin");
+        verify(s3).read(MODEL_ROLE, REGION, "bucket", "model.bin", null);
     }
 
     @ParameterizedTest
@@ -128,8 +142,26 @@ class SageMakerArchiveRetryTest {
                 "{\"train\":{\"ContentType\":\"application/octet-stream\",\"TrainingInputMode\":\"File\"}}"
                         .getBytes(StandardCharsets.UTF_8),
                 "opt/ml/input/data/train/nested/data.csv", payload));
-        verify(s3).listObjects("bucket", "input/", null, 1000);
-        verify(s3).getObject("bucket", "input/nested/data.csv");
+        verify(s3).list(JOB_ROLE, REGION, "bucket", "input/");
+        verify(s3).read(JOB_ROLE, REGION, "bucket", "input/nested/data.csv", null);
+    }
+
+    // Catches: a job's output written as nobody in particular, so that a role without access to the bucket writes it.
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "alias/artifacts")
+    void theModelArtifactsAreWrittenAsTheJobsRoleWithTheKeyItNames(String kmsKeyId) throws Exception {
+        CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
+        when(docker.copyArchiveFromContainerCmd("container", "/opt/ml/model")).thenReturn(copy);
+        when(copy.exec()).thenReturn(new ByteArrayInputStream(new byte[1024]));
+        job.outputDataConfig = kmsKeyId == null ? Map.of("S3OutputPath", "s3://artifacts/runs")
+                : Map.of("S3OutputPath", "s3://artifacts/runs", "KmsKeyId", kmsKeyId);
+
+        assertEquals("s3://artifacts/runs/retry-training/output/model.tar.gz",
+                runner.uploadModelArtifacts("container", job));
+
+        verify(s3).write(eq(JOB_ROLE), eq(REGION), eq("artifacts"), eq("runs/retry-training/output/model.tar.gz"),
+                any(byte[].class), eq("application/x-tar"), eq(kmsKeyId));
     }
 
     @Test
@@ -139,15 +171,15 @@ class SageMakerArchiveRetryTest {
             SageMakerEndpointManager.addFile(tar, "nested/model.bin", payload);
             SageMakerEndpointManager.addFile(tar, "../escaped.bin", payload);
         }
-        when(s3.getObject("bucket", "model.tar.gz"))
+        when(s3.read(MODEL_ROLE, REGION, "bucket", "model.tar.gz", null))
                 .thenReturn(new S3Object("bucket", "model.tar.gz", out.toByteArray(), "application/gzip"));
         failTransport(73);
 
-        manager.copyModelData("container", "s3://bucket/model.tar.gz", 0);
+        manager.copyModelData("container", MODEL_ROLE, REGION, "s3://bucket/model.tar.gz", 0);
 
         assertRetried();
         assertArchive(Map.of("opt/ml/model/nested/model.bin", payload));
-        verify(s3).getObject("bucket", "model.tar.gz");
+        verify(s3).read(MODEL_ROLE, REGION, "bucket", "model.tar.gz", null);
     }
 
     @ParameterizedTest
@@ -177,8 +209,9 @@ class SageMakerArchiveRetryTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void sourceFailureDoesNotReachDocker(boolean training) {
-        when(s3.getObject("bucket", "model.bin")).thenThrow(new IllegalArgumentException("source unavailable"));
-        when(s3.getObject("bucket", "input/nested/data.csv"))
+        when(s3.read(MODEL_ROLE, REGION, "bucket", "model.bin", null))
+                .thenThrow(new IllegalArgumentException("source unavailable"));
+        when(s3.read(JOB_ROLE, REGION, "bucket", "input/nested/data.csv", null))
                 .thenThrow(new IllegalArgumentException("source unavailable"));
 
         IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () -> copy(training));
@@ -208,8 +241,10 @@ class SageMakerArchiveRetryTest {
         CountDownLatch reported = new CountDownLatch(1);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "retry-endpoint";
-        endpoint.region = "us-east-1";
+        endpoint.region = REGION;
+        endpoint.accountId = MODEL_ROLE.accountId();
         ModelResource model = new ModelResource();
+        model.executionRoleArn = MODEL_ROLE.arn();
         model.primaryContainer = Map.of("Image", "busybox:stable", "ModelDataUrl", "s3://bucket/model.bin");
         when(service.modelForEndpoint(endpoint)).thenReturn(model);
         doAnswer(invocation -> {
@@ -240,7 +275,7 @@ class SageMakerArchiveRetryTest {
         if (training) {
             runner.copyTrainingInput("container", job, 0);
         } else {
-            manager.copyModelData("container", "s3://bucket/model.bin", 0);
+            manager.copyModelData("container", MODEL_ROLE, REGION, "s3://bucket/model.bin", 0);
         }
     }
 

@@ -14,7 +14,8 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.testing.ParallelLocks;
@@ -124,7 +125,7 @@ class SageMakerEndpointManagerTest {
         when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
         EmulatorConfig config = StateDirectories.config();
         SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                config, mock(ContainerDetector.class), mock(S3Service.class));
+                config, mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
         SageMakerService service = mock(SageMakerService.class);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "labelled";
@@ -164,7 +165,7 @@ class SageMakerEndpointManagerTest {
         EmulatorConfig config = StateDirectories.config();
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                config, mock(ContainerDetector.class), mock(S3Service.class));
+                config, mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
         SageMakerService service = mock(SageMakerService.class);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "keyless";
@@ -222,7 +223,7 @@ class SageMakerEndpointManagerTest {
             when(lifecycleManager.startCreated(anyString(), any())).thenAnswer(invocation -> new ContainerInfo(
                     invocation.getArgument(0), Map.of(8080, new EndpointInfo("127.0.0.1", ping.getAddress().getPort()))));
             SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                    StateDirectories.config(), mock(ContainerDetector.class), mock(S3Service.class));
+                    StateDirectories.config(), mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
             SageMakerService service = mock(SageMakerService.class);
             ModelResource model = new ModelResource();
             model.primaryContainer.put("Image", "example/serve:1");
@@ -267,7 +268,7 @@ class SageMakerEndpointManagerTest {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(mock(ContainerBuilder.class),
-                lifecycleManager, config, mock(ContainerDetector.class), mock(S3Service.class));
+                lifecycleManager, config, mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "leftover";
         endpoint.region = "us-east-1";
@@ -289,8 +290,9 @@ class SageMakerEndpointManagerTest {
         when(lifecycleManager.createWithCredentials(spec, null, source)).thenThrow(new IllegalStateException("stop"));
         SageMakerImagePullService imagePulls = mock(SageMakerImagePullService.class);
         EndpointResource endpoint = pullingEndpoint();
-        when(imagePulls.pull(eq("000000000000"), eq("arn:aws:iam::000000000000:role/model"), eq(endpoint.endpointArn),
-                eq("example/serve:1"), any())).thenAnswer(invocation -> {
+        when(imagePulls.pull(eq("000000000000"), eq("arn:aws:iam::000000000000:role/model"),
+                eq("arn:aws:sagemaker:us-east-1:000000000000:*"), eq("example/serve:1"), any()))
+                .thenAnswer(invocation -> {
                     Function<Supplier<AuthConfig>, String> create = invocation.getArgument(4);
                     return create.apply(source);
                 });
@@ -318,6 +320,31 @@ class SageMakerEndpointManagerTest {
         verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
     }
 
+    // Catches: the model's data read as nobody in particular, so that an execution role without access to it serves it.
+    @Test
+    void anEndpointReadsTheModelsDataAsItsExecutionRole() throws InterruptedException {
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.create(any())).thenReturn("container");
+        SageMakerImagePullService imagePulls = mock(SageMakerImagePullService.class);
+        when(imagePulls.pull(anyString(), any(), anyString(), anyString(), any())).thenAnswer(invocation -> {
+            Function<Supplier<AuthConfig>, String> create = invocation.getArgument(4);
+            return create.apply(null);
+        });
+        ServiceRoleS3Access s3Access = mock(ServiceRoleS3Access.class);
+        when(s3Access.read(new ServiceRole("arn:aws:iam::000000000000:role/model", "000000000000",
+                        "sagemaker.amazonaws.com", "arn:aws:sagemaker:us-east-1:000000000000:*"),
+                "us-east-1", "models", "a/model.tar.gz", null))
+                .thenThrow(new AwsException("AccessDenied", "The role may not read the model", 403));
+        EndpointResource endpoint = pullingEndpoint();
+
+        startAndAwait(pullingManager(lifecycleManager, new ContainerSpec("example/serve:1"), imagePulls, s3Access),
+                endpoint, "s3://models/a/model.tar.gz");
+
+        assertEquals("Failed", endpoint.endpointStatus);
+        assertEquals("The role may not read the model", endpoint.failureReason);
+        verify(lifecycleManager, never()).startCreated(any(), any());
+    }
+
     private static EndpointResource pullingEndpoint() {
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "pulled";
@@ -329,20 +356,31 @@ class SageMakerEndpointManagerTest {
 
     private static SageMakerEndpointManager pullingManager(ContainerLifecycleManager lifecycleManager,
                                                            ContainerSpec spec, SageMakerImagePullService imagePulls) {
+        return pullingManager(lifecycleManager, spec, imagePulls, mock(ServiceRoleS3Access.class));
+    }
+
+    private static SageMakerEndpointManager pullingManager(ContainerLifecycleManager lifecycleManager,
+                                                           ContainerSpec spec, SageMakerImagePullService imagePulls,
+                                                           ServiceRoleS3Access s3Access) {
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         return new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                StateDirectories.config(), mock(ContainerDetector.class), mock(S3Service.class),
-                imagePulls);
+                StateDirectories.config(), mock(ContainerDetector.class), s3Access, imagePulls);
     }
 
     private static void startAndAwait(SageMakerEndpointManager manager, EndpointResource endpoint)
             throws InterruptedException {
+        startAndAwait(manager, endpoint, null);
+    }
+
+    private static void startAndAwait(SageMakerEndpointManager manager, EndpointResource endpoint,
+                                      String modelDataUrl) throws InterruptedException {
         SageMakerService service = mock(SageMakerService.class);
         ModelResource model = new ModelResource();
         model.primaryContainer.put("Image", "example/serve:1");
+        model.primaryContainer.put("ModelDataUrl", modelDataUrl);
         model.executionRoleArn = "arn:aws:iam::000000000000:role/model";
         when(service.modelForEndpoint(endpoint)).thenReturn(model);
         CountDownLatch published = new CountDownLatch(1);
@@ -554,7 +592,7 @@ class SageMakerEndpointManagerTest {
             when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
             when(lifecycle.getDockerClient()).thenReturn(docker);
             manager = new SageMakerEndpointManager(containerBuilder, lifecycle, config,
-                    mock(ContainerDetector.class), mock(S3Service.class));
+                    mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
             ModelResource model = new ModelResource();
             model.primaryContainer.put("Image", "example/serve:1");
             when(service.modelForEndpoint(any())).thenReturn(model);
@@ -602,6 +640,7 @@ class SageMakerEndpointManagerTest {
 
     private static SageMakerEndpointManager manager() {
         return new SageMakerEndpointManager(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class), mock(S3Service.class));
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class),
+                mock(ServiceRoleS3Access.class));
     }
 }

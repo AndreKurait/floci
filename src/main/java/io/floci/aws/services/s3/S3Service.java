@@ -3498,6 +3498,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return getObject(bucketName, key, versionId, BodyReader.CALLER);
     }
 
+    /** {@link #getObject(String, String, String)} for {@code reader}, as {@link #openObjectAs} reads it. */
+    public S3Object getObjectAs(Caller.Session reader, String bucketName, String key, String versionId) {
+        return getObject(bucketName, key, versionId, new BodyReader(Objects.requireNonNull(reader), null));
+    }
+
     private S3Object getObject(String bucketName, String key, String versionId, BodyReader reader) {
         S3Object object = readStoredBody(bucketName, key, versionId);
         reader.requireAdmitted(object);

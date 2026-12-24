@@ -125,6 +125,21 @@ and the repository policy are evaluated for the pull. A job or endpoint without 
 `AccessDeniedException` naming what is missing, and its image is not taken from the local image cache. Images outside
 ECR are unaffected.
 
+## S3 access under IAM enforcement
+
+With IAM enforcement on, SageMaker uses S3 as the same role: an endpoint reads its model's `ModelDataUrl` as the model's
+`ExecutionRoleArn` (`s3:GetObject`), and a training job lists and reads its input channels and writes
+`model.tar.gz` as its `RoleArn` (`s3:ListBucket`, `s3:GetObject`, `s3:PutObject`), as in the
+[execution role permissions](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html) AWS gives. A job's
+[`OutputDataConfig.KmsKeyId`](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_OutputDataConfig.html), a
+key or an alias, encrypts `model.tar.gz`, with enforcement on or off, and the role has to be allowed to use it. The
+role's policies, the bucket's policy and the KMS key of an encrypted object decide each call. An endpoint or job whose role is
+missing, does not trust `sagemaker.amazonaws.com` or may not make the call fails with the reason in `FailureReason`.
+
+The role's trust policy is evaluated with the
+[`aws:SourceArn`](https://docs.aws.amazon.com/sagemaker/latest/dg/security-confused-deputy-prevention.html) AWS documents:
+the training job's ARN for a job, and `arn:aws:sagemaker:<region>:<account>:*`, not the endpoint's ARN, for an endpoint.
+
 ## Endpoint hosting
 
 `CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`.

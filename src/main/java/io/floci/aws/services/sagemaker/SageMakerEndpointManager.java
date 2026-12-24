@@ -2,7 +2,9 @@ package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -13,7 +15,8 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -61,7 +64,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final ContainerDetector containerDetector;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
     // Keyed by account, Region and name, which together identify an endpoint.
@@ -79,19 +82,20 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
     private final SageMakerImagePullService imagePulls;
 
     SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                             EmulatorConfig config, ContainerDetector containerDetector, S3Service s3Service) {
-        this(containerBuilder, lifecycleManager, config, containerDetector, s3Service, null);
+                             EmulatorConfig config, ContainerDetector containerDetector,
+                             ServiceRoleS3Access s3Access) {
+        this(containerBuilder, lifecycleManager, config, containerDetector, s3Access, null);
     }
 
     @Inject
     public SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                    EmulatorConfig config, ContainerDetector containerDetector, S3Service s3Service,
-                                    SageMakerImagePullService imagePulls) {
+                                    EmulatorConfig config, ContainerDetector containerDetector,
+                                    ServiceRoleS3Access s3Access, SageMakerImagePullService imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.containerDetector = containerDetector;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.imagePulls = imagePulls;
     }
 
@@ -139,7 +143,9 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
             requireNotPurged(endpoint);
             String modelDataUrl = string(c.get("ModelDataUrl"));
             if (modelDataUrl != null && !modelDataUrl.isBlank()) {
-                copyModelData(containerId, modelDataUrl, backoffMillis);
+                ServiceRole role = new ServiceRole(model.executionRoleArn, endpoint.accountId,
+                        ServicePrincipals.of("sagemaker"), roleSourceArn(endpoint));
+                copyModelData(containerId, role, endpoint.region, modelDataUrl, backoffMillis);
             }
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
             EndpointInfo ep = info.getEndpoint(PORT);
@@ -185,9 +191,17 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         if (imagePulls == null) {
             return lifecycleManager.create(spec);
         }
-        return imagePulls.pull(endpoint.accountId, model.executionRoleArn, endpoint.endpointArn, spec.image(),
+        return imagePulls.pull(endpoint.accountId, model.executionRoleArn, roleSourceArn(endpoint), spec.image(),
                 credentials -> credentials == null ? lifecycleManager.create(spec)
                         : lifecycleManager.createWithCredentials(spec, null, credentials));
+    }
+
+    /**
+     * The {@code aws:SourceArn} the execution role is assumed for inference with: the account's in the Region with an
+     * asterisk, which AWS documents as the value itself and not as a wildcard, never the model's or the endpoint's.
+     */
+    private static String roleSourceArn(EndpointResource endpoint) {
+        return AwsArnUtils.Arn.of("sagemaker", endpoint.region, endpoint.accountId, "*").toString();
     }
 
     /**
@@ -329,9 +343,11 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         }
     }
 
-    void copyModelData(String containerId, String s3Uri, long backoffMillis) throws Exception {
+    /** Copies the model's data into the container, read as {@code role}, the model's execution role. */
+    void copyModelData(String containerId, ServiceRole role, String region, String s3Uri, long backoffMillis)
+            throws Exception {
         S3Uri uri = S3Uri.parse(s3Uri);
-        S3Object object = s3Service.getObject(uri.bucket(), uri.key());
+        S3Object object = s3Access.read(role, region, uri.bucket(), uri.key(), null);
         byte[] tarData = tarModelData(object.getData(), uri.key());
         RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                 "sagemaker-model-data", out -> out.write(tarData),

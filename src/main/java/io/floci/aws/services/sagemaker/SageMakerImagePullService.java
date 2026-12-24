@@ -40,7 +40,7 @@ public class SageMakerImagePullService {
      *
      * @param accountId the account that owns the training job or endpoint, and the role
      * @param roleArn the execution role it was created with
-     * @param sourceArn the ARN of the training job or endpoint the pull is for
+     * @param sourceArn the source ARN the role is assumed with, the training job's or the one of an endpoint's account
      */
     public <T> T pull(String accountId, String roleArn, String sourceArn, String imageUri,
                       Function<Supplier<AuthConfig>, T> operation) {
