@@ -46,6 +46,11 @@ public class EksAccessEntryCfnProvisioner extends EksMemberProvisioner {
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     EksService eks() {
         return eks;
     }

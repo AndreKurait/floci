@@ -148,6 +148,14 @@ class EksAccessEntryCfnIntegrationTest {
         CfnStackWaits.updateStack(caller, name,
                 template(principal, "\"KubernetesGroups\": [\"ops\"]", VIEW, "v1", ""), "UPDATE_COMPLETE");
         assertEquals(List.of("ops"), entry().kubernetesGroups());
+
+        String edit = template(principal, "\"KubernetesGroups\": [\"ops\"]", EDIT, "v1", "");
+        allow(entry + "," + eksStatement("eks:UpdateAccessEntry"));
+        CfnStackWaits.updateStack(caller, name, edit, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(VIEW), policies());
+        allow(eksStatement("eks:AssociateAccessPolicy") + "," + eksStatement("eks:DisassociateAccessPolicy"));
+        CfnStackWaits.updateStack(caller, name, edit, "UPDATE_COMPLETE");
+        assertEquals(List.of(EDIT), policies());
     }
 
     private void assertRefused(String template, String action, String granted) {
