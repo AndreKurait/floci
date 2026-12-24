@@ -732,6 +732,22 @@ public final class CfnRollback {
     }
 
     /**
+     * The failure to throw when an undo collected the failures of its steps as suppressed ones of
+     * {@code failure}: the first of them, with the others attached to it, or {@code failure} itself
+     * where none was collected or the first is not a runtime exception.
+     */
+    public static RuntimeException firstFailure(IllegalStateException failure) {
+        Throwable[] collected = failure.getSuppressed();
+        if (collected.length == 0) {
+            return failure;
+        }
+        for (int i = 1; i < collected.length; i++) {
+            collected[0].addSuppressed(collected[i]);
+        }
+        return collected[0] instanceof RuntimeException runtime ? runtime : failure;
+    }
+
+    /**
      * Carries the snapshot of an in-place update whose own undo did not complete onto the previous
      * resource the engine restores, for a provisioner's {@code mergeFailedUpdateResourceTracking}:
      * with the state the update started from, a ContinueUpdateRollback tries the restore again

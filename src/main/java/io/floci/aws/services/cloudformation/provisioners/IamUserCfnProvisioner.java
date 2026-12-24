@@ -525,11 +525,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         if (JsonNodes.asBoolean(snapshot.path("created"), false)) {
             deleteUser(userName);
         } else if (!restoreUser(snapshot, userName, failure)) {
-            Throwable first = failure.getSuppressed()[0];
-            for (int i = 1; i < failure.getSuppressed().length; i++) {
-                first.addSuppressed(failure.getSuppressed()[i]);
-            }
-            throw first instanceof RuntimeException runtime ? runtime : failure;
+            throw CfnRollback.firstFailure(failure);
         }
         CfnTrackedSets.write(resource, GROUPS_ATTR, names(snapshot, "trackedGroups"));
         CfnTrackedSets.write(resource, MANAGED_ARNS_ATTR, names(snapshot, "trackedManagedArns"));
