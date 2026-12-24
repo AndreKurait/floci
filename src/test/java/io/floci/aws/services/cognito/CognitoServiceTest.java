@@ -83,6 +83,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
@@ -6707,6 +6708,46 @@ class CognitoServiceTest {
         assertEquals("Mia", service.adminGetUser(pool.getId(), "nia").getAttributes().get("given_name"));
         assertEquals("A client attempted to write unauthorized attribute", assertThrows(AwsException.class,
                 () -> service.updateUserAttributes(token, Map.of("email", "other@example.com"))).getMessage());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void getUserWithdrawsTheAttributesTheClientMayNotReadAndKeepsSub() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ReadAttributesPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "ivy", Map.of("email", "ivy@example.com", "name", "Ivy"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "ivy", "Perm1234!", true);
+        UserPoolClient narrow = openClient(service, pool.getId(), "reader-client", false);
+        narrow.setReadAttributes(List.of("email"));
+        UserPoolClient open = openClient(service, pool.getId(), "open-client", false);
+
+        Set<String> narrowed = getUserAttributeNames(narrow, "ivy", pool);
+        Set<String> all = getUserAttributeNames(open, "ivy", pool);
+
+        assertEquals(Set.of("sub", "email"), narrowed);
+        assertEquals(Set.of("sub", "email", "name"), all);
+        assertEquals(Set.of("sub", "email", "name"), new HashSet<>(service.adminGetUser(pool.getId(), "ivy")
+                .getAttributes().keySet()));
+    }
+
+    private Set<String> getUserAttributeNames(UserPoolClient client, String username, UserPool pool) {
+        Map<String, Object> auth = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                Map.of("USERNAME", username, "PASSWORD", "Perm1234!"));
+        String token = (String) ((Map<String, Object>) auth.get("AuthenticationResult")).get("AccessToken");
+        List<Map<String, String>> attributes = (List<Map<String, String>>) service.getUser(token).get("UserAttributes");
+        return attributes.stream().map(attribute -> attribute.get("Name")).collect(Collectors.toSet());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void getUserReadsTheProfileAttributesForAReadListWithOidcProfile() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "OidcReadPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "omar",
+                Map.of("email", "omar@example.com", "given_name", "Omar"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "omar", "Perm1234!", true);
+        UserPoolClient client = openClient(service, pool.getId(), "profile-reader", false);
+        client.setReadAttributes(List.of("oidc:profile"));
+
+        assertEquals(Set.of("sub", "given_name"), getUserAttributeNames(client, "omar", pool));
     }
 
     // =========================================================================

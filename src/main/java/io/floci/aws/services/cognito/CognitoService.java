@@ -5619,10 +5619,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String poolId = token.poolId();
 
         CognitoUser user = adminGetUser(poolId, username);
+        UserPoolClient client = clientStore.get(token.clientId()).orElse(null);
         Map<String, Object> result = new HashMap<>();
         result.put("Username", user.getUsername());
         List<Map<String, String>> attrs = new ArrayList<>();
-        user.getAttributes().forEach((k, v) -> attrs.add(Map.of("Name", k, "Value", v)));
+        // sub is always returned, as the ID token always carries it; the client's ReadAttributes filters the rest.
+        user.getAttributes().forEach((k, v) -> {
+            if ("sub".equals(k) || isReadableByClient(client, k)) {
+                attrs.add(Map.of("Name", k, "Value", v));
+            }
+        });
         result.put("UserAttributes", attrs);
         putMfaSettings(result, describeUserPool(token.poolId()), user);
         return result;
@@ -6458,10 +6464,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private static void addUserAttributeClaims(Map<String, Object> claims, CognitoUser user,
             UserPoolClient client, UserPool pool) {
-        // AWS: "Your user's ID token only contains claims that correspond to the readable
-        // attributes." An unset/empty ReadAttributes list means all attributes are readable.
-        List<String> readable = client == null ? null : client.getReadAttributes();
-        boolean filterByReadable = readable != null && !readable.isEmpty();
+        // AWS: "Your user's ID token only contains claims that correspond to the readable attributes."
         Set<String> schemaNames = new HashSet<>();
         for (Map<String, Object> attribute : CognitoStandardAttributes.merge(pool.getSchemaAttributes())) {
             schemaNames.add((String) attribute.get("Name"));
@@ -6472,7 +6475,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             if (name == null || name.isEmpty() || value == null) continue;
             if (!schemaNames.contains(name) && !IDENTITIES_ATTRIBUTE.equals(name)) continue;
             if (claims.containsKey(name)) continue;
-            if (filterByReadable && !isReadableAttribute(name, readable)) continue;
+            if (!isReadableByClient(client, name)) continue;
             switch (name) {
                 case "email_verified", "phone_number_verified" -> claims.put(name, Boolean.parseBoolean(value));
                 case "updated_at" -> {
@@ -6488,7 +6491,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private static boolean isReadableAttribute(String name, List<String> readable) {
+    /** Whether the client's ReadAttributes lets its user read the attribute; an unset or empty list reads all. */
+    private static boolean isReadableByClient(UserPoolClient client, String name) {
+        List<String> readable = client == null ? null : client.getReadAttributes();
+        return readable == null || readable.isEmpty() || isReadableAttribute(name, namesAClientListStands(readable));
+    }
+
+    private static boolean isReadableAttribute(String name, Set<String> readable) {
         if (readable.contains(name)) {
             return true;
         }
