@@ -203,13 +203,17 @@ static int find_cgroup(struct instance *instance, int directory) {
     return instance->cpu_stat >= 0;
 }
 
-/* In place and in one call, so that no reader finds half of it. Empty lines fill up what the last one had more. */
+/*
+ * In place and in one call, so that no reader finds half of it. Blanks at the end of the last line fill up what the last
+ * one had more: the kernel has no empty line in these files, and Python's psutil fails on one in /proc/meminfo.
+ */
 static void refresh(struct instance *instance, int each) {
     /* Room for a line of about 60 bytes for each of the 8,192 CPUs that a Linux kernel can have at most. */
     static char text[1 << 20];
     int length = own_files[each].write(instance, text, sizeof(text));
-    while (length < instance->lengths[each]) {
-        text[length++] = '\n';
+    for (; length < instance->lengths[each]; length++) {
+        text[length - 1] = ' ';
+        text[length] = '\n';
     }
     if (pwrite(instance->files[each], text, (size_t)length, 0) == length) {
         instance->lengths[each] = length;
