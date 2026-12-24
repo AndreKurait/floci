@@ -30902,12 +30902,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         removeTags(region, vol.getVolumeId());
     }
 
-    /** Deletes what a volume keeps beside its record: a root has no file. As its owner, under the volume's lock. */
+    /**
+     * Deletes what a volume keeps beside its record: a root has no file. As its owner, under the volume's lock.
+     * {@code VolumeInUse} says that nothing was deleted; after any other failure a retry deletes what is left.
+     */
     private void deleteVolumeStorage(Volume vol, boolean logicalRoot) {
-        if (!logicalRoot && vol.isGuestVmBacking() && !config.services().ec2().mock() && guestVmVolumes() != null) {
-            // A guest VM had it: its backing file, which the loop-device path may not know, goes through the store.
-            // First, as the store refuses a file still in use, and nothing of the volume may be gone then.
-            guestVmVolumes().deleteBackingFile(vol.getVolumeId());
+        // A guest VM had it: its backing file, which the loop-device path may not know, goes through the store.
+        Ec2GuestVmVolumes guestStore = !logicalRoot && vol.isGuestVmBacking() && !config.services().ec2().mock()
+                ? guestVmVolumes() : null;
+        if (guestStore != null) {
+            guestStore.requireUnused(vol.getVolumeId());
         }
         if (vol.getManagedFilesystem() != null) {
             if (volumeBlockDeviceManager == null) {
@@ -30918,6 +30922,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 && !deleteVolumeFile(vol.getVolumeId())) {
             throw new AwsException("InternalError",
                     "Failed to delete backing storage for volume " + vol.getVolumeId(), 500);
+        }
+        if (guestStore != null) {
+            // Last, so that a guest's data outlives a delete that fails on the volume's other file.
+            try {
+                guestStore.deleteBackingFile(vol.getVolumeId());
+            } catch (AwsException usedSince) {
+                // The other file is gone by now, so this is not the refusal that leaves the volume whole.
+                throw new AwsException("InternalError", "Failed to delete backing storage for volume "
+                        + vol.getVolumeId() + ": " + usedSince.getMessage(), 500);
+            }
         }
         // The file of a snapshot it was still to get its data from: the managed volume's delete does not end that read.
         releaseSnapshotFileHold(vol.getVolumeId());

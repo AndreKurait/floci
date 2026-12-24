@@ -221,32 +221,55 @@ public class Ec2GuestVmVolumes {
      */
     public synchronized boolean deleteBackingFile(String volumeId) {
         String name = ebsVolumeName(volumeId);
-        InspectVolumeResponse existing;
-        try {
-            existing = dockerClient.inspectVolumeCmd(name).exec();
-        } catch (NotFoundException gone) {
+        Optional<InspectVolumeResponse> existing = inspectVolume(name);
+        if (existing.isEmpty()) {
             return true;
         }
-        Map<String, String> volumeLabels = existing == null || existing.getLabels() == null ? Map.of()
-                : existing.getLabels();
-        if (!FlociOwnership.owns(config, volumeLabels)
-                || !volumeId.equals(volumeLabels.get(EBS_VOLUME_LABEL))) {
+        if (!isOwn(existing.get(), volumeId)) {
             LOG.warnv("Docker volume {0} is not this emulator''s volume {1}: it is left alone", name, volumeId);
             return false;
         }
         try {
             dockerClient.removeVolumeCmd(name).exec();
         } catch (ConflictException inUse) {
-            // A container still holds it: a helper left behind, or one this Floci doesn't know. Nothing is deleted.
-            throw new AwsException("VolumeInUse", "Volume " + volumeId + " cannot be deleted: its storage is still"
-                    + " used by a container", 400);
+            throw stillUsed(volumeId);
         }
+        if (inspectVolume(name).isPresent()) {
+            throw new IllegalStateException("Docker volume " + name + " of volume " + volumeId + " is still present");
+        }
+        return true;
+    }
+
+    /**
+     * Refuses, as {@link #deleteBackingFile} would, a volume whose named volume a container still has, running or not:
+     * for a delete that has more to remove than this file, asked before it removes anything.
+     */
+    public synchronized void requireUnused(String volumeId) {
+        String name = ebsVolumeName(volumeId);
+        if (inspectVolume(name).filter(existing -> isOwn(existing, volumeId)).isPresent()
+                && !dockerClient.listContainersCmd().withShowAll(true).withVolumeFilter(List.of(name)).exec()
+                        .isEmpty()) {
+            throw stillUsed(volumeId);
+        }
+    }
+
+    /** A container still holds the volume: a helper left behind, or one this Floci doesn't know. Nothing is deleted. */
+    private static AwsException stillUsed(String volumeId) {
+        return new AwsException("VolumeInUse", "Volume " + volumeId + " cannot be deleted: its storage is still"
+                + " used by a container", 400);
+    }
+
+    private Optional<InspectVolumeResponse> inspectVolume(String name) {
         try {
-            dockerClient.inspectVolumeCmd(name).exec();
+            return Optional.of(dockerClient.inspectVolumeCmd(name).exec());
         } catch (NotFoundException gone) {
-            return true;
+            return Optional.empty();
         }
-        throw new IllegalStateException("Docker volume " + name + " of volume " + volumeId + " is still present");
+    }
+
+    private boolean isOwn(InspectVolumeResponse existing, String volumeId) {
+        Map<String, String> found = existing.getLabels() == null ? Map.of() : existing.getLabels();
+        return FlociOwnership.owns(config, found) && volumeId.equals(found.get(EBS_VOLUME_LABEL));
     }
 
     /** The serial a volume's disk carries: its ID without the dash, at most 20 characters as virtio allows. */
@@ -280,10 +303,7 @@ public class Ec2GuestVmVolumes {
         volumeLabels.putAll(FlociOwnership.labels(config));
         volumeLabels.put(EBS_VOLUME_LABEL, volume.getVolumeId());
         lifecycleManager.ensureVolume(ebsVolumeName(volume.getVolumeId()), volumeLabels);
-        InspectVolumeResponse created = dockerClient.inspectVolumeCmd(ebsVolumeName(volume.getVolumeId())).exec();
-        Map<String, String> found = created == null || created.getLabels() == null ? Map.of() : created.getLabels();
-        if (!FlociOwnership.owns(config, found)
-                || !volume.getVolumeId().equals(found.get(EBS_VOLUME_LABEL))) {
+        if (!isOwn(dockerClient.inspectVolumeCmd(ebsVolumeName(volume.getVolumeId())).exec(), volume.getVolumeId())) {
             throw failure(volume, instance, "its Docker volume is not this emulator's");
         }
     }

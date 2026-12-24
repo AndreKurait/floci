@@ -1481,10 +1481,21 @@ class Ec2ServiceTest {
         assertTrue(stored.isGuestVmBacking(), "its backing file is the store's, removed with the volume");
     }
 
-    /** The volume may have been a container's before: that file stays too while the guest's can't go. */
-    @Test
+    /** A volume that a container had before a guest VM did: its file there, and the guest's in the store. */
+    private record VolumeOfBothRuntimes(Ec2Service service, String volumeId, Ec2VolumeBlockDeviceManager devices,
+                                        Ec2GuestVmVolumes guestStore) {
+
+        String deleteFailure() {
+            return assertThrows(AwsException.class, () -> service.deleteVolume("us-east-1", volumeId)).getErrorCode();
+        }
+
+        String state() {
+            return service.describeVolumes("us-east-1", List.of(volumeId), Map.of()).getFirst().getState();
+        }
+    }
+
     @SuppressWarnings("unchecked")
-    void aVolumeWhoseGuestFileIsInUseLosesNothingToARefusedDelete() {
+    private VolumeOfBothRuntimes volumeOfBothRuntimes() {
         EmulatorConfig config = mockConfig(true);
         Ec2VolumeBlockDeviceManager devices = mock(Ec2VolumeBlockDeviceManager.class);
         when(devices.isAvailable()).thenReturn(true);
@@ -1492,27 +1503,65 @@ class Ec2ServiceTest {
         Ec2Service service = new Ec2Service(config, mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
                 new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null, devices);
-        Ec2GuestVmVolumes guestVolumes = mock(Ec2GuestVmVolumes.class);
+        Ec2GuestVmVolumes guestStore = mock(Ec2GuestVmVolumes.class);
+        when(guestStore.deleteBackingFile(anyString())).thenReturn(true);
         jakarta.enterprise.inject.Instance<Ec2GuestVmVolumes> resolved = mock(jakarta.enterprise.inject.Instance.class);
         when(resolved.isResolvable()).thenReturn(true);
-        when(resolved.get()).thenReturn(guestVolumes);
+        when(resolved.get()).thenReturn(guestStore);
         service.guestVmVolumesInstances = resolved;
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 0, null, null, List.of());
         volume.setGuestVmBacking(true);
         when(config.services().ec2().mock()).thenReturn(false);
-        when(guestVolumes.deleteBackingFile(volume.getVolumeId()))
+        return new VolumeOfBothRuntimes(service, volume.getVolumeId(), devices, guestStore);
+    }
+
+    @Test
+    void aVolumeWhoseGuestFileIsInUseLosesNothingToARefusedDelete() {
+        VolumeOfBothRuntimes volume = volumeOfBothRuntimes();
+        doThrow(new AwsException("VolumeInUse", "a container still holds it", 400)).doNothing()
+                .when(volume.guestStore()).requireUnused(volume.volumeId());
+
+        assertEquals("VolumeInUse", volume.deleteFailure());
+        verify(volume.devices(), never()).deleteVolume(anyString());
+        verify(volume.guestStore(), never()).deleteBackingFile(anyString());
+        assertEquals("available", volume.state());
+
+        volume.service().deleteVolume("us-east-1", volume.volumeId());
+
+        verify(volume.devices()).deleteVolume(volume.volumeId());
+        verify(volume.guestStore()).deleteBackingFile(volume.volumeId());
+        assertTrue(volume.service().describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
+    }
+
+    @Test
+    void aGuestFileStaysWhileTheVolumesOtherFileCannotBeDeletedAndARetryDeletesBoth() {
+        VolumeOfBothRuntimes volume = volumeOfBothRuntimes();
+        when(volume.devices().deleteVolume(volume.volumeId())).thenReturn(false, true);
+
+        assertEquals("InternalError", volume.deleteFailure());
+        verify(volume.guestStore(), never()).deleteBackingFile(anyString());
+        assertEquals("deleting", volume.state());
+
+        volume.service().deleteVolume("us-east-1", volume.volumeId());
+
+        verify(volume.guestStore()).deleteBackingFile(volume.volumeId());
+        assertTrue(volume.service().describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
+    }
+
+    /** The other file is gone by then, so the volume must not come back as one that lost nothing. */
+    @Test
+    void aGuestFileTakenIntoUseDuringTheDeleteLeavesTheVolumeDeletingForARetry() {
+        VolumeOfBothRuntimes volume = volumeOfBothRuntimes();
+        when(volume.guestStore().deleteBackingFile(volume.volumeId()))
                 .thenThrow(new AwsException("VolumeInUse", "a container still holds it", 400)).thenReturn(true);
 
-        assertEquals("VolumeInUse", assertThrows(AwsException.class,
-                () -> service.deleteVolume("us-east-1", volume.getVolumeId())).getErrorCode());
-        verify(devices, never()).deleteVolume(anyString());
-        assertEquals("available", service.describeVolumes("us-east-1", List.of(volume.getVolumeId()), Map.of())
-                .getFirst().getState());
+        assertEquals("InternalError", volume.deleteFailure());
+        assertEquals("deleting", volume.state());
 
-        service.deleteVolume("us-east-1", volume.getVolumeId());
+        volume.service().deleteVolume("us-east-1", volume.volumeId());
 
-        verify(devices).deleteVolume(volume.getVolumeId());
-        assertTrue(service.describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
+        verify(volume.guestStore(), times(2)).deleteBackingFile(volume.volumeId());
+        assertTrue(volume.service().describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
     }
 
     @Test

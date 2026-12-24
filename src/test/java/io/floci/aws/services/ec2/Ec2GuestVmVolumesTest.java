@@ -79,6 +79,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
@@ -381,6 +382,26 @@ class Ec2GuestVmVolumesTest {
 
         assertEquals("VolumeInUse", inUse.getErrorCode());
         assertTrue(dockerVolumes.containsKey(volumes.ebsVolumeName(VOLUME)));
+    }
+
+    /** Asked before a delete removes anything: a stopped container holds the volume too, and nothing is removed. */
+    @Test
+    void aVolumeAContainerStillHasIsRefusedBeforeItsDeleteAndOneOfAnotherOwnerIsNotAsked() {
+        volumes.requireUnused(VOLUME);
+
+        helpers.add(mock(Container.class));
+        AwsException inUse = assertThrows(AwsException.class, () -> volumes.requireUnused(VOLUME));
+
+        assertEquals("VolumeInUse", inUse.getErrorCode());
+        ListContainersCmd list = docker.listContainersCmd();
+        verify(list, times(2)).withShowAll(true);
+        verify(list, times(2)).withVolumeFilter(List.of(volumes.ebsVolumeName(VOLUME)));
+        assertEquals(List.of(), events);
+
+        dockerVolumes.put(volumes.ebsVolumeName(VOLUME), Map.of(ContainerStorageHelper.OWNER_LABEL, "another"));
+        volumes.requireUnused(VOLUME);
+        dockerVolumes.clear();
+        volumes.requireUnused(VOLUME);
     }
 
     /**

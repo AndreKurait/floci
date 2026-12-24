@@ -3738,7 +3738,7 @@ instance's own network namespace (no capability, no new privileges, a read-only 
 volume's Docker volume and nothing else, so it can reach no other volume. The file is created, grown and made writable
 for that helper by a one-shot container that runs only a fixed program on a regular file directly under that Docker
 volume's root, never through a link, and does nothing when the root is writable by anyone but root (root without any
-capability, no network, a read-only root). DeleteVolume removes the Docker volume, with its data; one a container still holds is refused with `VolumeInUse`, and nothing is deleted. A guest VM's volume
+capability, no network, a read-only root). DeleteVolume removes the Docker volume, with its data; one a container still holds is refused with `VolumeInUse`, and nothing is deleted. When the volume also has a file of its own from a container instance, that one goes first, and a failure to delete it leaves the guest's data for a retry. A guest VM's volume
 data is its own: the loop device of a container instance uses the shared `ec2-volumes` store, so a volume's contents
 do not move between the two runtimes. An attach whose plug fails is undone, helper included; one whose disk the guest
 already holds stays attached and fails with `IncorrectState`. A guest VM that keeps running through a Floci restart
