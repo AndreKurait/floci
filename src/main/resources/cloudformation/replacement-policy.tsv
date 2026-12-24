@@ -1,4 +1,6 @@
+AWS::ACMPCA::Certificate	engine
 AWS::ACMPCA::CertificateAuthority	provisioner
+AWS::ACMPCA::CertificateAuthorityActivation	engine
 AWS::ACMPCA::Permission	engine
 AWS::APS::AnomalyDetector	engine
 AWS::APS::ResourcePolicy	engine

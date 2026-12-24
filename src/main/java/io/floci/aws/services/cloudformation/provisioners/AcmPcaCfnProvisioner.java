@@ -22,14 +22,14 @@ import java.util.Set;
  *
  * <p>The properties become a {@code CreateCertificateAuthority} request, so the authority gets its key pair
  * and a CSR for its subject and waits in {@code PENDING_CERTIFICATE} for its certificate, which a template
- * installs with {@code AWS::ACMPCA::Certificate} and {@code AWS::ACMPCA::CertificateAuthorityActivation} on
- * AWS, or the same API calls made afterwards. {@code Ref} and {@code Arn} are its ARN, and
- * {@code CertificateSigningRequest} is its CSR. {@code Tags} update in place, and so does
+ * installs with {@code AWS::ACMPCA::Certificate} and {@code AWS::ACMPCA::CertificateAuthorityActivation}
+ * ({@link AcmPcaCertificateCfnProvisioner}), or the same API calls made afterwards. {@code Ref} and
+ * {@code Arn} are its ARN, and {@code CertificateSigningRequest} is its CSR. {@code Tags} update in place, and so does
  * {@code RevocationConfiguration}, which is validated before any tag changes, and applied through {@code UpdateCertificateAuthority} once the
  * authority is ACTIVE or DISABLED; another value of a create-only property replaces the authority. Deletion disables an ACTIVE
  * authority first: on AWS the resource reference says to disable it before removing the resource
- * ("Otherwise, the action will fail."), which a template does with
- * {@code AWS::ACMPCA::CertificateAuthorityActivation}, a type Floci does not provision.
+ * ("Otherwise, the action will fail."), which the deletion of its
+ * {@code AWS::ACMPCA::CertificateAuthorityActivation} does in a template that has one.
  */
 @ApplicationScoped
 public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {

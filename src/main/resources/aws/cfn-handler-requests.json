@@ -17,6 +17,24 @@
     "note": "make cfn-handler-requests-check checks the file against its sources, and cfn-handler-requests-verify the calls and action levels against AWS."
   },
   "types": {
+    "AWS::ACMPCA::Certificate": {
+      "identifier": [
+        "Arn",
+        "CertificateAuthorityArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "acm-pca:IssueCertificate",
+            "call": "acm-pca:IssueCertificate",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn",
+              "TemplateArn": "TemplateArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::ACMPCA::CertificateAuthority": {
       "identifier": [
         "Arn"
@@ -62,6 +80,54 @@
             "call": "acm-pca:UntagCertificateAuthority",
             "members": {
               "CertificateAuthorityArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::ACMPCA::CertificateAuthorityActivation": {
+      "identifier": [
+        "CertificateAuthorityArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "acm-pca:ImportCertificateAuthorityCertificate",
+            "call": "acm-pca:ImportCertificateAuthorityCertificate",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn"
+            }
+          },
+          {
+            "action": "acm-pca:UpdateCertificateAuthority",
+            "call": "acm-pca:UpdateCertificateAuthority",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "acm-pca:ImportCertificateAuthorityCertificate",
+            "call": "acm-pca:ImportCertificateAuthorityCertificate",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn"
+            }
+          },
+          {
+            "action": "acm-pca:UpdateCertificateAuthority",
+            "call": "acm-pca:UpdateCertificateAuthority",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "acm-pca:UpdateCertificateAuthority",
+            "call": "acm-pca:UpdateCertificateAuthority",
+            "members": {
+              "CertificateAuthorityArn": "CertificateAuthorityArn"
             }
           }
         ]
@@ -34082,6 +34148,7 @@
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
   },
   "unasked": {
+    "AWS::ACMPCA::Certificate delete": "its handler lists no action that changes something",
     "AWS::ApiGateway::Account delete": "its handler lists no action that changes something",
     "AWS::AppSync::GraphQLSchema delete": "its handler lists no action that changes something",
     "AWS::Bedrock::ApplicationInferenceProfile update": "its handler lists no action that changes something",
