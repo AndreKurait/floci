@@ -669,15 +669,32 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
         }
     }
 
+    /**
+     * Ends a hold whose change failed. The nodes then follow what the load balancer has by now: what the stack put back,
+     * and what another caller, such as an Auto Scaling group with a new instance, changed meanwhile.
+     */
     public void releaseNodes(String region, String name) {
-        if (frontends != null) {
-            frontends.release(identity(region, name));
+        if (frontends == null || !frontends.release(identity(region, name)) || !hasLoadBalancer(region, name)) {
+            return;
+        }
+        try {
+            updateNodes(region, name);
+        } catch (RuntimeException failure) {
+            // The caller reports the failure of its change, which came first.
+            LOG.warnv("The nodes of Classic load balancer {0} could not follow its settings: {1}", name,
+                    failure.getMessage());
         }
     }
 
     public void startNodes(String region, String name) {
-        releaseNodes(region, name);
-        if (frontends != null && frontends.enabled()) {
+        if (frontends != null) {
+            frontends.release(identity(region, name));
+            updateNodes(region, name);
+        }
+    }
+
+    private void updateNodes(String region, String name) {
+        if (frontends.enabled()) {
             try (RuntimeWrite ignored = runtimeWrite(region, name)) {
                 persist(region, mutableLoadBalancer(region, name));
             }

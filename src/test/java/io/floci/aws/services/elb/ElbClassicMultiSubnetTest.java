@@ -158,7 +158,8 @@ class ElbClassicMultiSubnetTest {
         assertFalse(manager.reconcile(loadBalancer));
         assertEquals(0, allocations.get());
 
-        manager.release(loadBalancer);
+        assertTrue(manager.release(loadBalancer));
+        assertFalse(manager.release(loadBalancer));
         assertTrue(manager.reconcile(loadBalancer));
         assertEquals(2, allocations.get());
 

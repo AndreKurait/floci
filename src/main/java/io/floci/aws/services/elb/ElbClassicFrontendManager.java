@@ -130,8 +130,9 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         held.add(key(loadBalancer));
     }
 
-    void release(ClassicLoadBalancer loadBalancer) {
-        held.remove(key(loadBalancer));
+    /** Whether the load balancer's nodes were held. */
+    boolean release(ClassicLoadBalancer loadBalancer) {
+        return held.remove(key(loadBalancer));
     }
 
     /** The service serializes this with other writes to this account/Region/name. */
