@@ -324,6 +324,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      * ARN names, and moves there before the first request, so a read by name in another account finds none of them
      * instead of taking it into its own. Targets and archived events name no owner and go with their rule and their
      * archive, before it; those without one, as any resource whose ARN names no account, are the default account's.
+     * Connections and API destinations were first saved after accounts kept their own, so none is without one.
      */
     void registerLegacyOwners() {
         Function<Rule, String> ruleOwner = rule -> AwsArnUtils.accountOrDefault(rule.getArn(), rule.getAccountId());
@@ -339,10 +340,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 bus -> AwsArnUtils.accountOrDefault(bus.getArn(), null));
         AccountAwareStorageBackend.registerLegacyOwner(replayStore,
                 replay -> AwsArnUtils.accountOrDefault(replay.getReplayArn(), replay.getAccountId()));
-        AccountAwareStorageBackend.registerLegacyOwner(connectionStore,
-                connection -> AwsArnUtils.accountOrDefault(connection.getConnectionArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(apiDestinationStore,
-                destination -> AwsArnUtils.accountOrDefault(destination.getArn(), null));
     }
 
     @PostConstruct

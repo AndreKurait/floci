@@ -32,10 +32,8 @@ class EventBridgeLegacyKeysAtLoadTest {
     private static final String RULE_KEY = "rule:" + REGION + ":default/nightly";
     private static final String ARCHIVE_KEY = "archive:" + REGION + ":billing";
     private static final String REPLAY_KEY = "replay:" + REGION + ":rerun";
-    private static final String CONNECTION_KEY = "connection:" + REGION + ":saved";
     private static final String TARGET_KEY = "target:" + REGION + ":default/nightly";
     private static final String ARCHIVED_EVENTS_KEY = "archived:" + REGION + ":billing";
-    private static final String DESTINATION_KEY = "api-destination:" + REGION + ":hook";
 
     private final InMemoryStorage<String, EventBus> buses = new InMemoryStorage<>();
     private final InMemoryStorage<String, Rule> rules = new InMemoryStorage<>();
@@ -46,7 +44,10 @@ class EventBridgeLegacyKeysAtLoadTest {
     private final InMemoryStorage<String, List<ArchivedEvent>> archivedEvents = new InMemoryStorage<>();
     private final InMemoryStorage<String, ApiDestination> destinations = new InMemoryStorage<>();
 
-    /** The move runs from the service's start-up hook, over every one of its eight stores. */
+    /**
+     * The move runs from the service's start-up hook, over each of its stores that predate per-account storage: not
+     * the connections and API destinations, which were first saved after it.
+     */
     @Test
     void legacyResourcesMoveIntoTheDefaultAccountAtLoad() {
         saveLegacyResources();
@@ -60,10 +61,8 @@ class EventBridgeLegacyKeysAtLoadTest {
         assertEquals(Set.of(ACCOUNT + "/" + RULE_KEY), rules.keys());
         assertEquals(Set.of(ACCOUNT + "/" + ARCHIVE_KEY), archives.keys());
         assertEquals(Set.of(ACCOUNT + "/" + REPLAY_KEY), replays.keys());
-        assertEquals(Set.of(ACCOUNT + "/" + CONNECTION_KEY), connections.keys());
         assertEquals(Set.of(ACCOUNT + "/" + TARGET_KEY), targets.keys());
         assertEquals(Set.of(ACCOUNT + "/" + ARCHIVED_EVENTS_KEY), archivedEvents.keys());
-        assertEquals(Set.of(ACCOUNT + "/" + DESTINATION_KEY), destinations.keys());
     }
 
     @Test
@@ -98,17 +97,9 @@ class EventBridgeLegacyKeysAtLoadTest {
         Replay replay = new Replay();
         replay.setReplayName("rerun");
         replays.put(REPLAY_KEY, replay);
-        Connection connection = new Connection();
-        connection.setName("saved");
-        connection.setConnectionArn("arn:aws:events:" + REGION + ":" + ACCOUNT + ":connection/saved/abc");
-        connections.put(CONNECTION_KEY, connection);
         targets.put(TARGET_KEY,
                 List.of(new Target("t1", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":queue", null, null)));
         archivedEvents.put(ARCHIVED_EVENTS_KEY, List.of(new ArchivedEvent()));
-        ApiDestination destination = new ApiDestination();
-        destination.setName("hook");
-        destination.setArn("arn:aws:events:" + REGION + ":" + ACCOUNT + ":api-destination/hook/def");
-        destinations.put(DESTINATION_KEY, destination);
     }
 
     private static void assertNotFound(Runnable call) {

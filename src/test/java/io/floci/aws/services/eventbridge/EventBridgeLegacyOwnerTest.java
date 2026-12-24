@@ -2,10 +2,8 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchivedEvent;
-import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.Replay;
 import io.floci.aws.services.eventbridge.model.Rule;
@@ -36,11 +34,12 @@ class EventBridgeLegacyOwnerTest extends LegacyOwnerContract {
                 Saved.byArn("eventbridge-archives.json", "archive:" + REGION + ":billing", "events",
                         "archive/billing", EventBridgeLegacyOwnerTest::archive),
                 Saved.byArn(REPLAYS, "replay:" + REGION + ":rerun", "events", "replay/rerun",
-                        arn -> replay(arn, null)),
-                Saved.byArn("eventbridge-connections.json", "connection:" + REGION + ":saved", "events",
-                        "connection/saved/abc", EventBridgeLegacyOwnerTest::connection),
-                Saved.byArn("eventbridge-api-destinations.json", "api-destination:" + REGION + ":hook", "events",
-                        "api-destination/hook/def", EventBridgeLegacyOwnerTest::destination));
+                        arn -> replay(arn, null)));
+    }
+
+    @Override
+    protected Set<String> createdWithAnAccount() {
+        return Set.of("eventbridge-connections.json", "eventbridge-api-destinations.json");
     }
 
     @Override
@@ -93,19 +92,5 @@ class EventBridgeLegacyOwnerTest extends LegacyOwnerContract {
         replay.setReplayArn(arn);
         replay.setAccountId(account);
         return replay;
-    }
-
-    private static Connection connection(String arn) {
-        Connection connection = new Connection();
-        connection.setName("saved");
-        connection.setConnectionArn(arn);
-        return connection;
-    }
-
-    private static ApiDestination destination(String arn) {
-        ApiDestination destination = new ApiDestination();
-        destination.setName("hook");
-        destination.setArn(arn);
-        return destination;
     }
 }
