@@ -436,6 +436,41 @@ class CognitoJsonHandlerTest {
     }
 
     @Test
+    void clientCreateAndUpdateRefuseABlankWriteAttribute() {
+        ObjectNode poolReq = mapper.createObjectNode();
+        poolReq.put("PoolName", "blank-write-pool");
+        String poolId = ((JsonNode) handler.handle("CreateUserPool", poolReq, "us-east-1").getEntity())
+                .get("UserPool").get("Id").asString();
+        String refusal = "1 validation error detected: Value '[]' at 'writeAttributes' failed to satisfy constraint: "
+                + "Member must satisfy constraint: [Member must have length less than or equal to 2048, "
+                + "Member must have length greater than or equal to 1]";
+
+        ObjectNode createReq = mapper.createObjectNode();
+        createReq.put("UserPoolId", poolId);
+        createReq.put("ClientName", "blank-write-client");
+        createReq.putArray("WriteAttributes").add("");
+        AwsException created = assertThrows(AwsException.class,
+                () -> handler.handle("CreateUserPoolClient", createReq, "us-east-1"));
+        assertEquals("InvalidParameterException", created.getErrorCode());
+        assertEquals(refusal, created.getMessage());
+
+        ObjectNode validReq = mapper.createObjectNode();
+        validReq.put("UserPoolId", poolId);
+        validReq.put("ClientName", "named-write-client");
+        validReq.putArray("WriteAttributes").add("email");
+        String clientId = ((JsonNode) handler.handle("CreateUserPoolClient", validReq, "us-east-1").getEntity())
+                .get("UserPoolClient").get("ClientId").asString();
+        ObjectNode updateReq = mapper.createObjectNode();
+        updateReq.put("UserPoolId", poolId);
+        updateReq.put("ClientId", clientId);
+        updateReq.put("ClientName", "named-write-client");
+        updateReq.putArray("WriteAttributes").add("");
+        AwsException updated = assertThrows(AwsException.class,
+                () -> handler.handle("UpdateUserPoolClient", updateReq, "us-east-1"));
+        assertEquals(refusal, updated.getMessage());
+    }
+
+    @Test
     void tagResourceRejectsReservedKey() {
         ObjectNode createRequest = mapper.createObjectNode();
         createRequest.put("PoolName", "tag-pool");

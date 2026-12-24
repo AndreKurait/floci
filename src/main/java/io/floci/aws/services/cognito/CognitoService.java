@@ -118,6 +118,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
@@ -1749,6 +1750,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 ? List.of("COGNITO")
                 : normalizeStringList(supportedIdentityProviders));
         settings.setTokenValidityUnits(copiedTokenValidityUnits);
+        requireNamedWriteAttributes(writeAttributes);
         settings.setWriteAttributes(normalizeStringList(writeAttributes));
         settings.setRefreshTokenRotation(copyObjectMap(refreshTokenRotation));
         settings.setEnableTokenRevocation(enableTokenRevocation != null ? enableTokenRevocation : Boolean.TRUE);
@@ -6917,6 +6919,22 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             normalized.add(normalizedScope);
         }
         return normalized;
+    }
+
+    /**
+     * AWS refuses a blank name in a client's WriteAttributes when the client is created or updated; the text is AWS's
+     * validation message for a list with an empty member. An unset or empty list is not refused.
+     */
+    private static void requireNamedWriteAttributes(List<String> writeAttributes) {
+        if (writeAttributes == null || writeAttributes.stream().allMatch(name -> name != null && !name.isBlank())) {
+            return;
+        }
+        String named = writeAttributes.stream()
+                .filter(name -> name != null && !name.isBlank())
+                .collect(Collectors.joining(", "));
+        throw new AwsException("InvalidParameterException", "1 validation error detected: Value '[" + named
+                + "]' at 'writeAttributes' failed to satisfy constraint: Member must satisfy constraint: [Member must "
+                + "have length less than or equal to 2048, Member must have length greater than or equal to 1]", 400);
     }
 
     private List<String> normalizeStringList(List<String> values) {
