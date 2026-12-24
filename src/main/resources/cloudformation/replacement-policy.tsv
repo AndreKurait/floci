@@ -499,6 +499,9 @@ AWS::ResourceExplorer2::DefaultViewAssociation	engine
 AWS::ResourceExplorer2::Index	engine
 AWS::ResourceExplorer2::View	engine
 AWS::ResourceGroups::Group	engine
+AWS::RolesAnywhere::CRL	engine
+AWS::RolesAnywhere::Profile	engine
+AWS::RolesAnywhere::TrustAnchor	engine
 AWS::Route53::DNSSEC	engine
 AWS::Route53::DelegationSet	engine
 AWS::Route53::HealthCheck	provisioner

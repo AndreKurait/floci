@@ -34,7 +34,7 @@ import static java.util.Map.entry;
 final class CfnRoleRequests {
 
     /** Properties holding a list of role ARNs, which a list function or a comma-joined value can give as well. */
-    private static final Set<String> ROLE_LISTS = Set.of("IamRoles");
+    private static final Set<String> ROLE_LISTS = Set.of("IamRoles", "RoleArns");
 
     /** The members of a structure that name a role, or the instance profile or launch template that holds one. */
     private static final Pattern ROLE_MEMBER = Pattern.compile(
@@ -184,6 +184,7 @@ final class CfnRoleRequests {
             entry("AWS::Redshift::ScheduledAction", same("redshift:CreateScheduledAction", "IamRole")),
             entry("AWS::RedshiftServerless::Namespace",
                     lower("redshift-serverless:CreateNamespace", "DefaultIamRoleArn", "IamRoles")),
+            entry("AWS::RolesAnywhere::Profile", lower("rolesanywhere:CreateProfile", "RoleArns")),
             entry("AWS::S3::Bucket",
                     new Roles(List.of("ReplicationConfiguration", "MetadataConfiguration"), CfnRoleRequests::bucket)),
             entry("AWS::SES::ConfigurationSetEventDestination",

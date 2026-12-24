@@ -520,6 +520,11 @@
       "layout": "list"
     },
     {
+      "namespace": "rolesanywhere",
+      "page": "list_rolesanywhere",
+      "layout": "list"
+    },
+    {
       "namespace": "route53",
       "page": "list_route53",
       "layout": "list"
@@ -1807,6 +1812,16 @@
       "description": "Grants permission to remove tags associated with a specified resource group"
     },
     {
+      "action": "rolesanywhere:TagResource",
+      "page": "list_rolesanywhere",
+      "description": "Grants permission to tag a resource"
+    },
+    {
+      "action": "rolesanywhere:UntagResource",
+      "page": "list_rolesanywhere",
+      "description": "Grants permission to untag a resource"
+    },
+    {
       "action": "route53:ChangeTagsForResource",
       "page": "list_route53",
       "description": "Grants permission to add, edit, or delete tags for a health check, health check source, or hosted zone"
@@ -2979,6 +2994,13 @@
         "aws:TagKeys"
       ],
       "resource-groups:Untag": [
+        "aws:TagKeys"
+      ],
+      "rolesanywhere:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "rolesanywhere:UntagResource": [
         "aws:TagKeys"
       ],
       "route53:ChangeTagsForResource": [],

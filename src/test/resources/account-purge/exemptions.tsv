@@ -98,6 +98,7 @@ services.redshiftserverless.RedshiftServerlessUsageLimitService	storage only
 services.rekognition.RekognitionCollectionService	storage only
 services.resourcegroups.ResourceGroupsService	to do: list page tokens
 services.resourcegroupstagging.ResourceGroupsTaggingService	storage only
+services.rolesanywhere.RolesAnywhereService	storage only
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubService	storage only

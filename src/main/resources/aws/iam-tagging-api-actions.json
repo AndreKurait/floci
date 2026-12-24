@@ -868,6 +868,12 @@
     "resource-groups": {
       "group": {"tag": ["resource-groups:Tag"], "untag": ["resource-groups:Untag"], "requestKeys": {"resource-groups:Tag": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "resource-groups:Untag": ["aws:TagKeys"]}}
     },
+    "rolesanywhere": {
+      "crl": {"tag": ["rolesanywhere:TagResource"], "untag": ["rolesanywhere:UntagResource"], "requestKeys": {"rolesanywhere:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "rolesanywhere:UntagResource": ["aws:TagKeys"]}},
+      "profile": {"tag": ["rolesanywhere:TagResource"], "untag": ["rolesanywhere:UntagResource"], "requestKeys": {"rolesanywhere:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "rolesanywhere:UntagResource": ["aws:TagKeys"]}},
+      "subject": {"tag": ["rolesanywhere:TagResource"], "untag": ["rolesanywhere:UntagResource"], "requestKeys": {"rolesanywhere:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "rolesanywhere:UntagResource": ["aws:TagKeys"]}},
+      "trust-anchor": {"tag": ["rolesanywhere:TagResource"], "untag": ["rolesanywhere:UntagResource"], "requestKeys": {"rolesanywhere:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "rolesanywhere:UntagResource": ["aws:TagKeys"]}}
+    },
     "route53": {
       "healthcheck": {"tag": ["route53:ChangeTagsForResource"], "untag": ["route53:ChangeTagsForResource"]},
       "healthchecksource": {"tag": ["route53:ChangeTagsForResource"], "untag": ["route53:ChangeTagsForResource"]},

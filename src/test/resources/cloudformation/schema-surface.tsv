@@ -498,6 +498,9 @@ AWS::ResourceExplorer2::DefaultViewAssociation	AssociatedAwsPrincipal	ViewArn
 AWS::ResourceExplorer2::Index	Arn,IndexState	Tags,Type
 AWS::ResourceExplorer2::View	ViewArn	Filters,IncludedProperties,Scope,Tags,ViewName
 AWS::ResourceGroups::Group	Arn	Configuration,Description,Name,ResourceQuery,Resources,Tags
+AWS::RolesAnywhere::CRL	AliasArn,CrlId	AliasName,CrlData,Enabled,Name,Tags,TrustAnchorArn
+AWS::RolesAnywhere::Profile	AliasArn,ProfileArn,ProfileId	AcceptRoleSessionName,AliasName,AttributeMappings,DurationSeconds,Enabled,ManagedPolicyArns,Name,RequireInstanceProperties,RoleArns,SessionPolicy,Tags	iam:PassRole
+AWS::RolesAnywhere::TrustAnchor	AliasArn,TrustAnchorArn,TrustAnchorId	AliasName,CrlDpRevocationEnabled,Enabled,Name,NotificationSettings,Source,Tags
 AWS::Route53::DNSSEC		HostedZoneId
 AWS::Route53::DelegationSet	Arn,CallerReference,Id,NameServers	
 AWS::Route53::HealthCheck	HealthCheckId	HealthCheckConfig,HealthCheckTags

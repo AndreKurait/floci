@@ -2307,6 +2307,11 @@
   "AWS::ResourceGroups::Group": [
     "Name"
   ],
+  "AWS::RolesAnywhere::CRL": [],
+  "AWS::RolesAnywhere::Profile": [
+    "RequireInstanceProperties"
+  ],
+  "AWS::RolesAnywhere::TrustAnchor": [],
   "AWS::Route53::DNSSEC": [
     "HostedZoneId"
   ],

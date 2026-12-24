@@ -257,6 +257,9 @@
     "AWS::ResourceExplorer2::Index": "AWS::ResourceExplorer2::Index",
     "AWS::ResourceExplorer2::View": "AWS::ResourceExplorer2::View",
     "AWS::ResourceGroups::Group": "AWS::ResourceGroups::Group",
+    "AWS::RolesAnywhere::CRL": "AWS::RolesAnywhere::CRL",
+    "AWS::RolesAnywhere::Profile": "AWS::RolesAnywhere::Profile",
+    "AWS::RolesAnywhere::TrustAnchor": "AWS::RolesAnywhere::TrustAnchor",
     "AWS::Route53::DNSSEC": "AWS::Route53::DNSSEC",
     "AWS::Route53::DelegationSet": "AWS::Route53::DelegationSet",
     "AWS::Route53::KeySigningKey": "AWS::Route53::KeySigningKey",
@@ -28046,6 +28049,288 @@
     "AWS::ResourceGroups::Group/TagFilter.Values": {
       "type": "list",
       "member": "String"
+    },
+    "AWS::RolesAnywhere::CRL": {
+      "type": "structure",
+      "members": {
+        "CrlData": "String",
+        "CrlId": "AWS::RolesAnywhere::CRL.CrlId",
+        "Enabled": "Boolean",
+        "Name": "String",
+        "TrustAnchorArn": "AWS::RolesAnywhere::CRL.TrustAnchorArn",
+        "Tags": "AWS::RolesAnywhere::CRL.Tags",
+        "AliasName": "AWS::RolesAnywhere::CRL.AliasName",
+        "AliasArn": "AWS::RolesAnywhere::CRL.AliasArn"
+      },
+      "required": [
+        "Name",
+        "CrlData"
+      ]
+    },
+    "AWS::RolesAnywhere::CRL.AliasArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:alias/crl/.*)$"
+    },
+    "AWS::RolesAnywhere::CRL.AliasName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$"
+    },
+    "AWS::RolesAnywhere::CRL.CrlId": {
+      "type": "string",
+      "pattern": "[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}"
+    },
+    "AWS::RolesAnywhere::CRL.Tags": {
+      "type": "list",
+      "member": "AWS::RolesAnywhere::CRL/Tag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::RolesAnywhere::CRL.TrustAnchorArn": {
+      "type": "string",
+      "pattern": "^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:trust-anchor.*)$"
+    },
+    "AWS::RolesAnywhere::CRL/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RolesAnywhere::CRL/Tag.Key",
+        "Value": "AWS::RolesAnywhere::CRL/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::RolesAnywhere::CRL/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::RolesAnywhere::CRL/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::RolesAnywhere::Profile": {
+      "type": "structure",
+      "members": {
+        "DurationSeconds": "Double",
+        "Enabled": "Boolean",
+        "ManagedPolicyArns": "AWS::RolesAnywhere::Profile.ManagedPolicyArns",
+        "Name": "String",
+        "ProfileArn": "String",
+        "ProfileId": "AWS::RolesAnywhere::Profile.ProfileId",
+        "RequireInstanceProperties": "Boolean",
+        "RoleArns": "AWS::RolesAnywhere::Profile.RoleArns",
+        "SessionPolicy": "String",
+        "Tags": "AWS::RolesAnywhere::Profile.Tags",
+        "AttributeMappings": "AWS::RolesAnywhere::Profile.AttributeMappings",
+        "AcceptRoleSessionName": "Boolean",
+        "AliasName": "AWS::RolesAnywhere::Profile.AliasName",
+        "AliasArn": "AWS::RolesAnywhere::Profile.AliasArn"
+      },
+      "required": [
+        "Name",
+        "RoleArns"
+      ]
+    },
+    "AWS::RolesAnywhere::Profile.AliasArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:alias/profile/.*)$"
+    },
+    "AWS::RolesAnywhere::Profile.AliasName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$"
+    },
+    "AWS::RolesAnywhere::Profile.AttributeMappings": {
+      "type": "list",
+      "member": "AWS::RolesAnywhere::Profile/AttributeMapping"
+    },
+    "AWS::RolesAnywhere::Profile.ManagedPolicyArns": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::RolesAnywhere::Profile.ProfileId": {
+      "type": "string",
+      "pattern": "[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}"
+    },
+    "AWS::RolesAnywhere::Profile.RoleArns": {
+      "type": "list",
+      "member": "AWS::RolesAnywhere::Profile.RoleArns[]"
+    },
+    "AWS::RolesAnywhere::Profile.RoleArns[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011
+    },
+    "AWS::RolesAnywhere::Profile.Tags": {
+      "type": "list",
+      "member": "AWS::RolesAnywhere::Profile/Tag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::RolesAnywhere::Profile/AttributeMapping": {
+      "type": "structure",
+      "members": {
+        "MappingRules": "AWS::RolesAnywhere::Profile/AttributeMapping.MappingRules",
+        "CertificateField": "AWS::RolesAnywhere::Profile/CertificateField"
+      },
+      "required": [
+        "CertificateField",
+        "MappingRules"
+      ]
+    },
+    "AWS::RolesAnywhere::Profile/AttributeMapping.MappingRules": {
+      "type": "list",
+      "member": "AWS::RolesAnywhere::Profile/MappingRule"
+    },
+    "AWS::RolesAnywhere::Profile/CertificateField": {
+      "type": "string"
+    },
+    "AWS::RolesAnywhere::Profile/MappingRule": {
+      "type": "structure",
+      "members": {
+        "Specifier": "String"
+      },
+      "required": [
+        "Specifier"
+      ]
+    },
+    "AWS::RolesAnywhere::Profile/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RolesAnywhere::Profile/Tag.Key",
+        "Value": "AWS::RolesAnywhere::Profile/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::RolesAnywhere::Profile/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::RolesAnywhere::Profile/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::RolesAnywhere::TrustAnchor": {
+      "type": "structure",
+      "members": {
+        "CrlDpRevocationEnabled": "Boolean",
+        "Enabled": "Boolean",
+        "Name": "String",
+        "NotificationSettings": "AWS::RolesAnywhere::TrustAnchor.NotificationSettings",
+        "Source": "AWS::RolesAnywhere::TrustAnchor/Source",
+        "Tags": "AWS::RolesAnywhere::TrustAnchor.Tags",
+        "TrustAnchorId": "AWS::RolesAnywhere::TrustAnchor.TrustAnchorId",
+        "TrustAnchorArn": "AWS::RolesAnywhere::TrustAnchor.TrustAnchorArn",
+        "AliasName": "AWS::RolesAnywhere::TrustAnchor.AliasName",
+        "AliasArn": "AWS::RolesAnywhere::TrustAnchor.AliasArn"
+      },
+      "required": [
+        "Name",
+        "Source"
+      ]
+    },
+    "AWS::RolesAnywhere::TrustAnchor.AliasArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws(-[^:]+)?:rolesanywhere(:.*){2}(:alias/trust-anchor/.*)$"
+    },
+    "AWS::RolesAnywhere::TrustAnchor.AliasName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!.*//)([A-Za-z]([A-Za-z0-9_/-]*[A-Za-z0-9_-])?)?$"
+    },
+    "AWS::RolesAnywhere::TrustAnchor.NotificationSettings": {
+      "type": "list",
+      "member": "AWS::RolesAnywhere::TrustAnchor/NotificationSetting",
+      "minItems": 0,
+      "maxItems": 50
+    },
+    "AWS::RolesAnywhere::TrustAnchor.Tags": {
+      "type": "list",
+      "member": "AWS::RolesAnywhere::TrustAnchor/Tag",
+      "minItems": 0,
+      "maxItems": 200
+    },
+    "AWS::RolesAnywhere::TrustAnchor.TrustAnchorArn": {
+      "type": "string",
+      "pattern": "[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}"
+    },
+    "AWS::RolesAnywhere::TrustAnchor.TrustAnchorId": {
+      "type": "string",
+      "pattern": "[a-f0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}"
+    },
+    "AWS::RolesAnywhere::TrustAnchor/NotificationChannel": {
+      "type": "string"
+    },
+    "AWS::RolesAnywhere::TrustAnchor/NotificationEvent": {
+      "type": "string"
+    },
+    "AWS::RolesAnywhere::TrustAnchor/NotificationSetting": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "Event": "AWS::RolesAnywhere::TrustAnchor/NotificationEvent",
+        "Threshold": "Double",
+        "Channel": "AWS::RolesAnywhere::TrustAnchor/NotificationChannel"
+      },
+      "required": [
+        "Enabled",
+        "Event"
+      ]
+    },
+    "AWS::RolesAnywhere::TrustAnchor/Source": {
+      "type": "structure",
+      "members": {
+        "SourceType": "AWS::RolesAnywhere::TrustAnchor/TrustAnchorType",
+        "SourceData": "AWS::RolesAnywhere::TrustAnchor/SourceData"
+      },
+      "required": [
+        "SourceType",
+        "SourceData"
+      ]
+    },
+    "AWS::RolesAnywhere::TrustAnchor/SourceData": {
+      "type": "json"
+    },
+    "AWS::RolesAnywhere::TrustAnchor/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::RolesAnywhere::TrustAnchor/Tag.Key",
+        "Value": "AWS::RolesAnywhere::TrustAnchor/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::RolesAnywhere::TrustAnchor/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::RolesAnywhere::TrustAnchor/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::RolesAnywhere::TrustAnchor/TrustAnchorType": {
+      "type": "string"
     },
     "AWS::Route53::DNSSEC": {
       "type": "structure",

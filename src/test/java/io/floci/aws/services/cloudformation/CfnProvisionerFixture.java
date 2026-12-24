@@ -291,6 +291,7 @@ import io.floci.aws.services.cloudformation.provisioners.ResolverQueryLogCfnProv
 import io.floci.aws.services.cloudformation.provisioners.ResourceExplorer2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourceGroupsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ResourcePolicyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RolesAnywhereCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53DelegationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Route53DnssecCfnProvisioner;
@@ -482,6 +483,7 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopySe
 import io.floci.aws.services.rekognition.RekognitionCollectionService;
 import io.floci.aws.services.resourceexplorer2.ResourceExplorer2Service;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
+import io.floci.aws.services.rolesanywhere.RolesAnywhereService;
 import io.floci.aws.services.route53.Route53DnssecService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53resolver.DnsFirewallService;
@@ -885,6 +887,8 @@ final class CfnProvisionerFixture {
             discovered.add(new DataSyncCfnProvisioner(mock(DataSyncService.class)));
             discovered.add(new KinesisVideoCfnProvisioner(mock(KinesisVideoService.class), mock(RegionResolver.class)));
             discovered.add(new OamCfnProvisioner(mock(OamService.class)));
+            discovered.add(new RolesAnywhereCfnProvisioner(mock(RolesAnywhereService.class),
+                    CfnResourceAccesses.unchecked()));
             discovered.add(new DataSyncLocationCfnProvisioner(mock(DataSyncService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));

@@ -29456,6 +29456,280 @@
         ]
       }
     },
+    "AWS::RolesAnywhere::CRL": {
+      "identifier": [
+        "CrlId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rolesanywhere:ImportCrl",
+            "call": "rolesanywhere:ImportCrl",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rolesanywhere:EnableCrl",
+            "call": "rolesanywhere:EnableCrl",
+            "members": {
+              "crlId": "CrlId"
+            }
+          },
+          {
+            "action": "rolesanywhere:DisableCrl",
+            "call": "rolesanywhere:DisableCrl",
+            "members": {
+              "crlId": "CrlId"
+            }
+          },
+          {
+            "action": "rolesanywhere:UpdateCrl",
+            "call": "rolesanywhere:UpdateCrl",
+            "members": {
+              "crlId": "CrlId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rolesanywhere:DeleteCrl",
+            "call": "rolesanywhere:DeleteCrl",
+            "members": {
+              "crlId": "CrlId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rolesanywhere:UntagResource",
+            "call": "rolesanywhere:UntagResource",
+            "members": {
+              "resourceArn": "CrlId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rolesanywhere:TagResource",
+            "call": "rolesanywhere:TagResource",
+            "members": {
+              "resourceArn": "CrlId"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "rolesanywhere:UpdateCrl": [
+          "AliasName",
+          "CrlData",
+          "Name"
+        ]
+      }
+    },
+    "AWS::RolesAnywhere::Profile": {
+      "identifier": [
+        "ProfileId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rolesanywhere:CreateProfile",
+            "call": "rolesanywhere:CreateProfile",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rolesanywhere:UpdateProfile",
+            "call": "rolesanywhere:UpdateProfile",
+            "members": {
+              "managedPolicyArns[]": "ManagedPolicyArns",
+              "profileId": "ProfileId"
+            }
+          },
+          {
+            "action": "rolesanywhere:EnableProfile",
+            "call": "rolesanywhere:EnableProfile",
+            "members": {
+              "profileId": "ProfileId"
+            }
+          },
+          {
+            "action": "rolesanywhere:DisableProfile",
+            "call": "rolesanywhere:DisableProfile",
+            "members": {
+              "profileId": "ProfileId"
+            }
+          },
+          {
+            "action": "rolesanywhere:PutAttributeMapping",
+            "call": "rolesanywhere:PutAttributeMapping",
+            "members": {
+              "profileId": "ProfileId"
+            }
+          },
+          {
+            "action": "rolesanywhere:DeleteAttributeMapping",
+            "call": "rolesanywhere:DeleteAttributeMapping",
+            "members": {
+              "profileId": "ProfileId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rolesanywhere:DeleteProfile",
+            "call": "rolesanywhere:DeleteProfile",
+            "members": {
+              "profileId": "ProfileId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rolesanywhere:UntagResource",
+            "call": "rolesanywhere:UntagResource",
+            "members": {
+              "resourceArn": "ProfileId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rolesanywhere:TagResource",
+            "call": "rolesanywhere:TagResource",
+            "members": {
+              "resourceArn": "ProfileId"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "rolesanywhere:UpdateProfile": [
+          "AcceptRoleSessionName",
+          "AliasName",
+          "DurationSeconds",
+          "ManagedPolicyArns",
+          "Name",
+          "RoleArns",
+          "SessionPolicy"
+        ],
+        "rolesanywhere:PutAttributeMapping": [
+          "AttributeMappings"
+        ]
+      },
+      "drops": {
+        "rolesanywhere:DeleteAttributeMapping": [
+          "AttributeMappings"
+        ]
+      },
+      "creating": {
+        "AttributeMappings": [
+          {
+            "action": "rolesanywhere:PutAttributeMapping",
+            "call": "rolesanywhere:PutAttributeMapping",
+            "members": {
+              "profileId": "ProfileId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::RolesAnywhere::TrustAnchor": {
+      "identifier": [
+        "TrustAnchorId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rolesanywhere:CreateTrustAnchor",
+            "call": "rolesanywhere:CreateTrustAnchor",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rolesanywhere:EnableTrustAnchor",
+            "call": "rolesanywhere:EnableTrustAnchor",
+            "members": {
+              "trustAnchorId": "TrustAnchorId"
+            }
+          },
+          {
+            "action": "rolesanywhere:DisableTrustAnchor",
+            "call": "rolesanywhere:DisableTrustAnchor",
+            "members": {
+              "trustAnchorId": "TrustAnchorId"
+            }
+          },
+          {
+            "action": "rolesanywhere:UpdateTrustAnchor",
+            "call": "rolesanywhere:UpdateTrustAnchor",
+            "members": {
+              "trustAnchorId": "TrustAnchorId"
+            }
+          },
+          {
+            "action": "rolesanywhere:PutNotificationSettings",
+            "call": "rolesanywhere:PutNotificationSettings",
+            "members": {
+              "trustAnchorId": "TrustAnchorId"
+            }
+          },
+          {
+            "action": "rolesanywhere:ResetNotificationSettings",
+            "call": "rolesanywhere:ResetNotificationSettings",
+            "members": {
+              "trustAnchorId": "TrustAnchorId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rolesanywhere:DeleteTrustAnchor",
+            "call": "rolesanywhere:DeleteTrustAnchor",
+            "members": {
+              "trustAnchorId": "TrustAnchorId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rolesanywhere:UntagResource",
+            "call": "rolesanywhere:UntagResource",
+            "members": {
+              "resourceArn": "TrustAnchorId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rolesanywhere:TagResource",
+            "call": "rolesanywhere:TagResource",
+            "members": {
+              "resourceArn": "TrustAnchorId"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "rolesanywhere:UpdateTrustAnchor": [
+          "AliasName",
+          "CrlDpRevocationEnabled",
+          "Name",
+          "Source"
+        ],
+        "rolesanywhere:PutNotificationSettings": [
+          "NotificationSettings"
+        ]
+      },
+      "drops": {
+        "rolesanywhere:ResetNotificationSettings": [
+          "NotificationSettings"
+        ]
+      }
+    },
     "AWS::Route53::DNSSEC": {
       "identifier": [
         "HostedZoneId"

@@ -173,6 +173,7 @@ class CfnRoleRequestsTest {
             AWS::Redshift::Cluster | {"IamRoles":["@a","@b"]} | a>redshift b>redshift
             AWS::Redshift::ScheduledAction | {"IamRole":"@a"} | a>redshift
             AWS::RedshiftServerless::Namespace | {"DefaultIamRoleArn":"@a","IamRoles":["@a","@b"]} | a>redshift-serverless b>redshift-serverless
+            AWS::RolesAnywhere::Profile | {"RoleArns":["@a","@b"]} | a>rolesanywhere b>rolesanywhere
             AWS::S3::Bucket | {"ReplicationConfiguration":{"Role":"@a"},"MetadataConfiguration":{"AnnotationTableConfiguration":{"ConfigurationState":"ENABLED","Role":"@b"}}} | a>s3 b>metadata.s3
             AWS::SES::ConfigurationSetEventDestination | {"EventDestination":{"KinesisFirehoseDestination":{"IAMRoleARN":"@a"}}} | a>ses
             AWS::SES::ReceiptRule | {"Rule":{"Actions":[{"S3Action":{"IamRoleArn":"@a"}},{"ConnectAction":{"IAMRoleARN":"@b"}}]}} | a>ses b>ses

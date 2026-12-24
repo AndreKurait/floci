@@ -499,6 +499,9 @@ AWS::ResourceExplorer2::DefaultViewAssociation	own
 AWS::ResourceExplorer2::Index	own
 AWS::ResourceExplorer2::View	own
 AWS::ResourceGroups::Group	own
+AWS::RolesAnywhere::CRL	own
+AWS::RolesAnywhere::Profile	own
+AWS::RolesAnywhere::TrustAnchor	own
 AWS::Route53::DNSSEC	own
 AWS::Route53::DelegationSet	own
 AWS::Route53::HealthCheck	own

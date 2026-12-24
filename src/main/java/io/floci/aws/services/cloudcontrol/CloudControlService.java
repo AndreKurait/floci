@@ -896,6 +896,9 @@ public class CloudControlService {
             case "AWS::Lightsail::KeyPair" -> "KeyPairName";
             case "AWS::Lightsail::StaticIp" -> "StaticIpName";
             case "AWS::ResourceGroups::Group" -> "Name";
+            case "AWS::RolesAnywhere::CRL" -> "CrlId";
+            case "AWS::RolesAnywhere::Profile" -> "ProfileId";
+            case "AWS::RolesAnywhere::TrustAnchor" -> "TrustAnchorId";
             case "AWS::EC2::VPNGateway" -> "VPNGatewayId";
             case "AWS::EC2::VPNConnection" -> "VpnConnectionId";
             case "AWS::Route53Resolver::FirewallConfig" -> "Arn";

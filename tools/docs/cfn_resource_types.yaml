@@ -25,6 +25,7 @@ order:
   - AWS::Lambda
   - AWS::Signer
   - AWS::IAM
+  - AWS::RolesAnywhere
   - AWS::AccessAnalyzer
   - AWS::Organizations
   - AWS::RAM
@@ -268,6 +269,7 @@ service_labels:
   AWS::Lightsail: Lightsail
   AWS::ServiceCatalog: Service Catalog
   AWS::ResourceGroups: Resource Groups
+  AWS::RolesAnywhere: IAM Roles Anywhere
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -699,6 +701,9 @@ notes:
   AWS::GuardDuty::ThreatIntelSet: '`Ref` returns the ID; the file at `Location` is not read, and nothing is matched against it; without `Activate` it is made inactive'
   AWS::GuardDuty::TrustedEntitySet: '`Ref` returns the ID; the file at `Location` is not read, and nothing is matched against it; without `Activate` it is made inactive'
   AWS::GuardDuty::MalwareProtectionPlan: 'management plane only: no scan runs, so the plan stays ACTIVE; Ref returns the plan id; a BucketName change is rejected'
+  AWS::RolesAnywhere::CRL: '`Ref` returns the ID; `CrlData` is the CRL as PEM or in Base64; another `TrustAnchorArn` is refused, as `UpdateCrl` takes none'
+  AWS::RolesAnywhere::Profile: '`Ref` returns the ID; an update keeps the settings that the template drops, but deletes the `AttributeMappings` it drops'
+  AWS::RolesAnywhere::TrustAnchor: '`Ref` returns the ID; an update keeps the settings that the template drops, but resets the `NotificationSettings` it drops'
   AWS::Bedrock::ApplicationInferenceProfile: 'Ref returns the profile id; InferenceProfileArn and InferenceProfileId are available through GetAtt'
   AWS::BedrockAgentCore::BrowserCustom: '`Ref` returns the `BrowserId`; an update changes the tags alone, any other property replaces the browser'
   AWS::BedrockAgentCore::BrowserProfile: '`Ref` returns the `ProfileId`; an update changes the tags alone, any other property replaces the profile'

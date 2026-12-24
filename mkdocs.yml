@@ -184,6 +184,7 @@ nav:
     - ACM: services/acm.md
     - AWS Private CA: services/acm-pca.md
     - AWS Signer: services/signer.md
+    - IAM Roles Anywhere: services/rolesanywhere.md
     - Payment Cryptography: services/payment-cryptography.md
     - Payment Cryptography data plane: services/payment-cryptography-data.md
     - ECS: services/ecs.md
