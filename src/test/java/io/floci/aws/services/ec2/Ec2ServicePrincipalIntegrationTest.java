@@ -6,7 +6,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.PartitionCleanup;
-import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testing.ServicePrincipalMembershipsProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -40,9 +40,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Path;
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -53,7 +51,7 @@ import static org.mockito.Mockito.mock;
 
 /** Connects the real metadata issuer and SDK provider to cross-account execute-api authorization. */
 @QuarkusTest
-@TestProfile(Ec2ServicePrincipalIntegrationTest.Enabled.class)
+@TestProfile(ServicePrincipalMembershipsProfile.class)
 class Ec2ServicePrincipalIntegrationTest {
     private static final String ACCOUNT = "246813579012";
     private static final Region REGION = Region.US_EAST_1;
@@ -66,17 +64,6 @@ class Ec2ServicePrincipalIntegrationTest {
     URI endpoint;
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
-
-    public static class Enabled extends SignedIamEnforcementProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            Map<String, String> overrides = new HashMap<>(super.getConfigOverrides());
-            overrides.put("floci.services.iam.service-principal-memberships-path",
-                    Path.of("src/test/resources/iam/service-principal-memberships.json").toAbsolutePath().toString());
-            overrides.put("floci.services.iot.enabled", "false");
-            return overrides;
-        }
-    }
 
     @ParameterizedTest
     @ValueSource(strings = {"allow", "no-identity-allow", "no-resource-allow",

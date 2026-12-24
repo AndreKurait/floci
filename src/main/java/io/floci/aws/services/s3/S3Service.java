@@ -481,7 +481,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private final IamService iamService;
     private final S3KmsEncryption kmsEncryption;
     private final boolean globalBucketNamespace;
-    private final IamPolicyEvaluator policyEvaluator;
+    private IamPolicyEvaluator policyEvaluator;
     private final Clock clock;
     private final long restoreCompletionDelaySeconds;
     /** Routes a request through the VPC endpoint its client's route sends it through; null routes none. */
@@ -515,6 +515,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     @Inject
     Instance<S3Replication> replications;
+
+    /**
+     * The evaluator every other service asks, which knows the members of the service principals a policy names. The
+     * package-private test constructors make one that knows none.
+     */
+    @Inject
+    void decideWith(IamPolicyEvaluator evaluator) {
+        policyEvaluator = evaluator;
+    }
 
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
                      SqsService sqsService, SnsService snsService,
