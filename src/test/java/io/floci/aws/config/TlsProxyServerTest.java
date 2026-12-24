@@ -28,6 +28,7 @@ import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -39,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -213,6 +215,60 @@ class TlsProxyServerTest {
         // AWS-HTTPS port: same protocol detection as the public port.
         assertEquals("TLS", roundTrip(awsHttpsPort, TLS_HANDSHAKE));
         assertEquals("PLAIN", roundTrip(awsHttpsPort, (byte) 'G'));
+    }
+
+    /** All of Floci's traffic passes the proxy, so a client that fills one of its threads must not be everybody's wait. */
+    @Test
+    @Timeout(40)
+    void aConnectionThatFillsItsThreadLeavesTheOthersServed() throws Exception {
+        // On event loops of its own, so that only the proxy's thread is the busy one.
+        Vertx elsewhere = Vertx.vertx();
+        CountDownLatch filled = new CountDownLatch(1);
+        CountDownLatch over = new CountDownLatch(1);
+        try {
+            httpBackend = startMarkerBackend(elsewhere, "PLAIN", "127.0.0.1");
+            int[] ports = FreePorts.anyInterfacePorts(2);
+            proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1",
+                    httpBackend.actualPort(), 4511, new ProxyPeerAddresses());
+            proxy.routeServerNames(port -> true, (port, name, allowAliases) -> {
+                filled.countDown();
+                try {
+                    assertTrue(over.await(30, TimeUnit.SECONDS), "the test ends the wait");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return null;
+            });
+            awaitListening(ports[1]);
+            try (Socket busy = new Socket("127.0.0.1", ports[1])) {
+                busy.getOutputStream().write(TlsClientHelloTest.clientHello("busy.example.test").getBytes());
+                busy.getOutputStream().flush();
+                assertTrue(filled.await(10, TimeUnit.SECONDS), "the first connection keeps its thread");
+
+                // The threads take turns, so a connection whose turn is the busy one's waits, and the next is served.
+                await().pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(15))
+                        .until(() -> answersPlainly(ports[1]));
+            }
+        } finally {
+            over.countDown();
+            elsewhere.close();
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void stopGivesBothPortsBack() throws Exception {
+        int[] ports = FreePorts.anyInterfacePorts(2);
+        proxy = new TlsProxyServer(vertx, configWith(true, ports[0], ports[1]), "127.0.0.1", 4510, 4511,
+                new ProxyPeerAddresses());
+        awaitListening(ports[0]);
+        awaitListening(ports[1]);
+
+        proxy.stop();
+
+        for (int port : ports) {
+            await().atMost(Duration.ofSeconds(10)).until(() -> !portAccepts(port));
+        }
     }
 
     @Test
@@ -641,6 +697,10 @@ class TlsProxyServerTest {
     }
 
     private NetServer startMarkerBackend(String marker, String host) throws Exception {
+        return startMarkerBackend(vertx, marker, host);
+    }
+
+    private static NetServer startMarkerBackend(Vertx vertx, String marker, String host) throws Exception {
         NetServer server = vertx.createNetServer();
         server.connectHandler(sock -> sock.write(marker + "\n"));
         CompletableFuture<Void> started = new CompletableFuture<>();
@@ -666,6 +726,17 @@ class TlsProxyServerTest {
             sock.getOutputStream().write(firstBytes);
             sock.getOutputStream().flush();
             return readMarker(sock.getInputStream());
+        }
+    }
+
+    private static boolean answersPlainly(int port) throws IOException {
+        try (Socket sock = new Socket("127.0.0.1", port)) {
+            sock.setSoTimeout(300);
+            sock.getOutputStream().write('G');
+            sock.getOutputStream().flush();
+            return "PLAIN".equals(readMarker(sock.getInputStream()));
+        } catch (SocketTimeoutException e) {
+            return false;
         }
     }
 
