@@ -86,10 +86,12 @@ class MskIamAccessIntegrationTest {
                 () -> msk.createCluster(name).getClusterArn()));
         String topics = cluster.toString().replace(":cluster/", ":topic/") + "/";
         String groups = cluster.toString().replace(":cluster/", ":group/") + "/";
+        String transactions = cluster.toString().replace(":cluster/", ":transactional-id/") + "/";
         try {
             asUserWith(policy(allow(List.of("kafka-cluster:Connect"), cluster.toString()),
                     allow(List.of("kafka-cluster:ReadData"), topics + "*"),
-                    allow(List.of("kafka-cluster:AlterGroup"), groups + "*")), signer -> {
+                    allow(List.of("kafka-cluster:AlterGroup"), groups + "*"),
+                    allow(List.of("kafka-cluster:AlterTransactionalId"), transactions + "*")), signer -> {
                 KafkaRequestGate.Permissions permissions = access.signIn("AWS_MSK_IAM", signer.awsMskIam(BROKER),
                         cluster, Set.of(BROKER)).orElseThrow();
                 assertTrue(permissions.allows(KafkaPermission.READ_DATA, "refunds"), "no cluster policy yet");
@@ -99,6 +101,8 @@ class MskIamAccessIntegrationTest {
                 RequestScopes.runAs(ACCOUNT, REGION, () -> msk.putClusterPolicy(cluster.toString(), null, policy(
                         named(user, "Deny", "kafka-cluster:ReadData", topics + "refunds"),
                         named(user, "Deny", "kafka-cluster:AlterGroup", groups + "audit"),
+                        named(user, "Deny", "kafka-cluster:AlterTransactionalId", transactions + "audit"),
+                        named(user, "Allow", "kafka-cluster:DescribeTransactionalId", transactions + "billing"),
                         named(user, "Allow", "kafka-cluster:WriteData", topics + "paid"))));
 
                 assertFalse(permissions.allows(KafkaPermission.READ_DATA, "refunds"), "denied by the cluster's policy");
@@ -107,6 +111,13 @@ class MskIamAccessIntegrationTest {
                 assertTrue(permissions.allows(KafkaPermission.ALTER_GROUP, "billing"), "another group");
                 assertTrue(permissions.allows(KafkaPermission.WRITE_DATA, "paid"), "granted by the cluster's policy");
                 assertFalse(permissions.allows(KafkaPermission.WRITE_DATA, "refunds"), "granted on another topic");
+                assertFalse(permissions.allows(KafkaPermission.ALTER_TRANSACTIONAL_ID, "audit"),
+                        "denied by the cluster's policy");
+                assertTrue(permissions.allows(KafkaPermission.ALTER_TRANSACTIONAL_ID, "billing"), "another ID");
+                assertTrue(permissions.allows(KafkaPermission.DESCRIBE_TRANSACTIONAL_ID, "billing"),
+                        "granted by the cluster's policy");
+                assertFalse(permissions.allows(KafkaPermission.DESCRIBE_TRANSACTIONAL_ID, "refunds"),
+                        "granted on another ID");
             });
         } finally {
             RequestScopes.runAs(ACCOUNT, REGION, () -> msk.deleteCluster(cluster.toString()));

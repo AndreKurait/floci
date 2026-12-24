@@ -56,17 +56,20 @@ class MskResourcePolicyProviderTest {
     }
 
     // Catches: a topic or group of a cluster decided without the cluster's policy, which the AMP user guide has grant
-    // the scraper's role actions on them, a group whose ID holds a * taken for a pattern, or a statement naming no
-    // resource taken to name the topic.
+    // the scraper's role actions on them, a transactional ID decided without it, an ID holding a * taken for a pattern,
+    // or a statement naming no resource taken to name the topic.
     @Test
-    void aTopicOrAGroupComesWithItsClustersPolicyAttachedToTheCluster() throws Exception {
+    void aTopicAGroupOrATransactionalIdComesWithItsClustersPolicyAttachedToTheCluster() throws Exception {
         when(clusters.getClusterForAccount(OWNER, CLUSTER_ARN)).thenReturn(Optional.of(new MskCluster()));
         when(clusters.clusterPolicyForAccount(OWNER, CLUSTER_ARN))
                 .thenReturn(Optional.of(new MskClusterPolicy(DENY, "K0000000000001")));
 
         for (String arn : List.of(CLUSTER_ARN.replace(":cluster/", ":topic/") + "/orders",
                 CLUSTER_ARN.replace(":cluster/", ":group/") + "/payments-g1",
-                CLUSTER_ARN.replace(":cluster/", ":group/") + "/jobs-*")) {
+                CLUSTER_ARN.replace(":cluster/", ":group/") + "/jobs-*",
+                CLUSTER_ARN.replace(":cluster/", ":transactional-id/") + "/payments",
+                CLUSTER_ARN.replace(":cluster/", ":transactional-id/") + "/jobs/7",
+                CLUSTER_ARN.replace(":cluster/", ":transactional-id/") + "/jobs-*")) {
             List<ResourcePolicy> policies = provider.getResourcePolicies("kafka-cluster", arn);
 
             assertEquals(1, policies.size(), arn);
@@ -87,6 +90,8 @@ class MskResourcePolicyProviderTest {
     void anArnNamingNoClusterGetsNothing() {
         for (String arn : List.of(CLUSTER_ARN, "arn:aws:kafka:us-east-1:" + OWNER + ":cluster/demo/*",
                 "arn:aws:kafka:us-east-1:" + OWNER + ":group/demo/*/payments",
+                "arn:aws:kafka:us-east-1:" + OWNER + ":transactional-id/demo/*/payments",
+                "arn:aws:kafka:us-east-1:" + OWNER + ":transactional-id/demo/payments",
                 "arn:aws:kafka:us-east-1:" + OWNER + ":configuration/settings/5f6b1d2e-1",
                 "arn:aws:s3:::bucket", "*")) {
             assertEquals(List.of(), provider.getResourcePolicies("kafka", arn), arn);

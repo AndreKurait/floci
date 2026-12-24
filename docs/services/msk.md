@@ -383,14 +383,16 @@ of another account that the policy allows, such as the multi-VPC connectivity ca
 that way, answers `NotFoundException`. A topic or consumer group of the cluster,
 `topic/<cluster name>/<cluster uuid>/<topic>` or `group/<cluster name>/<cluster uuid>/<group>`, is decided by the
 cluster's policy too, where the Amazon Managed Service for Prometheus user guide has it grant a scraper's role
-`kafka-cluster` actions on them; a transactional ID gets nothing from it.
+`kafka-cluster` actions on them, and so is a transactional ID,
+`transactional-id/<cluster name>/<cluster uuid>/<transactional ID>`: the MSK Developer Guide has the policy "define Kafka
+data plane permissions on a granular basis for the connecting clients".
 
 A client that signs in with IAM (see [IAM access control](#iam-access-control)) is decided with the policy as well, its
-connection and what it does on a topic or consumer group: the policy's explicit `Deny` refuses it, and an `Allow` naming
-its user or role grants it what its own policies do not. Clients that sign in otherwise, or not at all, are not decided
-with it. What an AMP scraper's managed Kafka exporter reads, once Floci runs one, is decided with it too, as the
-[Amazon Managed Service for Prometheus](managed-prometheus.md#vpc-source-and-the-managed-kafka-exporter) page
-describes.
+connection and what it does on a topic, a consumer group or a transactional ID: the policy's explicit `Deny` refuses it,
+and an `Allow` naming its user or role grants it what its own policies do not. Clients that sign in otherwise, or not at
+all, are not decided with it. What an AMP scraper's managed Kafka exporter reads, once Floci runs one, is decided with
+it too, as the [Amazon Managed Service for Prometheus](managed-prometheus.md#vpc-source-and-the-managed-kafka-exporter)
+page describes.
 
 A serverless cluster refuses a policy with `kafka-cluster` actions, as that guide says: "Serverless clusters do not
 accept cluster policies with kafka-cluster actions". A statement whose `Action` names or matches one, `*` included and
