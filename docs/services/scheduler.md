@@ -20,6 +20,8 @@
 | `UntagResource` | `DELETE` | `/tags/{ResourceArn}?TagKeys=...` | Remove tags from a schedule group |
 | `ListTagsForResource` | `GET` | `/tags/{ResourceArn}` | List tags on a schedule group |
 
+The ARN of a tag call has to name a schedule group of the request's own account and Region; any other finds no group.
+
 ## Schedule Invocation
 
 When `floci.services.scheduler.invocation-enabled` is `true` (the default), a
@@ -53,7 +55,7 @@ fires again at that time. Past dates, post-dispatch updates and re-enable timing
 have not been verified against live AWS. Fixed-anchor recurrence is not implemented.
 
 Supported target types: SQS, Lambda, SNS, ECS `RunTask`, EventBridge
-`PutEvents`, and unqualified Step Functions state machine ARNs. Templated
+`PutEvents`, and Step Functions state machines, their versions and aliases. Templated
 targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
@@ -61,14 +63,28 @@ account, region, and ARN (in `resources`), the occurrence time, and `detail`
 set to the string `"{}"`. The event `id` is stable per occurrence, so retries
 and the dead-letter body carry the same event. An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
-overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
+overrides. An EventBridge target's event goes to the bus its ARN names, in another account too when the
+schedule's role and that bus's policy allow it. A bus of another Region fails the delivery, since
+Scheduler reaches a bus of another account "only if the event bus is in the same AWS Region as the
+schedule" ([user guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html)).
+An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
-to its first 36 characters, in the configured `Group`. With IAM enforcement on, the schedule's `RoleArn` must
-be allowed the RunTask request as a direct call would be, `ecs:RunTask` and
-`iam:PassRole` on the roles the task runs with. A refusal is an
-`AccessDeniedException` and is not retried. A role that does not trust
-`scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
-runs no task and leaves nothing in the dead-letter queue. A Step Functions target starts
+to its first 36 characters, in the configured `Group`. With IAM enforcement on, every target is called as the
+schedule's `RoleArn`, which must be allowed the target's request as a direct call would be: `sqs:SendMessage`,
+`lambda:InvokeFunction`, `sns:Publish`, `states:StartExecution` or `events:PutEvents` (each entry with its own
+`events:source` and `events:detail-type`) on the target, and for a universal target its `sns:Publish`,
+`sqs:SendMessage`, `lambda:InvokeFunction`, `states:StartExecution`, `cloudwatch:PutMetricData`,
+`sns:TagResource`, `batch:TagResource` or `fis:TagResource` (on the resource it tags, with the tags it sets),
+`fis:StartExperiment` (on the experiment template and the experiment), `cloudfront:CreateInvalidation` (on the
+distribution), `redshift-data:ExecuteStatement` or `redshift-data:BatchExecuteStatement` request. An ECS target needs
+`ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal is an
+`AccessDeniedException`, a universal target's its service's own access denied error (below), and is
+not retried. `CreateSchedule`, and `UpdateSchedule` when it names another role than the schedule has, refuse
+a role that does not exist or does not trust `scheduler.amazonaws.com`, with the schedule group's ARN as
+`aws:SourceArn`, with a `ValidationException` and store nothing. An update that keeps the role is not asked
+about it, so a schedule whose role was deleted can still be updated. A role that stops trusting it after that
+delivers nothing and leaves nothing in the
+dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
@@ -111,7 +127,7 @@ or a UUID when `Name` is absent.
 target service's error code and message. With IAM enforcement on, each call must be allowed to the
 schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
 access denied code (`AuthorizationError` for SNS, `AccessDenied` for SQS, CloudWatch and CloudFront,
-`AccessDeniedException` for the others) and is not retried. A role that does not trust
+`AccessDeniedException` for the others) and is not retried. A role that no longer trusts
 `scheduler.amazonaws.com` makes no call and leaves nothing in the dead-letter queue.
 `sns:tagResource`, `batch:tagResource` and `fis:tagResource` tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
 `ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.
@@ -155,7 +171,9 @@ body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true
 otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
 `MaximumRetryAttempts` is 0, as
 [AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
-for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
+for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. With IAM enforcement on, the message
+is sent as the schedule's `RoleArn`, which must be allowed `sqs:SendMessage` on the queue, by the queue's policy
+when the queue is another account's; otherwise nothing is sent and the refusal is logged. An `at`
 schedule with `ActionAfterCompletion=DELETE` is deleted once its occurrence is
 delivered or exhausted. The body holds the members of the target service's SDK
 request in alphabetical order, as AWS writes it: SQS `MessageBody`,

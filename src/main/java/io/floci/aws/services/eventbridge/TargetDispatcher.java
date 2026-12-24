@@ -1,9 +1,11 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.sqs.SqsService;
@@ -20,6 +22,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -37,7 +40,7 @@ import java.util.function.Supplier;
  * the rule's region named by {@code DeadLetterConfig}, with the AWS dead-letter message attributes.
  */
 @ApplicationScoped
-public class TargetDispatcher implements Resettable {
+public class TargetDispatcher implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(TargetDispatcher.class);
 
@@ -46,33 +49,50 @@ public class TargetDispatcher implements Resettable {
     private static final long MAXIMUM_BACKOFF_SECONDS = 300;
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
-    private static final Set<String> RETRYABLE_ERROR_CODES = Set.of("THROTTLING", "ERROR_FROM_TARGET", "INTERNAL_ERROR");
+    private static final String THROTTLING = "THROTTLING";
+    private static final Set<String> RETRYABLE_ERROR_CODES = Set.of(THROTTLING, "ERROR_FROM_TARGET", "INTERNAL_ERROR");
 
     private final EventBridgeInvoker invoker;
+    private final EventBridgeTargetAccess targetAccess;
     private final SqsService sqsService;
     private final String baseUrl;
     private final Clock clock;
     private final ScheduledExecutorService executor;
+    private final EventBridgeMetricsActivity metrics;
     private final PriorityBlockingQueue<Delivery> pending =
             new PriorityBlockingQueue<>(11, Comparator.comparing(Delivery::nextAttemptAt));
     private final AtomicLong generation = new AtomicLong();
 
+    /**
+     * {@code targetAccess} decides whether a target's dead-letter queue may take the events it did not. {@code metrics}
+     * is what the AWS/Events metrics are counted from.
+     */
     @Inject
-    public TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, EmulatorConfig config, Clock clock) {
-        this(invoker, sqsService, config.baseUrl(), clock, Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "eventbridge-target-retry");
-            thread.setDaemon(true);
-            return thread;
-        }));
+    public TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
+                            EmulatorConfig config, Clock clock, EventBridgeMetricsActivity metrics) {
+        this(invoker, targetAccess, sqsService, config.baseUrl(), clock,
+                Executors.newSingleThreadScheduledExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "eventbridge-target-retry");
+                    thread.setDaemon(true);
+                    return thread;
+                }), metrics);
     }
 
-    TargetDispatcher(EventBridgeInvoker invoker, SqsService sqsService, String baseUrl, Clock clock,
-                     ScheduledExecutorService executor) {
+    TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
+                     String baseUrl, Clock clock, ScheduledExecutorService executor) {
+        this(invoker, targetAccess, sqsService, baseUrl, clock, executor, new EventBridgeMetricsActivity());
+    }
+
+    TargetDispatcher(EventBridgeInvoker invoker, EventBridgeTargetAccess targetAccess, SqsService sqsService,
+                     String baseUrl, Clock clock, ScheduledExecutorService executor,
+                     EventBridgeMetricsActivity metrics) {
         this.invoker = invoker;
+        this.targetAccess = Objects.requireNonNull(targetAccess);
         this.sqsService = sqsService;
         this.baseUrl = baseUrl;
         this.clock = clock;
         this.executor = executor;
+        this.metrics = metrics;
         if (executor != null) {
             executor.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
         }
@@ -89,6 +109,32 @@ public class TargetDispatcher implements Resettable {
     public void clear() {
         generation.incrementAndGet();
         pending.clear();
+        metrics.reset();
+    }
+
+    /**
+     * Drops the retries of the account's rules and what their metrics counted. An attempt under way may still queue a
+     * retry, which finds its rule gone.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        pending.removeIf(delivery -> accountId.equals(AwsArnUtils.accountOrDefault(delivery.ruleArn(), null)));
+        metrics.purgeAccount(accountId);
+    }
+
+    /** Counts a rule that an event matched, as triggered, in the AWS/Events metrics. */
+    public void ruleMatched(Rule rule) {
+        metrics.ruleMatched(rule);
+    }
+
+    /** Counts a rule whose schedule fired, as triggered, in the AWS/Events metrics. */
+    public void scheduleFired(Rule rule) {
+        metrics.scheduleFired(rule);
+    }
+
+    /** Counts an event that matched at least one rule of the rule's bus, once, in the AWS/Events metrics. */
+    public void eventMatched(Rule rule) {
+        metrics.eventMatched(rule);
     }
 
     public void dispatch(String ruleArn, Target target, String eventJson, String region,
@@ -108,6 +154,7 @@ public class TargetDispatcher implements Resettable {
 
     private void dispatch(String ruleArn, boolean managed, Target target, String eventJson, String region,
                           Supplier<List<Target>> currentTargets) {
+        metrics.invoked(ruleArn);
         Instant now = clock.instant();
         Delivery delivery = new Delivery(ruleArn, managed, target.getId(), eventJson, region, currentTargets,
                 generation.get(), now, 0, null, null, now);
@@ -197,7 +244,12 @@ public class TargetDispatcher implements Resettable {
         return target;
     }
 
-    private void attempt(Delivery delivery, Target target, Instant now) {
+    private void attempt(Delivery delivery, Target currentTarget, Instant now) {
+        Target target = new Target(currentTarget);
+        metrics.attempted(delivery.ruleArn());
+        if (delivery.retryAttempts() > 0) {
+            metrics.retried(delivery.ruleArn());
+        }
         try {
             if (delivery.managed()) {
                 invoker.invokeManagedTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
@@ -214,6 +266,9 @@ public class TargetDispatcher implements Resettable {
             return;
         }
         String errorCode = classify(e);
+        if (THROTTLING.equals(errorCode)) {
+            metrics.throttled(delivery.ruleArn());
+        }
         String message = e.getMessage() != null && !e.getMessage().isBlank()
                 ? e.getMessage()
                 : e.getClass().getSimpleName();
@@ -239,7 +294,7 @@ public class TargetDispatcher implements Resettable {
         }
         String code = aws.getErrorCode() != null ? aws.getErrorCode() : "";
         if (aws.isThrottling()) {
-            return "THROTTLING";
+            return THROTTLING;
         }
         if (aws.getHttpStatus() >= 500) {
             return "ERROR_FROM_TARGET";
@@ -257,6 +312,7 @@ public class TargetDispatcher implements Resettable {
     }
 
     private void deadLetter(Delivery delivery, Target target, String condition) {
+        metrics.failed(delivery.ruleArn());
         LOG.warnv("EventBridge rule {0} did not deliver an event to target {1}: error {2}, condition {3}, retries {4}",
                 delivery.ruleArn(), target.getId(), delivery.errorCode(), condition, delivery.retryAttempts());
         String queueArn = target.getDeadLetterConfig() != null ? target.getDeadLetterConfig().arn() : null;
@@ -275,14 +331,53 @@ public class TargetDispatcher implements Resettable {
         attributes.put("ERROR_MESSAGE", stringAttribute(delivery.errorMessage()));
         if (condition != null) {
             attributes.put("EXHAUSTED_RETRY_CONDITION", stringAttribute(condition));
+            attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         }
-        attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         try {
+            String ruleArn = delivery.ruleArn();
+            targetAccess.requireDeadLetterAllowed(ruleArn,
+                    AwsArnUtils.isArn(ruleArn) ? AwsArnUtils.parse(ruleArn).accountId() : null, queueArn,
+                    delivery.region());
             sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), null, null, null,
                     attributes, delivery.region());
+            metrics.deadLettered(ruleArn);
+            metrics.sentToDlq(ruleArn);
         } catch (RuntimeException e) {
+            metrics.failedToBeSentToDlq(delivery.ruleArn());
             LOG.warnv(e instanceof AwsException ? null : e, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",
                     delivery.ruleArn(), target.getId(), queueArn, e.getMessage());
+        }
+    }
+
+    /**
+     * Sends an event an event bus could not process to the bus's dead-letter queue {@code queueArn}, a standard SQS
+     * queue in the bus's Region ("Using dead-letter queues to capture encrypted event errors in EventBridge": "If a
+     * non-retriable encryption or decryption error occurs while EventBridge is processing the event on the event bus,
+     * the event is sent to the DLQ for the event bus, if one is specified"). Under IAM enforcement the queue's policy
+     * must allow {@code events.amazonaws.com} {@code sqs:SendMessage} with the bus's ARN as {@code aws:SourceArn}, as
+     * the guide's "Event bus dead-letter queue permissions example" has it. A null {@code queueArn} drops the event.
+     */
+    void deadLetterBusEvent(String busArn, String busAccount, String queueArn, String eventJson, String region,
+                            String errorCode, String errorMessage) {
+        LOG.warnv("Event bus {0} did not process an event: error {1}: {2}", busArn, errorCode, errorMessage);
+        if (queueArn == null) {
+            return;
+        }
+        if (!isStandardSqsQueueArn(queueArn) || !AwsArnUtils.parse(queueArn).region().equals(region)) {
+            LOG.warnv("Skipping dead-letter delivery for event bus {0}: {1} is not a standard SQS queue in {2}",
+                    busArn, queueArn, region);
+            return;
+        }
+        Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
+        attributes.put("ERROR_CODE", stringAttribute(errorCode));
+        attributes.put("ERROR_MESSAGE", stringAttribute(errorMessage));
+        try {
+            targetAccess.requireDeadLetterAllowed(busArn, busAccount, queueArn, region);
+            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), eventJson, null, null, null,
+                    attributes, region);
+        } catch (RuntimeException e) {
+            LOG.warnv(e instanceof AwsException ? null : e,
+                    "Event bus {0} dead-letter delivery to {1} failed: {2}", busArn, queueArn, e.getMessage());
         }
     }
 

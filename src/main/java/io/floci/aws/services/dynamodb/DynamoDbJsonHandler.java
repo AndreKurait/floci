@@ -7,6 +7,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -20,7 +21,8 @@ import java.util.Set;
 /**
  * The public DynamoDB entry point used by the JSON and CBOR controllers, API Gateway AWS
  * integrations, AppSync and Step Functions. It resolves the caller's account and region and
- * dispatches through the selected backend. CRC32, JSON 1.0 and CBOR conversion stay in the controllers.
+ * dispatches through the selected backend, once the caller may use the AWS KMS keys the call needs
+ * ({@link DynamoDbTableKeyAuthorizer}). CRC32, JSON 1.0 and CBOR conversion stay in the controllers.
  */
 @ApplicationScoped
 public class DynamoDbJsonHandler {
@@ -34,17 +36,33 @@ public class DynamoDbJsonHandler {
 
     private final DynamoDbOperations operations;
     private final RegionResolver regionResolver;
+    private final DynamoDbTableKeyAuthorizer tableKeys;
 
     @Inject
-    public DynamoDbJsonHandler(DynamoDbOperations operations, RegionResolver regionResolver) {
+    public DynamoDbJsonHandler(DynamoDbOperations operations, RegionResolver regionResolver,
+                               DynamoDbTableKeyAuthorizer tableKeys) {
         this.operations = operations;
         this.regionResolver = regionResolver;
+        this.tableKeys = tableKeys;
     }
 
-    public Response handle(String action, JsonNode input, String region) throws Exception {
+    /** For this package's tests, whose requests name no caller: IAM enforcement refuses them the KMS key of a table. */
+    Response handle(String action, JsonNode request, String region) throws Exception {
+        return handle(action, request, region, Caller.signer(null));
+    }
+
+    /**
+     * Refuses the role {@code roleArn} a request it may not use the table's KMS key for, as {@link #handle} does,
+     * for a service that makes the request through the engine's typed operations.
+     */
+    public void requireTableKeys(String action, JsonNode request, String region, String roleArn) throws Exception {
+        tableKeys.admit(operations, Caller.role(roleArn), new Call(scope(region), Api.DYNAMODB, action, request));
+    }
+
+    /** Serves a request of {@code caller}'s: its signer, or the role another service makes it as. */
+    public Response handle(String action, JsonNode input, String region, Caller caller) throws Exception {
         JsonNode request = DynamoDbLoneSurrogates.replace(input);
-        Scope scope = new Scope(regionResolver.getAccountId(),
-                region != null ? region : regionResolver.getDefaultRegion());
+        Scope scope = scope(region);
         if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
             DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
                     scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
@@ -58,14 +76,18 @@ public class DynamoDbJsonHandler {
                 DynamoDbTableNames.requireCallerAccount(table, scope.accountId());
             }
         }
-        return toResponse(operations.execute(new Call(scope, Api.DYNAMODB, action, request)));
+        return toResponse(tableKeys.checking(operations, caller)
+                .execute(new Call(scope, Api.DYNAMODB, action, request, caller)));
     }
 
-    public Response handleLegacy(String action, JsonNode request, String region) throws Exception {
-        Scope scope = new Scope(regionResolver.getAccountId(),
-                region != null ? region : regionResolver.getDefaultRegion());
-        return toResponse(new DynamoDbLegacyProtocol(operations, scope)
-                .execute(action, DynamoDbLoneSurrogates.replace(request)));
+    public Response handleLegacy(String action, JsonNode request, String region, String authorization)
+            throws Exception {
+        return toResponse(new DynamoDbLegacyProtocol(tableKeys.checking(operations, Caller.signer(authorization)),
+                scope(region)).execute(action, DynamoDbLoneSurrogates.replace(request)));
+    }
+
+    private Scope scope(String region) {
+        return new Scope(regionResolver.getAccountId(), region != null ? region : regionResolver.getDefaultRegion());
     }
 
     static Response toResponse(Reply reply) {

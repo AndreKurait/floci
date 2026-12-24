@@ -130,7 +130,7 @@ class EventBridgeAppSyncTargetIntegrationTest {
         AwsException error = assertThrows(AwsException.class, () -> RequestScopes.runAs(ACCOUNT, REGION,
                 () -> invoker.invokeTarget(target, "{}", REGION,
                         "arn:aws-cn:events:cn-north-1:" + ACCOUNT + ":rule/publish")));
-        assertEquals("AccessDeniedException", error.getErrorCode());
+        assertEquals("FAILED_TO_ASSUME_ROLE", error.getErrorCode());
         assertEquals(null, variables.get());
     }
 
