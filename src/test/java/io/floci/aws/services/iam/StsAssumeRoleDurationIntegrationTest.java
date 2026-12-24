@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.sts.model.StsException;
 
 import java.net.URI;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -48,13 +49,13 @@ class StsAssumeRoleDurationIntegrationTest {
                     .role().arn();
             try {
                 assertRejected(sts, arn, 7201);
-                Instant before = Instant.now();
+                Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
                 AssumeRoleResponse allowed = sts.assumeRole(request -> request.roleArn(arn)
                         .roleSessionName("boundary").durationSeconds(7200));
                 sessions.add(allowed.credentials().accessKeyId());
                 Instant after = Instant.now();
-                assertFalse(allowed.credentials().expiration().isBefore(before.plusSeconds(7200).minusMillis(1)));
-                assertFalse(allowed.credentials().expiration().isAfter(after.plusSeconds(7200).plusMillis(1)));
+                assertFalse(allowed.credentials().expiration().isBefore(before.plusSeconds(7200)));
+                assertFalse(allowed.credentials().expiration().isAfter(after.plusSeconds(7200)));
                 Instant storedExpiration = service.findSessionExpiration(
                         allowed.credentials().accessKeyId()).orElseThrow();
                 iam.updateRole(request -> request.roleName(name).maxSessionDuration(3600));

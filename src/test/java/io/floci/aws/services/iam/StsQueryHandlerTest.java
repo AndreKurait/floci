@@ -1323,18 +1323,15 @@ class StsQueryHandlerTest {
         assertTrue(body.contains("<AssumedRoleId>AROAKX9OBMP2TSQJZ48H:my-session</AssumedRoleId>"), body);
     }
 
-    /**
-     * Smithy's date-time format carries at most millisecond precision and asks serializers to truncate
-     * anything finer, so the XML drops the sub-millisecond digits while the session keeps the full instant.
-     */
+    /** The XML drops the fraction of the second, as AWS does, while the session keeps the full instant. */
     @ParameterizedTest
     @CsvSource({
-            "2026-10-05T05:47:29.777826302Z, 2026-10-05T05:47:29.777Z",
-            "2026-10-05T05:47:29.010000000Z, 2026-10-05T05:47:29.010Z",
+            "2026-10-05T05:47:29.777826302Z, 2026-10-05T05:47:29Z",
+            "2026-10-05T05:47:29.010000000Z, 2026-10-05T05:47:29Z",
             "2026-10-05T05:47:29.000999999Z, 2026-10-05T05:47:29Z",
             "2026-10-05T05:47:29Z, 2026-10-05T05:47:29Z"
     })
-    void assumeRoleWritesExpirationAtMillisecondPrecision(String expiresAt, String expected) {
+    void assumeRoleWritesExpirationInWholeSeconds(String expiresAt, String expected) {
         IamRole role = new IamRole();
         role.setRoleName("TestRole");
         role.setArn("arn:aws:iam::000000000000:role/TestRole");

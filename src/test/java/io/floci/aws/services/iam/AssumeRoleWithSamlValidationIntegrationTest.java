@@ -577,7 +577,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     @Test
     void samlDurationAtRoleMaximumRetainsRequestedExpiration() {
         try (DurationFixture fixture = new DurationFixture(7200)) {
-            Instant before = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+            Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
             AssumeRoleWithSamlResponse result = fixture.assume(7200, before.plusSeconds(10000), true);
             assertTrue(!result.credentials().expiration().isBefore(before.plusSeconds(7200)));
             assertTrue(!result.credentials().expiration().isAfter(Instant.now().plusSeconds(7200)));
@@ -587,7 +587,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     @Test
     void samlValidDurationStillUsesShorterAssertionExpiration() {
         try (DurationFixture fixture = new DurationFixture(7200)) {
-            Instant expiry = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.MILLIS);
+            Instant expiry = Instant.now().plusSeconds(300).truncatedTo(ChronoUnit.SECONDS);
             AssumeRoleWithSamlResponse result = fixture.assume(7200, expiry, true);
             assertEquals(expiry, result.credentials().expiration());
         }
