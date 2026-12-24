@@ -16,11 +16,11 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,11 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(30)
 class ResourceCreationTest {
     private static final Executor WORKERS = task -> Thread.ofVirtual().start(task);
+    private static final Predicate<String> CUSTOM = id -> id.startsWith("custom");
     private final List<String> events = Collections.synchronizedList(new ArrayList<>());
     private final AtomicInteger failures = new AtomicInteger();
 
     private ResourceCreation<String> creation(List<String> order, Map<String, Set<String>> dependencies, int limit) {
-        return new ResourceCreation<>(order, dependencies, limit, () -> false, failures::incrementAndGet, WORKERS,
+        return new ResourceCreation<>(order, dependencies, limit, CUSTOM, () -> false, failures::incrementAndGet, WORKERS,
                 Supplier::get);
     }
 
@@ -76,16 +77,15 @@ class ResourceCreationTest {
     }
 
     @Test
-    void aLimitOfOneCreatesInOrderOnTheCallingThread() {
-        Thread caller = Thread.currentThread();
-
+    void aLimitOfOneCreatesOneAfterAnotherInOrder() {
         creation(List.of("a", "b", "c"), Map.of("b", Set.of("a")), 1).run(id -> {
-            assertSame(caller, Thread.currentThread());
-            events.add(id);
+            events.add("start " + id);
+            sleep();
+            events.add("end " + id);
             return null;
         });
 
-        assertEquals(List.of("a", "b", "c"), events);
+        assertEquals(List.of("start a", "end a", "start b", "end b", "start c", "end c"), events);
     }
 
     @Test
@@ -93,7 +93,7 @@ class ResourceCreationTest {
         CountDownLatch creating = new CountDownLatch(1);
         CountDownLatch cancelled = new CountDownLatch(1);
         ResourceCreation<String> creation = new ResourceCreation<>(List.of("slow", "bad", "afterSlow", "afterBad"),
-                Map.of("afterSlow", Set.of("slow"), "afterBad", Set.of("bad")), 8, () -> false, () -> {
+                Map.of("afterSlow", Set.of("slow"), "afterBad", Set.of("bad")), 8, CUSTOM, () -> false, () -> {
                     failures.incrementAndGet();
                     cancelled.countDown();
                 }, WORKERS, Supplier::get);
@@ -114,11 +114,12 @@ class ResourceCreationTest {
         assertFalse(creation.startedEvery());
     }
 
-    @Test
-    void aResourceWaitingForASignalLeavesRoomForTheOneThatSendsIt() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void aResourceWaitingForASignalLeavesRoomForTheOneThatSendsIt(int limit) {
         CountDownLatch signal = new CountDownLatch(1);
 
-        assertEquals(List.of(), creation(List.of("wait1", "wait2", "signaller"), Map.of(), 2).run(id -> {
+        assertEquals(List.of(), creation(List.of("wait1", "wait2", "signaller"), Map.of(), limit).run(id -> {
             if (id.equals("signaller")) {
                 signal.countDown();
                 return null;
@@ -131,6 +132,45 @@ class ResourceCreationTest {
             }
             return null;
         }));
+    }
+
+    // Catches: the functions of two custom resources that both make what neither has found.
+    @Test
+    void customResourcesGoOneAfterAnotherBesideTheOthersWithALimitOfOne() {
+        CountDownLatch other = new CountDownLatch(1);
+
+        assertEquals(List.of(), creation(List.of("custom1", "custom2", "other"), Map.of(), 1).run(id -> {
+            if (id.equals("other")) {
+                other.countDown();
+                return null;
+            }
+            events.add("start " + id);
+            await(other);
+            sleep();
+            events.add("end " + id);
+            return null;
+        }));
+
+        assertEquals(List.of("start custom1", "end custom1", "start custom2", "end custom2"), events);
+    }
+
+    @Test
+    void theLimitHoldsForCustomResourcesAndForTheOthers() {
+        CountDownLatch full = new CountDownLatch(4);
+        AtomicInteger customs = new AtomicInteger();
+        AtomicInteger others = new AtomicInteger();
+        AtomicInteger peak = new AtomicInteger();
+
+        creation(List.of("custom1", "custom2", "custom3", "a", "b", "c"), Map.of(), 2).run(id -> {
+            AtomicInteger active = CUSTOM.test(id) ? customs : others;
+            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+            full.countDown();
+            await(full);
+            active.decrementAndGet();
+            return null;
+        });
+
+        assertEquals(2, peak.get());
     }
 
     @Test
@@ -159,7 +199,7 @@ class ResourceCreationTest {
     void aScopeThatCannotBeOpenedEndsTheRun() {
         AtomicInteger opened = new AtomicInteger();
         ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b", "c"), Map.of("c", Set.of("a", "b")), 8,
-                () -> false, failures::incrementAndGet, WORKERS, work -> {
+                CUSTOM, () -> false, failures::incrementAndGet, WORKERS, work -> {
                     if (opened.incrementAndGet() == 2) {
                         throw new IllegalStateException("no scope");
                     }
@@ -178,7 +218,7 @@ class ResourceCreationTest {
     @Test
     void aWorkerThatCannotStartEndsTheRunOnceTheOthersHaveEnded() {
         AtomicInteger workers = new AtomicInteger();
-        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b"), Map.of(), 8, () -> false,
+        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b"), Map.of(), 8, CUSTOM, () -> false,
                 failures::incrementAndGet, worker -> {
                     if (workers.incrementAndGet() == 2) {
                         throw new RejectedExecutionException("no thread");
@@ -198,7 +238,7 @@ class ResourceCreationTest {
 
     @Test
     void aFailureThatCannotBeToldEndsTheRunToo() {
-        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a"), Map.of(), 8, () -> false, () -> {
+        ResourceCreation<String> creation = new ResourceCreation<>(List.of("a"), Map.of(), 8, CUSTOM, () -> false, () -> {
             throw new IllegalStateException("no listener");
         }, WORKERS, Supplier::get);
 
@@ -211,7 +251,7 @@ class ResourceCreationTest {
     void aStoppedRunStartsNothingElse() {
         AtomicBoolean stop = new AtomicBoolean();
         ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b"), Map.of("b", Set.of("a")), 8,
-                stop::get, failures::incrementAndGet, WORKERS, Supplier::get);
+                CUSTOM, stop::get, failures::incrementAndGet, WORKERS, Supplier::get);
 
         assertEquals(List.of(), creation.run(id -> {
             events.add(id);
@@ -255,7 +295,7 @@ class ResourceCreationTest {
     void anInterruptThatArrivesAsAResourceEndsStartsNothingElse() {
         // On the run's own thread, the resource has ended before the run can wait and see the interrupt there.
         ResourceCreation<String> creation = new ResourceCreation<>(List.of("a", "b"), Map.of("b", Set.of("a")), 8,
-                () -> false, failures::incrementAndGet, Runnable::run, Supplier::get);
+                CUSTOM, () -> false, failures::incrementAndGet, Runnable::run, Supplier::get);
 
         assertEquals(List.of(), creation.run(id -> {
             events.add(id);
