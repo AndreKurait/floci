@@ -13,7 +13,8 @@ import java.util.Optional;
  * {@code IamConditionContextResolver} through {@code Instance<RequestConditionSpelling>} for the namespace a request
  * is of, so IAM never depends on that service directly. Which keys an action takes, which members carry them and the
  * members' shapes all come from the generated {@code request-condition-keys.json}: a spelling only answers for the
- * shape the table gives, never for a key or an action.</p>
+ * shape the table gives, never for a key or an action. A service can also supply the execution defaults it applies
+ * to request members through {@link #requestBody}, without changing another namespace's null handling.</p>
  */
 public interface RequestConditionSpelling {
 
@@ -22,6 +23,14 @@ public interface RequestConditionSpelling {
 
     /** {@code value} as the service spells a member of {@code shape}; {@code value} itself for a shape it does not. */
     String spell(String shape, String value);
+
+    /**
+     * The request body with service-owned defaults used during execution. Implementations must preserve the
+     * supplied body, returning a copy when a default changes it. The generated table still selects condition keys.
+     */
+    default JsonNode requestBody(JsonNode body) {
+        return body;
+    }
 
     /**
      * The document a member of {@code shape} holds as {@code text}, for a key the table reads from a field of it, where

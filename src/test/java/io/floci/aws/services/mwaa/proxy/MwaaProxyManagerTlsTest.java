@@ -67,7 +67,7 @@ class MwaaProxyManagerTlsTest {
         manager.startProxy("env1", port, "127.0.0.1", backend.actualPort(),
                 (environmentName, token) -> false, command -> new ContainerExec.Result(0, "", "", false),
                 (environmentName, token) -> Optional.empty(),
-                new MwaaWebProxy.AirflowAccount("admin", "pw", "2.10.5"), null);
+                new MwaaWebProxy.AirflowAccount("admin", "pw", "2.10.5"), null, () -> null);
         return port;
     }
 

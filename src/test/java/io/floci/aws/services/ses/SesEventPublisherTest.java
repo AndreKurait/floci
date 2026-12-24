@@ -197,7 +197,7 @@ class SesEventPublisherTest {
         // Regression pin: SesEventPublisher.publishEventBridge must always set the
         // "Resources" key on the PutEvents entry, even when sourceArn is null. Omitting
         // the key causes EventBridgeService.matchesPattern to NPE on
-        // `((ArrayNode) entry.get("Resources")).elements()` for any rule with a
+        // `((ArrayNode) entry.get("Resources")).iterator()` for any rule with a
         // "resources" pattern filter — the exception is caught and the rule silently
         // turns into a no-match plus log noise. An empty ArrayNode matches AWS's
         // behavior (the resources field is always present, sometimes empty).
@@ -226,6 +226,7 @@ class SesEventPublisherTest {
         publisher.publish(configurationSetWithEventBridgeDestination(DEFAULT_BUS_ARN), SesRecipientEvent.of("SEND", Cause.SIMULATOR, List.of()), "msg-1", "sender@example.com", arn, "000000000000", "subj", List.of("to@example.com"), null, null, List.of("to@example.com"), null, null, Instant.now(), "us-east-1");
 
         Map<String, Object> entry = captureSingleEntry();
+        assertEquals(DEFAULT_BUS_ARN, entry.get("EventBusName"));
         Object resources = entry.get("Resources");
         assertNotNull(resources);
         assertInstanceOf(ArrayNode.class, resources);

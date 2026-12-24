@@ -8,7 +8,6 @@ import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -38,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
@@ -47,18 +47,51 @@ public class KmsJsonHandler {
     private final KmsService service;
     private final ObjectMapper objectMapper;
     private final RegionResolver regionResolver;
+    private final KmsListedGranteeServicePrincipals listedPrincipals;
+    private final KmsGrantCallers grantCallers;
     private final KmsCustomKeyStoreService customKeyStores;
     private final KmsAttestationDocuments attestationDocuments;
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Inject
     public KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                          KmsListedGranteeServicePrincipals listedPrincipals, KmsGrantCallers grantCallers,
                           KmsCustomKeyStoreService customKeyStores, KmsAttestationDocuments attestationDocuments) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
+        this.listedPrincipals = listedPrincipals;
+        this.grantCallers = grantCallers;
         this.customKeyStores = customKeyStores;
         this.attestationDocuments = attestationDocuments;
+    }
+
+    KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                   KmsListedGranteeServicePrincipals listedPrincipals, KmsGrantCallers grantCallers) {
+        this(service, objectMapper, regionResolver, listedPrincipals, grantCallers, null, null);
+    }
+
+    KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                   KmsListedGranteeServicePrincipals listedPrincipals) {
+        this(service, objectMapper, regionResolver, listedPrincipals, null, null, null);
+    }
+
+    KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                   KmsCustomKeyStoreService customKeyStores) {
+        this(service, objectMapper, regionResolver, customKeyStores, null);
+    }
+
+    KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver,
+                   KmsCustomKeyStoreService customKeyStores, KmsAttestationDocuments attestationDocuments) {
+        this(service, objectMapper, regionResolver, null, null, customKeyStores, attestationDocuments);
+    }
+
+    KmsJsonHandler(KmsService service, ObjectMapper objectMapper, RegionResolver regionResolver) {
+        this(service, objectMapper, regionResolver, null, null, null, null);
+    }
+
+    private String listed(Object principal) {
+        return listedPrincipals == null ? (String) principal : listedPrincipals.listed((String) principal);
     }
 
     /**
@@ -93,6 +126,66 @@ public class KmsJsonHandler {
             validateKeyIdMember(request, member);
         }
         KmsService.refuseAliases(action, member -> JsonNodes.asText(request.path(member), ""));
+        Optional<String> owner = grantCallers == null ? Optional.empty() : foreignKeyOwner(action, request, region);
+        if (owner.isEmpty()) {
+            return dispatch(action, request, region, dryRun);
+        }
+        // Another account's key: usable only through a grant, evaluated where the key lives.
+        KmsService.GrantCaller caller = grantCallers.current();
+        return grantCallers.asAccount(owner.get(), () -> {
+            requireGrant(action, request, region, caller);
+            return dispatch(action, request, region, dryRun);
+        });
+    }
+
+    /**
+     * The account owning the key this request names, when that is not the caller's and the action
+     * is one a grant can admit. Decrypt may name its key through the ciphertext alone, and
+     * RetireGrant through the grant token alone.
+     */
+    private Optional<String> foreignKeyOwner(String action, JsonNode request, String region) {
+        if (!KmsService.GRANT_ACTIONS.contains(action)) {
+            return Optional.empty();
+        }
+        String callerAccount = regionResolver.getAccountId();
+        String keyId = request.path("KeyId").isString() ? JsonNodes.asText(request.path("KeyId")) : null;
+        if (keyId != null && !keyId.isBlank()) {
+            return service.foreignKeyOwner(keyId, callerAccount);
+        }
+        if ("Decrypt".equals(action) && request.path("CiphertextBlob").isString()) {
+            try {
+                byte[] blob = Base64.getDecoder().decode(JsonNodes.asText(request.path("CiphertextBlob")));
+                return service.foreignCiphertextOwner(blob, region, callerAccount);
+            } catch (IllegalArgumentException e) {
+                return Optional.empty();
+            }
+        }
+        if ("RetireGrant".equals(action) && request.path("GrantToken").isString()) {
+            return service.foreignGrantTokenOwner(JsonNodes.asText(request.path("GrantToken")), region, callerAccount);
+        }
+        return Optional.empty();
+    }
+
+    private void requireGrant(String action, JsonNode request, String region, KmsService.GrantCaller caller) {
+        String keyId = request.path("KeyId").isString() ? JsonNodes.asText(request.path("KeyId")) : null;
+        if ("RetireGrant".equals(action)) {
+            service.requireRetirableBy(JsonNodes.asText(request.path("GrantToken"), null), keyId,
+                    JsonNodes.asText(request.path("GrantId"), null), region, caller);
+            return;
+        }
+        if ((keyId == null || keyId.isBlank()) && "Decrypt".equals(action)) {
+            keyId = service.ciphertextKeyId(Base64.getDecoder().decode(JsonNodes.asText(request.path("CiphertextBlob"))))
+                    .orElseThrow(() -> new AwsException("InvalidCiphertextException", null, 400));
+        }
+        List<String> operations = new ArrayList<>();
+        request.path("Operations").forEach(operation -> operations.add(JsonNodes.asText(operation)));
+        Map<String, Object> constraints = request.path("Constraints").isObject()
+                ? objectMapper.convertValue(request.path("Constraints"), Map.class) : null;
+        service.requireGrantFor(action, keyId, region, caller, readEncryptionContext(request.path("EncryptionContext")),
+                operations, constraints);
+    }
+
+    private Response dispatch(String action, JsonNode request, String region, boolean dryRun) {
         return switch (action) {
             case "CreateKey" -> handleCreateKey(request, region);
             case "GenerateRandom" -> handleGenerateRandom(request, region);
@@ -199,10 +292,22 @@ public class KmsJsonHandler {
         rejectUnknownReservedTags(tags,"TagException");
         String origin = JsonNodes.asText(request.path("Origin"), null);
         boolean multiRegion = booleanMember(request, "MultiRegion");
-        KmsKey key = service.createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region);
+        KmsKey key = service.createKey(description, keyUsage, keySpec, policy, tags, origin, multiRegion, region,
+                lockoutCaller(request, policy));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("KeyMetadata", addKeyMetadata(key));
         return Response.ok(response).build();
+    }
+
+    /**
+     * The caller a key policy must leave able to make a later PutKeyPolicy ({@link KmsPolicyLockout}), or null when
+     * the request has no policy to check or sets {@code BypassPolicyLockoutSafetyCheck}.
+     */
+    private KmsService.GrantCaller lockoutCaller(JsonNode request, String policy) {
+        if (policy == null || grantCallers == null || booleanMember(request, "BypassPolicyLockoutSafetyCheck")) {
+            return null;
+        }
+        return grantCallers.current();
     }
 
     private Response handleReplicateKey(JsonNode request, String region) {
@@ -214,7 +319,7 @@ public class KmsJsonHandler {
         rejectUnknownReservedTags(tags, "TagException");
 
         KmsKey replica = service.replicateKey(JsonNodes.asText(request.path("KeyId")), description, policy,
-                tags, replicaRegion, region);
+                tags, replicaRegion, region, lockoutCaller(request, policy));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ReplicaKeyMetadata", addKeyMetadata(replica));
         response.put("ReplicaPolicy", replica.getPolicy());
@@ -286,8 +391,7 @@ public class KmsJsonHandler {
     private static Integer limit(String operation, JsonNode request) {
         Integer limit = integer(request, "Limit");
         if (limit != null) {
-            KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "Limit");
-            validateRange("limit", limit, range.min(), range.max());
+            KmsRequestShapes.requireInRange(operation, "Limit", limit);
         }
         return limit;
     }
@@ -342,7 +446,7 @@ public class KmsJsonHandler {
             ObjectNode entry = array.addObject();
             entry.put("GrantId", (String) grant.get("GrantId"));
             entry.put("KeyId", (String) grant.get("KeyId"));
-            entry.put("GranteePrincipal", (String) grant.get("GranteePrincipal"));
+            entry.put("GranteePrincipal", listed(grant.get("GranteePrincipal")));
             entry.put("CreationDate", ((Number) grant.get("CreationDate")).longValue());
             if (grant.get("Name") != null) {
                 entry.put("Name", (String) grant.get("Name"));
@@ -355,7 +459,7 @@ public class KmsJsonHandler {
             List<String> operationValues = (List<String>) grant.get("Operations");
             operationValues.forEach(operations::add);
             if (grant.get("RetiringPrincipal") != null) {
-                entry.put("RetiringPrincipal", (String) grant.get("RetiringPrincipal"));
+                entry.put("RetiringPrincipal", listed(grant.get("RetiringPrincipal")));
             }
         }
         response.put("Truncated", (boolean) result.get("Truncated"));
@@ -912,7 +1016,7 @@ public class KmsJsonHandler {
 
     private Response handleScheduleKeyDeletion(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        int days = pendingWindowInDays(request);
+        int days = KmsService.pendingWindowInDays(integer(request, "PendingWindowInDays"));
         service.scheduleKeyDeletion(keyId, days, region);
 
         KmsKey key = service.describeKey(keyId, region);
@@ -922,26 +1026,6 @@ public class KmsJsonHandler {
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
-    }
-
-    /**
-     * The waiting period a ScheduleKeyDeletion asks for: an integer in the range the model gives, refused as
-     * {@code Limit} is when it is not one, of the days the API reference says KMS takes within it, and the days it
-     * says KMS reads when the request gives none.
-     */
-    private static int pendingWindowInDays(JsonNode request) {
-        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
-        Integer days = integer(request, "PendingWindowInDays");
-        if (days == null) {
-            return Math.toIntExact(window.defaultValue());
-        }
-        KmsRequestShapes.Range range = KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays");
-        validateRange("pendingWindowInDays", days, range.min(), range.max());
-        if (days < window.min() || window.max() < days) {
-            throw new AwsException("ValidationException",
-                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
-        }
-        return days;
     }
 
     private Response handleCancelKeyDeletion(JsonNode request, String region) {
@@ -1014,10 +1098,12 @@ public class KmsJsonHandler {
 
     private Response handlePutKeyPolicy(JsonNode request, String region) {
         policyName("PutKeyPolicy", request);
+        String policy = JsonNodes.asText(request.path("Policy"));
         service.putKeyPolicy(
                 JsonNodes.asText(request.path("KeyId")),
-                JsonNodes.asText(request.path("Policy")),
-                region);
+                policy,
+                region,
+                lockoutCaller(request, policy));
         return Response.ok().build();
     }
 
@@ -1085,10 +1171,7 @@ public class KmsJsonHandler {
 
     private Response handleEnableKeyRotation(JsonNode request, String region) {
         Integer rotationPeriodInDays = integer(request, "RotationPeriodInDays");
-        if (rotationPeriodInDays != null) {
-            KmsRequestShapes.Range range = KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays");
-            validateRange("rotationPeriodInDays", rotationPeriodInDays, range.min(), range.max());
-        }
+        KmsService.requireRotationPeriod(rotationPeriodInDays);
         service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), rotationPeriodInDays, region);
         return Response.ok().build();
     }
@@ -1208,8 +1291,7 @@ public class KmsJsonHandler {
         if (!numberOfBytes.isNumber()) {
             return null;
         }
-        KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "NumberOfBytes");
-        validateRange("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0), range.min(), range.max());
+        KmsRequestShapes.requireInRange(operation, "NumberOfBytes", JsonNodes.asInt(numberOfBytes, 0));
         return JsonNodes.asInt(numberOfBytes, 0);
     }
 
@@ -1223,17 +1305,6 @@ public class KmsJsonHandler {
             throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
                     + Character.toLowerCase(member.charAt(0)) + member.substring(1)
                     + "' failed to satisfy constraint: Member must satisfy regular expression pattern: " + pattern);
-        }
-    }
-
-    private static void validateRange(String member, long value, long min, long max) {
-        if (value < min) {
-            throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
-                    + member + "' failed to satisfy constraint: Member must have value greater than or equal to " + min);
-        }
-        if (max < value) {
-            throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
-                    + member + "' failed to satisfy constraint: Member must have value less than or equal to " + max);
         }
     }
 
@@ -1331,7 +1402,7 @@ public class KmsJsonHandler {
                 .findFirst()
                 .orElseGet(() -> {
                     KmsKey fallback = new KmsKey();
-                    fallback.setArn(regionResolver.buildArn("kms", primaryRegion, "key/" + key.getKeyId()));
+                    fallback.setArn(regionResolver.buildArn("kms", primaryRegion, KmsResourceType.KEY.prefix() + key.getKeyId()));
                     return fallback;
                 });
         ObjectNode primaryKey = configuration.putObject("PrimaryKey");

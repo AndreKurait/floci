@@ -22,6 +22,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.NamedSubnetVpcs;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -70,6 +71,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -84,6 +87,7 @@ class MwaaEnvironmentManagerTest {
     private EmulatorConfig.MwaaServiceConfig mwaaConfig;
     private Ec2Service ec2Service;
     private EmulatorConfig config;
+    private LaunchedContainerAwsEnv awsEnv;
     private MwaaLogShipper logShipper;
     private MwaaExecutionRole executionRole;
     private DockerHostResolver dockerHostResolver;
@@ -113,20 +117,21 @@ class MwaaEnvironmentManagerTest {
         dockerHostResolver = Mockito.mock(DockerHostResolver.class);
         embeddedDnsServer = Mockito.mock(EmbeddedDnsServer.class);
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
-        ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
+        ContainerBuilder containerBuilder = NamedSubnetVpcs.tell(
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer));
 
         lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
         DockerClient docker = dockerTakingCopies();
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
         containerDetector = Mockito.mock(ContainerDetector.class);
 
-        LaunchedContainerAwsEnv awsEnv = Mockito.mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(eq("us-east-1"), any(), any(), anyString())).thenReturn(List.of(
+        awsEnv = Mockito.mock(LaunchedContainerAwsEnv.class);
+        when(awsEnv.sdkBaselineEnv(eq("us-east-1"), any(), any(), anyString(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=us-east-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
                 "AWS_ENDPOINT_URL=http://localhost:4566"));
-        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), any(), any(), anyString())).thenReturn(List.of(
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), any(), any(), anyString(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=eu-west-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
@@ -353,9 +358,18 @@ class MwaaEnvironmentManagerTest {
         return startAirflowAndCaptureSpec(runningInContainer, startupScriptContent, null);
     }
 
-    @SuppressWarnings("unchecked")
     private ContainerSpec startAirflowAndCaptureSpec(boolean runningInContainer, byte[] startupScriptContent,
                                                      byte[] requirementsContent) {
+        return startAirflowAndCaptureSpec(runningInContainer, startupScriptContent, requirementsContent, null);
+    }
+
+    private ContainerSpec startAirflowAndCaptureSpec(NetworkConfiguration network) {
+        return startAirflowAndCaptureSpec(false, null, null, network);
+    }
+
+    @SuppressWarnings("unchecked")
+    private ContainerSpec startAirflowAndCaptureSpec(boolean runningInContainer, byte[] startupScriptContent,
+                                                     byte[] requirementsContent, NetworkConfiguration network) {
         when(containerDetector.isRunningInContainer()).thenReturn(runningInContainer);
         when(lifecycleManager.create(any())).thenReturn("airflow-container-id");
         ContainerInfo info = new ContainerInfo("airflow-container-id",
@@ -364,6 +378,7 @@ class MwaaEnvironmentManagerTest {
 
         Environment environment = new Environment();
         environment.setName("my-env");
+        environment.setNetworkConfiguration(network);
 
         manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", startupScriptContent,
                 requirementsContent, null);
@@ -387,8 +402,19 @@ class MwaaEnvironmentManagerTest {
                 "io.floci.service", "mwaa",
                 "io.floci.resource-id", "my-env",
                 "io.floci.account", "000000000000",
-                "io.floci.region", "us-east-1"),
+                "io.floci.region", "us-east-1",
+                "io.floci.vpc", "none"),
                 spec.labels());
+    }
+
+    // Catches: the environment's tasks taken for workloads in no VPC, which every VPC's private listeners admit.
+    @Test
+    void theAirflowContainerSaysWhichVpcTheEnvironmentsSubnetsAreIn() {
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setSubnetIds(List.of("subnet-1", "subnet-2"));
+
+        assertEquals("000000000000/us-east-1/vpc-of-subnet-1+subnet-2", NamedSubnetVpcs.of(
+                startAirflowAndCaptureSpec(network)));
     }
 
     @Test
@@ -548,6 +574,24 @@ class MwaaEnvironmentManagerTest {
         ArgumentCaptor<ContainerSpec> captor = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(captor.capture());
         assertTrue(captor.getValue().env().contains("AWS_DEFAULT_REGION=eu-west-1"));
+    }
+
+    @Test
+    void airflowContainerIsLaunchedAsMwaaInTheEnvironmentsAccountForTheSharedCredentialRule() {
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(lifecycleManager.create(any())).thenReturn("airflow-container-id");
+        when(lifecycleManager.startCreated(eq("airflow-container-id"), any())).thenReturn(
+                new ContainerInfo("airflow-container-id", Map.of(8080, new EndpointInfo("172.18.0.5", 8080))));
+
+        Environment environment = new Environment();
+        environment.setName("my-env");
+        environment.setAccountId("111111111111");
+        environment.setArn("arn:aws:airflow:eu-west-1:111111111111:environment/my-env");
+
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
+
+        verify(awsEnv).sdkBaselineEnv(eq("eu-west-1"), any(), any(), eq("111111111111"),
+                eq(LaunchedContainerAwsEnv.Launch.of("MWAA").withRoleVended(false)));
     }
 
     @Test
@@ -1456,7 +1500,7 @@ class MwaaEnvironmentManagerTest {
                     InspectContainerCmd.class, missing -> {
                         throw new NotFoundException("No such container: " + invocation.getArgument(0));
                     }));
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(Set.of()));
+            volumesPresent(Set.of());
         }
 
         private void withSavedSecrets() {
@@ -1477,6 +1521,12 @@ class MwaaEnvironmentManagerTest {
         }
 
         /** Docker answers no inspect of any container. */
+        /** Docker answers for each volume asked for by name: present exactly when it is one of {@code names}. */
+        private void volumesPresent(Set<String> names) {
+            when(lifecycleManager.tryVolumePresent(anyString()))
+                    .thenAnswer(invocation -> Optional.of(names.contains(invocation.<String>getArgument(0))));
+        }
+
         private void dockerCannotSay() {
             when(docker.inspectContainerCmd(anyString())).thenThrow(new IllegalStateException("daemon unreachable"));
         }
@@ -1526,8 +1576,8 @@ class MwaaEnvironmentManagerTest {
 
             InOrder inOrder = Mockito.inOrder(lifecycleManager);
             for (String volume : List.of(dbName(), airflowName() + "-dags", airflowName() + "-logs")) {
-                inOrder.verify(lifecycleManager).removeVolumeStrict(volume);
-                inOrder.verify(lifecycleManager).removeVolumeStrict(legacy(volume));
+                inOrder.verify(lifecycleManager).removeOwnedVolumeStrict(volume);
+                inOrder.verify(lifecycleManager).removeOwnedVolumeStrict(legacy(volume));
             }
             inOrder.verify(lifecycleManager).ensureVolume(dbName());
             assertNotEquals("saved-db-pw", environment.getDbPassword());
@@ -1536,10 +1586,49 @@ class MwaaEnvironmentManagerTest {
         }
 
         @Test
+        void aVolumeThisFlociDidNotCreateFailsTheStartAndIsKept() {
+            withSavedSecrets();
+            String db = dbName();
+            IllegalStateException refusal = new IllegalStateException("Volume " + db + " was not created by this Floci; it is kept");
+            doThrow(refusal).when(lifecycleManager).removeOwnedVolumeStrict(db);
+
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> manager.startEnvironment(environment, "2.10.5", null, null, null));
+
+            assertTrue(failure.getMessage().contains(db), failure.getMessage());
+            verify(lifecycleManager, never()).removeVolumeStrict(anyString());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        @Test
+        void aVolumeThisFlociDidNotCreateIsKeptWhenTheEnvironmentIsStoppedAndTheRestIsStillRemoved() {
+            when(lifecycleManager.removeOwnedVolume(dbName())).thenReturn(false);
+
+            manager.stopEnvironment(environment);
+
+            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager).removeOwnedVolume(airflowName() + "-dags");
+            verify(lifecycleManager).removeOwnedVolume(airflowName() + "-logs");
+        }
+
+        @Test
+        void theEnvironmentsVolumesAreAskedForByNameNeverByListingEveryVolume() {
+            manager.giveNewSecrets(environment);
+            when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop here"));
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
+
+            // Docker's volume list holds every volume on the daemon, other tenants' too.
+            verify(docker, never()).listVolumesCmd();
+            verify(lifecycleManager, atLeastOnce()).tryVolumePresent(dbName());
+        }
+
+        @Test
         void aRestartKeepsTheVolumesAndTheSecretsTheDatabaseWasSetUpWith() {
             withSavedSecrets();
             Set<String> volumes = Set.of(dbName());
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(volumes));
+            volumesPresent(volumes);
             when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop here"));
 
             assertThrows(IllegalStateException.class,
@@ -1549,8 +1638,8 @@ class MwaaEnvironmentManagerTest {
             assertTrue(spec.env().contains("POSTGRES_PASSWORD=saved-db-pw"));
             assertEquals(List.of(dbName()), spec.mounts().stream().map(Mount::getSource).toList());
             verify(lifecycleManager).ensureVolume(dbName());
-            verify(lifecycleManager, never()).removeVolumeStrict(anyString());
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
             assertEquals("saved-fernet-key", environment.getFernetKey());
         }
 
@@ -1558,7 +1647,7 @@ class MwaaEnvironmentManagerTest {
         void aRestartUsesTheVolumeAnOlderFlociLeftWhenOnlyThatOneIsThere() {
             withSavedSecrets();
             Set<String> volumes = Set.of(legacy(dbName()));
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(volumes));
+            volumesPresent(volumes);
             when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop here"));
 
             assertThrows(IllegalStateException.class,
@@ -1580,7 +1669,7 @@ class MwaaEnvironmentManagerTest {
             environment.setAccountId("000000000000");
             environment.setNetworkConfiguration(environmentInSubnets("subnet-a").getNetworkConfiguration());
             manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null, null);
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+            when(lifecycleManager.tryVolumePresent(anyString())).thenReturn(Optional.empty());
 
             assertThrows(IllegalStateException.class,
                     () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
@@ -1592,7 +1681,7 @@ class MwaaEnvironmentManagerTest {
         @Test
         void aRestartDockerCannotListTheVolumesOfIsRefused() {
             withSavedSecrets();
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+            when(lifecycleManager.tryVolumePresent(anyString())).thenReturn(Optional.empty());
 
             assertThrows(IllegalStateException.class,
                     () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
@@ -1635,7 +1724,7 @@ class MwaaEnvironmentManagerTest {
             survivor(airflowName(), "airflow-container-id", false);
             Mockito.doThrow(new IllegalStateException("Failed to remove container")).doNothing()
                     .when(lifecycleManager).stopAndRemoveStrict("airflow-container-id", reader);
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+            when(lifecycleManager.tryVolumePresent(anyString())).thenReturn(Optional.empty());
 
             for (int attempt = 0; attempt < 2; attempt++) {
                 assertThrows(IllegalStateException.class,
@@ -1786,7 +1875,7 @@ class MwaaEnvironmentManagerTest {
             verify(lifecycleManager).stopAndRemove("airflow-container-id", null);
             verify(lifecycleManager).stopAndRemove("db-container-id", null);
             verify(lifecycleManager).removeIfExistsStrict("unreached-airflow");
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         @Test
@@ -1800,7 +1889,7 @@ class MwaaEnvironmentManagerTest {
             verify(lifecycleManager).stopAndRemove("airflow-container-id", null);
             verify(lifecycleManager).stopAndRemove("db-container-id", null);
             verify(lifecycleManager, never()).removeIfExistsStrict(anyString());
-            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
         @Test
@@ -1811,8 +1900,8 @@ class MwaaEnvironmentManagerTest {
 
             verify(lifecycleManager).removeIfExistsStrict("survivor-airflow");
             for (String volume : List.of(dbName(), airflowName() + "-dags", airflowName() + "-logs")) {
-                verify(lifecycleManager).removeVolume(volume);
-                verify(lifecycleManager).removeVolume(legacy(volume));
+                verify(lifecycleManager).removeOwnedVolume(volume);
+                verify(lifecycleManager).removeOwnedVolume(legacy(volume));
             }
         }
 
@@ -1822,7 +1911,7 @@ class MwaaEnvironmentManagerTest {
 
             manager.stopEnvironment(environment);
 
-            verify(lifecycleManager).removeVolume(dbName());
+            verify(lifecycleManager).removeOwnedVolume(dbName());
         }
 
         @Test
@@ -2001,14 +2090,14 @@ class MwaaEnvironmentManagerTest {
         @Test
         void anEnvironmentWithoutSecretsGetsNoNewOnesWhileItsDatabaseVolumesAreLeft() {
             Set<String> volumes = Set.of(legacy(dbName()));
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.of(volumes));
+            volumesPresent(volumes);
 
             IllegalStateException refused = assertThrows(IllegalStateException.class,
                     () -> manager.giveNewSecrets(environment));
 
             assertTrue(refused.getMessage().contains(legacy(dbName())), refused.getMessage());
             assertNull(environment.getDbPassword());
-            verify(lifecycleManager, never()).removeVolumeStrict(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
         }
 
         @Test
@@ -2021,7 +2110,7 @@ class MwaaEnvironmentManagerTest {
 
         @Test
         void anEnvironmentWithoutSecretsGetsNoNewOnesWhenDockerCannotListTheVolumes() {
-            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+            when(lifecycleManager.tryVolumePresent(anyString())).thenReturn(Optional.empty());
 
             assertThrows(IllegalStateException.class, () -> manager.giveNewSecrets(environment));
 

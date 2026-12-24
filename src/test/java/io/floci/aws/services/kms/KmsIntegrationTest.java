@@ -78,6 +78,33 @@ class KmsIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "true,true", "false,false", "\"yes\",true", "\"NO\",false",
+            "\"1\",true", "\"0\",false", "null,false"
+    })
+    void createKeyReadsMultiRegionThroughTheAwsBooleanDeserializer(String value, boolean expected) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(200)
+                .body("KeyMetadata.MultiRegion", equalTo(expected));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "1.5", "[]", "{}", "\"maybe\"", "\" yes \""})
+    void createKeyRejectsMultiRegionValuesTheAwsBooleanDeserializerRefuses(String value) {
+        given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"MultiRegion\":" + value + "}")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+    }
+
     /** CreateKey reads MultiRegion as KMS's deserializer reads a boolean, the reading its IAM condition key has. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
@@ -1413,10 +1440,12 @@ class KmsIntegrationTest {
                 .statusCode(400)
                 .body("__type", equalTo("NotFoundException"))
                 .body("message", equalTo("Alias " + ownerAliasArn + " is not found."));
+        // Another account's existing key, with no grant to this caller: AWS refuses access to it
+        // (only a grant can admit it here, as no key policy is evaluated).
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(ownerKeyArn)).then()
                 .statusCode(400)
-                .body("__type", equalTo("NotFoundException"))
-                .body("message", equalTo("Key '" + ownerKeyArn + "' does not exist"));
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("kms:DescribeKey on resource: " + ownerKeyArn));
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(callerAliasArn)).then()
                 .statusCode(200)
                 .body("KeyMetadata.Arn", equalTo(callerKeyArn));
@@ -4561,7 +4590,8 @@ class KmsIntegrationTest {
         assertEmptyBody("UpdateKeyDescription",
                 "{\"KeyId\":\"%s\",\"Description\":\"updated\"}".formatted(keyArn));
         assertEmptyBody("PutKeyPolicy", """
-                {"KeyId":"%s","PolicyName":"default","Policy":"{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[]}"}
+                {"KeyId":"%s","PolicyName":"default","BypassPolicyLockoutSafetyCheck":true,
+                 "Policy":"{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[]}"}
                 """.formatted(keyArn));
         assertEmptyBody("TagResource",
                 "{\"KeyId\":\"%s\",\"Tags\":[{\"TagKey\":\"env\",\"TagValue\":\"test\"}]}".formatted(keyArn));
@@ -4574,6 +4604,37 @@ class KmsIntegrationTest {
         assertEmptyBody("RevokeGrant",
                 "{\"KeyId\":\"%s\",\"GrantId\":\"%s\"}".formatted(keyArn, revokableGrantId));
         assertEmptyBody("RetireGrant", "{\"GrantToken\":\"%s\"}".formatted(retirableGrantToken));
+    }
+
+    /**
+     * "The key policy must allow the calling principal to make a subsequent PutKeyPolicy request on the KMS key"
+     * (CreateKey, ReplicateKey and PutKeyPolicy, Policy), "(To omit this condition, set
+     * BypassPolicyLockoutSafetyCheck to true.)". The calling principal here is the account's root.
+     */
+    @Test
+    void aKeyPolicyThatKeepsItsCallerFromPutKeyPolicyIsRefusedUnlessTheCheckIsBypassed() {
+        String policy = """
+                "Policy":"{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{\\"Effect\\":\\"Allow\\",\\"Principal\\":\
+                {\\"AWS\\":\\"arn:aws:iam::000000000000:root\\"},\\"Action\\":\\"kms:Decrypt\\",\\"Resource\\":\\"*\\"}]}"\
+                """;
+        String bypass = "\"BypassPolicyLockoutSafetyCheck\":true";
+        String refusal = "The key policy must allow the calling principal to make a subsequent PutKeyPolicy request "
+                + "on the KMS key.";
+
+        callKms("CreateKey", "{" + policy + "}").then().statusCode(400)
+                .body("__type", equalTo("MalformedPolicyDocumentException"))
+                .body("message", equalTo(refusal));
+        callKms("CreateKey", "{" + policy + "," + bypass + "}").then().statusCode(200);
+
+        String keyId = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String before = callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyId)).then().statusCode(200)
+                .extract().path("Policy");
+        callKms("PutKeyPolicy", "{\"KeyId\":\"%s\",%s}".formatted(keyId, policy)).then().statusCode(400)
+                .body("__type", equalTo("MalformedPolicyDocumentException"))
+                .body("message", equalTo(refusal));
+        callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyId)).then().statusCode(200)
+                .body("Policy", equalTo(before));
+        callKms("PutKeyPolicy", "{\"KeyId\":\"%s\",%s,%s}".formatted(keyId, policy, bypass)).then().statusCode(200);
     }
 
     private static void assertEmptyBody(String operation, String body) {
