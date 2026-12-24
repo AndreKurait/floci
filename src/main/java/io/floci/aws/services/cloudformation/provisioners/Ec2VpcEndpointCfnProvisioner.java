@@ -89,6 +89,7 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         String serviceName = ctx.resolveOptional(props, "ServiceName");
         String endpointType = ctx.resolveOptional(props, "VpcEndpointType");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        ctx.requireCreate(r, props);
         VpcEndpoint endpoint = ec2Service.createVpcEndpoint(ctx.region(), vpcId, serviceName,
                 endpointType != null ? endpointType : "Gateway",
                 resolveIdList(props, "RouteTableIds", ctx),

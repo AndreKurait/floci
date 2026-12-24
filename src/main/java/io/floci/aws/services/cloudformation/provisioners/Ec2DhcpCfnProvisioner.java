@@ -54,6 +54,9 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
         boolean applyTags = props.has("Tags") || ctx.previouslyDeclared("Tags");
         DhcpOptions existing = existingOptions(resource, ctx);
         boolean reused = existing != null && configurationMap(existing.getConfigurations()).equals(configurationMap(desired));
+        if (!reused) {
+            ctx.requireCreate(resource, props);
+        }
         DhcpOptions options = reused ? existing : ec2.createDhcpOptions(ctx.region(), desired);
         String id = options.getDhcpOptionsId();
         resource.setPhysicalId(id);

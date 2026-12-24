@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -86,7 +87,7 @@ public final class CfnHandlerWork {
             return true;
         }
         List<Work> works = updateWorks(type, changes, ctx);
-        Map<String, Grant> grants = updateGrants(type, changes, recovers);
+        Map<String, Grant> grants = updateGrants(type, changes, recovers, ctx);
         if (recovers && !works.contains(Work.UPDATE)) {
             works.add(Work.UPDATE);
         }
@@ -129,18 +130,41 @@ public final class CfnHandlerWork {
      *
      * @param again whether it gives those again that did not change
      */
-    private static Map<String, Grant> updateGrants(String resourceType, PropertyChanges changes, boolean again) {
+    private static Map<String, Grant> updateGrants(String resourceType, PropertyChanges changes, boolean again,
+                                                   ProvisionContext ctx) {
         Set<String> written = again ? changes.byName().keySet() : changes.written();
         Map<String, Grant> grants = new LinkedHashMap<>();
         for (String property : CfnHandlerRequests.granting(resourceType)) {
             if (written.contains(property)) {
-                Grant grant = changes.byName().get(property).current() == null ? Grant.TAKE : Grant.GIVE;
-                if (!CfnHandlerRequests.needs(resourceType, property, grant).isEmpty()) {
+                PropertyChange change = changes.byName().get(property);
+                Grant grant = change.current() == null ? Grant.TAKE : again ? Grant.GIVE : grant(change, ctx);
+                if (grant != null && !CfnHandlerRequests.needs(resourceType, property, grant).isEmpty()) {
                     grants.put(property, grant);
                 }
             }
         }
         return grants;
+    }
+
+    /**
+     * What the change does to who may use the resource, null where it does nothing. A list, as the rules of a security
+     * group are one, gives nothing where every entry was there before, and its entries' descriptions say nothing of it.
+     */
+    private static Grant grant(PropertyChange change, ProvisionContext ctx) {
+        if (change.prior() == null || !change.prior().isArray() || !change.current().isArray()) {
+            return Grant.GIVE;
+        }
+        List<JsonNode> before = entries(change.prior(), ctx.priorEngine());
+        List<JsonNode> after = entries(change.current(), ctx.engine());
+        if (!before.containsAll(after)) {
+            return Grant.GIVE;
+        }
+        return after.containsAll(before) ? null : Grant.TAKE;
+    }
+
+    private static List<JsonNode> entries(JsonNode list, CloudFormationTemplateEngine engine) {
+        return engine.resolveNodeOmittingNoValue(list).valueStream().map(entry -> entry instanceof ObjectNode rule
+                ? rule.deepCopy().without("Description") : entry).toList();
     }
 
     /** Whether the change gives the resource a tag it did not have, or another value of one. */

@@ -110,6 +110,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r),
                     () -> Ec2Tags.reconcileOwned(ec2Service, region, previousId, owned, desiredTags));
         } else {
+            ctx.requireCreate(r, props);
             lt = ec2Service.createLaunchTemplate(region, name, data, validatedTags, versionDescription);
             // A changed name is a replacement: drop the template the previous execution created,
             // once the new one exists, so the old one is not left behind.

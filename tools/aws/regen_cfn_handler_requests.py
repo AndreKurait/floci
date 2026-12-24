@@ -115,10 +115,11 @@ TAG_ON_CREATE = AWS / "iam-tag-on-create.json"
 SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
+ASSUMES = "sts:AssumeRole"
 # The services whose types' needs are given so far; the others follow.
-SERVICES = ("Backup", "DSQL", "DocDB", "DynamoDB", "ECR", "EFS", "ElastiCache", "KMS", "Kinesis", "Logs", "Neptune",
-            "OpenSearchService", "RDS", "Redshift", "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS",
-            "SSM", "SecretsManager", "WAFv2")
+SERVICES = ("Backup", "DSQL", "DocDB", "DynamoDB", "EC2", "ECR", "EFS", "ElastiCache", "KMS", "Kinesis", "Logs",
+            "Neptune", "OpenSearchService", "RDS", "Redshift", "RedshiftServerless", "S3", "S3Tables", "S3Vectors",
+            "SNS", "SQS", "SSM", "SecretsManager", "WAFv2")
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
@@ -168,6 +169,24 @@ NAMESPACE_POLICY = {
     # policy for a specified resource", whose ARN is a namespace's.
     "page": "https://docs.aws.amazon.com/redshift/latest/APIReference/API_PutResourcePolicy.html",
     "own": {"NamespaceResourcePolicy": ("redshift:PutResourcePolicy", "redshift:DeleteResourcePolicy")}}
+# "You can add or remove rules from your security groups using AuthorizeSecurityGroupIngress,
+# AuthorizeSecurityGroupEgress, RevokeSecurityGroupIngress, and RevokeSecurityGroupEgress": CreateSecurityGroup takes
+# none. One that a create is given for outbound traffic may be the one every group has.
+GROUP_RULES = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html"
+INBOUND = {"SecurityGroupIngress": ("ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress")}
+OUTBOUND = {"SecurityGroupEgress": ("ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress")}
+GATEWAY = {
+    # "Attaches an internet gateway, or a virtual private gateway to a VPC, enabling connectivity between the internet
+    # and the VPC", "You must specify either InternetGatewayId or VpnGatewayId, but not both."
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+            "aws-resource-ec2-vpcgatewayattachment.html",
+    "own": {"InternetGatewayId": ("ec2:AttachInternetGateway", "ec2:DetachInternetGateway"),
+            "VpnGatewayId": ("ec2:AttachVpnGateway", "ec2:DetachVpnGateway")}}
+# "Modifies the permissions for your VPC endpoint service. You can add or remove permissions for service consumers":
+# the schema lists ec2:CreateVpcEndpointServicePermissions and ec2:DeleteVpcEndpointServicePermissions beside it.
+ENDPOINT_PERMISSIONS = {
+    "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePermissions.html",
+    "needs": "ec2:ModifyVpcEndpointServicePermissions"}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
 PAGES = {
     # "Required permissions: kms:CreateKey (IAM policy)", of a request whose Policy is the key policy.
@@ -199,6 +218,13 @@ PAGES = {
         "page": "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_UpdateDomainConfig.html",
         "names": {"es:UpdateDomain": "es:UpdateDomainConfig"},
         "own": {"AccessPolicies": ("es:UpdateDomainConfig",)}},
+    ("AWS::EC2::SecurityGroup", CREATE): {"page": GROUP_RULES, "own": INBOUND},
+    ("AWS::EC2::SecurityGroup", UPDATE): {"page": GROUP_RULES, "own": INBOUND | OUTBOUND},
+    ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
+    ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
+    ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
+    ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
+    ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
     ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
     ("AWS::Lambda::Url", UPDATE): FUNCTION_URL,
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
@@ -350,10 +376,12 @@ class Needs:
                 or named.get(service) or {counted.most_common(1)[0][0]} for service, counted in used.items()}
 
     def does(self, action: str, operation: str) -> set[str]:
-        """What the action does `operation` to: the rest of its name, or of those of the calls it authorizes."""
+        """What the action does `operation` to: the rest of its name, or of those of the calls it authorizes, and what
+        that is a configuration of."""
         names = [call.split(":")[1] for call in self.calls.get(action.lower(), [action])]
-        return {singular(name.removeprefix(verb)) for name in names for verb in VERBS[operation]
+        done = {singular(name.removeprefix(verb)) for name in names for verb in VERBS[operation]
                 if name.startswith(verb)}
+        return done | {name.removesuffix("configuration") for name in done}
 
     def needed(self, resource_type: str, operation: str) -> list[str]:
         """The one action the handler needs, or those it needs at least one of; none where AWS says none."""
@@ -392,13 +420,14 @@ class Needs:
             for action in dict.fromkeys([*self.writing(resource_type, operation), *own]):
                 if action not in self.grants and action not in own or self.needed(resource_type, operation) == [action]:
                     continue
+                giving, taking = (GIVING + VERBS[CREATE], TAKING + VERBS[DELETE]) if action in own else (GIVING, TAKING)
                 for call in self.calls.get(action.lower(), [action]):
                     name = call.split(":")[1]
-                    verb = next((verb for verb in GIVING + TAKING if name.startswith(verb)), None)
-                    if verb is None or operation == CREATE and verb in TAKING:
+                    verb = next((verb for verb in giving + taking if name.startswith(verb)), None)
+                    if verb is None or operation == CREATE and verb in taking:
                         continue
                     said = name.removeprefix(verb).lower()
-                    kind = CREATE if operation == CREATE else "give" if verb in GIVING else "take"
+                    kind = CREATE if operation == CREATE else "give" if verb in giving else "take"
                     for each in self.properties[resource_type]:
                         if each not in identifier and each not in page.get("covers", ()) and (
                                 action in page.get("own", {}).get(each, ())
@@ -472,6 +501,10 @@ class Needs:
             misnamed = self.misnamed(resource_type, operation)
             if misnamed:
                 unasked[f"{resource_type} {operation}"] = f"its handler lists {misnamed}, which is no IAM action"
+                continue
+            if operation == UPDATE and ASSUMES in entry["handlers"].get(operation, []):
+                # Such as PeerRoleArn of a VPC peering connection: which of the changes that role makes is not listed.
+                unasked[f"{resource_type} {operation}"] = "its handler may make the change as a role the template names"
                 continue
             needed = self.needed(resource_type, operation) if operation in entry["handlers"] else None
             if needed:

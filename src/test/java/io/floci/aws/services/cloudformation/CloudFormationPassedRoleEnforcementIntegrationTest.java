@@ -177,7 +177,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         String instance = template(Passing.INSTANCE, "first", "");
         deploy("CreateStack", root, instance, "CREATE_COMPLETE");
 
-        deploy("UpdateStack", caller(STACKS_ONLY), instance.replace("\"ImageId\"",
+        deploy("UpdateStack", caller(PASSES_NONE), instance.replace("\"ImageId\"",
                 "\"Tags\":[{\"Key\":\"Name\",\"Value\":\"web\"}],\"ImageId\""), "UPDATE_COMPLETE");
     }
 
@@ -190,9 +190,9 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         String instance = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"t3.micro\","
                 + "\"LaunchTemplate\":{\"LaunchTemplateName\":\"" + name + "\",\"Version\":\"1\"}");
 
-        assertCreateRefused(caller(STACKS_ONLY), instance, "iam:PassRole", first);
+        assertCreateRefused(caller(PASSES_NONE), instance, "iam:PassRole", first);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, pass(first, "ec2")), instance, "CREATE_COMPLETE");
+        deploy("CreateStack", caller(PASSES_NONE, pass(first, "ec2")), instance, "CREATE_COMPLETE");
     }
 
     /**
@@ -206,9 +206,9 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
                 + suffix + "\",\"DeliverLogsPermissionArn\":\"" + first + "\","
                 + "\"DeliverCrossAccountRole\":\"" + second + "\"");
 
-        assertCreateRefused(caller(STACKS_ONLY, pass(first, "glue")), flowLog, "iam:PassRole", first);
+        assertCreateRefused(caller(PASSES_NONE, pass(first, "glue")), flowLog, "iam:PassRole", first);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, pass(first, "vpc-flow-logs")), flowLog, "CREATE_COMPLETE");
+        deploy("CreateStack", caller(PASSES_NONE, pass(first, "vpc-flow-logs")), flowLog, "CREATE_COMPLETE");
     }
 
     @Test

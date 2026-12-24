@@ -482,7 +482,7 @@ class Ec2EbsKmsIamIntegrationTest {
         });
     }
 
-    /** A stack operation's caller is checked for none of its resources' requests, only the key for being usable. */
+    /** Whoever runs the stack here may do everything, so only a key that is not usable is left to refuse. */
     @Test
     void aStacksInstanceNeedsAUsableKeyAlone() throws Exception {
         String key = key();

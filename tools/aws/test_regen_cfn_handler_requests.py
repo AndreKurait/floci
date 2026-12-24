@@ -134,6 +134,20 @@ def test_of_several_a_create_or_a_delete_needs_the_one_named_after_the_type():
     assert actions(needed) == {"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]}
 
 
+def test_an_update_that_may_be_made_as_another_role_is_not_asked_for():
+    needed, unasked = needs({"create": ["test:CreateThing", "sts:AssumeRole"],
+                             "update": ["test:ModifyThing", "sts:AssumeRole"]})
+
+    assert actions(needed) == {"create": ["test:CreateThing"]}
+    assert unasked == {f"{THING} update": "its handler may make the change as a role the template names"}
+
+
+def test_the_configuration_of_the_type_is_the_type():
+    needed, _ = needs({"create": ["test:CreateThingConfiguration", "test:SetThingPayer"]})
+
+    assert actions(needed) == {"create": ["test:CreateThingConfiguration"]}
+
+
 def test_making_the_same_out_of_another_one_is_as_good():
     needed, _ = needs({"create": ["test:CreateThing", "test:ImportThing", "test:RestoreThingFromBackup",
                                   "test:CreateThingFromSource", "test:CreateThingReadReplica"]})
@@ -221,6 +235,16 @@ def test_a_page_names_the_action_of_a_property_named_apart_and_the_value_that_ne
                      part="granting")
 
     assert found == {"Openness": {"create": [{"action": "test:PutThingAcl", "unless": "Private"}]}}
+
+
+def test_a_page_names_the_action_of_a_property_by_any_verb(monkeypatch):
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {
+        "own": {"Rules": ("test:AuthorizeThingAccess", "test:RevokeThingAccess")}}})
+
+    found, _ = needs({"update": ["test:AuthorizeThingAccess", "test:RevokeThingAccess"]}, properties=("Rules",),
+                     part="granting")
+
+    assert actions(found["Rules"]) == {"give": ["test:AuthorizeThingAccess"], "take": ["test:RevokeThingAccess"]}
 
 
 @pytest.mark.parametrize("call, apart", [("test:PutThingPolicy", {}), ("other:PutThingPolicy", {"apart": True})])

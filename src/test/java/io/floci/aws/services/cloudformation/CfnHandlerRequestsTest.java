@@ -136,11 +136,13 @@ class CfnHandlerRequestsTest {
     @Test
     void aBodyHasAMemberInsideAStructureAndOneOfAListAndLeavesOutWhatHasNoValue() {
         ObjectNode values = object().put("ResourceArn", "arn:acl").put("Name", "thing");
+        values.putArray("Groups").add("one").add("two");
 
         assertEquals(JacksonConfig.jsonMapper().readTree(
-                "{\"LoggingConfiguration\": {\"ResourceArn\": \"arn:acl\"}, \"Names\": [\"thing\"]}"),
+                "{\"LoggingConfiguration\": {\"ResourceArn\": \"arn:acl\"}, \"Names\": [\"thing\"],"
+                        + "\"GroupIds\": [\"one\", \"two\"]}"),
                 CfnHandlerRequests.body(Map.of("LoggingConfiguration.ResourceArn", "ResourceArn", "Names[]", "Name",
-                        "Scope", "Scope"), values::get));
+                        "GroupIds[]", "Groups", "Scope", "Scope"), values::get));
     }
 
     private static ObjectNode object() {

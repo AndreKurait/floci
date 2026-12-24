@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBParameterGroup;
@@ -36,7 +37,7 @@ import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** A stack makes, changes and deletes what holds data only as the caller of its operation may. */
+/** A stack makes, changes and deletes what holds data or lets traffic in only as the caller of its operation may. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationDataStoreAccessIntegrationTest {
@@ -83,6 +84,29 @@ class CloudFormationDataStoreAccessIntegrationTest {
                             Region.US_EAST_1)) {
                         secrets.deleteSecret(request -> request.secretId(id).forceDeleteWithoutRecovery(true));
                     }
+                }),
+        NETWORK("AWS::EC2::VPC", "\"CidrBlock\": \"10.71.0.0/16\"",
+                "\"CidrBlock\": \"10.71.0.0/16\", \"EnableDnsHostnames\": true", "ec2:CreateVpc",
+                "ec2:ModifyVpcAttribute", "ec2:DeleteVpc", id -> {
+                    try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+                        ec2.deleteVpc(request -> request.vpcId(id));
+                    }
+                }),
+        SECURITY_GROUP("AWS::EC2::SecurityGroup", "\"GroupDescription\": \"a\"", """
+                "GroupDescription": "a", "SecurityGroupIngress": [
+                    {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "CidrIp": "0.0.0.0/0"}]""",
+                "ec2:CreateSecurityGroup", "ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteSecurityGroup", id -> {
+                    try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+                        ec2.deleteSecurityGroup(request -> request.groupId(id));
+                    }
+                }),
+        INBOUND_RULE("AWS::EC2::SecurityGroupIngress", rule("a"), rule("b"), "ec2:AuthorizeSecurityGroupIngress",
+                "ec2:UpdateSecurityGroupRuleDescriptionsIngress", "ec2:RevokeSecurityGroupIngress", id -> {
+                    try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1)) {
+                        String group = ec2.describeSecurityGroupRules(request -> request.securityGroupRuleIds(id))
+                                .securityGroupRules().getFirst().groupId();
+                        ec2.revokeSecurityGroupIngress(request -> request.groupId(group).securityGroupRuleIds(id));
+                    }
                 });
 
         private final String before;
@@ -100,6 +124,13 @@ class CloudFormationDataStoreAccessIntegrationTest {
             this.update = update;
             this.delete = delete;
             this.remove = remove;
+        }
+
+        /** A rule of the default security group of the default VPC. */
+        private static String rule(String description) {
+            return """
+                    "GroupName": "default", "IpProtocol": "tcp", "FromPort": 4443, "ToPort": 4443,
+                    "CidrIp": "10.72.0.0/16", "Description": "%s\"""".formatted(description);
         }
     }
 

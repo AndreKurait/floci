@@ -524,7 +524,8 @@ An `AWS::EC2::VPCPeeringConnection` with a VPC of another account needs
 a role of that account. It has to exist, to trust the stack's service role, else the caller of the stack operation, who
 needs `sts:AssumeRole` on it, and to allow `ec2:AcceptVpcPeeringConnection`, and
 `ec2:ModifyVpcPeeringConnectionOptions` where `PeerVpcPeeringConnectionOptions` changes. Without one of these the
-resource fails, and a new connection is deleted again. With IAM enforcement off the role only has to exist.
+resource fails, and a new connection is deleted again. With IAM enforcement off the role only has to exist. The stack's
+own side of the connection, and both within one account, need `ec2:ModifyVpcPeeringConnectionOptions` of the stack.
 
 A role the template gives to a resource of another service needs
 [`iam:PassRole`](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) on that role, with
@@ -599,11 +600,11 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 
-The types of the services that hold data need what their handlers cannot do without, as do those of AWS WAF: `Backup`,
-`DSQL`, `DocDB`, `DynamoDB`, `ECR`, `EFS`, `ElastiCache`, `KMS`, `Kinesis`, `Logs`, `Neptune`, `OpenSearchService`,
-`RDS`, `Redshift`, `RedshiftServerless`, `S3`, `S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`, `SecretsManager` and
-`WAFv2`. The [resource policy types](#resource-policy-types), `AWS::SNS::TopicPolicy` and `AWS::SNS::Subscription`
-need what each of their requests does instead. The permissions a
+The types of the services that hold data need what their handlers cannot do without, as do those of Amazon EC2 and AWS
+WAF: `Backup`, `DSQL`, `DocDB`, `DynamoDB`, `EC2`, `ECR`, `EFS`, `ElastiCache`, `KMS`, `Kinesis`, `Logs`, `Neptune`,
+`OpenSearchService`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`, `S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`,
+`SecretsManager` and `WAFv2`. The [resource policy types](#resource-policy-types), `AWS::SNS::TopicPolicy` and
+`AWS::SNS::Subscription` need what each of their requests does instead. The permissions a
 [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a
 handler are all it may need, more than one request takes, so Floci asks for less:
 
@@ -624,6 +625,11 @@ handler are all it may need, more than one request takes, so Floci asks for less
   itself, so creating a key needs no other, and
   [`CreateBucket`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html) needs `s3:PutBucketAcl` for
   any `AccessControl` but `Private`.
+- The rules of an `AWS::EC2::SecurityGroup` need `ec2:AuthorizeSecurityGroupIngress` besides, since
+  [`CreateSecurityGroup`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html) takes
+  none. An update needs it, or `ec2:AuthorizeSecurityGroupEgress`, for a rule the group did not have, and the action
+  that revokes for one it only takes away. The egress rules of a new group are not asked for: they may be the one that
+  every group has. An `AWS::EC2::VPCGatewayAttachment` needs the action of the kind of gateway it names.
 - They are asked for on the resource as far as the template and the stack name it, with the condition keys of the
   request that the template gives. What neither tells, such as the ID in the ARN of a web ACL to be created, refuses
   nothing: an `Allow` that depends on it holds and a `Deny` does not.

@@ -96,6 +96,9 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
         String region = ctx.region();
         String id = ctx.priorPhysicalId();
         VpcPeeringConnection held = connection(region, id);
+        Boolean accepterDns = dnsOption(props, "PeerVpcPeeringConnectionOptions", ctx);
+        Boolean requesterDns = dnsOption(props, "VpcPeeringConnectionOptions", ctx);
+        requireOwnOptions(r, held, accepterDns, requesterDns, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Map<String, String> currentTags = Ec2Tags.current(ec2, region, id);
@@ -106,11 +109,27 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
-            settleOptions(region, id, role, dnsOption(props, "PeerVpcPeeringConnectionOptions", ctx),
-                    dnsOption(props, "VpcPeeringConnectionOptions", ctx));
+            settleOptions(region, id, role, accepterDns, requesterDns);
             Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, currentTags);
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         });
+    }
+
+    /** Asks for the changes {@link #settleOptions} makes in this account; the peer's role is asked for its own. */
+    private static void requireOwnOptions(StackResource r, VpcPeeringConnection held, Boolean accepterDns,
+                                          Boolean requesterDns, ProvisionContext ctx) {
+        ObjectNode request = MAPPER.createObjectNode();
+        if (accepterDns != null && accepterDns != held.isAccepterAllowRemoteVpcDnsResolution()
+                && held.getAccepterVpcInfo().getOwnerId().equals(held.getRequesterVpcInfo().getOwnerId())) {
+            request.putObject("AccepterPeeringConnectionOptions").put(DNS_OPTION, accepterDns);
+        }
+        if (requesterDns != null && requesterDns != held.isRequesterAllowRemoteVpcDnsResolution()) {
+            request.putObject("RequesterPeeringConnectionOptions").put(DNS_OPTION, requesterDns);
+        }
+        if (!request.isEmpty()) {
+            ctx.requireCall(r, "ec2:ModifyVpcPeeringConnectionOptions",
+                    request.put("VpcPeeringConnectionId", held.getVpcPeeringConnectionId()));
+        }
     }
 
     /**

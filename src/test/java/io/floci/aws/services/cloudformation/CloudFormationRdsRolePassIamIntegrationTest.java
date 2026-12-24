@@ -35,7 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationRdsRolePassIamIntegrationTest {
 
-    private static final String DATABASES = statement("Allow", "rds:*", "*");
+    /** What the resources need beside their role: a proxy's stack makes its subnets too. */
+    private static final String DATABASES = statement("Allow", "rds:*", "*") + "," + statement("Allow", "ec2:*", "*");
     private static final String STACKS = statement("Allow", "cloudformation:*", "*") + "," + DATABASES;
 
     enum Resource {

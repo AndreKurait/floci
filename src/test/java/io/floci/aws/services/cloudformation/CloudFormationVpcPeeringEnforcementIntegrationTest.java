@@ -33,6 +33,8 @@ class CloudFormationVpcPeeringEnforcementIntegrationTest extends CloudFormationE
     private static final String OUTSIDER = "868699999902";
     private static final String ACCEPT = "ec2:AcceptVpcPeeringConnection";
     private static final String MODIFY = "ec2:ModifyVpcPeeringConnectionOptions";
+    /** What the requester's side needs: changing the peer's options is for the peer's role alone. */
+    private static final String PEERS = allow("ec2:CreateVpcPeeringConnection", "ec2:DeleteVpcPeeringConnection");
 
     private Ec2Client requester;
     private Ec2Client accepter;
@@ -56,7 +58,7 @@ class CloudFormationVpcPeeringEnforcementIntegrationTest extends CloudFormationE
     @Test
     void theRoleOfThePeerAccountAcceptsAndIsAskedForEachChange() {
         String role = role(PEER, "accept", account, restrictive());
-        Map<String, String> caller = caller(STACKS_ONLY, statement("Allow", "sts:AssumeRole", role));
+        Map<String, String> caller = caller(STACKS_ONLY, PEERS, statement("Allow", "sts:AssumeRole", role));
 
         deploy("CreateStack", caller, peering(role, ""), "CREATE_COMPLETE");
         VpcPeeringConnection made = accepter.describeVpcPeeringConnections().vpcPeeringConnections().stream()
@@ -74,9 +76,25 @@ class CloudFormationVpcPeeringEnforcementIntegrationTest extends CloudFormationE
         deploy("UpdateStack", caller, peering(modifying, resolving), "UPDATE_ROLLBACK_COMPLETE");
         assertFalse(peerResolves());
 
-        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "sts:AssumeRole", modifying)),
+        deploy("UpdateStack", caller(STACKS_ONLY, PEERS, statement("Allow", "sts:AssumeRole", modifying)),
                 peering(modifying, resolving), "UPDATE_COMPLETE");
         assertTrue(peerResolves());
+    }
+
+    @Test
+    void theRequestersOwnOptionsAreForTheCallerToChange() {
+        String role = role(PEER, "accept", account, allow(ACCEPT));
+        String assume = statement("Allow", "sts:AssumeRole", role);
+        String resolving = ",\"VpcPeeringConnectionOptions\":{\"AllowDnsResolutionFromRemoteVpc\":true}";
+        deploy("CreateStack", caller(STACKS_ONLY, PEERS, assume), peering(role, ""), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, PEERS, assume), peering(role, resolving),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + MODIFY));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, PEERS, assume, allow(MODIFY)), peering(role, resolving),
+                "UPDATE_COMPLETE");
     }
 
     @Test
@@ -92,7 +110,8 @@ class CloudFormationVpcPeeringEnforcementIntegrationTest extends CloudFormationE
     void aRoleThatTrustsAnotherAccountIsNotAssumed() {
         String role = role(PEER, "accept", OUTSIDER, allow(ACCEPT));
 
-        assertCreateRefused(caller(STACKS_ONLY, allow("sts:AssumeRole")), peering(role, ""), "sts:AssumeRole", role);
+        assertCreateRefused(caller(STACKS_ONLY, PEERS, allow("sts:AssumeRole")), peering(role, ""), "sts:AssumeRole",
+                role);
 
         assertNothingPeered();
     }
@@ -101,7 +120,7 @@ class CloudFormationVpcPeeringEnforcementIntegrationTest extends CloudFormationE
     void aRoleThatMayNotAcceptPeersNothing() {
         String role = role(PEER, "read", account, allow("ec2:Describe*"));
 
-        assertCreateRefused(caller(STACKS_ONLY, allow("sts:AssumeRole")), peering(role, ""), ACCEPT, "read");
+        assertCreateRefused(caller(STACKS_ONLY, PEERS, allow("sts:AssumeRole")), peering(role, ""), ACCEPT, "read");
 
         assertNothingPeered();
     }
@@ -112,7 +131,8 @@ class CloudFormationVpcPeeringEnforcementIntegrationTest extends CloudFormationE
                 + "\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"ec2:AccepterVpc\":\""
                 + accepterVpcArn() + "\"}}}");
 
-        assertCreateRefused(caller(STACKS_ONLY, allow("sts:AssumeRole")), peering(role, ""), ACCEPT, "explicit deny");
+        assertCreateRefused(caller(STACKS_ONLY, PEERS, allow("sts:AssumeRole")), peering(role, ""), ACCEPT,
+                "explicit deny");
 
         assertNothingPeered();
     }

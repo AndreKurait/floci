@@ -206,6 +206,47 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(statement("Allow", "kms:CreateKey"), "AWS::KMS::Key", "{\"KeyPolicy\": {}}"));
     }
 
+    /** The rules that let traffic in take their own action, and a group without one is as closed as it gets. */
+    @Test
+    void aSecurityGroupIsMadeWithRulesOnlyByWhoMayLetTrafficIn() {
+        String type = "AWS::EC2::SecurityGroup";
+        String create = statement("Allow", "ec2:CreateSecurityGroup");
+        String authorize = "ec2:AuthorizeSecurityGroupIngress";
+        String open = "{\"SecurityGroupIngress\": [{\"IpProtocol\": \"-1\", \"CidrIp\": \"0.0.0.0/0\"}]}";
+
+        assertTrue(assertRefused(() -> create(create, type, open)).getMessage().contains(authorize));
+        assertDoesNotThrow(() -> create(create + "," + statement("Allow", authorize), type, open));
+        assertDoesNotThrow(() -> create(create, type, "{\"SecurityGroupIngress\": []}"));
+        assertRefused(() -> create(statement("Allow", authorize), type, open));
+    }
+
+    /** An endpoint takes several lists, each of which names what the caller needs permission for. */
+    @Test
+    void eachResourceOfEachListIsAskedFor() {
+        String ec2 = "arn:aws:ec2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String endpoint = "{\"SubnetIds\": [\"subnet-1\", \"subnet-2\"], \"SecurityGroupIds\": [\"sg-1\", \"sg-2\"]}";
+        String type = "AWS::EC2::VPCEndpoint";
+        String create = statement("Allow", "ec2:CreateVpcEndpoint");
+
+        assertDoesNotThrow(() -> create(create, type, endpoint));
+        for (String denied : List.of("subnet/subnet-1", "subnet/subnet-2", "security-group/sg-1",
+                "security-group/sg-2")) {
+            assertTrue(assertRefused(() -> create(create + "," + on("Deny", "ec2:CreateVpcEndpoint", ec2 + denied),
+                    type, endpoint)).getMessage().contains(denied), denied);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"InternetGatewayId, ec2:AttachInternetGateway, ec2:AttachVpnGateway",
+            "VpnGatewayId, ec2:AttachVpnGateway, ec2:AttachInternetGateway"})
+    void aGatewayIsAttachedWithTheActionOfItsKind(String property, String needed, String other) {
+        String gateway = "{\"VpcId\": \"vpc-1\", \"" + property + "\": \"gw-1\"}";
+
+        assertDoesNotThrow(() -> create(statement("Allow", needed), "AWS::EC2::VPCGatewayAttachment", gateway));
+        assertTrue(assertRefused(() -> create(statement("Allow", other), "AWS::EC2::VPCGatewayAttachment", gateway))
+                .getMessage().contains(needed));
+    }
+
     @Test
     void aPolicyOfSeveralTopicsIsAskedForOnEach() {
         String topic = "arn:aws:sns:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";

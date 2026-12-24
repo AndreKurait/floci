@@ -154,6 +154,9 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 name(r, previousRuleId);
                 return;
             }
+            if (findSameCidrRule(ctx.region(), groupId, previousRuleId, perm).isEmpty()) {
+                ctx.requireCreate(r, props);
+            }
         }
 
         boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");

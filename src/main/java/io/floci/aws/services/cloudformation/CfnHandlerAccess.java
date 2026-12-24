@@ -115,10 +115,10 @@ public final class CfnHandlerAccess {
                 bodies(create, given), region)));
     }
 
-    /** Whether a property has a value: one given {@code AWS::NoValue} resolves to nothing. */
+    /** Whether a property has a value: {@code AWS::NoValue} resolves to nothing, and an empty list is none. */
     private static boolean gives(JsonNode value) {
         return value != null && !value.isNull() && !value.isMissingNode()
-                && !(value.isString() && value.stringValue().isEmpty());
+                && !(value.isString() && value.stringValue().isEmpty()) && !(value.isArray() && value.isEmpty());
     }
 
     /**

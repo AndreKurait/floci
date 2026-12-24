@@ -179,6 +179,31 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertAllowed(update(allowed(give), open, open));
     }
 
+    /** A rule that was there before is not given again, whatever its place in the list or its description. */
+    @Test
+    void aListThatSaysWhoMayUseTheResourceNeedsTheActionForTheEntriesThatChange() {
+        type = "AWS::EC2::SecurityGroup";
+        String one = "{\"IpProtocol\": \"tcp\", \"CidrIp\": \"10.0.0.0/8\"}";
+        String described = "{\"IpProtocol\": \"tcp\", \"CidrIp\": \"10.0.0.0/8\", \"Description\": \"office\"}";
+        String two = "{\"IpProtocol\": \"udp\", \"CidrIp\": \"0.0.0.0/0\"}";
+        String give = "ec2:AuthorizeSecurityGroupIngress";
+        String take = "ec2:RevokeSecurityGroupIngress";
+        String describe = "ec2:UpdateSecurityGroupRuleDescriptionsIngress";
+
+        assertRefused(update(allowed(take, describe), rules(one), rules(one, two)), give);
+        assertRefused(update(allowed(take, describe), rules(one), rules(two)), give);
+        assertRefused(update(allowed(describe), rules(one, two), rules(one)), take);
+        assertRefused(update(allowed(describe), rules(one), rules()), take);
+        assertEquals(List.of(), done);
+        assertAllowed(update(allowed(give), rules(one), rules(one, two)));
+        assertAllowed(update(allowed(take), rules(one, two), rules(two)));
+        assertAllowed(update(allowed(describe), rules(one, two), rules(two, described)));
+    }
+
+    private static String rules(String... entries) {
+        return "{\"Name\": \"one\", \"SecurityGroupIngress\": [" + String.join(",", entries) + "]}";
+    }
+
     /** The table takes either tagging action for undoing a change of tags; a request needs its own. */
     @Test
     void undoingARequestNeedsItsOwnAction() {

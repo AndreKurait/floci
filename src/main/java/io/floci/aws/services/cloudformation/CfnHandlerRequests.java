@@ -227,7 +227,8 @@ public final class CfnHandlerRequests {
 
     /**
      * The JSON body of a request, each of {@code members} with what {@code value} gives its property, one inside a
-     * structure in it and one of a list as its only entry. A member whose property has no value is left out.
+     * structure in it and one of a list as its only entry, unless the property is a list too. A member whose property
+     * has no value is left out.
      */
     public static ObjectNode body(Map<String, String> members, Function<String, JsonNode> value) {
         ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
@@ -243,7 +244,8 @@ public final class CfnHandlerRequests {
             }
             String last = steps[steps.length - 1];
             if (last.endsWith(LIST_MEMBER)) {
-                holder.putArray(last.substring(0, last.length() - LIST_MEMBER.length())).add(given);
+                String list = last.substring(0, last.length() - LIST_MEMBER.length());
+                holder.set(list, given.isArray() ? given : holder.arrayNode().add(given));
             } else {
                 holder.set(last, given);
             }

@@ -96,6 +96,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode options = destinationOptionsBlock(props, ctx);
         String deliverLogsPermissionArn = ctx.resolveOptional(props, "DeliverLogsPermissionArn");
+        ctx.requireCreate(r, props);
         FlowLog fl = flowLogService.createFlowLog(ctx.region(),
                 ctx.resolveOptional(props, "ResourceId"),
                 ctx.resolveOptional(props, "ResourceType"),

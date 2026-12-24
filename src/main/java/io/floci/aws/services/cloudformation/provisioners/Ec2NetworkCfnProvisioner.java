@@ -614,6 +614,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "Changing or removing the Ipv6CidrBlock of an existing subnet is not supported by Floci", 400);
         }
+        if (!reuse) {
+            ctx.requireCreate(r, props);
+        }
         Subnet subnet = reuse ? existing
                 : ipv6Native || outpostArn != null
                 ? ec2Service.createSubnet(ctx.region(), vpcId, cidr, az, azId, ipv6Cidr, ipv6Native, outpostArn, false)
@@ -701,6 +704,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionInternetGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
         InternetGateway existing = ctx.isUpdate() ? findInternetGateway(ctx.priorPhysicalId(), ctx.region()) : null;
+        if (existing == null) {
+            ctx.requireCreate(r, props);
+        }
         InternetGateway igw = existing != null ? existing : ec2Service.createInternetGateway(ctx.region());
         r.setPhysicalId(igw.getInternetGatewayId());
         r.getAttributes().put("InternetGatewayId", igw.getInternetGatewayId());
@@ -718,6 +724,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 ? findEgressOnlyInternetGateway(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && existing.getAttachments().stream()
                 .anyMatch(attachment -> vpcId.equals(attachment.getVpcId()));
+        if (!reuse) {
+            ctx.requireCreate(r, props);
+        }
         EgressOnlyInternetGateway eigw = reuse ? existing
                 : ec2Service.createEgressOnlyInternetGateway(ctx.region(), vpcId, null, List.of());
         String eigwId = eigw.getEgressOnlyInternetGatewayId();
@@ -734,6 +743,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         // VpcId is createOnly: a table in the same VPC is kept, one in another VPC is replaced.
         RouteTable existing = ctx.isUpdate() ? findRouteTable(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId());
+        if (!reuse) {
+            ctx.requireCreate(r, props);
+        }
         RouteTable rt = reuse ? existing : ec2Service.createRouteTable(ctx.region(), vpcId);
         r.setPhysicalId(rt.getRouteTableId());
         r.getAttributes().put("RouteTableId", rt.getRouteTableId());
@@ -750,9 +762,13 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         // Both properties are createOnly: the same pair keeps the association, anything else is a
         // new association and the prior one is removed once the update commits.
         RouteTableAssociation existing = ctx.isUpdate() ? findAssociation(ctx.priorPhysicalId(), ctx.region()) : null;
-        RouteTableAssociation assoc = existing != null && Objects.equals(routeTableId, existing.getRouteTableId())
-                && Objects.equals(subnetId, existing.getSubnetId())
-                ? existing : ec2Service.associateRouteTable(ctx.region(), routeTableId, subnetId);
+        boolean reuse = existing != null && Objects.equals(routeTableId, existing.getRouteTableId())
+                && Objects.equals(subnetId, existing.getSubnetId());
+        if (!reuse) {
+            ctx.requireCreate(r, props);
+        }
+        RouteTableAssociation assoc = reuse ? existing
+                : ec2Service.associateRouteTable(ctx.region(), routeTableId, subnetId);
         r.setPhysicalId(assoc.getRouteTableAssociationId());
         r.getAttributes().put("Id", assoc.getRouteTableAssociationId());
     }
@@ -846,6 +862,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 }
             });
         } else {
+            ctx.requireCreate(r, props);
             create.get();
         }
         r.setPhysicalId(physicalId);
@@ -882,6 +899,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(allocationId, existing.getAllocationId())
                 && connectivityType.equalsIgnoreCase(existing.getConnectivityType() == null ? "public" : existing.getConnectivityType())
                 && (privateIpAddress == null || holdsPrivateIp(existing, privateIpAddress));
+        if (!reuse) {
+            ctx.requireCreate(r, props);
+        }
         NatGateway nat = reuse ? existing
                 : ec2Service.createNatGateway(ctx.region(), subnetId, allocationId, connectivityType, privateIpAddress,
                         secondaryAllocationIds, secondaryPrivateIps, secondaryCount, tagList(props, ctx));
@@ -961,6 +981,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String publicIpv4Pool = nonBlank(ctx.resolveOptional(props, "PublicIpv4Pool"));
         String networkBorderGroup = nonBlank(ctx.resolveOptional(props, "NetworkBorderGroup"));
         String instanceId = nonBlank(ctx.resolveOptional(props, "InstanceId"));
+        if (existing == null) {
+            ctx.requireCreate(r, props);
+        }
         Address addr = existing != null ? existing
                 : publicIpv4Pool == null && networkBorderGroup == null ? ec2Service.allocateAddress(ctx.region())
                 : ec2Service.allocateAddress(ctx.region(), publicIpv4Pool, networkBorderGroup);
@@ -1023,6 +1046,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             if (maxEntries == null) {
                 throw new AwsException("ValidationError", PREFIX_LIST + " requires MaxEntries", 400);
             }
+            ctx.requireCreate(r, props);
             ManagedPrefixList created = ec2Service.createManagedPrefixList(ctx.region(), name, family, maxEntries,
                     entries == null ? List.of() : entries, List.of());
             setPrefixListAttributes(r, created);

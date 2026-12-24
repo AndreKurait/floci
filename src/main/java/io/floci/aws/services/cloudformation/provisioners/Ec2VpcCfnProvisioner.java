@@ -92,6 +92,9 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         // Only the keys the last deployment wrote are the stack's to remove; a new VPC has no tags.
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
         Set<String> ownedTags = reused ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
+        if (!reused) {
+            ctx.requireCreate(r, props);
+        }
         Vpc vpc = reused ? reconciled : ec2Service.createVpc(region, cidr, false, false, desiredTenancy);
         String vpcId = vpc.getVpcId();
         r.setPhysicalId(vpcId);

@@ -109,6 +109,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode declaredEgress = props == null ? null : props.get("SecurityGroupEgress");
         String initialEgressDescription = reconciled == null ? ipv4AllowAllDescription(declaredEgress) : null;
+        if (reconciled == null) {
+            ctx.requireCreate(r, props);
+        }
         SecurityGroup sg;
         if (reconciled != null) {
             sg = reconciled;

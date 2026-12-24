@@ -1126,6 +1126,2142 @@
         }
       }
     },
+    "AWS::EC2::CustomerGateway": {
+      "identifier": [
+        "CustomerGatewayId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateCustomerGateway",
+            "call": "ec2:CreateCustomerGateway",
+            "members": {
+              "CertificateArn": "CertificateArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteCustomerGateway",
+            "call": "ec2:DeleteCustomerGateway",
+            "members": {
+              "CustomerGatewayId": "CustomerGatewayId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::DHCPOptions": {
+      "identifier": [
+        "DhcpOptionsId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateDhcpOptions",
+            "call": "ec2:CreateDhcpOptions",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteDhcpOptions",
+            "call": "ec2:DeleteDhcpOptions",
+            "members": {
+              "DhcpOptionsId": "DhcpOptionsId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::EIP": {
+      "identifier": [
+        "PublicIp",
+        "AllocationId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AllocateAddress",
+            "call": "ec2:AllocateAddress",
+            "members": {
+              "IpamPoolId": "IpamPoolId",
+              "PublicIpv4Pool": "PublicIpv4Pool"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "ec2:AcceptAddressTransfer",
+            "call": "ec2:AcceptAddressTransfer",
+            "requestTags": true
+          },
+          {
+            "action": "ec2:AssociateAddress",
+            "call": "ec2:AssociateAddress",
+            "members": {
+              "AllocationId": "AllocationId",
+              "InstanceId": "InstanceId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:DisassociateAddress",
+            "call": "ec2:DisassociateAddress"
+          },
+          {
+            "action": "ec2:AssociateAddress",
+            "call": "ec2:AssociateAddress",
+            "members": {
+              "AllocationId": "AllocationId",
+              "InstanceId": "InstanceId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:ReleaseAddress",
+            "call": "ec2:ReleaseAddress",
+            "members": {
+              "AllocationId": "AllocationId"
+            }
+          },
+          {
+            "action": "ec2:DisassociateAddress",
+            "call": "ec2:DisassociateAddress"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::EIPAssociation": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateAddress",
+            "call": "ec2:AssociateAddress",
+            "members": {
+              "AllocationId": "AllocationId",
+              "InstanceId": "InstanceId",
+              "NetworkInterfaceId": "NetworkInterfaceId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateAddress",
+            "call": "ec2:DisassociateAddress"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::EgressOnlyInternetGateway": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateEgressOnlyInternetGateway",
+            "call": "ec2:CreateEgressOnlyInternetGateway",
+            "members": {
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteEgressOnlyInternetGateway",
+            "call": "ec2:DeleteEgressOnlyInternetGateway",
+            "members": {
+              "EgressOnlyInternetGatewayId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::FlowLog": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateFlowLogs",
+            "call": "ec2:CreateFlowLogs",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteFlowLogs",
+            "call": "ec2:DeleteFlowLogs",
+            "members": {
+              "FlowLogIds[]": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::Instance": {
+      "identifier": [
+        "InstanceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:RunInstances",
+            "call": "ec2:RunInstances",
+            "members": {
+              "Placement.HostResourceGroupArn": "HostResourceGroupArn",
+              "ImageId": "ImageId",
+              "KeyName": "KeyName",
+              "SecurityGroupIds[]": "SecurityGroupIds",
+              "Placement.GroupName": "PlacementGroupName",
+              "SubnetId": "SubnetId",
+              "NetworkInterfaces[].SubnetId": "SubnetId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyPrivateDnsNameOptions",
+            "call": "ec2:ModifyPrivateDnsNameOptions",
+            "members": {
+              "InstanceId": "InstanceId"
+            }
+          },
+          {
+            "action": "ec2:AssociateIamInstanceProfile",
+            "call": "ec2:AssociateIamInstanceProfile",
+            "members": {
+              "InstanceId": "InstanceId"
+            }
+          },
+          {
+            "action": "ec2:DetachVolume",
+            "call": "ec2:DetachVolume",
+            "members": {
+              "InstanceId": "InstanceId",
+              "VolumeId": "Volumes"
+            }
+          },
+          {
+            "action": "ec2:DisassociateIamInstanceProfile",
+            "call": "ec2:DisassociateIamInstanceProfile"
+          },
+          {
+            "action": "ec2:ModifyInstanceAttribute",
+            "call": "ec2:ModifyInstanceAttribute",
+            "members": {
+              "InstanceId": "InstanceId"
+            }
+          },
+          {
+            "action": "ec2:ModifyInstanceCreditSpecification",
+            "call": "ec2:ModifyInstanceCreditSpecification",
+            "members": {
+              "InstanceCreditSpecifications[].InstanceId": "InstanceId"
+            }
+          },
+          {
+            "action": "ec2:ModifyInstanceMaintenanceOptions",
+            "call": "ec2:ModifyInstanceMaintenanceOptions",
+            "members": {
+              "InstanceId": "InstanceId"
+            }
+          },
+          {
+            "action": "ec2:ModifyInstanceMetadataOptions",
+            "call": "ec2:ModifyInstanceMetadataOptions",
+            "members": {
+              "InstanceId": "InstanceId"
+            }
+          },
+          {
+            "action": "ec2:ModifyInstancePlacement",
+            "call": "ec2:ModifyInstancePlacement",
+            "members": {
+              "HostResourceGroupArn": "HostResourceGroupArn",
+              "HostId": "HostId",
+              "InstanceId": "InstanceId",
+              "GroupName": "PlacementGroupName"
+            }
+          },
+          {
+            "action": "ec2:MonitorInstances",
+            "call": "ec2:MonitorInstances"
+          },
+          {
+            "action": "ec2:AttachVolume",
+            "call": "ec2:AttachVolume",
+            "members": {
+              "InstanceId": "InstanceId",
+              "VolumeId": "Volumes"
+            }
+          },
+          {
+            "action": "ec2:ReplaceIamInstanceProfileAssociation",
+            "call": "ec2:ReplaceIamInstanceProfileAssociation"
+          },
+          {
+            "action": "ec2:StartInstances",
+            "call": "ec2:StartInstances"
+          },
+          {
+            "action": "ec2:StopInstances",
+            "call": "ec2:StopInstances"
+          },
+          {
+            "action": "ec2:UnmonitorInstances",
+            "call": "ec2:UnmonitorInstances"
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:TerminateInstances",
+            "call": "ec2:TerminateInstances"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::InstanceConnectEndpoint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateInstanceConnectEndpoint",
+            "call": "ec2:CreateInstanceConnectEndpoint",
+            "members": {
+              "SecurityGroupIds[]": "SecurityGroupIds",
+              "SubnetId": "SubnetId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteInstanceConnectEndpoint",
+            "call": "ec2:DeleteInstanceConnectEndpoint",
+            "members": {
+              "InstanceConnectEndpointId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::InternetGateway": {
+      "identifier": [
+        "InternetGatewayId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateInternetGateway",
+            "call": "ec2:CreateInternetGateway",
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteInternetGateway",
+            "call": "ec2:DeleteInternetGateway",
+            "members": {
+              "InternetGatewayId": "InternetGatewayId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::KeyPair": {
+      "identifier": [
+        "KeyName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateKeyPair",
+            "call": "ec2:CreateKeyPair",
+            "members": {
+              "KeyName": "KeyName"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "ec2:ImportKeyPair",
+            "call": "ec2:ImportKeyPair",
+            "members": {
+              "KeyName": "KeyName"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteKeyPair",
+            "call": "ec2:DeleteKeyPair"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::LaunchTemplate": {
+      "identifier": [
+        "LaunchTemplateId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateLaunchTemplate",
+            "call": "ec2:CreateLaunchTemplate",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:CreateLaunchTemplateVersion",
+            "call": "ec2:CreateLaunchTemplateVersion",
+            "members": {
+              "LaunchTemplateId": "LaunchTemplateId",
+              "LaunchTemplateName": "LaunchTemplateName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteLaunchTemplate",
+            "call": "ec2:DeleteLaunchTemplate",
+            "members": {
+              "LaunchTemplateId": "LaunchTemplateId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::NatGateway": {
+      "identifier": [
+        "NatGatewayId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateNatGateway",
+            "call": "ec2:CreateNatGateway",
+            "members": {
+              "AllocationId": "AllocationId",
+              "SubnetId": "SubnetId",
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:AssociateNatGatewayAddress",
+            "call": "ec2:AssociateNatGatewayAddress",
+            "members": {
+              "AllocationIds[]": "AllocationId",
+              "NatGatewayId": "NatGatewayId"
+            }
+          },
+          {
+            "action": "ec2:DisassociateNatGatewayAddress",
+            "call": "ec2:DisassociateNatGatewayAddress",
+            "members": {
+              "NatGatewayId": "NatGatewayId"
+            }
+          },
+          {
+            "action": "ec2:AssignPrivateNatGatewayAddress",
+            "call": "ec2:AssignPrivateNatGatewayAddress",
+            "members": {
+              "NatGatewayId": "NatGatewayId"
+            }
+          },
+          {
+            "action": "ec2:UnassignPrivateNatGatewayAddress",
+            "call": "ec2:UnassignPrivateNatGatewayAddress",
+            "members": {
+              "NatGatewayId": "NatGatewayId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteNatGateway",
+            "call": "ec2:DeleteNatGateway",
+            "members": {
+              "NatGatewayId": "NatGatewayId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::NetworkAcl": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateNetworkAcl",
+            "call": "ec2:CreateNetworkAcl",
+            "members": {
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteNetworkAcl",
+            "call": "ec2:DeleteNetworkAcl",
+            "members": {
+              "NetworkAclId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::NetworkAclEntry": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateNetworkAclEntry",
+            "call": "ec2:CreateNetworkAclEntry",
+            "members": {
+              "NetworkAclId": "NetworkAclId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ReplaceNetworkAclEntry",
+            "call": "ec2:ReplaceNetworkAclEntry",
+            "members": {
+              "NetworkAclId": "NetworkAclId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteNetworkAclEntry",
+            "call": "ec2:DeleteNetworkAclEntry"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::NetworkInterface": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateNetworkInterface",
+            "call": "ec2:CreateNetworkInterface",
+            "members": {
+              "SubnetId": "SubnetId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyNetworkInterfaceAttribute",
+            "call": "ec2:ModifyNetworkInterfaceAttribute",
+            "members": {
+              "AssociatedSubnetIds[]": "SubnetId",
+              "NetworkInterfaceId": "Id"
+            }
+          },
+          {
+            "action": "ec2:UnassignIpv6Addresses",
+            "call": "ec2:UnassignIpv6Addresses",
+            "members": {
+              "NetworkInterfaceId": "Id"
+            }
+          },
+          {
+            "action": "ec2:AssignIpv6Addresses",
+            "call": "ec2:AssignIpv6Addresses",
+            "members": {
+              "NetworkInterfaceId": "Id"
+            }
+          },
+          {
+            "action": "ec2:UnassignPrivateIpAddresses",
+            "call": "ec2:UnassignPrivateIpAddresses",
+            "members": {
+              "NetworkInterfaceId": "Id"
+            }
+          },
+          {
+            "action": "ec2:AssignPrivateIpAddresses",
+            "call": "ec2:AssignPrivateIpAddresses",
+            "members": {
+              "NetworkInterfaceId": "Id"
+            }
+          },
+          {
+            "action": "ec2:ModifyPublicIpDnsNameOptions",
+            "call": "ec2:ModifyPublicIpDnsNameOptions",
+            "members": {
+              "NetworkInterfaceId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteNetworkInterface",
+            "call": "ec2:DeleteNetworkInterface",
+            "members": {
+              "NetworkInterfaceId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::NetworkInterfaceAttachment": {
+      "identifier": [
+        "AttachmentId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AttachNetworkInterface",
+            "call": "ec2:AttachNetworkInterface",
+            "members": {
+              "InstanceId": "InstanceId",
+              "NetworkInterfaceId": "NetworkInterfaceId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyNetworkInterfaceAttribute",
+            "call": "ec2:ModifyNetworkInterfaceAttribute",
+            "members": {
+              "NetworkInterfaceId": "NetworkInterfaceId"
+            }
+          },
+          {
+            "action": "ec2:AttachNetworkInterface",
+            "call": "ec2:AttachNetworkInterface",
+            "members": {
+              "InstanceId": "InstanceId",
+              "NetworkInterfaceId": "NetworkInterfaceId"
+            }
+          },
+          {
+            "action": "ec2:DetachNetworkInterface",
+            "call": "ec2:DetachNetworkInterface",
+            "members": {
+              "AttachmentId": "AttachmentId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DetachNetworkInterface",
+            "call": "ec2:DetachNetworkInterface",
+            "members": {
+              "AttachmentId": "AttachmentId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::PlacementGroup": {
+      "identifier": [
+        "GroupName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreatePlacementGroup",
+            "call": "ec2:CreatePlacementGroup",
+            "members": {
+              "GroupName": "GroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeletePlacementGroup",
+            "call": "ec2:DeletePlacementGroup",
+            "members": {
+              "GroupName": "GroupName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::PrefixList": {
+      "identifier": [
+        "PrefixListId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateManagedPrefixList",
+            "call": "ec2:CreateManagedPrefixList",
+            "members": {
+              "PrefixListName": "PrefixListName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyManagedPrefixList",
+            "call": "ec2:ModifyManagedPrefixList",
+            "members": {
+              "PrefixListId": "PrefixListId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteManagedPrefixList",
+            "call": "ec2:DeleteManagedPrefixList",
+            "members": {
+              "PrefixListId": "PrefixListId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::Route": {
+      "identifier": [
+        "RouteTableId",
+        "CidrBlock"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateRoute",
+            "call": "ec2:CreateRoute",
+            "members": {
+              "CoreNetworkArn": "CoreNetworkArn",
+              "OdbNetworkArn": "OdbNetworkArn",
+              "RouteTableId": "RouteTableId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ReplaceRoute",
+            "call": "ec2:ReplaceRoute",
+            "members": {
+              "CoreNetworkArn": "CoreNetworkArn",
+              "OdbNetworkArn": "OdbNetworkArn",
+              "RouteTableId": "RouteTableId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteRoute",
+            "call": "ec2:DeleteRoute",
+            "members": {
+              "RouteTableId": "RouteTableId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::RouteTable": {
+      "identifier": [
+        "RouteTableId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateRouteTable",
+            "call": "ec2:CreateRouteTable",
+            "members": {
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteRouteTable",
+            "call": "ec2:DeleteRouteTable",
+            "members": {
+              "RouteTableId": "RouteTableId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::SecurityGroup": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateSecurityGroup",
+            "call": "ec2:CreateSecurityGroup",
+            "members": {
+              "VpcId": "VpcId",
+              "GroupName": "GroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:RevokeSecurityGroupEgress",
+            "call": "ec2:RevokeSecurityGroupEgress",
+            "members": {
+              "GroupId": "Id"
+            }
+          },
+          {
+            "action": "ec2:RevokeSecurityGroupIngress",
+            "call": "ec2:RevokeSecurityGroupIngress",
+            "members": {
+              "GroupName": "GroupName",
+              "GroupId": "Id"
+            }
+          },
+          {
+            "action": "ec2:AuthorizeSecurityGroupEgress",
+            "call": "ec2:AuthorizeSecurityGroupEgress",
+            "members": {
+              "GroupId": "Id"
+            }
+          },
+          {
+            "action": "ec2:AuthorizeSecurityGroupIngress",
+            "call": "ec2:AuthorizeSecurityGroupIngress",
+            "members": {
+              "GroupName": "GroupName",
+              "GroupId": "Id"
+            }
+          },
+          {
+            "action": "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+            "call": "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+            "members": {
+              "GroupName": "GroupName",
+              "GroupId": "Id"
+            }
+          },
+          {
+            "action": "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+            "call": "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+            "members": {
+              "GroupName": "GroupName",
+              "GroupId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteSecurityGroup",
+            "call": "ec2:DeleteSecurityGroup",
+            "members": {
+              "GroupId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      },
+      "granting": {
+        "SecurityGroupIngress": {
+          "create": [
+            {
+              "action": "ec2:AuthorizeSecurityGroupIngress",
+              "call": "ec2:AuthorizeSecurityGroupIngress",
+              "members": {
+                "GroupName": "GroupName"
+              },
+              "requestTags": true
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:RevokeSecurityGroupIngress",
+              "call": "ec2:RevokeSecurityGroupIngress",
+              "members": {
+                "GroupName": "GroupName",
+                "GroupId": "Id"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "ec2:AuthorizeSecurityGroupIngress",
+              "call": "ec2:AuthorizeSecurityGroupIngress",
+              "members": {
+                "GroupName": "GroupName",
+                "GroupId": "Id"
+              }
+            }
+          ]
+        },
+        "SecurityGroupEgress": {
+          "take": [
+            {
+              "action": "ec2:RevokeSecurityGroupEgress",
+              "call": "ec2:RevokeSecurityGroupEgress",
+              "members": {
+                "GroupId": "Id"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "ec2:AuthorizeSecurityGroupEgress",
+              "call": "ec2:AuthorizeSecurityGroupEgress",
+              "members": {
+                "GroupId": "Id"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AWS::EC2::SecurityGroupEgress": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AuthorizeSecurityGroupEgress",
+            "call": "ec2:AuthorizeSecurityGroupEgress",
+            "members": {
+              "GroupId": "GroupId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+            "call": "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+            "members": {
+              "GroupId": "GroupId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:RevokeSecurityGroupEgress",
+            "call": "ec2:RevokeSecurityGroupEgress"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::SecurityGroupIngress": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AuthorizeSecurityGroupIngress",
+            "call": "ec2:AuthorizeSecurityGroupIngress",
+            "members": {
+              "GroupName": "GroupName",
+              "GroupId": "GroupId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+            "call": "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+            "members": {
+              "GroupName": "GroupName",
+              "GroupId": "GroupId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:RevokeSecurityGroupIngress",
+            "call": "ec2:RevokeSecurityGroupIngress"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::Subnet": {
+      "identifier": [
+        "SubnetId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateSubnet",
+            "call": "ec2:CreateSubnet",
+            "members": {
+              "OutpostArn": "OutpostArn",
+              "Ipv4IpamPoolId": "Ipv4IpamPoolId",
+              "VpcId": "VpcId",
+              "Ipv6IpamPoolId": "Ipv6IpamPoolId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifySubnetAttribute",
+            "call": "ec2:ModifySubnetAttribute",
+            "members": {
+              "SubnetId": "SubnetId"
+            }
+          },
+          {
+            "action": "ec2:AssociateSubnetCidrBlock",
+            "call": "ec2:AssociateSubnetCidrBlock",
+            "members": {
+              "Ipv6IpamPoolId": "Ipv6IpamPoolId",
+              "SubnetId": "SubnetId"
+            }
+          },
+          {
+            "action": "ec2:DisassociateSubnetCidrBlock",
+            "call": "ec2:DisassociateSubnetCidrBlock"
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteSubnet",
+            "call": "ec2:DeleteSubnet",
+            "members": {
+              "SubnetId": "SubnetId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::SubnetNetworkAclAssociation": {
+      "identifier": [
+        "AssociationId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:ReplaceNetworkAclAssociation",
+            "call": "ec2:ReplaceNetworkAclAssociation",
+            "members": {
+              "NetworkAclId": "NetworkAclId",
+              "AssociationId": "AssociationId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:ReplaceNetworkAclAssociation",
+            "call": "ec2:ReplaceNetworkAclAssociation",
+            "members": {
+              "AssociationId": "AssociationId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::SubnetRouteTableAssociation": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateRouteTable",
+            "call": "ec2:AssociateRouteTable",
+            "members": {
+              "RouteTableId": "RouteTableId",
+              "SubnetId": "SubnetId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateRouteTable",
+            "call": "ec2:DisassociateRouteTable"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGateway": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateTransitGateway",
+            "call": "ec2:CreateTransitGateway",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:CreateTransitGateway",
+            "call": "ec2:CreateTransitGateway"
+          },
+          {
+            "action": "ec2:DeleteTransitGateway",
+            "call": "ec2:DeleteTransitGateway",
+            "members": {
+              "TransitGatewayId": "Id"
+            }
+          },
+          {
+            "action": "ec2:ModifyTransitGateway",
+            "call": "ec2:ModifyTransitGateway",
+            "members": {
+              "TransitGatewayId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteTransitGateway",
+            "call": "ec2:DeleteTransitGateway",
+            "members": {
+              "TransitGatewayId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGatewayAttachment": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateTransitGatewayVpcAttachment",
+            "call": "ec2:CreateTransitGatewayVpcAttachment",
+            "members": {
+              "SubnetIds[]": "SubnetIds",
+              "TransitGatewayId": "TransitGatewayId",
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:CreateTransitGatewayVpcAttachment",
+            "call": "ec2:CreateTransitGatewayVpcAttachment",
+            "members": {
+              "SubnetIds[]": "SubnetIds",
+              "TransitGatewayId": "TransitGatewayId",
+              "VpcId": "VpcId"
+            }
+          },
+          {
+            "action": "ec2:DeleteTransitGatewayVpcAttachment",
+            "call": "ec2:DeleteTransitGatewayVpcAttachment",
+            "members": {
+              "TransitGatewayAttachmentId": "Id"
+            }
+          },
+          {
+            "action": "ec2:ModifyTransitGatewayVpcAttachment",
+            "call": "ec2:ModifyTransitGatewayVpcAttachment",
+            "members": {
+              "TransitGatewayAttachmentId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteTransitGatewayVpcAttachment",
+            "call": "ec2:DeleteTransitGatewayVpcAttachment",
+            "members": {
+              "TransitGatewayAttachmentId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGatewayPeeringAttachment": {
+      "identifier": [
+        "TransitGatewayAttachmentId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateTransitGatewayPeeringAttachment",
+            "call": "ec2:CreateTransitGatewayPeeringAttachment",
+            "members": {
+              "TransitGatewayId": "TransitGatewayId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteTransitGatewayPeeringAttachment",
+            "call": "ec2:DeleteTransitGatewayPeeringAttachment",
+            "members": {
+              "TransitGatewayAttachmentId": "TransitGatewayAttachmentId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGatewayRoute": {
+      "identifier": [
+        "TransitGatewayRouteTableId",
+        "DestinationCidrBlock"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateTransitGatewayRoute",
+            "call": "ec2:CreateTransitGatewayRoute",
+            "members": {
+              "TransitGatewayAttachmentId": "TransitGatewayAttachmentId",
+              "TransitGatewayRouteTableId": "TransitGatewayRouteTableId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteTransitGatewayRoute",
+            "call": "ec2:DeleteTransitGatewayRoute",
+            "members": {
+              "TransitGatewayRouteTableId": "TransitGatewayRouteTableId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGatewayRouteTable": {
+      "identifier": [
+        "TransitGatewayRouteTableId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateTransitGatewayRouteTable",
+            "call": "ec2:CreateTransitGatewayRouteTable",
+            "members": {
+              "TransitGatewayId": "TransitGatewayId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteTransitGatewayRouteTable",
+            "call": "ec2:DeleteTransitGatewayRouteTable",
+            "members": {
+              "TransitGatewayRouteTableId": "TransitGatewayRouteTableId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGatewayRouteTableAssociation": {
+      "identifier": [
+        "TransitGatewayRouteTableId",
+        "TransitGatewayAttachmentId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateTransitGatewayRouteTable",
+            "call": "ec2:AssociateTransitGatewayRouteTable",
+            "members": {
+              "TransitGatewayAttachmentId": "TransitGatewayAttachmentId",
+              "TransitGatewayRouteTableId": "TransitGatewayRouteTableId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateTransitGatewayRouteTable",
+            "call": "ec2:DisassociateTransitGatewayRouteTable",
+            "members": {
+              "TransitGatewayAttachmentId": "TransitGatewayAttachmentId",
+              "TransitGatewayRouteTableId": "TransitGatewayRouteTableId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGatewayRouteTablePropagation": {
+      "identifier": [
+        "TransitGatewayRouteTableId",
+        "TransitGatewayAttachmentId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:EnableTransitGatewayRouteTablePropagation",
+            "call": "ec2:EnableTransitGatewayRouteTablePropagation",
+            "members": {
+              "TransitGatewayAttachmentId": "TransitGatewayAttachmentId",
+              "TransitGatewayRouteTableId": "TransitGatewayRouteTableId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisableTransitGatewayRouteTablePropagation",
+            "call": "ec2:DisableTransitGatewayRouteTablePropagation",
+            "members": {
+              "TransitGatewayAttachmentId": "TransitGatewayAttachmentId",
+              "TransitGatewayRouteTableId": "TransitGatewayRouteTableId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::TransitGatewayVpcAttachment": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateTransitGatewayVpcAttachment",
+            "call": "ec2:CreateTransitGatewayVpcAttachment",
+            "members": {
+              "SubnetIds[]": "SubnetIds",
+              "TransitGatewayId": "TransitGatewayId",
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:CreateTransitGatewayVpcAttachment",
+            "call": "ec2:CreateTransitGatewayVpcAttachment",
+            "members": {
+              "SubnetIds[]": "SubnetIds",
+              "TransitGatewayId": "TransitGatewayId",
+              "VpcId": "VpcId"
+            }
+          },
+          {
+            "action": "ec2:DeleteTransitGatewayVpcAttachment",
+            "call": "ec2:DeleteTransitGatewayVpcAttachment"
+          },
+          {
+            "action": "ec2:ModifyTransitGatewayVpcAttachment",
+            "call": "ec2:ModifyTransitGatewayVpcAttachment",
+            "members": {
+              "AddSubnetIds[]": "AddSubnetIds",
+              "RemoveSubnetIds[]": "RemoveSubnetIds"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteTransitGatewayVpcAttachment",
+            "call": "ec2:DeleteTransitGatewayVpcAttachment"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPC": {
+      "identifier": [
+        "VpcId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpc",
+            "call": "ec2:CreateVpc",
+            "members": {
+              "Ipv4IpamPoolId": "Ipv4IpamPoolId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVpcAttribute",
+            "call": "ec2:ModifyVpcAttribute",
+            "members": {
+              "VpcId": "VpcId"
+            }
+          },
+          {
+            "action": "ec2:ModifyVpcTenancy",
+            "call": "ec2:ModifyVpcTenancy",
+            "members": {
+              "VpcId": "VpcId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpc",
+            "call": "ec2:DeleteVpc",
+            "members": {
+              "VpcId": "VpcId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPCCidrBlock": {
+      "identifier": [
+        "Id",
+        "VpcId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateVpcCidrBlock",
+            "call": "ec2:AssociateVpcCidrBlock",
+            "members": {
+              "Ipv4IpamPoolId": "Ipv4IpamPoolId",
+              "Ipv6Pool": "Ipv6Pool",
+              "VpcId": "VpcId",
+              "Ipv6IpamPoolId": "Ipv6IpamPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateVpcCidrBlock",
+            "call": "ec2:DisassociateVpcCidrBlock"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPCDHCPOptionsAssociation": {
+      "identifier": [
+        "DhcpOptionsId",
+        "VpcId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateDhcpOptions",
+            "call": "ec2:AssociateDhcpOptions",
+            "members": {
+              "DhcpOptionsId": "DhcpOptionsId",
+              "VpcId": "VpcId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:AssociateDhcpOptions",
+            "call": "ec2:AssociateDhcpOptions",
+            "members": {
+              "DhcpOptionsId": "DhcpOptionsId",
+              "VpcId": "VpcId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:AssociateDhcpOptions",
+            "call": "ec2:AssociateDhcpOptions",
+            "members": {
+              "DhcpOptionsId": "DhcpOptionsId",
+              "VpcId": "VpcId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPCEndpoint": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpcEndpoint",
+            "call": "ec2:CreateVpcEndpoint",
+            "members": {
+              "ResourceConfigurationArn": "ResourceConfigurationArn",
+              "ServiceNetworkArn": "ServiceNetworkArn",
+              "RouteTableIds[]": "RouteTableIds",
+              "SecurityGroupIds[]": "SecurityGroupIds",
+              "SubnetIds[]": "SubnetIds",
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVpcEndpoint",
+            "call": "ec2:ModifyVpcEndpoint",
+            "members": {
+              "VpcEndpointId": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpcEndpoints",
+            "call": "ec2:DeleteVpcEndpoints",
+            "members": {
+              "VpcEndpointIds[]": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPCEndpointService": {
+      "identifier": [
+        "ServiceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpcEndpointServiceConfiguration",
+            "call": "ec2:CreateVpcEndpointServiceConfiguration",
+            "members": {
+              "GatewayLoadBalancerArns[]": "GatewayLoadBalancerArns",
+              "NetworkLoadBalancerArns[]": "NetworkLoadBalancerArns"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVpcEndpointServiceConfiguration",
+            "call": "ec2:ModifyVpcEndpointServiceConfiguration",
+            "members": {
+              "ServiceId": "ServiceId"
+            }
+          },
+          {
+            "action": "ec2:ModifyVpcEndpointServicePayerResponsibility",
+            "call": "ec2:ModifyVpcEndpointServicePayerResponsibility",
+            "members": {
+              "ServiceId": "ServiceId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpcEndpointServiceConfigurations",
+            "call": "ec2:DeleteVpcEndpointServiceConfigurations",
+            "members": {
+              "ServiceIds[]": "ServiceId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPCEndpointServicePermissions": {
+      "identifier": [
+        "ServiceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:ModifyVpcEndpointServicePermissions",
+            "call": "ec2:ModifyVpcEndpointServicePermissions",
+            "members": {
+              "ServiceId": "ServiceId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVpcEndpointServicePermissions",
+            "call": "ec2:ModifyVpcEndpointServicePermissions",
+            "members": {
+              "ServiceId": "ServiceId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:ModifyVpcEndpointServicePermissions",
+            "call": "ec2:ModifyVpcEndpointServicePermissions",
+            "members": {
+              "ServiceId": "ServiceId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPCGatewayAttachment": {
+      "identifier": [
+        "AttachmentType",
+        "VpcId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AttachInternetGateway",
+            "call": "ec2:AttachInternetGateway",
+            "members": {
+              "InternetGatewayId": "InternetGatewayId",
+              "VpcId": "VpcId"
+            }
+          },
+          {
+            "action": "ec2:AttachVpnGateway",
+            "call": "ec2:AttachVpnGateway",
+            "members": {
+              "VpcId": "VpcId",
+              "VpnGatewayId": "VpnGatewayId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:AttachInternetGateway",
+            "call": "ec2:AttachInternetGateway",
+            "members": {
+              "InternetGatewayId": "InternetGatewayId",
+              "VpcId": "VpcId"
+            }
+          },
+          {
+            "action": "ec2:AttachVpnGateway",
+            "call": "ec2:AttachVpnGateway",
+            "members": {
+              "VpcId": "VpcId",
+              "VpnGatewayId": "VpnGatewayId"
+            }
+          },
+          {
+            "action": "ec2:DetachInternetGateway",
+            "call": "ec2:DetachInternetGateway",
+            "members": {
+              "InternetGatewayId": "InternetGatewayId",
+              "VpcId": "VpcId"
+            }
+          },
+          {
+            "action": "ec2:DetachVpnGateway",
+            "call": "ec2:DetachVpnGateway",
+            "members": {
+              "VpcId": "VpcId",
+              "VpnGatewayId": "VpnGatewayId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DetachInternetGateway",
+            "call": "ec2:DetachInternetGateway",
+            "members": {
+              "VpcId": "VpcId"
+            }
+          },
+          {
+            "action": "ec2:DetachVpnGateway",
+            "call": "ec2:DetachVpnGateway",
+            "members": {
+              "VpcId": "VpcId"
+            }
+          }
+        ]
+      },
+      "granting": {
+        "InternetGatewayId": {
+          "create": [
+            {
+              "action": "ec2:AttachInternetGateway",
+              "call": "ec2:AttachInternetGateway",
+              "members": {
+                "InternetGatewayId": "InternetGatewayId",
+                "VpcId": "VpcId"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "ec2:AttachInternetGateway",
+              "call": "ec2:AttachInternetGateway",
+              "members": {
+                "InternetGatewayId": "InternetGatewayId",
+                "VpcId": "VpcId"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:DetachInternetGateway",
+              "call": "ec2:DetachInternetGateway",
+              "members": {
+                "InternetGatewayId": "InternetGatewayId",
+                "VpcId": "VpcId"
+              }
+            }
+          ]
+        },
+        "VpnGatewayId": {
+          "create": [
+            {
+              "action": "ec2:AttachVpnGateway",
+              "call": "ec2:AttachVpnGateway",
+              "members": {
+                "VpcId": "VpcId",
+                "VpnGatewayId": "VpnGatewayId"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "ec2:AttachVpnGateway",
+              "call": "ec2:AttachVpnGateway",
+              "members": {
+                "VpcId": "VpcId",
+                "VpnGatewayId": "VpnGatewayId"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "ec2:DetachVpnGateway",
+              "call": "ec2:DetachVpnGateway",
+              "members": {
+                "VpcId": "VpcId",
+                "VpnGatewayId": "VpnGatewayId"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AWS::EC2::VPCPeeringConnection": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpcPeeringConnection",
+            "call": "ec2:CreateVpcPeeringConnection",
+            "members": {
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpcPeeringConnection",
+            "call": "ec2:DeleteVpcPeeringConnection",
+            "members": {
+              "VpcPeeringConnectionId": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::Volume": {
+      "identifier": [
+        "VolumeId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVolume",
+            "call": "ec2:CreateVolume",
+            "members": {
+              "OutpostArn": "OutpostArn",
+              "SnapshotId": "SnapshotId"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "ec2:CopyVolumes",
+            "call": "ec2:CopyVolumes",
+            "members": {
+              "SourceVolumeId": "VolumeId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVolume",
+            "call": "ec2:ModifyVolume",
+            "members": {
+              "VolumeId": "VolumeId"
+            }
+          },
+          {
+            "action": "ec2:ModifyVolumeAttribute",
+            "call": "ec2:ModifyVolumeAttribute",
+            "members": {
+              "VolumeId": "VolumeId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVolume",
+            "call": "ec2:DeleteVolume",
+            "members": {
+              "VolumeId": "VolumeId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags"
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VolumeAttachment": {
+      "identifier": [
+        "VolumeId",
+        "InstanceId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AttachVolume",
+            "call": "ec2:AttachVolume",
+            "members": {
+              "InstanceId": "InstanceId",
+              "VolumeId": "VolumeId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DetachVolume",
+            "call": "ec2:DetachVolume",
+            "members": {
+              "InstanceId": "InstanceId",
+              "VolumeId": "VolumeId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::ECR::PullThroughCacheRule": {
       "identifier": [
         "EcrRepositoryPrefix"
@@ -6825,6 +8961,17 @@
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
   },
   "unasked": {
+    "AWS::EC2::CustomerGateway update": "its handler lists no action that changes something",
+    "AWS::EC2::DHCPOptions update": "its handler lists no action that changes something",
+    "AWS::EC2::EgressOnlyInternetGateway update": "its handler lists no action that changes something",
+    "AWS::EC2::FlowLog update": "its handler lists no action that changes something",
+    "AWS::EC2::InstanceConnectEndpoint update": "its handler lists no action that changes something",
+    "AWS::EC2::InternetGateway update": "its handler lists no action that changes something",
+    "AWS::EC2::NetworkAcl update": "its handler lists no action that changes something",
+    "AWS::EC2::RouteTable update": "its handler lists no action that changes something",
+    "AWS::EC2::TransitGatewayPeeringAttachment update": "its handler lists ec2:ModifyTransitGatewayPeeringAttachment, which is no IAM action",
+    "AWS::EC2::TransitGatewayRouteTable update": "its handler lists no action that changes something",
+    "AWS::EC2::VPCPeeringConnection update": "its handler may make the change as a role the template names",
     "AWS::EFS::AccessPoint update": "its handler lists no action that changes something",
     "AWS::Redshift::ClusterSecurityGroup": "AWS publishes no permissions of its handlers"
   }
