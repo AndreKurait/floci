@@ -224,6 +224,25 @@ class VpcPublicInstanceRecoveryTest {
     }
 
     @Test
+    void aNewTransportNetworkCarriesTheLabelsOfEverythingFlociCreates() {
+        EmulatorConfig.DockerConfig.LabelEntry extra = mock(EmulatorConfig.DockerConfig.LabelEntry.class);
+        when(extra.key()).thenReturn("com.example.run");
+        when(extra.value()).thenReturn("nightly");
+        when(config.docker().extraLabels()).thenReturn(List.of(extra));
+        CreateNetworkCmd create = absentTransport(false);
+
+        manager.attachPublicInstance(identity, "helper", PUBLIC_IP);
+
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.captor();
+        verify(create).withLabels(labels.capture());
+        assertTrue(labels.getValue().entrySet().containsAll(Map.of(
+                "com.example.run", "nightly",
+                "floci_namespace", "public-recovery",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                ContainerStorageHelper.COMPONENT_LABEL, "vpc-public-transport").entrySet()), labels.getValue().toString());
+    }
+
+    @Test
     void whenAReservedRangeIsTakenTheNextIsTriedAndDockerChoosesOnlyAsALastResort() {
         CreateNetworkCmd create = absentTransport(true);
 
