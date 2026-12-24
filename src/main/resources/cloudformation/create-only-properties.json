@@ -346,6 +346,19 @@
   "AWS::CloudWatch::ResourceMetricsConfiguration": [
     "ResourceArn"
   ],
+  "AWS::CodeArtifact::Domain": [
+    "DomainName",
+    "EncryptionKey"
+  ],
+  "AWS::CodeArtifact::PackageGroup": [
+    "DomainName",
+    "Pattern"
+  ],
+  "AWS::CodeArtifact::Repository": [
+    "DomainName",
+    "DomainOwner",
+    "RepositoryName"
+  ],
   "AWS::CodeBuild::Project": [
     "Name"
   ],

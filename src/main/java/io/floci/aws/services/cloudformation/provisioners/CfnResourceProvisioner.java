@@ -192,6 +192,14 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Puts back what the create of {@code resource} found and changed, as that create is rolled back. False, the
+     * default, when the create found nothing there, so the resource is deleted.
+     */
+    default boolean undoTakeover(StackResource resource, String region) {
+        return false;
+    }
+
+    /**
      * True when this provisioner keeps the failed update attempt's own identity and tracking for
      * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it.
      */

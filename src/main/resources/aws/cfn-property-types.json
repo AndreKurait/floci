@@ -19,6 +19,9 @@
     "AWS::Budgets::BudgetsAction": "AWS::Budgets::BudgetsAction",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
+    "AWS::CodeArtifact::Domain": "AWS::CodeArtifact::Domain",
+    "AWS::CodeArtifact::PackageGroup": "AWS::CodeArtifact::PackageGroup",
+    "AWS::CodeArtifact::Repository": "AWS::CodeArtifact::Repository",
     "AWS::CodeDeploy::DeploymentConfig": "AWS::CodeDeploy::DeploymentConfig",
     "AWS::Config::AggregationAuthorization": "AWS::Config::AggregationAuthorization",
     "AWS::Config::ConfigurationAggregator": "AWS::Config::ConfigurationAggregator",
@@ -1502,6 +1505,251 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 255
+    },
+    "AWS::CodeArtifact::Domain": {
+      "type": "structure",
+      "members": {
+        "DomainName": "AWS::CodeArtifact::Domain.DomainName",
+        "Name": "AWS::CodeArtifact::Domain.Name",
+        "Owner": "AWS::CodeArtifact::Domain.Owner",
+        "EncryptionKey": "String",
+        "PermissionsPolicyDocument": "Json",
+        "Tags": "AWS::CodeArtifact::Domain.Tags",
+        "Arn": "AWS::CodeArtifact::Domain.Arn"
+      },
+      "required": [
+        "DomainName"
+      ]
+    },
+    "AWS::CodeArtifact::Domain.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::CodeArtifact::Domain.DomainName": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 50,
+      "pattern": "^([a-z][a-z0-9\\-]{0,48}[a-z0-9])$"
+    },
+    "AWS::CodeArtifact::Domain.Name": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 50,
+      "pattern": "^([a-z][a-z0-9\\-]{0,48}[a-z0-9])$"
+    },
+    "AWS::CodeArtifact::Domain.Owner": {
+      "type": "string",
+      "pattern": "[0-9]{12}"
+    },
+    "AWS::CodeArtifact::Domain.Tags": {
+      "type": "list",
+      "member": "AWS::CodeArtifact::Domain/Tag"
+    },
+    "AWS::CodeArtifact::Domain/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CodeArtifact::Domain/Tag.Key",
+        "Value": "AWS::CodeArtifact::Domain/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CodeArtifact::Domain/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::CodeArtifact::Domain/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::CodeArtifact::PackageGroup": {
+      "type": "structure",
+      "members": {
+        "DomainName": "AWS::CodeArtifact::PackageGroup.DomainName",
+        "DomainOwner": "AWS::CodeArtifact::PackageGroup.DomainOwner",
+        "Pattern": "AWS::CodeArtifact::PackageGroup.Pattern",
+        "ContactInfo": "AWS::CodeArtifact::PackageGroup.ContactInfo",
+        "Description": "AWS::CodeArtifact::PackageGroup.Description",
+        "OriginConfiguration": "AWS::CodeArtifact::PackageGroup/OriginConfiguration",
+        "Tags": "AWS::CodeArtifact::PackageGroup.Tags",
+        "Arn": "AWS::CodeArtifact::PackageGroup.Arn"
+      },
+      "required": [
+        "Pattern",
+        "DomainName"
+      ]
+    },
+    "AWS::CodeArtifact::PackageGroup.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::CodeArtifact::PackageGroup.ContactInfo": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::CodeArtifact::PackageGroup.Description": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::CodeArtifact::PackageGroup.DomainName": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 50,
+      "pattern": "^([a-z][a-z0-9\\-]{0,48}[a-z0-9])$"
+    },
+    "AWS::CodeArtifact::PackageGroup.DomainOwner": {
+      "type": "string",
+      "pattern": "[0-9]{12}"
+    },
+    "AWS::CodeArtifact::PackageGroup.Pattern": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 520
+    },
+    "AWS::CodeArtifact::PackageGroup.Tags": {
+      "type": "list",
+      "member": "AWS::CodeArtifact::PackageGroup/Tag"
+    },
+    "AWS::CodeArtifact::PackageGroup/OriginConfiguration": {
+      "type": "structure",
+      "members": {
+        "Restrictions": "AWS::CodeArtifact::PackageGroup/Restrictions"
+      },
+      "required": [
+        "Restrictions"
+      ]
+    },
+    "AWS::CodeArtifact::PackageGroup/RestrictionType": {
+      "type": "structure",
+      "members": {
+        "RestrictionMode": "String",
+        "Repositories": "AWS::CodeArtifact::PackageGroup/RestrictionType.Repositories"
+      },
+      "required": [
+        "RestrictionMode"
+      ]
+    },
+    "AWS::CodeArtifact::PackageGroup/RestrictionType.Repositories": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::CodeArtifact::PackageGroup/Restrictions": {
+      "type": "structure",
+      "members": {
+        "Publish": "AWS::CodeArtifact::PackageGroup/RestrictionType",
+        "ExternalUpstream": "AWS::CodeArtifact::PackageGroup/RestrictionType",
+        "InternalUpstream": "AWS::CodeArtifact::PackageGroup/RestrictionType"
+      }
+    },
+    "AWS::CodeArtifact::PackageGroup/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CodeArtifact::PackageGroup/Tag.Key",
+        "Value": "AWS::CodeArtifact::PackageGroup/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CodeArtifact::PackageGroup/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::CodeArtifact::PackageGroup/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::CodeArtifact::Repository": {
+      "type": "structure",
+      "members": {
+        "RepositoryName": "AWS::CodeArtifact::Repository.RepositoryName",
+        "Name": "AWS::CodeArtifact::Repository.Name",
+        "DomainName": "AWS::CodeArtifact::Repository.DomainName",
+        "DomainOwner": "AWS::CodeArtifact::Repository.DomainOwner",
+        "Description": "AWS::CodeArtifact::Repository.Description",
+        "Arn": "AWS::CodeArtifact::Repository.Arn",
+        "ExternalConnections": "AWS::CodeArtifact::Repository.ExternalConnections",
+        "Upstreams": "AWS::CodeArtifact::Repository.Upstreams",
+        "PermissionsPolicyDocument": "Json",
+        "Tags": "AWS::CodeArtifact::Repository.Tags"
+      },
+      "required": [
+        "RepositoryName",
+        "DomainName"
+      ]
+    },
+    "AWS::CodeArtifact::Repository.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::CodeArtifact::Repository.Description": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::CodeArtifact::Repository.DomainName": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 50,
+      "pattern": "^([a-z][a-z0-9\\-]{0,48}[a-z0-9])$"
+    },
+    "AWS::CodeArtifact::Repository.DomainOwner": {
+      "type": "string",
+      "pattern": "[0-9]{12}"
+    },
+    "AWS::CodeArtifact::Repository.ExternalConnections": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::CodeArtifact::Repository.Name": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 100,
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9._\\-]{1,99})$"
+    },
+    "AWS::CodeArtifact::Repository.RepositoryName": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 100,
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9._\\-]{1,99})$"
+    },
+    "AWS::CodeArtifact::Repository.Tags": {
+      "type": "list",
+      "member": "AWS::CodeArtifact::Repository/Tag"
+    },
+    "AWS::CodeArtifact::Repository.Upstreams": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::CodeArtifact::Repository/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::CodeArtifact::Repository/Tag.Key",
+        "Value": "AWS::CodeArtifact::Repository/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::CodeArtifact::Repository/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::CodeArtifact::Repository/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
     },
     "AWS::CodeDeploy::DeploymentConfig": {
       "type": "structure",

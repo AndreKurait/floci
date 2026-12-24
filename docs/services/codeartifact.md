@@ -323,6 +323,18 @@ confirmed live against Kellnr, which answers such a republish with a real `400` 
 Book's own documented error shape (`{"errors":[{"detail":"..."}]}`); this proxy forwards that
 status and body to the client verbatim rather than reinterpreting it.
 
+## CloudFormation
+
+A stack makes `AWS::CodeArtifact::Domain`, `Repository` and `PackageGroup` and changes them in place. An update takes
+away the policy, upstreams, external connection, allowed repositories and origin restrictions that the template drops;
+a restriction without a mode is `INHERIT`. `DomainOwner` may only be the stack's own account.
+
+A stack that has the pattern `/*` takes over the root package group, which the domain already had. It changes only what
+the template names, and asks the stack's caller or role for the permissions of the direct calls:
+`codeartifact:UpdatePackageGroup`, `codeartifact:UpdatePackageGroupOriginConfiguration` with restrictions, and
+`codeartifact:TagResource` with tags. A rollback of the create puts the group back as it was, and it stays when the stack
+is deleted.
+
 ## IAM enforcement
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, `GetAuthorizationToken` needs `sts:GetServiceBearerToken` beside

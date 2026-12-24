@@ -584,6 +584,12 @@ public class CfnResourceDispatcher {
         delete(resourceType, resource.getPhysicalId(), region);
     }
 
+    /** Whether the create being rolled back took over what was there, which is as it was again now. */
+    public boolean undoTakeover(StackResource resource, String region) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> owner.undoTakeover(resource, region)).isPresent();
+    }
+
     /**
      * Deletes a single resource by type and physical id. Failures propagate to the caller so the
      * stack transitions to DELETE_FAILED, matching AWS: deleting a non-empty S3 bucket raises

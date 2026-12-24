@@ -5366,7 +5366,7 @@ public class CloudFormationService implements ResourceProvider {
         stack.setStatus("DELETE_IN_PROGRESS");
         persistStack(stack);
         try {
-            deleteStackResources(stack, List.of(), region, ownerAccount(stack), true);
+            deleteStackResources(stack, List.of(), region, ownerAccount(stack), true, true);
         } catch (RuntimeException e) {
             LOG.warnv("Stack {0} failed to create and could not be deleted: {1}", stack.getStackName(), e.getMessage());
         }
@@ -5573,8 +5573,12 @@ public class CloudFormationService implements ResourceProvider {
         return false;
     }
 
-    private void deleteResourcePhysically(Stack stack, StackResource resource, String region, String accountId)
-            throws Exception {
+    /**
+     * Deletes the resource, or, as the rollback of its create ({@code undoesCreate}), puts back what that create took
+     * over.
+     */
+    private void deleteResourcePhysically(Stack stack, StackResource resource, String region, String accountId,
+                                          boolean undoesCreate) throws Exception {
         if (STACK_TYPE.equals(resource.getResourceType())) {
             Stack child = resolveStack(resource.getPhysicalId(), region, accountId);
             if (child == null) {
@@ -5592,8 +5596,8 @@ public class CloudFormationService implements ResourceProvider {
             child.setStatus("DELETE_IN_PROGRESS");
             addEvent(child, child.getStackName(), child.getStackId(),
                     STACK_TYPE, "DELETE_IN_PROGRESS", null);
-            deleteStackResources(child, List.of(), region, accountId, createRollback);
-        } else {
+            deleteStackResources(child, List.of(), region, accountId, createRollback, undoesCreate || createRollback);
+        } else if (!undoesCreate || !dispatcher.undoTakeover(resource, region)) {
             List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
             if (peers.isEmpty()) {
                 dispatcher.delete(resource, region);
@@ -5977,7 +5981,7 @@ public class CloudFormationService implements ResourceProvider {
                                 "Resource creation cancelled during update rollback");
                         refused = dispatcher.deleteRefusal(resource, region).orElse(null);
                         if (refused == null) {
-                            deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
+                            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
                         }
                     }
                     // CloudFormation deletes new resources in UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the
@@ -6513,7 +6517,7 @@ public class CloudFormationService implements ResourceProvider {
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_IN_PROGRESS", null);
             try {
-                deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
+                deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
                 completeResourceDeletion(stack, resource);
             } catch (Exception e) {
                 if (isAlreadyDeleted(e)) {
@@ -6601,7 +6605,7 @@ public class CloudFormationService implements ResourceProvider {
     private UpdateCleanupFailure deleteRemovedResource(Stack stack, StackResource resource, String region,
                                                        boolean lastAttempt) {
         try {
-            deleteResourcePhysically(stack, resource, region, ownerAccount(stack));
+            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), false);
             addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                     resource.getResourceType(), "DELETE_COMPLETE", null);
             stack.getResources().remove(resource.getLogicalId());
@@ -7038,15 +7042,16 @@ public class CloudFormationService implements ResourceProvider {
 
     /** Deletes the stack's resources, except those {@code retainResources} names or a policy retains. */
     void deleteStackResources(Stack stack, List<String> retainResources, String region, String accountId) {
-        deleteStackResources(stack, retainResources, region, accountId, false);
+        deleteStackResources(stack, retainResources, region, accountId, false, false);
     }
 
     /**
      * As {@link #deleteStackResources(Stack, List, String, String)}; {@code createRollback} says the
-     * delete rolls back the stack's create, which {@code RetainExceptOnCreate} does not survive.
+     * delete rolls back the stack's create, which {@code RetainExceptOnCreate} does not survive, and
+     * {@code undoesCreates} that it rolls back an operation that created the stack.
      */
     private void deleteStackResources(Stack stack, List<String> retainResources, String region, String accountId,
-                                      boolean createRollback) {
+                                      boolean createRollback, boolean undoesCreates) {
         try {
             recoverResourceOwnership(stack, region, accountId, true, Set.copyOf(retainResources));
             List<StackResource> resources = resourcesInCreationOrder(stack, region);
@@ -7077,7 +7082,7 @@ public class CloudFormationService implements ResourceProvider {
                 addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                         resource.getResourceType(), "DELETE_IN_PROGRESS", null);
                 try {
-                    deleteResourcePhysically(stack, resource, region, accountId);
+                    deleteResourcePhysically(stack, resource, region, accountId, undoesCreates);
                     completeResourceDeletion(stack, resource);
                 } catch (Exception e) {
                     if (isAlreadyDeleted(e)) {

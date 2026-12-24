@@ -6287,6 +6287,11 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
                 String.join("/", parts)).toString());
     }
 
+    /** The pattern of the package group {@code arn} names. */
+    public String packageGroupPattern(String arn) {
+        return parseResourceArn(arn).packageGroupPattern();
+    }
+
     /** A package group's pattern from its ARN, each percent-encoded byte decoded. */
     private static String decodedPattern(String encoded) {
         try {

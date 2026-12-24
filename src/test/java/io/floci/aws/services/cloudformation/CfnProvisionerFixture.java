@@ -72,6 +72,7 @@ import io.floci.aws.services.cloudformation.provisioners.CloudWatchInsightRuleCf
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchMetricStreamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchOTelEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudWatchResourceMetricsConfigurationCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CodeArtifactCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CodeDeployDeploymentGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoCfnProvisioner;
@@ -256,6 +257,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.aws.services.codeartifact.CodeArtifactService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
@@ -671,6 +673,8 @@ final class CfnProvisionerFixture {
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
+            discovered.add(new CodeArtifactCfnProvisioner(mock(CodeArtifactService.class),
+                    mock(RegionResolver.class), mock(CfnResourceAccess.class)));
             discovered.add(new Route53ResolverCfnProvisioner(mock(Route53ResolverService.class),
                     mock(RegionResolver.class)));
             discovered.add(new BudgetsCfnProvisioner(mock(BudgetsService.class), mock(BudgetsJsonHandler.class),

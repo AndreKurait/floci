@@ -92,6 +92,9 @@ AWS::CloudWatch::InsightRule	provisioner
 AWS::CloudWatch::MetricStream	engine
 AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
 AWS::CloudWatch::ResourceMetricsConfiguration	engine
+AWS::CodeArtifact::Domain	engine
+AWS::CodeArtifact::PackageGroup	engine
+AWS::CodeArtifact::Repository	engine
 AWS::CodeBuild::Project	unchecked:not read yet
 AWS::CodeDeploy::Application	engine
 AWS::CodeDeploy::DeploymentConfig	engine

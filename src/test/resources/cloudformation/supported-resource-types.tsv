@@ -92,6 +92,9 @@ AWS::CloudWatch::InsightRule	CloudWatchInsightRuleCfnProvisioner
 AWS::CloudWatch::MetricStream	CloudWatchMetricStreamCfnProvisioner
 AWS::CloudWatch::OTelEnrichment	CloudWatchOTelEnrichmentCfnProvisioner
 AWS::CloudWatch::ResourceMetricsConfiguration	CloudWatchResourceMetricsConfigurationCfnProvisioner
+AWS::CodeArtifact::Domain	CodeArtifactCfnProvisioner
+AWS::CodeArtifact::PackageGroup	CodeArtifactCfnProvisioner
+AWS::CodeArtifact::Repository	CodeArtifactCfnProvisioner
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
 AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner

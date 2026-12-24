@@ -91,6 +91,9 @@ AWS::CloudWatch::InsightRule	Arn	ApplyOnTransformedLogs,RuleBody,RuleName,RuleSt
 AWS::CloudWatch::MetricStream	Arn,CreationDate,LastUpdateDate,State	ExcludeFilters,FirehoseArn,IncludeFilters,IncludeLinkedAccountsMetrics,Name,OutputFormat,RoleArn,StatisticsConfigurations,Tags	iam:PassRole
 AWS::CloudWatch::OTelEnrichment	AccountId,Status	EnableTagEnrichment,ExcludeFilters,IncludeFilters
 AWS::CloudWatch::ResourceMetricsConfiguration	CreatedAt,UpdatedAt	MetricSelections,ResourceArn
+AWS::CodeArtifact::Domain	Arn,EncryptionKey,Name,Owner	DomainName,PermissionsPolicyDocument,Tags
+AWS::CodeArtifact::PackageGroup	Arn	ContactInfo,Description,DomainName,DomainOwner,OriginConfiguration,Pattern,Tags
+AWS::CodeArtifact::Repository	Arn,DomainOwner,Name	Description,DomainName,ExternalConnections,PermissionsPolicyDocument,RepositoryName,Tags,Upstreams
 AWS::CodeBuild::Project	Arn	Artifacts,AutoRetryLimit,BadgeEnabled,BuildBatchConfig,Cache,ConcurrentBuildLimit,Description,EncryptionKey,Environment,FileSystemLocations,LogsConfig,Name,QueuedTimeoutInMinutes,ResourceAccessRole,SecondaryArtifacts,SecondarySourceVersions,SecondarySources,ServiceRole,Source,SourceVersion,Tags,TimeoutInMinutes,Triggers,Visibility,VpcConfig	iam:PassRole
 AWS::CodeDeploy::Application		ApplicationName,ComputePlatform,Tags
 AWS::CodeDeploy::DeploymentConfig		ComputePlatform,DeploymentConfigName,MinimumHealthyHosts,TrafficRoutingConfig,ZonalConfig

@@ -92,6 +92,9 @@ AWS::CloudWatch::InsightRule	own
 AWS::CloudWatch::MetricStream	own
 AWS::CloudWatch::OTelEnrichment	own
 AWS::CloudWatch::ResourceMetricsConfiguration	own
+AWS::CodeArtifact::Domain	own
+AWS::CodeArtifact::PackageGroup	own
+AWS::CodeArtifact::Repository	own
 AWS::CodeBuild::Project	none:the update keeps a property the template drops
 AWS::CodeDeploy::Application	own
 AWS::CodeDeploy::DeploymentConfig	own

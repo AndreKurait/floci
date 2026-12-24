@@ -710,6 +710,7 @@ public class CloudControlService {
             case "AWS::Route53Resolver::ResolverEndpoint" -> "ResolverEndpointId";
             case "AWS::Route53Resolver::ResolverRuleAssociation" -> "ResolverRuleAssociationId";
             case "AWS::Route53Resolver::ResolverRule" -> "ResolverRuleId";
+            case "AWS::CodeArtifact::Domain", "AWS::CodeArtifact::PackageGroup", "AWS::CodeArtifact::Repository" -> "Arn";
             default -> "Id";
         };
     }

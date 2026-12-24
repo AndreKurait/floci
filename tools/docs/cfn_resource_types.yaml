@@ -56,6 +56,7 @@ order:
   - AWS::StepFunctions
   - AWS::CodePipeline
   - AWS::CodeBuild
+  - AWS::CodeArtifact
   - AWS::CodeDeploy
   - AWS::Batch
   - AWS::Cognito
@@ -202,6 +203,7 @@ service_labels:
   AWS::Neptune: Neptune
   AWS::Budgets: Budgets
   AWS::Route53Resolver: Route 53 Resolver
+  AWS::CodeArtifact: CodeArtifact
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -232,6 +234,9 @@ notes:
   AWS::S3::BucketPolicy: document stored on the bucket; S3 does not evaluate it
   AWS::SNS::Subscription: '`Region` is the Region of the topic, and the stack''s own when it is left out'
   AWS::SQS::QueuePolicy: applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete
+  AWS::CodeArtifact::Domain: '`Ref` returns the ARN; a dropped policy is removed'
+  AWS::CodeArtifact::PackageGroup: '`Ref` returns the ARN; the pattern `/*` takes over the domain''s root group, which stays when the stack is deleted; a `DomainOwner` other than the stack''s account fails'
+  AWS::CodeArtifact::Repository: '`Ref` returns the ARN; an update takes away the upstreams, external connection and policy that the template drops and leaves a dropped `Description`; a `DomainOwner` other than the stack''s account fails'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region
