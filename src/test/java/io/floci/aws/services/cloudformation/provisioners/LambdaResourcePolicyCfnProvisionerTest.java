@@ -2,11 +2,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -15,14 +18,18 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -41,8 +48,11 @@ class LambdaResourcePolicyCfnProvisionerTest {
     private static final String TYPE = "AWS::Lambda::ResourcePolicy";
 
     private final LambdaService lambda = mock(LambdaService.class);
-    private final LambdaResourcePolicyCfnProvisioner provisioner = new LambdaResourcePolicyCfnProvisioner(lambda);
+    private final CfnResourceAccess access = mock(CfnResourceAccess.class);
+    private final LambdaResourcePolicyCfnProvisioner provisioner =
+            new LambdaResourcePolicyCfnProvisioner(lambda, access);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final AwsException refused = new AwsException("AccessDenied", "not authorized to perform", 403);
 
     @Test
     void createAppliesPolicyDocumentAndSetsPhysicalIdToCanonicalArn() {
@@ -238,6 +248,253 @@ class LambdaResourcePolicyCfnProvisionerTest {
         provisioner.delete(resource, REGION);
 
         verify(lambda).deleteResourcePolicy(REGION, "FnPolicy-0a1b2c3d");
+    }
+
+    @Test
+    void createAsksToPutTheDocumentBeforeItReadsOrWritesAnyPolicy() {
+        when(lambda.putResourcePolicy(eq(REGION), eq(FN_ARN), anyString())).thenReturn(FN_ARN);
+
+        provisioner.provision(resource(), props(FN_ARN, policyDoc("Stmt1")), createCtx());
+
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require("lambda:PutResourcePolicy", putAsk(FN_ARN, policyDoc("Stmt1")), REGION);
+        order.verify(lambda).getPolicy(REGION, FN_ARN, null);
+        order.verify(lambda).putResourcePolicy(eq(REGION), eq(FN_ARN), anyString());
+        verify(access, never()).require(eq("lambda:DeleteResourcePolicy"), any(), any());
+    }
+
+    @Test
+    void aRefusedCreateTouchesNoPolicy() {
+        doThrow(refused).when(access).require(eq("lambda:PutResourcePolicy"), any(), any());
+
+        StackResource resource = resource();
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource, props(FN_ARN, policyDoc("Stmt1")), createCtx()));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        verifyNoInteractions(lambda);
+        assertNull(resource.getPhysicalId());
+    }
+
+    @Test
+    void anUpdateInPlaceAsksToPutOnTheTargetOnly() {
+        when(lambda.putResourcePolicy(eq(REGION), eq(FN_ARN), anyString())).thenReturn(FN_ARN);
+
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        provisioner.provision(resource, props(FN_ARN, policyDoc("UpdatedStmt")),
+                updateCtx(FN_ARN, props(FN_ARN, policyDoc("PriorStmt"))));
+
+        verify(access).require("lambda:PutResourcePolicy", putAsk(FN_ARN, policyDoc("UpdatedStmt")), REGION);
+        verify(access, never()).require(eq("lambda:DeleteResourcePolicy"), any(), any());
+    }
+
+    @Test
+    void aReplacementAsksToPutOnTheNewTargetAndToDeleteOnTheOneItLeavesBeforeAnyRead() {
+        when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN);
+
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        provisioner.provision(resource, props(OTHER_FN_ARN, policyDoc("Stmt1", OTHER_FN_ARN)),
+                updateCtx(FN_ARN, props(FN_ARN, policyDoc("Stmt1"))));
+
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require("lambda:PutResourcePolicy",
+                putAsk(OTHER_FN_ARN, policyDoc("Stmt1", OTHER_FN_ARN)), REGION);
+        order.verify(access).require("lambda:DeleteResourcePolicy", deleteAsk(FN_ARN), REGION);
+        order.verify(lambda).getPolicy(REGION, OTHER_FN_ARN, null);
+        order.verify(lambda).putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString());
+    }
+
+    @Test
+    void aReplacementRefusedTheDeleteOnTheOldTargetTouchesNoPolicy() {
+        doThrow(refused).when(access).require(eq("lambda:DeleteResourcePolicy"), any(), any());
+
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ProvisionContext ctx = updateCtx(FN_ARN, props(FN_ARN, policyDoc("Stmt1")));
+        ObjectNode moved = props(OTHER_FN_ARN, policyDoc("Stmt1", OTHER_FN_ARN));
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, moved, ctx));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        verifyNoInteractions(lambda);
+        assertEquals(FN_ARN, resource.getPhysicalId());
+    }
+
+    @Test
+    void aReplacementRefusedThePutOnTheNewTargetTouchesNoPolicy() {
+        doThrow(refused).when(access).require(eq("lambda:PutResourcePolicy"), any(), any());
+
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ProvisionContext ctx = updateCtx(FN_ARN, props(FN_ARN, policyDoc("Stmt1")));
+        ObjectNode moved = props(OTHER_FN_ARN, policyDoc("Stmt1", OTHER_FN_ARN));
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, moved, ctx));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        verifyNoInteractions(lambda);
+        assertEquals(FN_ARN, resource.getPhysicalId());
+    }
+
+    /** A stub from before this type had a provisioner names no policy, so leaving it asks for none. */
+    @Test
+    void aReplacementOfAStubAsksNoDelete() {
+        when(lambda.putResourcePolicy(eq(REGION), eq(FN_ARN), anyString())).thenReturn(FN_ARN);
+
+        StackResource resource = resource();
+        resource.setPhysicalId("FnPolicy-0a1b2c3d");
+        resource.getAttributes().put("Arn", "arn:aws:stub:::FnPolicy");
+        provisioner.provision(resource, props(FN_ARN, policyDoc("Stmt1")),
+                updateCtx("FnPolicy-0a1b2c3d", props(FN_ARN, policyDoc("Stmt0"))));
+
+        verify(access).require("lambda:PutResourcePolicy", putAsk(FN_ARN, policyDoc("Stmt1")), REGION);
+        verify(access, never()).require(eq("lambda:DeleteResourcePolicy"), any(), any());
+    }
+
+    @Test
+    void completingAReplacementAsksToDeleteTheOldTargetBeforeItIsDeleted() {
+        when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN);
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ProvisionContext ctx = updateCtx(FN_ARN, props(FN_ARN, policyDoc("Stmt1")));
+        provisioner.provision(resource, props(OTHER_FN_ARN, policyDoc("Stmt1", OTHER_FN_ARN)), ctx);
+        ReplacementCleanup.record(resource, ctx, Map.of());
+        clearInvocations(access, lambda);
+
+        provisioner.completeUpdate(resource);
+
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require("lambda:DeleteResourcePolicy", deleteAsk(FN_ARN), REGION);
+        order.verify(lambda).deleteResourcePolicy(REGION, FN_ARN);
+    }
+
+    @Test
+    void aRefusedDeleteOfTheOldTargetKeepsItsPolicyWhenAReplacementIsCompleted() {
+        when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN);
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ProvisionContext ctx = updateCtx(FN_ARN, props(FN_ARN, policyDoc("Stmt1")));
+        provisioner.provision(resource, props(OTHER_FN_ARN, policyDoc("Stmt1", OTHER_FN_ARN)), ctx);
+        ReplacementCleanup.record(resource, ctx, Map.of());
+        clearInvocations(access, lambda);
+        doThrow(refused).when(access).require(eq("lambda:DeleteResourcePolicy"), any(), any());
+
+        UpdateCleanupResult result = provisioner.completeUpdate(resource);
+
+        assertFalse(result.complete());
+        verify(lambda, never()).deleteResourcePolicy(anyString(), anyString());
+    }
+
+    @Test
+    void aRolledBackReplacementAsksToDeleteThePolicyItPutOnTheNewTarget() {
+        when(lambda.getPolicy(REGION, OTHER_FN_ARN, null))
+                .thenThrow(new AwsException("ResourceNotFoundException", "none", 404));
+        when(lambda.putResourcePolicy(eq(REGION), eq(OTHER_FN_ARN), anyString())).thenReturn(OTHER_FN_ARN);
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        ProvisionContext ctx = updateCtx(FN_ARN, props(FN_ARN, policyDoc("Stmt1")));
+        provisioner.provision(resource, props(OTHER_FN_ARN, policyDoc("Stmt1", OTHER_FN_ARN)), ctx);
+        ReplacementCleanup.record(resource, ctx, Map.of());
+        clearInvocations(access, lambda);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require("lambda:DeleteResourcePolicy", deleteAsk(OTHER_FN_ARN), REGION);
+        order.verify(lambda).deleteResourcePolicy(REGION, OTHER_FN_ARN);
+    }
+
+    @Test
+    void aRolledBackUpdateAsksToPutTheEarlierPolicyBack() {
+        Map<String, Object> priorPolicy = Map.of(
+                "Version", "2012-10-17",
+                "Statement", List.of(Map.of(
+                        "Sid", "PriorStmt",
+                        "Effect", "Allow",
+                        "Principal", Map.of("Service", "s3.amazonaws.com"),
+                        "Action", "lambda:InvokeFunction",
+                        "Resource", FN_ARN)));
+        when(lambda.getPolicy(REGION, FN_ARN, null)).thenReturn(Map.of("policy", priorPolicy));
+        when(lambda.putResourcePolicy(eq(REGION), eq(FN_ARN), anyString())).thenReturn(FN_ARN);
+        StackResource resource = resource();
+        resource.setPhysicalId(FN_ARN);
+        provisioner.provision(resource, props(FN_ARN, policyDoc("UpdatedStmt")),
+                updateCtx(FN_ARN, props(FN_ARN, policyDoc("PriorStmt"))));
+        clearInvocations(access, lambda);
+
+        provisioner.rollbackUpdate(resource);
+
+        ArgumentCaptor<JsonNode> asked = ArgumentCaptor.captor();
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require(eq("lambda:PutResourcePolicy"), asked.capture(), eq(REGION));
+        order.verify(lambda).putResourcePolicy(eq(REGION), eq(FN_ARN), anyString());
+        assertEquals(FN_ARN, JsonNodes.asText(asked.getValue().path("ResourceArn")));
+        assertTrue(JsonNodes.asText(asked.getValue().path("Policy")).contains("\"Sid\":\"PriorStmt\""));
+    }
+
+    @Test
+    void aRefusedPutBackKeepsTheSnapshotAndPutsNothing() {
+        Map<String, Object> retained = Map.of(
+                "Version", "2012-10-17",
+                "Statement", List.of(Map.of(
+                        "Sid", "RetainedPermission",
+                        "Effect", "Allow",
+                        "Principal", Map.of("Service", "sns.amazonaws.com"),
+                        "Action", "lambda:InvokeFunction",
+                        "Resource", FN_ARN)));
+        when(lambda.getPolicy(REGION, FN_ARN, null)).thenReturn(Map.of("policy", retained));
+        when(lambda.putResourcePolicy(eq(REGION), eq(FN_ARN), anyString())).thenReturn(FN_ARN);
+        StackResource resource = resource();
+        provisioner.provision(resource, props(FN_ARN, policyDoc("NewStmt")), createCtx());
+        clearInvocations(lambda);
+        doThrow(refused).when(access).require(eq("lambda:PutResourcePolicy"), any(), any());
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.delete(resource, REGION));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        verifyNoInteractions(lambda);
+        assertTrue(resource.getAttributes().containsKey(CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void deleteAsksToDeleteBeforeItTouchesThePolicy() {
+        provisioner.delete(TYPE, FN_ARN, REGION);
+
+        InOrder order = inOrder(access, lambda);
+        order.verify(access).require("lambda:DeleteResourcePolicy", deleteAsk(FN_ARN), REGION);
+        order.verify(lambda).deleteResourcePolicy(REGION, FN_ARN);
+    }
+
+    @Test
+    void aRefusedDeleteLeavesThePolicy() {
+        doThrow(refused).when(access).require(eq("lambda:DeleteResourcePolicy"), any(), any());
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.delete(TYPE, FN_ARN, REGION));
+
+        assertEquals("AccessDenied", error.getErrorCode());
+        verifyNoInteractions(lambda);
+    }
+
+    /** A stub names no policy, so deleting it asks for nothing. */
+    @Test
+    void deletingAStubAsksForNothing() {
+        StackResource resource = resource();
+        resource.setPhysicalId("FnPolicy-0a1b2c3d");
+        resource.getAttributes().put("Arn", "arn:aws:stub:::FnPolicy");
+
+        provisioner.delete(resource, REGION);
+
+        verifyNoInteractions(access);
+    }
+
+    private ObjectNode putAsk(String resourceArn, JsonNode policyDocument) {
+        return mapper.createObjectNode().put("ResourceArn", resourceArn).put("Policy", policyDocument.toString());
+    }
+
+    private ObjectNode deleteAsk(String resourceArn) {
+        return mapper.createObjectNode().put("ResourceArn", resourceArn);
     }
 
     private StackResource resource() {

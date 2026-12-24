@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -49,6 +50,12 @@ import java.util.Set;
  * function policy; Floci refuses it, because it tells a function's policies apart by
  * {@code Resource} (see {@code LambdaService.putResourcePolicy}).
  *
+ * <p>Each write is first asked for as the stack's service role, or else the caller of the operation, would be for
+ * the same direct request ({@link CfnResourceAccess}): {@code lambda:PutResourcePolicy} on the target a create or an
+ * update writes, {@code lambda:DeleteResourcePolicy} on the target it displaces, which an update that moves
+ * {@code ResourceArn} leaves without a policy, and the same action on the target for each delete or put-back of a
+ * rollback. All of an operation's asks are made before it reads or writes any policy.
+ *
  * <p>The schema declares no read-only properties, so there is nothing for {@code Fn::GetAtt}.
  */
 @ApplicationScoped
@@ -60,10 +67,12 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final LambdaService lambdaService;
+    private final CfnResourceAccess access;
 
     @Inject
-    public LambdaResourcePolicyCfnProvisioner(LambdaService lambdaService) {
+    public LambdaResourcePolicyCfnProvisioner(LambdaService lambdaService, CfnResourceAccess access) {
         this.lambdaService = lambdaService;
+        this.access = access;
     }
 
     @Override
@@ -85,7 +94,13 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         String region = ctx.region();
         // Lambda takes only a full ARN, which is the physical id a create records, so the same target is the same
         // text (measured on AWS: REP5). A stub's id from before this type had a provisioner is a replacement.
-        if (ctx.isUpdate() && Objects.equals(ctx.priorPhysicalId(), resourceArn)) {
+        boolean inPlace = ctx.isUpdate() && Objects.equals(ctx.priorPhysicalId(), resourceArn);
+        requirePut(resourceArn, policyDocument, region);
+        if (ctx.isUpdate() && !inPlace
+                && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
+            requireDelete(ctx.priorPhysicalId(), region);
+        }
+        if (inPlace) {
             // The engine calls an update only for a resource that changed, and PutResourcePolicy replaces the whole
             // document, so it is written as a whole.
             String priorPolicy = readCurrentPolicy(region, resourceArn);
@@ -166,6 +181,7 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         String priorPolicy = snapshot != null && Objects.equals(targetArn, JsonNodes.asText(snapshot.path("resourceArn")))
                 ? CfnRollback.snapshotText(snapshot, "policy") : null;
         if (priorPolicy != null) {
+            requirePut(targetArn, priorPolicy, region);
             lambdaService.putResourcePolicy(region, targetArn, priorPolicy);
         } else {
             delete(TYPE, targetArn, region);
@@ -178,8 +194,30 @@ public class LambdaResourcePolicyCfnProvisioner implements CfnResourceProvisione
         if (physicalId == null || physicalId.isBlank()) {
             return;
         }
+        requireDelete(physicalId, region);
         CfnDeletes.safeDelete("Lambda resource policy", physicalId,
                 () -> lambdaService.deleteResourcePolicy(region, physicalId), "ResourceNotFoundException");
+    }
+
+    /**
+     * Requires that the stack's service role, or the caller of the operation, may put {@code policy} on
+     * {@code targetArn}, a function, version or alias of any account, whose own policy decides there.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not
+     */
+    private void requirePut(String targetArn, String policy, String region) {
+        access.require("lambda:PutResourcePolicy",
+                MAPPER.createObjectNode().put("ResourceArn", targetArn).put("Policy", policy), region);
+    }
+
+    /**
+     * Requires that the stack's service role, or the caller of the operation, may delete the policy of
+     * {@code targetArn}.
+     *
+     * @throws AwsException {@code AccessDenied} when it may not
+     */
+    private void requireDelete(String targetArn, String region) {
+        access.require("lambda:DeleteResourcePolicy", MAPPER.createObjectNode().put("ResourceArn", targetArn), region);
     }
 
     private String readCurrentPolicy(String region, String targetArn) {

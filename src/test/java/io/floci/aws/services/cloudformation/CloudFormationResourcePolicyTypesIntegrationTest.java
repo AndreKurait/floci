@@ -2,14 +2,18 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
@@ -18,6 +22,8 @@ import software.amazon.awssdk.services.cloudwatchlogs.model.ResourcePolicy;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.RegistryPolicyNotFoundException;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.s3vectors.S3VectorsClient;
 import software.amazon.awssdk.services.s3vectors.model.NotFoundException;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -66,7 +72,9 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 "bedrock:DeleteResourcePolicy", "bedrock:ApplyGuardrail", "bedrock:GetGuardrail"),
         AGENT_CORE("AWS::BedrockAgentCore::ResourcePolicy", "ResourceArn", "Policy",
                 "bedrock-agentcore:PutResourcePolicy", "bedrock-agentcore:DeleteResourcePolicy",
-                "bedrock-agentcore:InvokeGateway", "bedrock-agentcore:GetGateway");
+                "bedrock-agentcore:InvokeGateway", "bedrock-agentcore:GetGateway"),
+        LAMBDA("AWS::Lambda::ResourcePolicy", "ResourceArn", "PolicyDocument", "lambda:PutResourcePolicy",
+                "lambda:DeleteResourcePolicy", "lambda:InvokeFunction", "lambda:GetFunction");
 
         final String type;
         final String target;
@@ -95,6 +103,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
     private S3VectorsClient vectors;
     private EcrClient registry;
     private BedrockClient guardrails;
+    private LambdaClient functions;
 
     @BeforeEach
     void clients() {
@@ -106,11 +115,12 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         vectors = AwsTestClients.create(S3VectorsClient.builder(), account, REGION, baseUri);
         registry = AwsTestClients.create(EcrClient.builder(), account, REGION, baseUri);
         guardrails = AwsTestClients.create(BedrockClient.builder(), account, REGION, baseUri);
+        functions = AwsTestClients.create(LambdaClient.builder(), account, REGION, baseUri);
     }
 
     @AfterEach
     void closeClients() {
-        List.<SdkClient>of(secrets, queues, topics, logs, streams, vectors, registry, guardrails)
+        List.<SdkClient>of(secrets, queues, topics, logs, streams, vectors, registry, guardrails, functions)
                 .forEach(SdkClient::close);
     }
 
@@ -178,8 +188,29 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
         }
     }
 
+    /**
+     * The caller may put the policy on the new function but not delete the old one's, so the move is refused before
+     * it writes: the old function keeps its policy and the new one has none.
+     */
+    @Test
+    void aMoveThatMayNotDeleteThePolicyOfTheOldFunctionIsRefusedWhole() {
+        Kind kind = Kind.LAMBDA;
+        String one = target(kind, "one");
+        String two = target(kind, "two");
+        deploy("CreateStack", root, template(kind, one, kind.first), "CREATE_COMPLETE");
+        Map<String, String> caller = caller(STACKS_ONLY,
+                "{\"Effect\":\"Allow\",\"Action\":\"" + kind.put + "\",\"Resource\":\"" + arn(kind, two) + "\"}");
+
+        deploy("UpdateStack", caller, template(kind, two, kind.second), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(kind.delete));
+        assertHolds(kind, one, kind.first);
+        assertNull(policy(kind, two));
+    }
+
+    /** Lambda's PutResourcePolicy replaces the policy of a function, which the type documents, so it overwrites. */
     @ParameterizedTest
-    @EnumSource(Kind.class)
+    @EnumSource(value = Kind.class, mode = EnumSource.Mode.EXCLUDE, names = "LAMBDA")
     void aPolicyThatIsThereIsNotOverwrittenOrDeleted(Kind kind) {
         String one = target(kind, "one");
         put(kind, one, document(kind, one, kind.first));
@@ -232,6 +263,14 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 yield arn;
             }
             case AGENT_CORE -> "arn:aws:bedrock-agentcore:" + REGION.id() + ":" + account + ":gateway/" + name;
+            case LAMBDA -> {
+                String role = EnforcementFixtures.createLambdaRole(cleanup, port(), account);
+                String arn = functions.createFunction(request -> request.functionName(name).runtime("nodejs22.x")
+                        .handler("index.handler").role(role).code(code -> code.zipFile(SdkBytes.fromByteArray(
+                                LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 1;"))))).functionArn();
+                cleanup.register(() -> functions.deleteFunction(request -> request.functionName(name)));
+                yield arn;
+            }
         };
     }
 
@@ -277,6 +316,13 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
             }
             case GUARDRAIL -> guardrails.getResourcePolicy(request -> request.resourceArn(target)).resourcePolicy();
             case AGENT_CORE -> agentCore().get("/resourcepolicy/" + target).then().extract().path("policy");
+            case LAMBDA -> {
+                try {
+                    yield functions.getPolicy(request -> request.functionName(target)).policy();
+                } catch (ResourceNotFoundException e) {
+                    yield null;
+                }
+            }
         };
     }
 
@@ -296,6 +342,7 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                     .resourcePolicy(document));
             case AGENT_CORE -> agentCore().body(Map.of("policy", document)).put("/resourcepolicy/" + target)
                     .then().statusCode(201);
+            case LAMBDA -> functions.putResourcePolicy(request -> request.resourceArn(target).policy(document));
         }
     }
 
@@ -305,8 +352,13 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 .contentType("application/json");
     }
 
+    /** Lambda reads a policy back under its own id and layout, so the statement's action says which one it holds. */
     private void assertHolds(Kind kind, String target, String action) {
-        assertEquals(document(kind, target, action), policy(kind, target));
+        if (kind == Kind.LAMBDA) {
+            assertThat(policy(kind, target), containsString("\"Action\":\"" + action + "\""));
+        } else {
+            assertEquals(document(kind, target, action), policy(kind, target));
+        }
     }
 
     private String template(Kind kind, String target, String action) {
@@ -318,11 +370,14 @@ class CloudFormationResourcePolicyTypesIntegrationTest extends CloudFormationEnf
                 + "\"" + kind.document + "\":" + document);
     }
 
-    /** Bedrock takes a policy of a guardrail only for the guardrail itself and its own account. */
+    /**
+     * Bedrock takes a policy of a guardrail only for the guardrail itself and its own account, and Lambda takes a
+     * statement only for the function it is put on.
+     */
     private String document(Kind kind, String target, String action) {
         boolean guardrail = kind == Kind.GUARDRAIL;
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
                 + (guardrail ? "arn:aws:iam::" + account + ":root" : "222222222222") + "\"},\"Action\":\"" + action
-                + "\",\"Resource\":\"" + (guardrail ? target : "*") + "\"}]}";
+                + "\",\"Resource\":\"" + (guardrail || kind == Kind.LAMBDA ? target : "*") + "\"}]}";
     }
 }
