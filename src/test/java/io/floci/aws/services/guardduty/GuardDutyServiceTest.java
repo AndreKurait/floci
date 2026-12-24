@@ -184,8 +184,8 @@ class GuardDutyServiceTest {
     private static GuardDutyService serviceWithDefaultAccount(InMemoryStorage<String, Detector> detectors,
                                                                String defaultAccount) {
         return new GuardDutyService(detectors, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, defaultAccount),
-                mock(IamService.class));
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, defaultAccount), mock(IamService.class));
     }
 
     @Test

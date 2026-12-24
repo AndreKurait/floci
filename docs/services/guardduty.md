@@ -35,9 +35,34 @@ storage mode.
 | `UpdatePublishingDestination` | `POST /detector/{detectorId}/publishingDestination/{destinationId}` | Update the destination ARN or KMS key ARN |
 | `DeletePublishingDestination` | `DELETE /detector/{detectorId}/publishingDestination/{destinationId}` | Delete the destination |
 | `ListPublishingDestinations` | `GET /detector/{detectorId}/publishingDestination` | List destinations with pagination |
-| `TagResource` | `POST /tags/{resourceArn}` | Add tags to a detector or Malware Protection plan |
-| `UntagResource` | `DELETE /tags/{resourceArn}` | Remove tags from a detector or Malware Protection plan |
-| `ListTagsForResource` | `GET /tags/{resourceArn}` | List detector or Malware Protection plan tags |
+| `CreateFilter` | `POST /detector/{detectorId}/filter` | Create a findings filter; its name is unique in the detector |
+| `GetFilter` | `GET /detector/{detectorId}/filter/{filterName}` | Return a filter's criteria, action, rank and tags |
+| `UpdateFilter` | `POST /detector/{detectorId}/filter/{filterName}` | Change the settings the request names |
+| `DeleteFilter` | `DELETE /detector/{detectorId}/filter/{filterName}` | Delete a filter |
+| `ListFilters` | `GET /detector/{detectorId}/filter` | List filter names by rank with pagination |
+| `CreateIPSet` | `POST /detector/{detectorId}/ipset` | Create a list of trusted IP addresses, `ACTIVE` or `INACTIVE` at once |
+| `GetIPSet` | `GET /detector/{detectorId}/ipset/{ipSetId}` | Return a list's file location, format, status and tags |
+| `UpdateIPSet` | `POST /detector/{detectorId}/ipset/{ipSetId}` | Change the name, location or activation |
+| `DeleteIPSet` | `DELETE /detector/{detectorId}/ipset/{ipSetId}` | Delete a list |
+| `ListIPSets` | `GET /detector/{detectorId}/ipset` | List list IDs with pagination |
+| `CreateThreatIntelSet` | `POST /detector/{detectorId}/threatintelset` | Create a list of malicious IP addresses, `ACTIVE` or `INACTIVE` at once |
+| `GetThreatIntelSet` | `GET /detector/{detectorId}/threatintelset/{threatIntelSetId}` | Return a list's file location, format, status and tags |
+| `UpdateThreatIntelSet` | `POST /detector/{detectorId}/threatintelset/{threatIntelSetId}` | Change the name, location or activation |
+| `DeleteThreatIntelSet` | `DELETE /detector/{detectorId}/threatintelset/{threatIntelSetId}` | Delete a list |
+| `ListThreatIntelSets` | `GET /detector/{detectorId}/threatintelset` | List list IDs with pagination |
+| `CreateTrustedEntitySet` | `POST /detector/{detectorId}/trustedentityset` | Create a list of trusted IP addresses and domains, `ACTIVE` or `INACTIVE` at once |
+| `GetTrustedEntitySet` | `GET /detector/{detectorId}/trustedentityset/{trustedEntitySetId}` | Return a list's file location, format, status and tags |
+| `UpdateTrustedEntitySet` | `POST /detector/{detectorId}/trustedentityset/{trustedEntitySetId}` | Change the name, location or activation |
+| `DeleteTrustedEntitySet` | `DELETE /detector/{detectorId}/trustedentityset/{trustedEntitySetId}` | Delete a list |
+| `ListTrustedEntitySets` | `GET /detector/{detectorId}/trustedentityset` | List list IDs with pagination |
+| `CreateThreatEntitySet` | `POST /detector/{detectorId}/threatentityset` | Create a list of malicious IP addresses and domains, `ACTIVE` or `INACTIVE` at once |
+| `GetThreatEntitySet` | `GET /detector/{detectorId}/threatentityset/{threatEntitySetId}` | Return a list's file location, format, status and tags |
+| `UpdateThreatEntitySet` | `POST /detector/{detectorId}/threatentityset/{threatEntitySetId}` | Change the name, location or activation |
+| `DeleteThreatEntitySet` | `DELETE /detector/{detectorId}/threatentityset/{threatEntitySetId}` | Delete a list |
+| `ListThreatEntitySets` | `GET /detector/{detectorId}/threatentityset` | List list IDs with pagination |
+| `TagResource` | `POST /tags/{resourceArn}` | Add tags to a detector, its filter or list, or a Malware Protection plan |
+| `UntagResource` | `DELETE /tags/{resourceArn}` | Remove tags from a detector, its filter or list, or a Malware Protection plan |
+| `ListTagsForResource` | `GET /tags/{resourceArn}` | List the tags of a detector, its filter or list, or a Malware Protection plan |
 
 Feature lists and each feature's `additionalConfiguration` list are returned in the order
 they were submitted, so Terraform's ordered list blocks re-plan cleanly. A missing detector
@@ -70,6 +95,17 @@ header or the `X-Amz-Credential` query parameter, so a path-style S3 request for
 
 Publishing destinations report `PUBLISHING` as soon as they are created: Floci does not
 verify the bucket or key, and no findings are exported to it.
+
+## Filters and lists
+
+A detector's filters, trusted IP lists, threat lists and entity lists are management plane only. Floci makes no
+findings, so a filter archives nothing, and the file of a list is not read or checked. Filters and lists are deleted
+with their detector.
+
+- A filter without a `rank` comes after the ones the detector has. Other filters keep their rank when one is made or
+  changed.
+- A repeated `clientToken` returns the filter or list the first request made.
+- The number of filters and lists is not limited.
 
 ## Configuration
 
@@ -117,8 +153,8 @@ aws guardduty delete-detector --detector-id "$DETECTOR_ID"
   `aws_guardduty_organization_configuration_feature`, and
   `aws_guardduty_organization_admin_account` resources in a single-account workflow.
 - No findings are generated: detection, malware scans, and the findings APIs
-  (`ListFindings`, `GetFindings`, filters, and publishing destinations) are not implemented.
-- Member creation and listing are implemented. Invitation, IP-set, threat-intel, and coverage APIs are not implemented.
+  (`ListFindings`, `GetFindings`) are not implemented.
+- Member creation and listing are implemented. Invitation and coverage APIs are not implemented.
 - A stack makes `AWS::GuardDuty::Detector`, `Member` and `PublishingDestination` besides `MalwareProtectionPlan`. An
   account has one detector in a Region, so a second one fails the stack. A detector's `DataSources` turn on the
   features that [replaced them](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty-feature-object-api-changes-march2023.html).

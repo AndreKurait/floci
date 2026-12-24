@@ -249,6 +249,7 @@ action_count_sources:
   guardduty:
     sources:
       - { path: services/guardduty/GuardDutyController.java, mode: rest }
+      - { path: services/guardduty/GuardDutyListController.java, mode: rest }
       - { path: services/securityadmin/SecurityAdminController.java, mode: rest, route_prefix: /admin }   # shared with Macie
       - { path: services/guardduty/GuardDutyTagHandler.java, mode: tag_handler }
     rename_actions:

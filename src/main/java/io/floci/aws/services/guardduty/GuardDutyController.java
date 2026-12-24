@@ -65,6 +65,10 @@ public class GuardDutyController {
     }
 
     private JsonNode parse(String body) {
+        return parse(objectMapper, body);
+    }
+
+    static JsonNode parse(ObjectMapper objectMapper, String body) {
         if (body == null || body.isBlank()) {
             return objectMapper.createObjectNode();
         }

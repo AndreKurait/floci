@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -29,6 +30,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -107,6 +109,8 @@ public class GuardDutyService implements StoredResourceArns {
     private final StorageBackend<String, MemberAccount> memberStore;
     private final StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore;
     private final StorageBackend<String, PublishingDestination> destinationStore;
+    /** The filters and lists of {@link GuardDutyListService}, here for their tags and their detector's delete. */
+    private final StorageBackend<String, ObjectNode> itemStore;
     private final RegionResolver regionResolver;
     private final IamService iamService;
 
@@ -136,6 +140,11 @@ public class GuardDutyService implements StoredResourceArns {
                         "guardduty",
                         "guardduty-publishing-destinations.json",
                         new TypeReference<Map<String, PublishingDestination>>() {
+                        }),
+                storageFactory.create(
+                        "guardduty",
+                        "guardduty-filters-and-lists.json",
+                        new TypeReference<Map<String, ObjectNode>>() {
                         }),
                 regionResolver, iamService);
     }
@@ -167,6 +176,7 @@ public class GuardDutyService implements StoredResourceArns {
             StorageBackend<String, PublishingDestination> destinationStore,
             IamService iamService) {
         this(detectorStore, adminAccountStore, memberStore, malwareProtectionPlanStore, destinationStore,
+                new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"), // partition-literal: test-shaped constructor default
                 iamService);
     }
@@ -177,6 +187,7 @@ public class GuardDutyService implements StoredResourceArns {
             StorageBackend<String, MemberAccount> memberStore,
             StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore,
             StorageBackend<String, PublishingDestination> destinationStore,
+            StorageBackend<String, ObjectNode> itemStore,
             RegionResolver regionResolver,
             IamService iamService) {
         this.regionResolver = regionResolver;
@@ -186,6 +197,11 @@ public class GuardDutyService implements StoredResourceArns {
         this.memberStore = memberStore;
         this.malwareProtectionPlanStore = malwareProtectionPlanStore;
         this.destinationStore = destinationStore;
+        this.itemStore = itemStore;
+    }
+
+    StorageBackend<String, ObjectNode> items() {
+        return itemStore;
     }
 
     public synchronized Detector createDetector(String region, String accountId, JsonNode request) {
@@ -275,6 +291,7 @@ public class GuardDutyService implements StoredResourceArns {
         String prefix = destinationKey(region, detectorId, "");
         destinationStore.scan(k -> k.startsWith(prefix)).forEach(d ->
                 destinationStore.delete(destinationKey(region, detectorId, d.destinationId())));
+        itemStore.keys().stream().filter(item -> item.startsWith(prefix)).toList().forEach(itemStore::delete);
     }
 
     public Page<String> listDetectorIds(String region, String accountId, String maxResultsValue, String nextToken) {
@@ -513,7 +530,7 @@ public class GuardDutyService implements StoredResourceArns {
         return region + "::" + detectorId + "::" + destinationId;
     }
 
-    private static String optionalText(JsonNode parent, String field) {
+    static String optionalText(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
         if (value == null || value.isNull()) {
             return null;
@@ -832,6 +849,10 @@ public class GuardDutyService implements StoredResourceArns {
             MalwareProtectionPlan plan = planFromArn(arn, parsePlanArn(arn));
             return plan.getTags() == null ? Map.of() : plan.getTags();
         }
+        Optional<String> item = itemKey(arn);
+        if (item.isPresent()) {
+            return tagsOf(item(item.get(), arn));
+        }
         Detector detector = detectorFromArn(arn);
         return detector.getTags() == null ? Map.of() : detector.getTags();
     }
@@ -848,6 +869,12 @@ public class GuardDutyService implements StoredResourceArns {
             }
             plan.setTags(merged);
             TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
+            return;
+        }
+        Optional<String> item = itemKey(arn);
+        if (item.isPresent()) {
+            ObjectNode held = item(item.get(), arn);
+            putTags(item.get(), held, TagCommits.with(tagsOf(held), tags));
             return;
         }
         DetectorRef ref = parseDetectorArn(arn);
@@ -869,6 +896,12 @@ public class GuardDutyService implements StoredResourceArns {
             TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
             return;
         }
+        Optional<String> item = itemKey(arn);
+        if (item.isPresent()) {
+            ObjectNode held = item(item.get(), arn);
+            putTags(item.get(), held, TagCommits.without(tagsOf(held), tagKeys));
+            return;
+        }
         DetectorRef ref = parseDetectorArn(arn);
         Detector detector = detectorStore.get(ref.key()).orElseThrow(GuardDutyService::detectorNotFound);
         if (detector.getTags() == null) {
@@ -877,6 +910,47 @@ public class GuardDutyService implements StoredResourceArns {
         Map<String, String> previous = detector.getTags();
         detector.setTags(TagCommits.without(previous, tagKeys));
         TagCommits.put(detectorStore, ref.key(), detector, previous, detector::setTags);
+    }
+
+    /** The key of a detector's filter or list, when {@code arn} names one. */
+    private static Optional<String> itemKey(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "guardduty")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(DETECTOR_ARN_RESOURCE_PREFIX)) {
+            return Optional.empty();
+        }
+        String[] names = parsed.resource().substring(DETECTOR_ARN_RESOURCE_PREFIX.length()).split("/", -1);
+        return names.length == 3 ? Optional.of(itemKey(parsed.region(), names[0], names[1], names[2]))
+                : Optional.empty();
+    }
+
+    static String itemKey(String region, String detectorId, String kind, String id) {
+        return destinationKey(region, detectorId, kind + "/" + id);
+    }
+
+    private ObjectNode item(String key, String arn) {
+        return itemStore.get(key).filter(held -> arn.equals(JsonNodes.asText(held.path("arn"))))
+                .orElseThrow(GuardDutyService::itemNotFound);
+    }
+
+    static Map<String, String> tagsOf(ObjectNode item) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        item.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+        return tags;
+    }
+
+    private void putTags(String key, ObjectNode held, Map<String, String> tags) {
+        ObjectNode changed = held.deepCopy();
+        ObjectNode stored = changed.putObject("tags");
+        tags.forEach(stored::put);
+        itemStore.put(key, changed);
+    }
+
+    /** Matched verbatim by the Terraform AWS provider to detect a deleted filter or list. */
+    static AwsException itemNotFound() {
+        return badRequest("The request is rejected since no such resource found.");
     }
 
     @Override
@@ -891,11 +965,12 @@ public class GuardDutyService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the detector or the Malware Protection plan whose ARN is {@code arn}, in the request's account, where
-     * the tag handlers read: an ARN of another account names none. Read in place under the Region the ARN names and the
-     * id, a record stored before storage was account-aware included. A plan is matched on the ARN it records; a
-     * detector, which records none, on the ARN its Region, the account of its service role and its id give. Tags are
-     * only ever replaced by a new, unmodifiable map under this service's lock, so the read is of one whole set.
+     * The tags of the detector, its filter or list, or the Malware Protection plan at {@code arn}, in the request's
+     * account, where the tag handlers read: an ARN of another account names none. Read in place under the Region the
+     * ARN names and the id, a record stored before storage was account-aware included. A plan, a filter and a list are
+     * matched on the ARN they record; a detector, which records none, on the ARN its Region, the account of its service
+     * role and its id give. Tags are only ever replaced by a new, unmodifiable map under this service's lock, so the
+     * read is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -917,6 +992,12 @@ public class GuardDutyService implements StoredResourceArns {
                     .orElse(Map.of());
         } else if (resource.startsWith(DETECTOR_ARN_RESOURCE_PREFIX)) {
             String detectorId = resource.substring(DETECTOR_ARN_RESOURCE_PREFIX.length());
+            Optional<String> item = itemKey(arn);
+            if (item.isPresent()) {
+                return AccountAwareStorageBackend.readInAccount(itemStore, account, item.get())
+                        .filter(held -> arn.equals(JsonNodes.asText(held.path("arn"))))
+                        .map(GuardDutyService::tagsOf).orElse(Map.of());
+            }
             tags = AccountAwareStorageBackend.readInAccount(detectorStore, account,
                             storageKey(parsed.region(), detectorId))
                     .filter(detector -> arn.equals(AwsArnUtils.Arn.of("guardduty", parsed.region(),
@@ -1106,7 +1187,7 @@ public class GuardDutyService implements StoredResourceArns {
         return frequency;
     }
 
-    private static Map<String, String> readTags(JsonNode request) {
+    static Map<String, String> readTags(JsonNode request) {
         if (!request.has("tags")) {
             return null;
         }
@@ -1159,7 +1240,7 @@ public class GuardDutyService implements StoredResourceArns {
         }
     }
 
-    private static String requireText(JsonNode parent, String field) {
+    static String requireText(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
         if (value == null || !value.isString()) {
             throw badRequest(field + " must be a string.");
@@ -1167,7 +1248,7 @@ public class GuardDutyService implements StoredResourceArns {
         return value.stringValue(null);
     }
 
-    private static boolean requireBoolean(JsonNode parent, String field) {
+    static boolean requireBoolean(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
         if (value == null || !value.isBoolean()) {
             throw badRequest(field + " must be a boolean.");
@@ -1175,7 +1256,7 @@ public class GuardDutyService implements StoredResourceArns {
         return value.booleanValue(false);
     }
 
-    private static int parseMaxResults(String value) {
+    static int parseMaxResults(String value) {
         if (value == null) {
             return DEFAULT_MAX_RESULTS;
         }
@@ -1190,7 +1271,7 @@ public class GuardDutyService implements StoredResourceArns {
         }
     }
 
-    private static int decodeOffset(String token, int resultSize) {
+    static int decodeOffset(String token, int resultSize) {
         if (token == null) {
             return 0;
         }
@@ -1209,7 +1290,7 @@ public class GuardDutyService implements StoredResourceArns {
         }
     }
 
-    private static String encodeOffset(int offset) {
+    static String encodeOffset(int offset) {
         return Base64Url.encode(TOKEN_PREFIX + offset);
     }
 
@@ -1217,7 +1298,7 @@ public class GuardDutyService implements StoredResourceArns {
         return badRequest(DETECTOR_NOT_FOUND_MESSAGE);
     }
 
-    private static AwsException badRequest(String message) {
+    static AwsException badRequest(String message) {
         return new AwsException("BadRequestException", message, 400);
     }
 
