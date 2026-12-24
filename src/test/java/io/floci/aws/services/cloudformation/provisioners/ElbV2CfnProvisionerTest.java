@@ -406,6 +406,105 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LISTENER_ARN, r.getPhysicalId());
     }
 
+    private static final String USE_EXISTING_SECRET = "UseExistingClientSecret";
+
+    /** A listener's properties with an authenticate-oidc action whose secret is {@code secret}, none when null. */
+    private ObjectNode signInListener(String loadBalancerArn, String secret) {
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", loadBalancerArn);
+        ObjectNode config = props.putArray("DefaultActions").addObject().put("Type", "authenticate-oidc")
+                .putObject("AuthenticateOidcConfig").put("Issuer", "https://login").put("ClientId", "client")
+                .put("AuthorizationEndpoint", "https://login/authorize").put("TokenEndpoint", "https://login/token")
+                .put("UserInfoEndpoint", "https://login/userinfo");
+        if (secret != null) {
+            config.put("ClientSecret", secret);
+        }
+        return props;
+    }
+
+    private static ObjectNode oidcConfig(ObjectNode props) {
+        return (ObjectNode) props.path("DefaultActions").path(0).path("AuthenticateOidcConfig");
+    }
+
+    @Test
+    void aListenersOidcActionKeepsItsSettingsAndGetsTheDefaultsOfTheOthers() {
+        when(elb.createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(), any(),
+                any())).thenReturn(listener(LB_ARN));
+        ObjectNode props = signInListener(LB_ARN, "s3cret");
+        oidcConfig(props).put("SessionTimeout", 60).put("OnUnauthenticatedRequest", "deny")
+                .putObject("AuthenticationRequestExtraParams").put("prompt", "login");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+
+        provisioner.provision(r, props, ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
+        verify(elb).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
+                actions.capture(), any(), any());
+        Action oidc = actions.getValue().getFirst();
+        assertEquals("https://login", oidc.getOidcIssuer());
+        assertEquals("https://login/authorize", oidc.getOidcAuthorizationEndpoint());
+        assertEquals("https://login/token", oidc.getOidcTokenEndpoint());
+        assertEquals("https://login/userinfo", oidc.getOidcUserInfoEndpoint());
+        assertEquals("client", oidc.getOidcClientId());
+        assertEquals("s3cret", oidc.getOidcClientSecret());
+        assertEquals(60, oidc.getOidcSessionTimeout());
+        assertEquals("deny", oidc.getOidcOnUnauthenticatedRequest());
+        assertEquals(Map.of("prompt", "login"), oidc.getOidcAuthenticationRequestExtraParams());
+        assertEquals("openid", oidc.getOidcScope());
+        assertEquals("AWSELBAuthSessionCookie", oidc.getOidcSessionCookieName());
+        assertFalse(r.getAttributes().toString().contains("s3cret"), r.getAttributes().toString());
+    }
+
+    @Test
+    void aSignInActionWithoutItsSettingsIsRefusedBeforeTheListenerOrRuleIsMade() {
+        ObjectNode listener = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        listener.putArray("DefaultActions").addObject().put("Type", "authenticate-oidc");
+        ObjectNode rule = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
+        rule.putArray("Actions").addObject().put("Type", "authenticate-cognito");
+
+        assertRefused("Issuer is required.", "Listener", listener, ctx());
+        assertRefused("ClientSecret is required.", "Listener", signInListener(LB_ARN, null), ctx());
+        assertRefused("UserPoolArn is required.", "ListenerRule", rule, ctx());
+
+        verify(elb, never()).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
+                anyList(), any(), any());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
+    }
+
+    @Test
+    void aChangedListenerKeepsItsClientSecretOnlyWhenTheTemplateAsksForIt() {
+        Action stored = new Action();
+        stored.setType("authenticate-oidc");
+        stored.setOidcClientSecret("s3cret");
+        Listener prior = listener(LB_ARN);
+        prior.setDefaultActions(List.of(stored));
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(prior));
+        when(elb.modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(), any()))
+                .thenReturn(prior);
+
+        assertRefused("ClientSecret is required unless UseExistingClientSecret is true.", "Listener",
+                signInListener(LB_ARN, null), ctx(LISTENER_ARN));
+        ObjectNode moved = signInListener(LB_ARN.replace("/web/", "/other/"), null);
+        oidcConfig(moved).put(USE_EXISTING_SECRET, true);
+        assertRefused("ClientSecret is required.", "Listener", moved, ctx(LISTENER_ARN));
+        ObjectNode kept = signInListener(LB_ARN, null);
+        oidcConfig(kept).put(USE_EXISTING_SECRET, true);
+        provisioner.provision(resource("AWS::ElasticLoadBalancingV2::Listener", "Listener"), kept, ctx(LISTENER_ARN));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
+        verify(elb).modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
+                actions.capture(), any());
+        assertEquals("s3cret", actions.getValue().getFirst().getOidcClientSecret());
+    }
+
+    private void assertRefused(String message, String type, ObjectNode props, ProvisionContext ctx) {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::" + type, type), props, ctx));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
     @Test
     void ruleParsesConditionsAndExposesRuleArnAndIsDefault() {
         when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), eq(Map.of())))

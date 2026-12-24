@@ -28,7 +28,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Function;
 
 @ApplicationScoped
@@ -538,7 +537,7 @@ public class ElbV2QueryHandler {
         String sslPolicy = p.getFirst("SslPolicy");
         List<String> certs = parseCertificateList(p, "Certificates");
         List<Action> defaultActions = parseActions(p, "DefaultActions", false);
-        applyExistingClientSecrets(defaultActions,
+        ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions,
                 service.describeListeners(region, null, List.of(listenerArn)).stream()
                         .findFirst().map(Listener::getDefaultActions).orElse(null));
         List<String> alpnPolicy = memberList(p, "AlpnPolicy");
@@ -656,7 +655,7 @@ public class ElbV2QueryHandler {
         String ruleArn = p.getFirst("RuleArn");
         List<RuleCondition> conditions = parseConditions(p);
         List<Action> actions = parseActions(p, "Actions", false);
-        applyExistingClientSecrets(actions,
+        ElbV2AuthenticateActions.keepExistingClientSecrets(actions,
                 service.describeRules(region, null, List.of(ruleArn)).stream()
                         .findFirst().map(Rule::getActions).orElse(null));
 
@@ -1338,104 +1337,21 @@ public class ElbV2QueryHandler {
                     a.setFixedResponseContentType(p.getFirst(prefix + ".member." + i + ".FixedResponseConfig.ContentType"));
                     a.setFixedResponseMessageBody(p.getFirst(prefix + ".member." + i + ".FixedResponseConfig.MessageBody"));
                 }
-                case "authenticate-oidc" -> parseAuthenticateOidc(p,
-                        prefix + ".member." + i + ".AuthenticateOidcConfig.", a, creating);
-                case "authenticate-cognito" -> parseAuthenticateCognito(p,
-                        prefix + ".member." + i + ".AuthenticateCognitoConfig.", a);
+                case ElbV2AuthenticateActions.OIDC -> {
+                    String base = prefix + ".member." + i + ".AuthenticateOidcConfig.";
+                    ElbV2AuthenticateActions.setOidc(a, name -> p.getFirst(base + name),
+                            parseAuthExtraParams(p, base), creating);
+                }
+                case ElbV2AuthenticateActions.COGNITO -> {
+                    String base = prefix + ".member." + i + ".AuthenticateCognitoConfig.";
+                    ElbV2AuthenticateActions.setCognito(a, name -> p.getFirst(base + name),
+                            parseAuthExtraParams(p, base));
+                }
             }
             result.add(a);
             i++;
         }
         return result;
-    }
-
-    // AuthenticateOidcActionConfig and AuthenticateCognitoActionConfig document these three
-    // defaults, and AWS reports the resolved values on Describe rather than the caller's gaps.
-    private static final String DEFAULT_AUTH_SESSION_COOKIE = "AWSELBAuthSessionCookie";
-    private static final String DEFAULT_AUTH_SCOPE = "openid";
-    private static final long DEFAULT_AUTH_SESSION_TIMEOUT = 604800L;
-
-    private void parseAuthenticateOidc(MultivaluedMap<String, String> p, String base, Action a,
-                                       boolean creating) {
-        a.setOidcIssuer(requiredAuthMember(p, base, "Issuer"));
-        a.setOidcAuthorizationEndpoint(requiredAuthMember(p, base, "AuthorizationEndpoint"));
-        a.setOidcTokenEndpoint(requiredAuthMember(p, base, "TokenEndpoint"));
-        a.setOidcUserInfoEndpoint(requiredAuthMember(p, base, "UserInfoEndpoint"));
-        a.setOidcClientId(requiredAuthMember(p, base, "ClientId"));
-        String clientSecret = p.getFirst(base + "ClientSecret");
-        boolean useExisting = Boolean.parseBoolean(p.getFirst(base + "UseExistingClientSecret"));
-        if (clientSecret == null || clientSecret.isBlank()) {
-            // Required on a create. On a modify it may be dropped only by asking for the stored
-            // one, and modifyExistingClientSecrets below is what puts that secret back.
-            if (creating || !useExisting) {
-                throw new AwsException("ValidationError", creating
-                        ? "ClientSecret is required."
-                        : "ClientSecret is required unless UseExistingClientSecret is true.", 400);
-            }
-        }
-        a.setOidcClientSecret(clientSecret);
-        a.setOidcUseExistingClientSecret(useExisting);
-        a.setOidcSessionCookieName(orDefault(p.getFirst(base + "SessionCookieName"),
-                DEFAULT_AUTH_SESSION_COOKIE));
-        a.setOidcScope(orDefault(p.getFirst(base + "Scope"), DEFAULT_AUTH_SCOPE));
-        a.setOidcSessionTimeout(parseSessionTimeout(p.getFirst(base + "SessionTimeout")));
-        a.setOidcOnUnauthenticatedRequest(p.getFirst(base + "OnUnauthenticatedRequest"));
-        a.setOidcAuthenticationRequestExtraParams(parseAuthExtraParams(p, base));
-    }
-
-    private void parseAuthenticateCognito(MultivaluedMap<String, String> p, String base, Action a) {
-        a.setCognitoUserPoolArn(requiredAuthMember(p, base, "UserPoolArn"));
-        a.setCognitoUserPoolClientId(requiredAuthMember(p, base, "UserPoolClientId"));
-        a.setCognitoUserPoolDomain(requiredAuthMember(p, base, "UserPoolDomain"));
-        a.setCognitoSessionCookieName(orDefault(p.getFirst(base + "SessionCookieName"),
-                DEFAULT_AUTH_SESSION_COOKIE));
-        a.setCognitoScope(orDefault(p.getFirst(base + "Scope"), DEFAULT_AUTH_SCOPE));
-        a.setCognitoSessionTimeout(parseSessionTimeout(p.getFirst(base + "SessionTimeout")));
-        a.setCognitoOnUnauthenticatedRequest(p.getFirst(base + "OnUnauthenticatedRequest"));
-        a.setCognitoAuthenticationRequestExtraParams(parseAuthExtraParams(p, base));
-    }
-
-    /**
-     * Puts the stored client secret back on any authenticate-oidc action that asked to keep it.
-     * Both modify operations replace the action list wholesale, so without this the documented
-     * UseExistingClientSecret flow would blank the secret it was written to preserve. A rule or a
-     * listener carries at most one authentication action, so the stored one is unambiguous.
-     */
-    private void applyExistingClientSecrets(List<Action> parsed, List<Action> existing) {
-        String stored = existing == null ? null : existing.stream()
-                .filter(a -> "authenticate-oidc".equals(a.getType()))
-                .map(Action::getOidcClientSecret)
-                .filter(Objects::nonNull)
-                .findFirst().orElse(null);
-        for (Action a : parsed) {
-            if ("authenticate-oidc".equals(a.getType()) && a.isOidcUseExistingClientSecret()
-                    && (a.getOidcClientSecret() == null || a.getOidcClientSecret().isBlank())) {
-                if (stored == null) {
-                    throw new AwsException("ValidationError",
-                            "UseExistingClientSecret is true but no client secret is stored.", 400);
-                }
-                a.setOidcClientSecret(stored);
-            }
-        }
-    }
-
-    private String requiredAuthMember(MultivaluedMap<String, String> p, String base, String name) {
-        String value = p.getFirst(base + name);
-        if (value == null || value.isBlank()) {
-            throw new AwsException("ValidationError", name + " is required.", 400);
-        }
-        return value;
-    }
-
-    private static String orDefault(String value, String fallback) {
-        return value != null && !value.isBlank() ? value : fallback;
-    }
-
-    private static Long parseSessionTimeout(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return DEFAULT_AUTH_SESSION_TIMEOUT;
-        }
-        return Long.parseLong(raw);
     }
 
     // AuthenticationRequestExtraParams is a map on the wire, so it arrives as

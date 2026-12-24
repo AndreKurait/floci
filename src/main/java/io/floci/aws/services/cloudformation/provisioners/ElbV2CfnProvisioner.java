@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbResourceType;
+import io.floci.aws.services.elbv2.ElbV2AuthenticateActions;
 import io.floci.aws.services.elbv2.ElbV2HealthChecker;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2Service.ListenerCertificate;
@@ -862,15 +863,18 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 : Integer.valueOf(parseInt(ctx.resolveOptional(props, "Port"), "Port", 80));
         String sslPolicy = ctx.resolveOptional(props, "SslPolicy");
         List<String> certificates = parseCertificates(props, ctx);
-        List<Action> defaultActions = parseActions(props != null ? props.get("DefaultActions") : null, ctx);
+        boolean modifies = prior != null && (lbArn == null || lbArn.equals(prior.getLoadBalancerArn()));
+        List<Action> defaultActions = parseActions(props != null ? props.get("DefaultActions") : null, ctx,
+                !modifies);
         // An empty or absent AlpnPolicy leaves the policy the listener has, which a new listener has none of.
         List<String> declaredAlpnPolicy = ctx.resolveStringList(props, "AlpnPolicy");
         List<String> alpnPolicy = declaredAlpnPolicy.isEmpty() ? null : declaredAlpnPolicy;
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         Listener listener;
-        if (prior != null && (lbArn == null || lbArn.equals(prior.getLoadBalancerArn()))) {
+        if (modifies) {
             requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
+            ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
             listener = elbV2Service.modifyListener(ctx.region(), ctx.priorPhysicalId(), protocol, port, sslPolicy,
                     certificates, defaultActions, alpnPolicy);
         } else {
@@ -897,13 +901,15 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String listenerArn = ctx.resolveOptional(props, "ListenerArn");
         int priority = parseInt(ctx.resolveOptional(props, "Priority"), "Priority", 1);
         List<RuleCondition> conditions = parseRuleConditions(props != null ? props.get("Conditions") : null, ctx);
-        List<Action> actions = parseActions(props != null ? props.get("Actions") : null, ctx);
+        Rule prior = ctx.isUpdate() ? priorRule(ctx) : null;
+        boolean modifies = prior != null && (listenerArn == null || listenerArn.equals(prior.getListenerArn()));
+        List<Action> actions = parseActions(props != null ? props.get("Actions") : null, ctx, !modifies);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         Rule rule;
-        Rule prior = ctx.isUpdate() ? priorRule(ctx) : null;
-        if (prior != null && (listenerArn == null || listenerArn.equals(prior.getListenerArn()))) {
+        if (modifies) {
             requireChangedSignIn("elasticloadbalancing:ModifyRule", "Actions", r, props, ctx);
+            ElbV2AuthenticateActions.keepExistingClientSecrets(actions, prior.getActions());
             String priorPriority = prior.getPriority();
             boolean reprioritised = !String.valueOf(priority).equals(priorPriority);
             if (reprioritised) {
@@ -1276,7 +1282,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return result;
     }
 
-    private static List<Action> parseActions(JsonNode node, ProvisionContext ctx) {
+    /** @param creating as {@link ElbV2AuthenticateActions#setOidc} takes it */
+    private static List<Action> parseActions(JsonNode node, ProvisionContext ctx, boolean creating) {
         List<Action> result = new ArrayList<>();
         if (node == null || node.isNull()) {
             return result;
@@ -1336,9 +1343,25 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 action.setFixedResponseContentType(textOrNull(fixed, "ContentType"));
                 action.setFixedResponseMessageBody(textOrNull(fixed, "MessageBody"));
             }
+            if (ElbV2AuthenticateActions.OIDC.equals(action.getType())) {
+                JsonNode oidc = item.path("AuthenticateOidcConfig");
+                ElbV2AuthenticateActions.setOidc(action, name -> textOrNull(oidc, name), authExtraParams(oidc),
+                        creating);
+            } else if (ElbV2AuthenticateActions.COGNITO.equals(action.getType())) {
+                JsonNode cognito = item.path("AuthenticateCognitoConfig");
+                ElbV2AuthenticateActions.setCognito(action, name -> textOrNull(cognito, name),
+                        authExtraParams(cognito));
+            }
             result.add(action);
         }
         return result;
+    }
+
+    private static Map<String, String> authExtraParams(JsonNode config) {
+        Map<String, String> params = new LinkedHashMap<>();
+        config.path("AuthenticationRequestExtraParams").properties()
+                .forEach(param -> params.put(param.getKey(), JsonNodes.asText(param.getValue())));
+        return params;
     }
 
     private static List<RuleCondition> parseRuleConditions(JsonNode node, ProvisionContext ctx) {
