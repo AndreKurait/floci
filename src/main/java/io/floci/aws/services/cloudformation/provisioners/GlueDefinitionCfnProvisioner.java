@@ -216,6 +216,9 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
             return;
         }
         ctx.requireCreate(r, props);
+        if (target.update()) {
+            ctx.requireDelete(r);
+        }
         put(r, target, take(values, "ContextWords", "RegexString").put("Name", target.name()), null,
                 GlueResourceType.CUSTOM_ENTITY_TYPE, ctx.resolveTags(props, "Tags"), ctx);
     }

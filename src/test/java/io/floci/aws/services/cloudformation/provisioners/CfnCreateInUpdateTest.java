@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.InlineMocks;
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -19,6 +20,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -247,10 +249,20 @@ class CfnCreateInUpdateTest {
 
     @TestFactory
     Stream<DynamicTest> anUpdateThatMakesAResourceNeedsTheRightToCreateIt() {
-        return updates().stream().map(update -> DynamicTest.dynamicTest(update.type(), () -> refusesIt(update)));
+        return updates().stream().map(update -> DynamicTest.dynamicTest(update.type(),
+                () -> refusesIt(update, work -> work.requireCreate(any(), any(), any()))));
     }
 
-    private static void refusesIt(Update update) throws Exception {
+    /** Glue has no request that changes one, so an update deletes it and makes it again under its name. */
+    @Test
+    void anUpdateOfACustomEntityTypeNeedsTheRightToDeleteItToo() throws Exception {
+        Update entity = updates().stream().filter(update -> update.type().endsWith("CustomEntityType")).findFirst()
+                .orElseThrow();
+        refusesIt(entity, work -> work.requireDelete(any(), any()));
+    }
+
+    /** @param right what the caller of the update may not do */
+    private static void refusesIt(Update update, Consumer<CfnHandlerWork> right) throws Exception {
         List<Object> services = new ArrayList<>();
         CfnResourceProvisioner provisioner = provisioner(update, services);
         StackResource resource = ProvisionContexts.resource(update.type(), "Thing");
@@ -258,8 +270,7 @@ class CfnCreateInUpdateTest {
         resource.getAttributes().putAll(update.attributes());
         JsonNode properties = ProvisionContexts.props(update.properties().replace('\'', '"'));
         CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
-        doThrow(new AwsException("AccessDenied", "not allowed to create it", 403)).when(work)
-                .requireCreate(any(), any(), any());
+        right.accept(doThrow(new AwsException("AccessDenied", "not allowed", 403)).when(work));
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "stack", MAPPER,
                 null);
         ProvisionContext ctx = new ProvisionContext(engine, REGION, ACCOUNT, "stack", update.prior(), event -> { },
