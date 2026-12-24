@@ -89,8 +89,21 @@ class DerivedSigningKeyServiceTest {
 
     record Config(boolean enabled, Optional<String> callerAccessKeyId, Optional<String> callerSecretAccessKeyFile,
                   Optional<List<String>> callerRoles, Optional<List<String>> allowedRegions,
-                  Optional<List<String>> allowedServices, List<String> allowedLevels)
+                  Optional<List<String>> allowedServices, List<String> allowedLevels,
+                  Optional<List<String>> allowedServedServices)
             implements EmulatorConfig.DerivedSigningKeysConfig {
+
+        Config(boolean enabled, Optional<String> callerAccessKeyId, Optional<String> callerSecretAccessKeyFile,
+               Optional<List<String>> callerRoles, Optional<List<String>> allowedRegions,
+               Optional<List<String>> allowedServices, List<String> allowedLevels) {
+            this(enabled, callerAccessKeyId, callerSecretAccessKeyFile, callerRoles, allowedRegions, allowedServices,
+                    allowedLevels, Optional.empty());
+        }
+
+        Config withServed(String... names) {
+            return new Config(enabled, callerAccessKeyId, callerSecretAccessKeyFile, callerRoles, allowedRegions,
+                    allowedServices, allowedLevels, Optional.of(List.of(names)));
+        }
     }
 
     private Path secretFile(String secret, String permissions) throws Exception {
@@ -229,12 +242,18 @@ class DerivedSigningKeyServiceTest {
     }
 
     @Test
-    void aSigningNameFlociServesIsRefused() throws Exception {
+    void aSigningNameFlociServesIsRefusedUnlessASettingOfItsOwnListsIt() throws Exception {
         Path file = secretFile(DerivedSigningKeyCallerAuthenticatorTest.SECRET, "rw-------");
-        IllegalStateException error = assertThrows(IllegalStateException.class, () -> DerivedSigningKeySettings.from(
-                config(file, List.of("us-east-1"), List.of("example-svc", "sts"), List.of("signing")),
-                true, "sts"::equals));
-        assertTrue(error.getMessage().contains("allowed-services"));
+        Config config = config(file, List.of("us-east-1"), List.of("example-svc", "sts"), List.of("signing"));
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> DerivedSigningKeySettings.from(config.withServed("example-svc"), true, "sts"::equals));
+        assertTrue(error.getMessage().contains("allowed-services must not list"), error.getMessage());
+
+        assertEquals(Set.of("example-svc", "sts"),
+                DerivedSigningKeySettings.from(config.withServed("sts"), true, "sts"::equals).services());
+        error = assertThrows(IllegalStateException.class,
+                () -> DerivedSigningKeySettings.from(config.withServed("sts", "iam"), true, name -> true));
+        assertTrue(error.getMessage().contains("allowed-served-services must list only"), error.getMessage());
     }
 
     @Test
