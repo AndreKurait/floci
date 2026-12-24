@@ -163,6 +163,18 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
         s3(OWNER).get("/" + bucket + "/object").then().statusCode(200).body(equalTo("held"));
     }
 
+    @Test
+    void aForwardingHeaderDoesNotMakeTheRootsPlainHttpRequestSecure() {
+        String bucket = bucket(OWNER);
+        s3(OWNER).body("held").put("/" + bucket + "/object").then().statusCode(200);
+
+        denyTransport(bucket, false);
+        refused(claimingHttps().get("/" + bucket + "/object").then());
+
+        denyTransport(bucket, true);
+        claimingHttps().get("/" + bucket + "/object").then().statusCode(200).body(equalTo("held"));
+    }
+
     // Catches: a queue nobody can use or repair, as its policy denies everyone; only the root may replace the policy.
     @Test
     void aQueuePolicyThatDeniesEveryoneLeavesTheRootToReplaceIt() {
@@ -367,6 +379,18 @@ class AccountRootAcrossAccountsEnforcementIntegrationTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"%s"},
                   "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""".formatted(effect, principal, bucket))
                 .put("/" + bucket).then().statusCode(lessThan(300));
+    }
+
+    /** Denies everyone reading {@code bucket} over TLS, or without it, as {@code secure} says. */
+    private void denyTransport(String bucket, boolean secure) {
+        s3(OWNER).queryParam("policy", "").contentType("application/json").body("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:GetObject",
+                  "Resource":"arn:aws:s3:::%s/*","Condition":{"Bool":{"aws:SecureTransport":"%s"}}}]}"""
+                .formatted(bucket, secure)).put("/" + bucket).then().statusCode(lessThan(300));
+    }
+
+    private RequestSpecification claimingHttps() {
+        return s3(OWNER).header("Forwarded", "proto=https").header("X-Forwarded-Proto", "https");
     }
 
     private RequestSpecification s3(String account) {

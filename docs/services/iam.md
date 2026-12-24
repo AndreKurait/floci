@@ -5135,8 +5135,8 @@ A `Condition` operator can only match a key floci actually places in the request
 floci populates:
 
 - `aws:SecureTransport`: whether the incoming connection uses TLS, for both the
-  primary operation and its additional resource checks. By default no forwarding header sets this
-  key. Behind a
+  primary operation and its additional resource checks, and for every caller alike, the
+  account's root included. By default no forwarding header sets this key. Behind a
   [reverse proxy](cloudfront.md#behind-a-reverse-proxy) that ends TLS, the scheme it names in
   `Forwarded` or `X-Forwarded-Proto` does, once `QUARKUS_HTTP_PROXY_PROXY_ADDRESS_FORWARDING` and
   the setting that allows that header are on. Name the proxy's address in
@@ -5845,8 +5845,8 @@ floci populates:
   range a policy names holds no local client's address.
 - `aws:SecureTransport`: whether the request was sent over TLS, which the guide says "is always
   included in the request context": true on Floci's HTTPS endpoint, false over plain HTTP, Floci's
-  default. It is on the same requests as `aws:SourceIp`, and on a check whose `aws:ViaAWSService` is
-  true too, as the guide redacts only network-specific keys from it. A policy denying requests not sent
+  default, unless a trusted reverse proxy says otherwise, as above. It is on the same requests as
+  `aws:SourceIp`, and on a check whose `aws:ViaAWSService` is true too, as the guide redacts only network-specific keys from it. A policy denying requests not sent
   over TLS, as CDK's `enforceSSL`
   writes one for a bucket, a queue or a topic, refuses every plain HTTP request while enforcement is
   on, as AWS refuses it; call Floci over HTTPS ([TLS](../configuration/tls.md)) to keep such a policy.
