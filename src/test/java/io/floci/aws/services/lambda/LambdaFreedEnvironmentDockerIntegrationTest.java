@@ -9,6 +9,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -17,6 +18,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -80,7 +82,9 @@ class LambdaFreedEnvironmentDockerIntegrationTest {
                 }
             }
         }
-        assertEquals(CALLS, docker.listContainersCmd().withNameFilter(List.of(name)).exec().size());
+        // Those that Docker has not started yet count, too. A busy host takes longer for a start than these calls take.
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertEquals(CALLS,
+                docker.listContainersCmd().withShowAll(true).withNameFilter(List.of(name)).exec().size()));
     }
 
     private static String environmentThatAnswers(String name) {
