@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -614,6 +615,39 @@ class ElbClassicServiceTest {
         verify(healthChecker, never()).stopMonitoring(any());
         verify(healthChecker).startMonitoring(lb);
         verify(healthChecker).reconcileInstances(lb);
+    }
+
+    // Catches: an instance that an Auto Scaling group registers while the change of a stack, which then fails, holds the nodes.
+    @Test
+    void theNodesFollowTheLoadBalancerWhenAHoldEndsWithoutAStart() {
+        ElbClassicFrontendManager frontends = mock(ElbClassicFrontendManager.class);
+        when(frontends.enabled()).thenReturn(true);
+        service = new ElbClassicService(ec2Service, healthChecker, null, null, null, null, null, frontends);
+        ClassicLoadBalancer lb = create("held-elb");
+        when(frontends.copy(lb)).thenReturn(lb);
+        when(frontends.release(any())).thenReturn(true, false);
+        clearInvocations(frontends);
+
+        service.releaseNodes(REGION, "held-elb");
+        verify(frontends).reconcile(lb);
+
+        service.releaseNodes(REGION, "held-elb");
+        verify(frontends).reconcile(any());
+    }
+
+    @Test
+    void aHoldEndsQuietlyWithoutALoadBalancerOrWhenItsNodesFail() {
+        ElbClassicFrontendManager frontends = mock(ElbClassicFrontendManager.class);
+        when(frontends.enabled()).thenReturn(true);
+        when(frontends.release(any())).thenReturn(true);
+        service = new ElbClassicService(ec2Service, healthChecker, null, null, null, null, null, frontends);
+        service.releaseNodes(REGION, "gone-elb");
+        verify(frontends, never()).reconcile(any());
+
+        ClassicLoadBalancer lb = create("held-elb");
+        when(frontends.copy(lb)).thenReturn(lb);
+        when(frontends.reconcile(lb)).thenThrow(new IllegalStateException("no address is left"));
+        assertDoesNotThrow(() -> service.releaseNodes(REGION, "held-elb"));
     }
 
     @Test
