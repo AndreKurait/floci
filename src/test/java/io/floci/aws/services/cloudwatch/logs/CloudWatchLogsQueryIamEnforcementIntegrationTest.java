@@ -26,8 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A Logs Insights query is checked on the log groups it reads, as the Service Authorization Reference lists
- * {@code log-group} for it: GetQueryResults, which names the query alone, on those its StartQuery named.
+ * A read of log events is checked on the log groups it reads, as the Service Authorization Reference lists
+ * {@code log-group} for it, by whichever member the request names them: GetQueryResults, which names the query alone,
+ * on those its StartQuery named.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -36,6 +37,8 @@ class CloudWatchLogsQueryIamEnforcementIntegrationTest {
     private static final String ACCOUNT = "731000000221";
     private static final String GROUP_ARN = "arn:aws:logs:us-east-1:" + ACCOUNT + ":log-group:";
     private static final String RESULTS = "logs:GetQueryResults";
+    private static final String START = "logs:StartQuery";
+    private static final String STREAM = "stream";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -103,6 +106,105 @@ class CloudWatchLogsQueryIamEnforcementIntegrationTest {
         }
     }
 
+    @Test
+    void aDenyOnALogGroupHoldsByEachMemberARequestMayNameItWith() {
+        try (CloudWatchLogsClient root = client(ACCOUNT)) {
+            String denied = group(root);
+            String allowed = group(root);
+            for (String name : List.of(denied, allowed)) {
+                root.createLogStream(r -> r.logGroupName(name).logStreamName(STREAM));
+            }
+            for (String form : List.of("", ":*")) {
+                try (CloudWatchLogsClient user = userWith(IamTestPolicies.allowAllBut("logs:*",
+                        GROUP_ARN + denied + form))) {
+                    assertRefused(START, denied, () -> query(user, allowed, denied));
+                    query(user, allowed);
+                    for (String suffix : List.of("", ":*")) {
+                        String arn = GROUP_ARN + denied + suffix;
+                        assertRefused(START, denied, () -> queryIdentified(user, GROUP_ARN + allowed, arn));
+                        assertRefused("logs:FilterLogEvents", denied,
+                                () -> user.filterLogEvents(r -> r.logGroupIdentifier(arn)));
+                        assertRefused("logs:DescribeLogStreams", denied,
+                                () -> user.describeLogStreams(r -> r.logGroupIdentifier(arn)));
+                        assertRefused("logs:DisassociateKmsKey", denied,
+                                () -> user.disassociateKmsKey(r -> r.resourceIdentifier(arn)));
+                    }
+                    assertRefused(START, denied, () -> queryIdentified(user, denied));
+                    assertRefused(START, denied, () -> queryIdentified(user, GROUP_ARN + denied + ":"));
+                    assertRefused("logs:FilterLogEvents", denied,
+                            () -> user.filterLogEvents(r -> r.logGroupIdentifier(denied)));
+                    queryIdentified(user, GROUP_ARN + allowed);
+                    user.filterLogEvents(r -> r.logGroupIdentifier(GROUP_ARN + allowed));
+                    user.describeLogStreams(r -> r.logGroupIdentifier(allowed));
+                }
+            }
+        }
+    }
+
+    @Test
+    void aDenyOnALogGroupsStreamsHoldsForAGroupGivenByItsArn() {
+        try (CloudWatchLogsClient root = client(ACCOUNT)) {
+            String denied = group(root);
+            String allowed = group(root);
+            for (String name : List.of(denied, allowed)) {
+                root.createLogStream(r -> r.logGroupName(name).logStreamName(STREAM));
+            }
+            String stream = denied + ":log-stream:" + STREAM;
+            try (CloudWatchLogsClient user = userWith(IamTestPolicies.allowAllBut("logs:*", GROUP_ARN + stream))) {
+                for (String identifier : List.of(denied, GROUP_ARN + denied, GROUP_ARN + denied + ":*")) {
+                    assertRefused("logs:GetLogEvents", stream,
+                            () -> user.getLogEvents(r -> r.logGroupIdentifier(identifier).logStreamName(STREAM)));
+                }
+                assertRefused("logs:PutLogEvents", stream,
+                        () -> user.putLogEvents(r -> r.logGroupName(GROUP_ARN + denied).logStreamName(STREAM)
+                                .logEvents(e -> e.timestamp(System.currentTimeMillis()).message("m"))));
+                user.getLogEvents(r -> r.logGroupIdentifier(GROUP_ARN + allowed).logStreamName(STREAM));
+            }
+        }
+    }
+
+    @Test
+    void aGrantOnALogGroupReachesItByEachMemberARequestMayNameItWith() {
+        try (CloudWatchLogsClient root = client(ACCOUNT)) {
+            String granted = group(root);
+            String other = group(root);
+            root.createLogStream(r -> r.logGroupName(granted).logStreamName(STREAM));
+            for (String form : List.of("", ":*")) {
+                try (CloudWatchLogsClient user = userWith(IamTestPolicies.allow(
+                        "[\"" + START + "\",\"logs:FilterLogEvents\"]", GROUP_ARN + granted + form))) {
+                    query(user, granted);
+                    queryIdentified(user, granted);
+                    queryIdentified(user, GROUP_ARN + granted);
+                    user.filterLogEvents(r -> r.logGroupIdentifier(GROUP_ARN + granted));
+                    assertRefused(START, other, () -> query(user, granted, other));
+                    assertRefused(START, other, () -> queryIdentified(user, GROUP_ARN + other));
+                    assertRefused("logs:FilterLogEvents", other,
+                            () -> user.filterLogEvents(r -> r.logGroupIdentifier(other)));
+                }
+            }
+        }
+    }
+
+    @Test
+    void aNameHoldingAnotherLogGroupsNameIsNotThatLogGroup() {
+        try (CloudWatchLogsClient root = client(ACCOUNT)) {
+            String denied = group(root);
+            root.createLogStream(r -> r.logGroupName(denied).logStreamName(STREAM));
+            try (CloudWatchLogsClient user = userWith(
+                    IamTestPolicies.allowAllBut("logs:*", GROUP_ARN + denied + "*"))) {
+                for (String name : List.of("any:log-group:" + denied, "arn::logs:us-east-1:" + ACCOUNT + ":log-group:"
+                        + denied)) {
+                    assertThrows(ResourceNotFoundException.class, () -> query(user, name));
+                    assertThrows(ResourceNotFoundException.class, () -> queryIdentified(user, name));
+                    assertThrows(ResourceNotFoundException.class,
+                            () -> user.filterLogEvents(r -> r.logGroupName(name)));
+                    assertThrows(ResourceNotFoundException.class,
+                            () -> user.getLogEvents(r -> r.logGroupIdentifier(name).logStreamName(STREAM)));
+                }
+            }
+        }
+    }
+
     private CloudWatchLogsClient userWith(String policy) {
         String userName = "logs-query-iam-" + UUID.randomUUID();
         EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(
@@ -124,6 +226,11 @@ class CloudWatchLogsQueryIamEnforcementIntegrationTest {
     private static String query(CloudWatchLogsClient logs, String... groups) {
         return logs.startQuery(r -> r.logGroupNames(groups).startTime(0L).endTime(1L)
                 .queryString("fields @message")).queryId();
+    }
+
+    private static void queryIdentified(CloudWatchLogsClient logs, String... identifiers) {
+        logs.startQuery(r -> r.logGroupIdentifiers(identifiers).startTime(0L).endTime(1L)
+                .queryString("fields @message"));
     }
 
     private static void assertRefused(String action, String group, Executable call) {

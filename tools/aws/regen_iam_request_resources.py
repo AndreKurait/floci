@@ -6324,6 +6324,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = node_id_members(resources, operation, source, types, models, targets)
         resources = with_one_of(operation, upstream["action"], resources, types, formats, models)
     resources = with_logs_delivery_source(resources, operation, types, formats, members)
+    resources = with_logs_group_members(resources, operation, members)
     resources = with_sso_provisioned_accounts(resources, operation, types, formats, models)
     resources = with_appconfig_resource_reads(resources, operation, types, formats, members, models)
     resources = with_remediated_rules(resources, operation, types, models)
@@ -6732,6 +6733,33 @@ def with_logs_delivery_source(resources: list[dict], operation: str, types: list
             or resources != [{"types": ["delivery-destination"], "through": "name"}]:
         raise ValueError("DeleteDeliverySource metadata changed; review the source-scoped deletion correction")
     return [source]
+
+
+# The members of CloudWatch Logs' requests a caller may name a log group with instead of `logGroupName`. All but
+# `logGroupNames` take its ARN too, `resourceIdentifier` that alone.
+LOG_GROUP_MEMBERS = ("logGroupNames[]", "logGroupIdentifier", "logGroupIdentifiers[]", "resourceIdentifier")
+
+
+def with_logs_group_members(resources: list[dict], operation: str, members: dict[str, str]) -> list[dict]:
+    """The resources and, for each a CloudWatch Logs request names through `logGroupName`, the same named through every
+    other member the request may name the log group with (`LOG_GROUP_MEMBERS`): StartQuery takes `logGroupName`,
+    `logGroupNames` or `logGroupIdentifiers`, and GetLogEvents `logGroupName` or `logGroupIdentifier`. A log stream is
+    in the log group an ARN given for its group names (`arnOf`)."""
+    if namespace_of(operation) != "logs":
+        return resources
+    found = []
+    for resource in resources:
+        if resource.get("fill", {}).get("LogGroupName") != "logGroupName":
+            found.append(resource)
+            continue
+        for member in ("logGroupName", *(path for path in LOG_GROUP_MEMBERS if path in members.values())):
+            named = dict(resource, fill={**resource["fill"], "LogGroupName": member})
+            if resource["type"] != "log-group":
+                named["arnOf"] = {member: "log-group"}
+            if resource.get("unless") == {"logGroupName": [None]}:
+                named["unless"] = {member: [None]}
+            found.append(named)
+    return found
 
 
 def with_sso_provisioned_accounts(resources: list[dict], operation: str, types: list[str],

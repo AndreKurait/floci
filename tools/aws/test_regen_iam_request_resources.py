@@ -7970,6 +7970,30 @@ def test_an_id_a_start_answers_names_the_types_of_the_action_through_the_service
     assert r.with_answered_id([], results, ["log-group"], {"logs": logs}) == []
 
 
+def test_a_logs_request_names_its_log_group_by_every_member_it_may_name_it_with():
+    group = {"type": "log-group", "fill": {"LogGroupName": "logGroupName"}}
+    members = {name: name for name in ("logGroupName", "logGroupIdentifier", "resourceIdentifier")}
+    lists = {"logGroupNames": "logGroupNames[]", "logGroupIdentifiers": "logGroupIdentifiers[]"}
+    named = r.with_logs_group_members([group], "logs:StartQuery", {"logGroupName": "logGroupName", **lists})
+    assert named == [{"type": "log-group", "fill": {"LogGroupName": member}}
+                     for member in ("logGroupName", "logGroupNames[]", "logGroupIdentifiers[]")]
+    assert r.with_logs_group_members([group], "logs:AssociateKmsKey", members) == [
+        {"type": "log-group", "fill": {"LogGroupName": member}}
+        for member in ("logGroupName", "logGroupIdentifier", "resourceIdentifier")]
+    # A stream is in the group an ARN names, and a request naming it by no member of the row names none of that row.
+    stream = {"type": "log-stream", "fill": {"LogGroupName": "logGroupName", "LogStreamName": "logStreamName"},
+              "unless": {"logGroupName": [None]}}
+    assert r.with_logs_group_members([stream], "logs:GetLogEvents", {
+        "logGroupName": "logGroupName", "logGroupIdentifier": "logGroupIdentifier"}) == [
+        {"type": "log-stream", "fill": {"LogGroupName": member, "LogStreamName": "logStreamName"},
+         "unless": {member: [None]}, "arnOf": {member: "log-group"}}
+        for member in ("logGroupName", "logGroupIdentifier")]
+    # A resource read otherwise, or of another service, is as read.
+    by_identifier = [{"type": "log-group", "fill": {"LogGroupName": "logGroupIdentifier"}}]
+    assert r.with_logs_group_members(by_identifier, "logs:GetTransformer", members) == by_identifier
+    assert r.with_logs_group_members([group], "other:StartQuery", members) == [group]
+
+
 def test_a_task_token_a_poll_answers_names_the_types_of_the_action_through_the_service():
     # Simple Workflow's RespondDecisionTaskCompleted sends the `taskToken` of the task PollForDecisionTask gave.
     workflow = {"metadata": {"apiVersion": "2012-01-25", "protocol": "json"}, "shapes": {

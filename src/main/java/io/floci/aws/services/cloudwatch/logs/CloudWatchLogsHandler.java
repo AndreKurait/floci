@@ -1018,22 +1018,32 @@ public class CloudWatchLogsHandler {
 
     private String resolveLogStreamName(String name) {
         String prefix = ":" + CloudWatchLogsResourceType.LOG_STREAM.prefix();
-        if (name != null && name.contains(prefix)) {
+        if (isLogGroupArn(name) && name.contains(prefix)) {
             return name.substring(name.indexOf(prefix) + prefix.length());
         }
         return name;
     }
 
+    /**
+     * The log group's name from its ARN, or the value itself when it is no such ARN: one that merely holds
+     * {@code :log-group:} is an invalid name, never the name after it, which IAM did not read there.
+     */
     static String extractLogGroupNameFromArn(String arn) {
-        String prefix = ":" + CloudWatchLogsResourceType.LOG_GROUP.prefix();
-        if (arn != null && arn.contains(prefix)) {
-            String name = arn.substring(arn.indexOf(prefix) + prefix.length());
-            if (name.endsWith(":*")) {
-                name = name.substring(0, name.length() - 2);
-            }
-            return name;
+        if (!isLogGroupArn(arn)) {
+            return arn;
         }
-        return arn;
+        String name = AwsArnUtils.parse(arn).resource()
+                .substring(CloudWatchLogsResourceType.LOG_GROUP.prefix().length());
+        return name.endsWith(":*") ? name.substring(0, name.length() - 2) : name;
+    }
+
+    /** Whether the value is the ARN of a log group, or of a stream in one. */
+    private static boolean isLogGroupArn(String value) {
+        if (!AwsArnUtils.isArnFor(value, "logs")) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+        return arn.hasPublishedPartition() && arn.resource().startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix());
     }
 
     // ──────────────────────────── Helpers ────────────────────────────

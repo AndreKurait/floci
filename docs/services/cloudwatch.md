@@ -571,11 +571,15 @@ The bare-colon spelling is a client-compatibility tolerance: the
 [AWS reference](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_StartQuery.html#CWL-StartQuery-request-logGroupIdentifiers)
 documents the canonical ARN, not that spelling. This tolerance does not change other APIs' ARN handling.
 
-With IAM enforcement on, `GetQueryResults` is authorized on each log group the query reads, as the Service
-Authorization Reference lists `log-group` for it, one deleted since included. A policy may write a log group's ARN with
-or without the trailing `:*`, as for every CloudWatch Logs action but `TagResource`, `UntagResource`,
+With IAM enforcement on, `StartQuery` is authorized on each log group it names, by `logGroupName`, `logGroupNames` or
+`logGroupIdentifiers`, and `GetQueryResults` on each log group the query reads, one deleted since included, as the
+Service Authorization Reference lists `log-group` for both. `FilterLogEvents`, `GetLogEvents`, `DescribeLogStreams`
+and `GetLogGroupFields` are authorized on the group `logGroupIdentifier` names as on the one `logGroupName` names, and
+`AssociateKmsKey` and `DisassociateKmsKey` on the one `resourceIdentifier` names. A policy may write a log group's ARN
+with or without the trailing `:*`, as for every CloudWatch Logs action but `TagResource`, `UntagResource`,
 `ListTagsForResource`, `CreateLogStream` and `DeleteLogStream`. `StopQuery` has no resource type and is authorized
-on `*`.
+on `*`. A request names a log group by a complete Logs ARN or by its name: a value that merely holds `:log-group:` is
+read as a name, which no log group has.
 
 `StartQuery` / `GetQueryResults` / `StopQuery` run a **subset** of the Logs Insights
 query language. As on AWS, `StartQuery` rejects a `queryString` longer than 10,000 characters

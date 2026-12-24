@@ -23212,14 +23212,16 @@
             "action": "logs:AssociateKmsKey",
             "call": "logs:AssociateKmsKey",
             "members": {
-              "logGroupName": "LogGroupName"
+              "logGroupName": "LogGroupName",
+              "resourceIdentifier": "LogGroupName"
             }
           },
           {
             "action": "logs:DisassociateKmsKey",
             "call": "logs:DisassociateKmsKey",
             "members": {
-              "logGroupName": "LogGroupName"
+              "logGroupName": "LogGroupName",
+              "resourceIdentifier": "LogGroupName"
             }
           },
           {
@@ -23400,7 +23402,8 @@
         "read": {
           "call": "logs:DescribeLogStreams",
           "members": {
-            "logGroupName": "LogGroupName"
+            "logGroupName": "LogGroupName",
+            "logGroupIdentifier": "LogGroupName"
           }
         },
         "delete": {

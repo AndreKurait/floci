@@ -8,7 +8,10 @@ import jakarta.inject.Inject;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * What IAM asks CloudWatch Logs of the resources a request names: the caller's delivery of the id it was created
@@ -21,6 +24,9 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
     private static final String NAMESPACE = "logs";
     private static final String LOG_GROUP = CloudWatchLogsResourceType.LOG_GROUP.prefix();
     private static final String ALL_STREAMS = ":*";
+    /** A log group's ARN that ends in {@code :*} or {@code :}, or a stream's whose group is given so. */
+    private static final Pattern SUFFIXED_GROUP = Pattern.compile("(.*:" + LOG_GROUP + "[^:]+):\\*?(:"
+            + CloudWatchLogsResourceType.LOG_STREAM.prefix() + ".*)?");
 
     private final CloudWatchLogsService logs;
     private final CloudWatchLogsCrossAccountService destinations;
@@ -50,6 +56,14 @@ public class CloudWatchLogsStoredResourceArns implements StoredResourceArns {
         } catch (AwsException notFound) {
             return Optional.empty();
         }
+    }
+
+    /** The log group's ARN without the {@code :*} or {@code :} its handlers drop from one a request gives. */
+    @Override
+    public Optional<String> spelled(String arn) {
+        Matcher suffixed = SUFFIXED_GROUP.matcher(arn);
+        return !AwsArnUtils.isArnFor(arn, NAMESPACE) || !suffixed.matches() ? Optional.empty()
+                : Optional.of(suffixed.group(1) + Objects.requireNonNullElse(suffixed.group(2), ""));
     }
 
     /**
