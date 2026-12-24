@@ -11,6 +11,8 @@ import tools.jackson.databind.JsonNode;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * CloudFormation provisioning for {@code AWS::EC2::VPCGatewayAttachment} (issue #1970).
@@ -27,6 +29,11 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
 
     /** Kind tag for the internet-gateway form — the only form with a backing model. */
     private static final String IGW_KIND = "igw";
+
+    /** Says whether a replacement a failed rollback left owed still has its detach owed. */
+    private static final String DETACH_OWED_NOTE = "detachOwed";
+    private static final String DETACH_OWED = "true";
+    private static final String DETACH_DONE = "false";
 
     private final Ec2Service ec2Service;
 
@@ -91,29 +98,62 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         }
         r.setPhysicalId(physicalId);
         ReplacementCleanup.record(r, ctx, attributesBefore);
+        // This pair may be on the list from an earlier rollback that detached it: it is attached again now.
+        ReplacementCleanup.note(r, physicalId, DETACH_OWED_NOTE, DETACH_OWED);
     }
 
     /**
      * Puts the pair the update detached back: the shared rollback names it on the resource again, and
-     * the callback detaches the replacement and attaches it.
+     * the callback detaches the replacement, then attaches the prior pair. The replacement is detached
+     * first, because attaching the prior pair while the replacement still holds its gateway or VPC fails,
+     * and a retry would then find the prior pair already attached.
+     *
+     * <p>A rollback that fails leaves the replacement owed with a note that says whether its detach is
+     * still owed: it is when that detach failed, and not when it went through and attaching the prior pair
+     * failed, so a pair someone attached since is not taken from them. A retry whose note says the detach
+     * went through does not detach again.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        ReplacementCleanup.rollback(resource, (resourceType, replacement, region) -> {
-            detachAttachment(replacement, region);
-            attachPair(resource.getPhysicalId(), region);
-        });
+        AtomicReference<String> attempted = new AtomicReference<>();
+        AtomicBoolean detachFailed = new AtomicBoolean();
+        try {
+            ReplacementCleanup.rollback(resource, (resourceType, replacement, region) -> {
+                attempted.set(replacement);
+                if (!DETACH_DONE.equals(ReplacementCleanup.noted(resource, replacement, DETACH_OWED_NOTE))) {
+                    try {
+                        detachOwedPair(replacement, region);
+                    } catch (RuntimeException failure) {
+                        detachFailed.set(true);
+                        throw failure;
+                    }
+                }
+                attachPair(resource.getPhysicalId(), region);
+            });
+        } catch (RuntimeException failure) {
+            if (attempted.get() != null) {
+                ReplacementCleanup.note(resource, attempted.get(), DETACH_OWED_NOTE,
+                        detachFailed.get() ? DETACH_OWED : DETACH_DONE);
+            }
+            throw failure;
+        }
         return true;
     }
 
     /**
      * Provision already detached the displaced pair before it attached the new one, so the commit
-     * deletes nothing: detaching it again could take the pair from a resource that attached it since.
+     * deletes nothing for it: detaching it again could take the pair from a resource that attached it
+     * since. A pair a failed rollback could not detach is noted as owed, and is detached here.
      */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) ->
-                LOG.debugv("VPC gateway attachment {0} was detached when its replacement was attached", physicalId));
+        return ReplacementCleanup.complete(resource, (resourceType, physicalId, region) -> {
+            if (!DETACH_OWED.equals(ReplacementCleanup.noted(resource, physicalId, DETACH_OWED_NOTE))) {
+                LOG.debugv("VPC gateway attachment {0} was detached when its replacement was attached", physicalId);
+                return;
+            }
+            detachOwedPair(physicalId, region);
+        });
     }
 
     @Override
@@ -146,6 +186,20 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
         }
         String[] parts = physicalId.split("\\|", 3);
         return parts.length == 3 && IGW_KIND.equals(parts[0]);
+    }
+
+    /**
+     * Detaches a pair a failed rollback may have left attached. Only an answer that the pair is not attached,
+     * or that its gateway or VPC is gone, counts as done: any other failure leaves the pair owed for the retry.
+     */
+    private void detachOwedPair(String physicalId, String region) {
+        if (!isPair(physicalId)) {
+            return;
+        }
+        String[] parts = physicalId.split("\\|", 3);
+        CfnDeletes.safeDelete("VPC gateway attachment", physicalId,
+                () -> ec2Service.detachInternetGateway(region, parts[2], parts[1]),
+                "Gateway.NotAttached", "InvalidInternetGatewayID.NotFound", "InvalidVpcID.NotFound");
     }
 
     /** Detaches the pair encoded in a physical id, ignoring ids this provisioner did not write. */
