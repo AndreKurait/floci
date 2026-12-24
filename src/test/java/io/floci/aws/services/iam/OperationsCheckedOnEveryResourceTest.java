@@ -13,7 +13,9 @@ import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.BiPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -42,11 +44,66 @@ class OperationsCheckedOnEveryResourceTest {
             entry("ses:ListReputationEntities", "lists resources of any type, AWS requires a tenant, which none names"),
             entry("sso-oauth:CreateToken", "answered without credentials, so no policy decides it"));
 
+    /**
+     * The types an action requires that no row of its operation reads, by the operation. Glue's list what a catalog or
+     * a database holds. AWS's policy for Athena allows {@code glue:GetDatabases} on one database alone
+     * (<a href="https://docs.aws.amazon.com/athena/latest/ug/fine-grained-access-to-glue-resources.html">Athena User
+     * Guide</a>), so a check on every one could refuse what AWS allows. Bedrock's lists the tags of the resource its
+     * ARN gives, and Floci keeps none of the types left out.
+     */
+    private static final Map<String, String> PARTLY_READ = Map.of(
+            "bedrock:ListTagsForResource", "advanced-prompt-optimization-job, model-copy-job, smart-router",
+            "glue:GetConnections", "connection",
+            "glue:GetDatabases", "database",
+            "glue:GetTables", "table",
+            "glue:GetUserDefinedFunctions", "userdefinedfunction",
+            "glue:SearchTables", "database, table");
+
     /** An operation's name as a handler that dispatches by it spells it. */
     private static final Pattern NAME = Pattern.compile("\"([A-Z]\\w+)\"");
 
     @Test
     void everyServedOperationCheckedOnEveryResourceIsReviewed() throws Exception {
+        assertEquals(new TreeSet<>(REVIEWED.keySet()), served((operation, row) -> !row.path("types").isEmpty()
+                        && row.path("resources").isEmpty() && !row.has("targets")),
+                "read the resource these name with a rule of regen_iam_request_resources.py, or list them with the "
+                        + "reason; remove those the table reads now");
+    }
+
+    /**
+     * A policy for one of several resources an action requires decides an operation only while the table reads that one
+     * too. The types come from the vendored Service Authorization Reference, for the namespaces it is granted.
+     */
+    @Test
+    void everyServedOperationCheckedOnPartOfWhatItsActionRequiresIsReviewed() throws Exception {
+        JsonNode required = JacksonConfig.jsonMapper().readTree(Files.readString(
+                Path.of("tools/aws/sources/required-resource-types.json"))).path("namespaces");
+        Map<String, String> missing = new TreeMap<>();
+        Set<String> served = served((operation, row) -> {
+            String[] action = row.path("action").asString().split(":", 2);
+            Set<String> types = new TreeSet<>();
+            required.path(action[0]).path("actions").path(action[1]).forEach(type -> {
+                if (type.asString().endsWith("*")) {
+                    types.add(type.asString().substring(0, type.asString().length() - 1));
+                }
+            });
+            for (String part : new String[]{"resources", "makes"}) {
+                row.path(part).forEach(resource -> {
+                    types.remove(resource.path("type").asString(""));
+                    resource.path("types").forEach(type -> types.remove(type.asString()));
+                });
+            }
+            missing.put(operation, String.join(", ", types));
+            return !types.isEmpty() && !row.path("resources").isEmpty();
+        });
+        missing.keySet().retainAll(served);
+
+        assertEquals(new TreeMap<>(PARTLY_READ), missing, "read the types these leave out with a rule of "
+                + "regen_iam_request_resources.py, or list them with the reason; remove those the table reads now");
+    }
+
+    /** The operations Floci serves of those {@code asked} takes, by their name and their row of the table. */
+    private static Set<String> served(BiPredicate<String, JsonNode> asked) throws Exception {
         Set<String> scopes = RestControllerCatalogTest.scopes();
         Set<String> routed = new HashSet<>();
         read("rest-routes.json").path("models").forEach(model -> {
@@ -55,24 +112,18 @@ class OperationsCheckedOnEveryResourceTest {
                 model.path("operations").propertyNames().forEach(name -> routed.add(scope + ":" + name));
             }
         });
-        Set<String> served = servedRoutes(scopes);
+        Set<String> routes = servedRoutes(scopes);
         Set<String> names = namesInHandlers();
 
-        Set<String> unread = new TreeSet<>();
+        Set<String> served = new TreeSet<>();
         read("iam-request-resources.json").path("operations").properties().forEach(operation -> {
-            JsonNode row = operation.getValue();
-            if (row.path("types").isEmpty() || !row.path("resources").isEmpty() || row.has("targets")) {
-                return;
-            }
             String name = operation.getKey();
-            if (routed.contains(name) ? served.contains(name)
-                    : names.contains(name.substring(name.indexOf(':') + 1))) {
-                unread.add(name);
+            if (asked.test(name, operation.getValue()) && (routed.contains(name) ? routes.contains(name)
+                    : names.contains(name.substring(name.indexOf(':') + 1)))) {
+                served.add(name);
             }
         });
-
-        assertEquals(new TreeSet<>(REVIEWED.keySet()), unread, "read the resource these name with a rule of "
-                + "regen_iam_request_resources.py, or list them with the reason; remove those the table reads now");
+        return served;
     }
 
     /** The operations of the scopes' models whose route a controller serves. */
