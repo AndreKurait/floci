@@ -79,6 +79,7 @@ class BackupIntegrationTest {
                 Arc.container().instance(RegionResolver.class).get(),
                 Arc.container().instance(ObjectMapper.class).get(),
                 Arc.container().instance(SnsService.class).get(),
+                Arc.container().instance(BackupTopicAccess.class).get(),
                 time.clock(), time.newScheduler()), BackupService.class);
     }
 

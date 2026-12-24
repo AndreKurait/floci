@@ -15,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -45,7 +46,7 @@ class BackupServiceTimingTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(COMPLETION_DELAY_SECONDS);
         return new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(),
-                mock(SnsService.class), time.clock(), time.newScheduler());
+                mock(SnsService.class), allowing(BackupTopicAccess.class), time.clock(), time.newScheduler());
     }
 
     private BackupJob startJob() {

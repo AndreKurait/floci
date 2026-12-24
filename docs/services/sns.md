@@ -128,6 +128,8 @@ is published to the topic until the key is enabled again:
   encrypted topic: a statement that allows EventBridge only under one of them does not match.
 - CloudWatch alarm actions (`cloudwatch.amazonaws.com`), for the alarm's ARN and account. An alarm action the key
   policy does not allow is logged and not published.
+- AWS Backup vault notifications (`backup.amazonaws.com`), for the vault's ARN and account. A notification the topic's
+  policy or its key's does not allow is logged and not published (see [Backup](backup.md#not-yet-supported)).
 - API Gateway integrations: checked as the role the integration's credentials name, or as the caller where they pass it
   through.
 - Step Functions `Publish` tasks and EventBridge Scheduler's universal `sns:publish` target publish as the role the
@@ -160,7 +162,7 @@ is published to the topic until the key is enabled again:
   request is published as. That it needs the key is inferred from the principal making the publish.
 
 Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: the on-failure
-destination of a stream event source mapping (`StreamBatchFailures`), AWS Backup vault notifications,
+destination of a stream event source mapping (`StreamBatchFailures`),
 Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event notifications, account events, IAM delegation
 notices, the other event sources of the guide's table (CodeCommit, DMS,
 Directory Service, DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery

@@ -563,6 +563,10 @@ Where Floci differs or does not check:
   `RESTORE_JOB_*` and `COPY_JOB_*` events -- is stored and reported by
   `GetBackupVaultNotifications` but never published. A failed publish (for example, a topic that does not
   exist) is logged and dropped without affecting the job.
+  With IAM enforcement on, the topic's access policy has to let `backup.amazonaws.com` publish
+  (`sns:Publish`), as the
+  [developer guide](https://docs.aws.amazon.com/aws-backup/latest/devguide/backup-notifications.html) requires,
+  and so does the key policy of an encrypted topic. Otherwise the message is logged and dropped too.
 - Restore jobs (`StartRestoreJob`, `DescribeRestoreJob`, `ListRestoreJobs`)
 - Copy jobs (`StartCopyJob`, `DescribeCopyJob`, `ListCopyJobs`)
 - Report jobs (`StartReportJob`, `DescribeReportJob`, `ListReportJobs`): report plans are

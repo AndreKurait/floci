@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -33,7 +34,7 @@ class BackupVaultLockServiceTest {
     void lockVault() {
         service = new BackupService(new InMemoryStorageFactory(ACCOUNT),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), new RegionResolver(REGION, ACCOUNT),
-                JacksonConfig.jsonMapper(), mock(SnsService.class), clock);
+                JacksonConfig.jsonMapper(), mock(SnsService.class), allowing(BackupTopicAccess.class), clock);
         service.createBackupVault(VAULT, null, null, Map.of(), REGION);
         service.putBackupVaultLockConfiguration(VAULT, REGION, 7L, 30L, GRACE_PERIOD.toDays());
     }

@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -203,6 +204,6 @@ class BackupDeletedPlanServiceTest {
 
     private static BackupService service(StorageFactory storage, EmulatorConfig config) {
         return new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(),
-                mock(SnsService.class));
+                mock(SnsService.class), allowing(BackupTopicAccess.class));
     }
 }

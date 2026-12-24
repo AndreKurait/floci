@@ -69,6 +69,7 @@ public class BackupService {
 
     private final RegionResolver regionResolver;
     private final SnsService snsService;
+    private final BackupTopicAccess topicAccess;
     private final int jobCompletionDelaySeconds;
     private final ObjectMapper objectMapper;
 
@@ -86,13 +87,13 @@ public class BackupService {
 
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-                         ObjectMapper objectMapper, SnsService snsService) {
-        this(storageFactory, config, regionResolver, objectMapper, snsService, Clock.systemUTC());
+                         ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, Clock.systemUTC());
     }
 
     BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-                  ObjectMapper objectMapper, SnsService snsService, Clock clock) {
-        this(storageFactory, config, regionResolver, objectMapper, snsService, clock,
+                  ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess, Clock clock) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, clock,
                 Executors.newSingleThreadScheduledExecutor(r -> {
                     Thread t = new Thread(r, "backup-job-scheduler");
                     t.setDaemon(true);
@@ -102,7 +103,7 @@ public class BackupService {
 
     /** For tests that decide when a job's delays elapse: the clock and the scheduler the jobs run on. */
     BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
-                  ObjectMapper objectMapper, SnsService snsService, Clock clock,
+                  ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess, Clock clock,
                   ScheduledExecutorService scheduler) {
         this.clock = clock;
         this.scheduler = scheduler;
@@ -116,6 +117,7 @@ public class BackupService {
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.snsService = snsService;
+        this.topicAccess = topicAccess;
         this.jobCompletionDelaySeconds = config.services().backup().jobCompletionDelaySeconds();
     }
 
@@ -1139,24 +1141,34 @@ public class BackupService {
             notificationStore.get(notificationKey)
                     .filter(n -> n.getBackupVaultEvents() != null
                             && n.getBackupVaultEvents().contains("BACKUP_JOB_COMPLETED"))
-                    .ifPresent(n -> snsService.publish(n.getSnsTopicArn(), null, null,
-                            "An AWS Backup job was completed successfully. Recovery point ARN: "
-                                    + job.getRecoveryPointArn() + ". Resource ARN : " + job.getResourceArn()
-                                    + ". BackupJob ID : " + job.getBackupJobId(),
-                            "Notification from AWS Backup",
-                            // AWS's documented "Backup job completed" example; subscription
-                            // filter policies match on these.
-                            Map.of("EventType", new MessageAttributeValue("BACKUP_JOB", "String"),
-                                    "State", new MessageAttributeValue("COMPLETED", "String"),
-                                    "AccountId", new MessageAttributeValue(job.getAccountId(), "String"),
-                                    "Id", new MessageAttributeValue(job.getBackupJobId(), "String"),
-                                    "StartTime", new MessageAttributeValue(DateTimeFormatter.ISO_INSTANT
-                                            .format(Instant.ofEpochSecond(job.getCreationDate())), "String")),
-                            AwsArnUtils.regionOrDefault(n.getSnsTopicArn(), region)));
+                    .ifPresent(n -> publishJobCompleted(job, vaultName, region, n.getSnsTopicArn()));
         } catch (Exception e) {
             LOG.warnv(e, "Failed to publish BACKUP_JOB_COMPLETED for job {0} in vault {1}",
                     job.getBackupJobId(), vaultName);
         }
+    }
+
+    private void publishJobCompleted(BackupJob job, String vaultName, String region, String topicArn) {
+        Optional<String> refusal = topicAccess.refusal(topicArn, job.getBackupVaultArn(), job.getAccountId());
+        if (refusal.isPresent()) {
+            LOG.warnv("BACKUP_JOB_COMPLETED for job {0} in vault {1} not published to {2}: {3}",
+                    job.getBackupJobId(), vaultName, topicArn, refusal.get());
+            return;
+        }
+        snsService.publish(topicArn, null, null,
+                "An AWS Backup job was completed successfully. Recovery point ARN: "
+                        + job.getRecoveryPointArn() + ". Resource ARN : " + job.getResourceArn()
+                        + ". BackupJob ID : " + job.getBackupJobId(),
+                "Notification from AWS Backup",
+                // AWS's documented "Backup job completed" example; subscription
+                // filter policies match on these.
+                Map.of("EventType", new MessageAttributeValue("BACKUP_JOB", "String"),
+                        "State", new MessageAttributeValue("COMPLETED", "String"),
+                        "AccountId", new MessageAttributeValue(job.getAccountId(), "String"),
+                        "Id", new MessageAttributeValue(job.getBackupJobId(), "String"),
+                        "StartTime", new MessageAttributeValue(DateTimeFormatter.ISO_INSTANT
+                                .format(Instant.ofEpochSecond(job.getCreationDate())), "String")),
+                AwsArnUtils.regionOrDefault(topicArn, region));
     }
 
     private void abortJob(String jobId) {

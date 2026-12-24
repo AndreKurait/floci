@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,7 +51,7 @@ class BackupVaultTagLockTest {
         when(storage.create(eq("backup"), anyString(), any())).thenAnswer(call ->
                 "backup-vaults.json".equals(call.getArgument(1)) ? vaultStore : AccountAwareStorageBackend.inMemory(ACCOUNT));
         service = new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(),
-                mock(SnsService.class));
+                mock(SnsService.class), allowing(BackupTopicAccess.class));
     }
 
     @AfterEach
