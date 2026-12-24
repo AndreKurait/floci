@@ -408,6 +408,16 @@ public final class ReplacementCleanup {
         return attributes;
     }
 
+    /** Takes {@code heldByOthers}, the physical IDs other resources of the stack hold by now, off the delete list. */
+    static void release(StackResource r, Set<String> heldByOthers) {
+        ObjectNode cleanup = read(r);
+        if (cleanup == null) {
+            return;
+        }
+        heldByOthers.forEach(physicalId -> removeDisplaced(cleanup, physicalId));
+        write(r, cleanup);
+    }
+
     /** Whether the cleanup deletes the entity: not the resource's live one, nor under Retain a displaced one. */
     private static boolean isOwed(JsonNode entry, String liveEntityId, boolean retain) {
         String physicalId = JsonNodes.asText(entry.path("physicalId"), null);

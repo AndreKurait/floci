@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Routes each CloudFormation resource to the per-service provisioner that owns its type, through
@@ -660,6 +661,24 @@ public class CfnResourceDispatcher {
         refusal.ifPresent(reason -> {
             throw new AwsException("AccessDenied", reason, 403);
         });
+    }
+
+    /**
+     * Has the cleanup of {@code resource} keep what another resource of {@code stack} took over from it: two webhooks
+     * that change names in one update, where the old name of the first is the new one of the second.
+     */
+    public void releaseTakenOver(StackResource resource, Stack stack) {
+        String type = resource.getResourceType();
+        if (!ReplacementCleanup.hasReplacement(resource)
+                || registry.forType(type).filter(owner -> owner.writesOverExisting(type)).isEmpty()) {
+            return;
+        }
+        ReplacementCleanup.release(resource, stack.resourcesSnapshot().values().stream()
+                .filter(peer -> peer != resource && type.equals(peer.getResourceType()) && peer.getPhysicalId() != null
+                        && !"DELETE_COMPLETE".equals(peer.getStatus())
+                        && !isStub(peer.getPhysicalId(), peer.getAttributes()))
+                .map(StackResource::getPhysicalId)
+                .collect(Collectors.toSet()));
     }
 
     /**

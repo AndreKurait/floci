@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -86,6 +86,36 @@ class CodePipelineWebhookRollbackCfnIntegrationTest {
         assertRenamedWebhooks(newName);
     }
 
+    // Catches: the cleanup of a renamed webhook deleted the old name although another resource had it by then.
+    @Test
+    void aWebhookNameHandedToAnotherResourceInTheSameUpdateStaysWithIt() {
+        stack.create(template("cfn-rename-a", NARROW_RANGE, "refs/heads/main",
+                secondHook("cfn-rename-b")));
+
+        stack.update(template("cfn-rename-c", NARROW_RANGE, "refs/heads/main",
+                secondHook("cfn-rename-a")), "UPDATE_COMPLETE");
+
+        assertRenamedWebhooks("cfn-rename-a", "cfn-rename-c");
+    }
+
+    private static String secondHook(String name) {
+        return """
+                , "Second": {
+                  "Type": "AWS::CodePipeline::Webhook",
+                  "DependsOn": "Hook",
+                  "Properties": {
+                    "Name": "%s",
+                    "Authentication": "UNAUTHENTICATED",
+                    "AuthenticationConfiguration": {},
+                    "Filters": [{"JsonPath": "$.ref"}],
+                    "TargetAction": "Source",
+                    "TargetPipeline": "release-pipeline",
+                    "TargetPipelineVersion": 1
+                  }
+                }
+                """.formatted(name);
+    }
+
     private static void assertRenamedWebhooks(String... names) {
         given()
             .header("X-Amz-Target", "CodePipeline_20150709.ListWebhooks")
@@ -93,7 +123,7 @@ class CodePipelineWebhookRollbackCfnIntegrationTest {
             .body("{}")
         .when().post("/").then()
             .statusCode(200)
-            .body("webhooks.definition.name.findAll { it.startsWith('cfn-rename-') }", contains(names));
+            .body("webhooks.definition.name.findAll { it.startsWith('cfn-rename-') }", containsInAnyOrder(names));
     }
 
     private static String template(String name, String range, String branch, String failing) {

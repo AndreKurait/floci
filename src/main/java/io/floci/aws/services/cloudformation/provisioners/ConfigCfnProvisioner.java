@@ -42,6 +42,11 @@ public class ConfigCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean writesOverExisting(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         JsonNode resolved = ctx.engine().resolveNode(props);
         if (!resolved.path("Source").isObject()) {

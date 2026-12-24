@@ -121,6 +121,15 @@ public interface CfnResourceProvisioner {
         return false;
     }
 
+    /**
+     * Whether a create of {@code resourceType} writes over an entity that already has the physical ID, so that a
+     * resource can take the entity another one of its stack leaves. The cleanup of the other one then keeps it.
+     * Only for a type whose physical ID names one entity on its own.
+     */
+    default boolean writesOverExisting(String resourceType) {
+        return false;
+    }
+
     /** Read-only identifier properties accepted when importing an existing resource. */
     default Set<String> importIdentifiers(String resourceType) {
         return Set.of();

@@ -63,6 +63,11 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean writesOverExisting(String resourceType) {
+        return "AWS::CodePipeline::Webhook".equals(resourceType);
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case "AWS::CodePipeline::Pipeline" -> provisionPipeline(r, props, ctx);

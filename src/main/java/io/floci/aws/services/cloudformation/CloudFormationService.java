@@ -5451,6 +5451,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<StackResource, String> announced = new HashMap<>();
         Map<StackResource, UpdateCleanupFailure> failed = new HashMap<>();
         for (StackResource resource : resources) {
+            dispatcher.releaseTakenOver(resource, stack);
             String cleanupPhysicalId = dispatcher.updateCleanupPhysicalId(resource);
             if (cleanupPhysicalId != null) {
                 announced.put(resource, cleanupPhysicalId);

@@ -46,6 +46,12 @@ class CloudFormationReplacementRollbackIntegrationTest {
                     .describeStreamSummary(r -> r.streamName(name)).streamDescriptionSummary(),
             List.of("ResourceNotFoundException"));
 
+    private static final Replacement CONFIG_RULE = new Replacement("Config::ConfigRule", "ConfigRuleName", """
+            "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"}
+            """, "", (stack, name) -> stack.client(ConfigClient.builder())
+            .describeConfigRules(r -> r.configRuleNames(name)).configRules(),
+            List.of("NoSuchConfigRuleException"));
+
     @InjectSpy
     KinesisService kinesisService;
 
@@ -76,6 +82,32 @@ class CloudFormationReplacementRollbackIntegrationTest {
         assertEquals(newName, CfnRequests.physicalIdUnauthenticated(stack.name(), "Subject"));
         assertNotNull(replacement.read(stack, newName), "Replacement resource after cleanup");
         assertNull(replacement.read(stack, oldName), "Original resource after cleanup");
+    }
+
+    @Test
+    void aConfigRuleNameHandedToAnotherResourceInTheSameUpdateStaysWithIt() {
+        String handedOver = stack.name() + "-a";
+        String left = stack.name() + "-b";
+        String fresh = stack.name() + "-c";
+        stack.create(rules(handedOver, left));
+
+        stack.update(rules(fresh, handedOver), "UPDATE_COMPLETE");
+
+        assertAll(
+                () -> assertNotNull(CONFIG_RULE.read(stack, fresh), "New name of the first resource"),
+                () -> assertNotNull(CONFIG_RULE.read(stack, handedOver), "Name the second resource took over"),
+                () -> assertNull(CONFIG_RULE.read(stack, left), "Name the second resource left"));
+        CfnStackWaits.deleteStack(stack.name());
+        assertNull(CONFIG_RULE.read(stack, handedOver), "Name the second resource took over, after DeleteStack");
+    }
+
+    private static String rules(String first, String second) {
+        return """
+                {"Resources": {
+                  "First": {"Type": "AWS::Config::ConfigRule", "Properties": {"ConfigRuleName": "%s", %s}},
+                  "Second": {"Type": "AWS::Config::ConfigRule", "DependsOn": "First",
+                    "Properties": {"ConfigRuleName": "%s", %s}}}}
+                """.formatted(first, CONFIG_RULE.properties(), second, CONFIG_RULE.properties());
     }
 
     @Test
@@ -265,11 +297,7 @@ class CloudFormationReplacementRollbackIntegrationTest {
     /** Types whose rename deleted the original during the update. */
     private static List<Replacement> renames() {
         return List.of(
-                new Replacement("Config::ConfigRule", "ConfigRuleName", """
-                        "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"}
-                        """, "", (stack, name) -> stack.client(ConfigClient.builder())
-                        .describeConfigRules(r -> r.configRuleNames(name)).configRules(),
-                        List.of("NoSuchConfigRuleException")),
+                CONFIG_RULE,
                 new Replacement("IoT::DomainConfiguration", "DomainConfigurationName", """
                         "ServiceType": "DATA", "Tags": [{"Key": "stack", "Value": "@stack@"}]
                         """, "", (stack, name) -> stack.client(IotClient.builder())
