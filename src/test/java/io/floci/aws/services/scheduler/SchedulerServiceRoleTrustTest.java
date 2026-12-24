@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -48,6 +49,7 @@ class SchedulerServiceRoleTrustTest {
 
     /** The schedule groups, by ARN, each role's trust policy lets Scheduler in for; a role not here does not exist. */
     private final Map<String, Set<String>> trusted = new HashMap<>();
+    private final InMemoryStorage<String, Schedule> schedules = new InMemoryStorage<>();
     private final TestTime time = TestTime.create();
     private final ServiceRoleAuthorizer serviceRoles = mock(ServiceRoleAuthorizer.class);
 
@@ -60,7 +62,7 @@ class SchedulerServiceRoleTrustTest {
         SchedulerExecutionRole executionRole = new SchedulerExecutionRole(config,
                 mock(RoleResourceAccessAuthorizer.class), serviceRoles, mock(SqsKeyAuthorizer.class),
                 mock(SnsKeyAuthorizer.class));
-        return new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+        return new SchedulerService(new InMemoryStorage<>(), schedules,
                 new RegionResolver(REGION, ACCOUNT), time.clock(), executionRole);
     }
 
@@ -136,22 +138,58 @@ class SchedulerServiceRoleTrustTest {
     }
 
     @Test
-    void theUpdateTheStackUsesToPutAScheduleBackDoesNotAskAboutARoleThatLostItsTrust() {
+    void anUpdateThatKeepsTheRoleIsNotAskedAboutItEvenWhenTheRoleWasDeleted() {
         SchedulerService service = serviceEnforcing(true);
         trusted.put(ROLE, Set.of(GROUP_ARN_PREFIX + "default"));
         service.createSchedule(request("nightly", null, "rate(1 hour)", ROLE), REGION);
         trusted.remove(ROLE);
-        ScheduleRequest paused = request("nightly", null, "rate(1 hour)", ROLE);
-        paused.setState("DISABLED");
+        ScheduleRequest keeping = request("nightly", null, "rate(2 hours)", ROLE);
+        keeping.setDescription("updated with the role gone");
 
-        assertNotAssumable(assertThrows(AwsException.class, () -> service.updateSchedule(paused, REGION)));
-        assertEquals("ENABLED", service.getSchedule("nightly", null, REGION).getState());
+        service.updateSchedule(keeping, REGION);
 
-        service.updateScheduleWithoutRoleCheck(paused, REGION);
+        Schedule updated = service.getSchedule("nightly", null, REGION);
+        assertEquals("rate(2 hours)", updated.getScheduleExpression());
+        assertEquals("updated with the role gone", updated.getDescription());
+        assertEquals(ROLE, updated.getTarget().getRoleArn());
+        assertNotAssumable(assertThrows(AwsException.class,
+                () -> service.updateSchedule(request("nightly", null, "rate(3 hours)", OTHER_ROLE), REGION)));
+    }
+
+    @Test
+    void anUpdateOfAStoredScheduleThatHasNoTargetIsAskedAboutTheRoleItNames() throws Exception {
+        SchedulerService service = serviceEnforcing(true);
+        schedules.put("schedule:" + REGION + ":default:legacy", JacksonConfig.jsonMapper().readValue("""
+                {"name":"legacy","groupName":"default","state":"DISABLED",
+                 "arn":"arn:aws:scheduler:us-east-1:000000000000:schedule/default/legacy"}
+                """, Schedule.class));
+
+        assertNotAssumable(assertThrows(AwsException.class,
+                () -> service.updateSchedule(request("legacy", null, "rate(1 hour)", ROLE), REGION)));
+
+        trusted.put(ROLE, Set.of(GROUP_ARN_PREFIX + "default"));
+        service.updateSchedule(request("legacy", null, "rate(1 hour)", ROLE), REGION);
+        assertEquals(ROLE, service.getSchedule("legacy", null, REGION).getTarget().getRoleArn());
+    }
+
+    @Test
+    void theUpdateTheStackUsesToPutAScheduleBackDoesNotAskAboutARoleThatLostItsTrust() {
+        SchedulerService service = serviceEnforcing(true);
+        trusted.put(ROLE, Set.of(GROUP_ARN_PREFIX + "default"));
+        trusted.put(OTHER_ROLE, Set.of(GROUP_ARN_PREFIX + "default"));
+        service.createSchedule(request("nightly", null, "rate(1 hour)", ROLE), REGION);
+        service.updateSchedule(request("nightly", null, "rate(2 hours)", OTHER_ROLE), REGION);
+        trusted.remove(ROLE);
+        ScheduleRequest putBack = request("nightly", null, "rate(1 hour)", ROLE);
+
+        assertNotAssumable(assertThrows(AwsException.class, () -> service.updateSchedule(putBack, REGION)));
+        assertEquals(OTHER_ROLE, service.getSchedule("nightly", null, REGION).getTarget().getRoleArn());
+
+        service.updateScheduleWithoutRoleCheck(putBack, REGION);
 
         Schedule kept = service.getSchedule("nightly", null, REGION);
-        assertEquals("DISABLED", kept.getState());
         assertEquals(ROLE, kept.getTarget().getRoleArn());
+        assertEquals("rate(1 hour)", kept.getScheduleExpression());
     }
 
     @Test

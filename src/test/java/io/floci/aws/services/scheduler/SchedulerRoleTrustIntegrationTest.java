@@ -22,8 +22,9 @@ import static org.hamcrest.Matchers.equalTo;
 
 /**
  * With IAM enforcement on, a schedule has to name an execution role that Scheduler can assume for the schedule's group,
- * and a create or update that names another is refused with a {@code ValidationException} before anything is stored,
- * as on AWS. The role's trust policy is the one the delivery of the schedule is checked against again.
+ * and a create, or an update that changes the role, naming another is refused with a
+ * {@code ValidationException} before anything is stored, as on AWS. An update that keeps the role is not asked
+ * about it. The role's trust policy is the one the delivery of the schedule is checked against again.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -103,6 +104,22 @@ class SchedulerRoleTrustIntegrationTest {
 
         get(name, null).statusCode(200).body("Target.RoleArn", equalTo(second))
                 .body("ScheduleExpression", equalTo("rate(2 days)"));
+    }
+
+    @Test
+    void anUpdateThatKeepsTheRoleIsAcceptedAfterTheRoleWasDeleted() {
+        String name = "dangling-" + suffix;
+        String role = role("dangling", trust("scheduler.amazonaws.com", null));
+        create(name, null, role, "rate(1 day)").statusCode(200);
+        EnforcementFixtures.removeRole(baseUri.getPort(), EnforcementFixtures.auth(account, "iam"),
+                role.substring(role.lastIndexOf('/') + 1));
+
+        update(name, null, role, "rate(2 days)").statusCode(200);
+
+        get(name, null).statusCode(200).body("Target.RoleArn", equalTo(role))
+                .body("ScheduleExpression", equalTo("rate(2 days)"));
+        update(name, null, "arn:aws:iam::" + account + ":role/not-there-" + suffix, "rate(3 days)")
+                .statusCode(400).body("message", equalTo(NOT_ASSUMABLE));
     }
 
     @Test

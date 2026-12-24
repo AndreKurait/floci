@@ -365,7 +365,7 @@ public class SchedulerService implements StoredResourceArns {
         updated.setLastModificationDate(now);
         updated.setLastFiredAt(existing.getLastFiredAt());
 
-        if (checkRole) {
+        if (checkRole && changesRole(existing, updated)) {
             requireAssumableRole(updated);
         }
         scheduleStore.put(key, updated);
@@ -491,6 +491,16 @@ public class SchedulerService implements StoredResourceArns {
                     refusal.get());
             throw new AwsException("ValidationException", ROLE_NOT_ASSUMABLE, 400);
         }
+    }
+
+    /**
+     * Whether an update names another role than the schedule has. Only then is the role asked about: AWS accepts an
+     * update that keeps the role even after the role was deleted, and asks again when a delivery is made. A stored
+     * schedule that has no target holds no role, so an update that names one is asked about it.
+     */
+    private static boolean changesRole(Schedule existing, Schedule updated) {
+        return existing.getTarget() == null
+                || !Objects.equals(existing.getTarget().getRoleArn(), updated.getTarget().getRoleArn());
     }
 
     private String resolveAndValidateGroup(String groupName) {

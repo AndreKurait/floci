@@ -79,9 +79,11 @@ schedule's `RoleArn`, which must be allowed the target's request as a direct cal
 distribution), `redshift-data:ExecuteStatement` or `redshift-data:BatchExecuteStatement` request. An ECS target needs
 `ecs:RunTask` and `iam:PassRole` on the roles the task runs with. A refusal is an
 `AccessDeniedException`, a universal target's its service's own access denied error (below), and is
-not retried. `CreateSchedule` and `UpdateSchedule` refuse a role that does not exist or does not trust
-`scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`, with a `ValidationException`
-and store nothing. A role that stops trusting it after that delivers nothing and leaves nothing in the
+not retried. `CreateSchedule`, and `UpdateSchedule` when it names another role than the schedule has, refuse
+a role that does not exist or does not trust `scheduler.amazonaws.com`, with the schedule group's ARN as
+`aws:SourceArn`, with a `ValidationException` and store nothing. An update that keeps the role is not asked
+about it, so a schedule whose role was deleted can still be updated. A role that stops trusting it after that
+delivers nothing and leaves nothing in the
 dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
