@@ -4716,7 +4716,8 @@ A policy that denies everyone doesn't lock the root out. It still calls `GetBuck
 `PutBucketPolicy` and `DeleteBucketPolicy` on its account's bucket, and `GetQueueUrl`,
 `GetQueueAttributes` and `SetQueueAttributes` on its account's queue, the actions that AWS's
 `S3UnlockBucketPolicy` and `SQSUnlockQueuePolicy` leave it for that. An SCP or a VPC endpoint
-policy can still refuse them.
+policy can still refuse them. The same holds wherever one of these calls is decided, including a
+check a service makes for the signed caller or for a second resource of the request.
 
 ### Bypass rules
 

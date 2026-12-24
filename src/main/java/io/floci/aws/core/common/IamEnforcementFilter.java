@@ -2121,9 +2121,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     : ResourceAccountRelationship.CROSS_ACCOUNT;
             // The owner's root calls these past the resource's policy, which only the endpoint's policy and the
             // Organizations policies, both still checked below, can refuse it.
-            boolean pastPolicy = accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT && principal != null
-                    && IamAuthorizedActions.rootPastPolicy(principal.arn(), action);
-            List<String> effectiveResourcePolicies = policyDocs.isEmpty() || pastPolicy ? null : policyDocs;
+            List<String> effectiveResourcePolicies = policyDocs.isEmpty()
+                    || rootPastPolicy(principal, accountRelationship, action) ? null : policyDocs;
 
             List<Map<String, List<String>>> batchContexts = "dynamodb".equals(credentialScope)
                     ? conditionContextResolver.dynamoDbBatchConditionContexts(action, ctx, resource) : null;
@@ -3959,17 +3958,21 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         RequestConnection routedConnection = routed(connection, action, calledIn);
         IamConditionContextResolver.putConnectionKeys(effectiveContext, routedConnection, action);
         RequestPrincipal principal = RequestPrincipal.caller(caller.arns().orElse(null));
-        ResourcePolicyDecision policyDecision = effectiveDecision != null ? effectiveDecision
-                : IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
-                        policyDocs.isEmpty() ? null : policyDocs, principal, action, resource, effectiveContext),
-                        !policyDocs.isEmpty(), resource);
-        effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator, policyDecision,
-                principal, action, operationAction, resource, effectiveContext, request == null ? null : () -> request);
-
         ResourceAccountRelationship accountRelationship = effectiveOwnerAccountId == null
                 || accountId.equals(effectiveOwnerAccountId)
                 ? ResourceAccountRelationship.SAME_ACCOUNT
                 : ResourceAccountRelationship.CROSS_ACCOUNT;
+        // The owner's root calls these past the policies decided here, as in firstDenial: only the endpoint's policy
+        // and the Organizations policies, both still decided below, can refuse it.
+        List<String> decidedPolicies = policyDocs == null || policyDocs.isEmpty()
+                || rootPastPolicy(principal, accountRelationship, action) ? null : policyDocs;
+        ResourcePolicyDecision policyDecision = effectiveDecision != null ? effectiveDecision
+                : IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                        decidedPolicies, principal, action, resource, effectiveContext),
+                        decidedPolicies != null, resource);
+        effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator, policyDecision,
+                principal, action, operationAction, resource, effectiveContext, request == null ? null : () -> request);
+
         if (resourceGrantRequired && effectiveDecision == ResourcePolicyDecision.NEUTRAL
                 && !caller.context().explicitDenyOnly()) {
             effectiveDecision = ResourcePolicyDecision.EXPLICIT_DENY;
@@ -3980,6 +3983,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return new Decided(withEndpointPolicy(evaluator.explain(caller.context(), effectiveDecision,
                 accountRelationship, action, resource, effectiveContext), routedConnection, principal, action,
                 resource, effectiveContext), effectiveOwnerAccountId);
+    }
+
+    /**
+     * Whether {@code principal} is the root of the account that owns the resource ({@code accountRelationship}) calling
+     * an action it makes past the resource's policy ({@link IamAuthorizedActions#rootPastPolicy}).
+     */
+    private static boolean rootPastPolicy(RequestPrincipal principal, ResourceAccountRelationship accountRelationship,
+                                          String action) {
+        return accountRelationship == ResourceAccountRelationship.SAME_ACCOUNT && principal != null
+                && IamAuthorizedActions.rootPastPolicy(principal.arn(), action);
     }
 
     /**
