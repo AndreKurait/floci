@@ -2819,6 +2819,30 @@ class EmrServerlessSparkRunnerTest {
         runs.verify(logStreamer).writingAsSession("123456789012", null);
     }
 
+    // Catches: a session that ends with the driver, before the lines it wrote last have been written with it.
+    @Test
+    void aRunsSessionEndsAfterItsLastLogLines() {
+        LambdaExecutionRoleCredentials credentials = giving(new SessionCreds("ASIARUN", "secret", "token"));
+
+        runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS), credentials)
+                .run(job(new SparkJobRunner.CloudWatchLogs("/aws/emr-serverless", "stdout", "stderr")), progress);
+
+        ArgumentCaptor<Runnable> end = ArgumentCaptor.forClass(Runnable.class);
+        verify(logStreamer).afterLastLines(end.capture());
+        verify(credentials, never()).unregister(any(), any());
+        end.getValue().run();
+        verify(credentials).unregister("123456789012", "ASIARUN");
+    }
+
+    @Test
+    void aRunWithoutCloudWatchLogsEndsItsSessionAtOnce() {
+        LambdaExecutionRoleCredentials credentials = giving(new SessionCreds("ASIARUN", "secret", "token"));
+
+        runner(mock(ContainerBuilder.class, RETURNS_DEEP_STUBS), credentials).run(job(Duration.ZERO), progress);
+
+        verify(credentials).unregister("123456789012", "ASIARUN");
+    }
+
     @Test
     void withoutCloudWatchLogStreamsTheDriversOutputGoesOnlyToFlocisLog() {
         runner().run(job(Duration.ZERO), progress);
