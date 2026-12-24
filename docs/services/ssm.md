@@ -674,6 +674,11 @@ they return `UnsupportedOperation` rather than ignoring the requested selection.
 version sets for it: `allowedValues`, `allowedPattern` (the whole value has to match), `minChars`, `maxChars`,
 `minItems` and `maxItems`. A value outside them is refused with `InvalidParameters`.
 
+`SendCommand` takes either `InstanceIds` or `Targets` with the key `InstanceIds`, also written `instanceids` as in the
+Run Command guide. A target's values are node IDs. A command whose targets name no managed node ends at once as
+`Success` with the details `NoInstancesInTag`, as on AWS. Tags, resource groups and `*` as targets return
+`UnsupportedOperation`: they name no node that IAM enforcement could check.
+
 By default, `SendCommand` requires a registered managed node. Execution requires
 a running SSM agent; commands wait for delivery while it is stopped. Floci delivers the selected Command document through the agent's `ssmmessages`
 channel. The agent executes its own plugins and reports their output and status.

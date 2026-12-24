@@ -7663,7 +7663,7 @@ def node_id_members(resources: list[dict], operation: str, source: dict, types: 
                 key = node_ids_target_key(shapes, shape)
                 if key is not None:
                     added.append({"types": list(kinds), "through": f"{member}[].Values[]",
-                                  "when": {f"{member}[].Key": [key]}})
+                                  "when": {f"{member}[].Key": [key, key.lower()]}})  # Run Command's guide writes it small
             if path is not None and path not in read:
                 added.append({"types": list(kinds), "through": path})
     unique = [resource for index, resource in enumerate(added) if resource not in added[:index]]

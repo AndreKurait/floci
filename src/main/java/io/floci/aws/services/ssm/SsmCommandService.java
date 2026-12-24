@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
 import io.floci.aws.services.ssm.model.InstanceInformation;
+import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
@@ -54,6 +55,8 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
     private static final int MIN_TIMEOUT_SECONDS = 30;
     private static final int MAX_TIMEOUT_SECONDS = 2_592_000;
     private static final int MAX_INSTANCE_IDS = 50;
+    /** Both spellings that AWS documents. IAM enforcement checks the nodes of these two (iam-request-resources.json). */
+    private static final Set<String> NODE_ID_TARGETS = Set.of("InstanceIds", "instanceids");
     private static final int DEFAULT_SHELL_EXECUTION_TIMEOUT_SECONDS = 3600;
     private static final int MAX_SHELL_EXECUTION_TIMEOUT_SECONDS = 172800;
     static final int MAX_STDOUT_CHARS = 24000;
@@ -209,12 +212,17 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
             throw new AwsException("InvalidDocument", "DocumentName is required.", 400);
         }
 
+        List<SsmAssociation.Target> named = SsmJsonHandler.parseTargets(request);
+        // An empty list names no node, like none at all, and never stands for all of them.
+        List<SsmAssociation.Target> targets = named == null || named.isEmpty() ? null : named;
         List<String> instanceIds = new ArrayList<>();
         request.path("InstanceIds").forEach(n -> instanceIds.add(JsonNodes.asText(n)));
-        if (instanceIds.isEmpty()) {
+        if (targets != null) {
+            instanceIds.addAll(targetedNodes(targets, instanceIds, region));
+        } else if (instanceIds.isEmpty()) {
             throw new AwsException("InvalidInstanceId", "At least one InstanceId is required.", 400);
         }
-        if (instanceIds.size() > MAX_INSTANCE_IDS) {
+        if (request.path("InstanceIds").size() > MAX_INSTANCE_IDS) {
             throw SmithyValidationErrors.validationException(
                     "Value at 'instanceIds' failed to satisfy constraint: Member must have length less than or equal to " + MAX_INSTANCE_IDS);
         }
@@ -250,6 +258,7 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
         command.setComment(comment);
         command.setParameters(parameters);
         command.setInstanceIds(new ArrayList<>(instanceIds));
+        command.setTargets(targets);
         command.setRequestedDateTime(now);
         command.setStatus("Pending");
         command.setStatusDetails(statusDetails("Pending"));
@@ -261,8 +270,9 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
         command.setRegion(region);
         command.setExpiresAfter(now.plusSeconds((long) timeoutSeconds + executionTimeoutSeconds));
 
-        command.setStatus("InProgress");
-        command.setStatusDetails(statusDetails("InProgress"));
+        // Targets that name no managed node leave nothing to do, which AWS calls a success.
+        command.setStatus(instanceIds.isEmpty() ? "Success" : "InProgress");
+        command.setStatusDetails(instanceIds.isEmpty() ? "NoInstancesInTag" : statusDetails("InProgress"));
         commandStore.put(commandKey(region, commandId), command);
 
         // Create invocations and queue messages or directly execute against Floci EC2 containers.
@@ -307,6 +317,24 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
                     region);
         }
         return response;
+    }
+
+    /**
+     * The managed nodes that every one of {@code targets} names by its ID. A target that would reach a node without
+     * naming it is refused, because IAM enforcement checks the nodes that a request names.
+     */
+    private List<String> targetedNodes(List<SsmAssociation.Target> targets, List<String> instanceIds, String region) {
+        if (targets.stream().anyMatch(target -> target.getKey() == null || target.getKey().isEmpty()
+                || target.getValues() == null || target.getValues().isEmpty())) {
+            throw SmithyValidationErrors.validationException("Every target needs a Key and at least one of its Values.");
+        }
+        if (!instanceIds.isEmpty() || !targets.stream().allMatch(target -> NODE_ID_TARGETS.contains(target.getKey())
+                && target.getValues().stream().allMatch(SsmService::isNodeId))) {
+            throw new AwsException("UnsupportedOperation",
+                    "SendCommand supports either InstanceIds or Targets that name nodes by their IDs.", 400);
+        }
+        return describeInstanceInformation(region).stream().map(InstanceInformation::getInstanceId)
+                .filter(node -> targets.stream().allMatch(target -> target.getValues().contains(node))).toList();
     }
 
     private static int shellExecutionTimeout(Map<String, List<String>> parameters) {
@@ -1142,6 +1170,7 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
         copy.setExpiresAfter(source.getExpiresAfter());
         copy.setParameters(source.getParameters());
         copy.setInstanceIds(source.getInstanceIds() == null ? null : new ArrayList<>(source.getInstanceIds()));
+        copy.setTargets(source.getTargets());
         copy.setRequestedDateTime(source.getRequestedDateTime());
         copy.setStatus(source.getStatus());
         copy.setStatusDetails(source.getStatusDetails());
