@@ -419,18 +419,6 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     }
 
     /**
-     * {@link #registerLegacyOwner(StorageBackend, Function)} for a store whose owner takes the key and the value
-     * together, as a shadow kept under {@code <region>:<thing>:<name>} whose value names its thing: the key tells the
-     * Region, the value the name, and the thing's own entry the account.
-     */
-    public static <V> void registerLegacyOwnerByEntry(StorageBackend<String, V> store,
-                                                      BiFunction<String, V, String> owner) {
-        if (store instanceof AccountAwareStorageBackend<V> aware) {
-            aware.registerOwner(Objects.requireNonNull(owner, "owner"));
-        }
-    }
-
-    /**
      * Gives entries of {@code followers} saved before accounts, whose values name no owner, to the account owning the
      * entry of {@code leaders} they belong to, as a parameter's history belongs to its parameter: for each leader still
      * under a key with no account prefix, the follower under the key {@code followerKey} makes of that key and leader.
@@ -460,34 +448,6 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
                 following.applyRemovingLegacy(account,
                         StorageBatch.puts(ownerHasItsOwn ? Map.of() : Map.of(key, follower)), Set.of(key));
             });
-        });
-    }
-
-    /**
-     * Gives entries of {@code store} saved before accounts, whose values name no owner, to the account {@code owner}
-     * tells from the key and the value, as a tag goes to the account of what it tags: for a store whose entries
-     * belong with records kept in other stores. An entry {@code owner} gives no usable account, or the default
-     * account, stays as it is, the default account's, for a later call that knows more: several services keep
-     * records in one store and start one after the other. Where the owner already holds the key, its own stays and
-     * the old entry is dropped.
-     *
-     * <p>To be called by a store that registers no owner ({@link #registerLegacyOwner}), which would give every entry
-     * it did not know to the default account at once.
-     */
-    public static <V> void moveLegacyEntriesToKnownOwners(StorageBackend<String, V> store,
-                                                          BiFunction<String, V, String> owner) {
-        if (!(store instanceof AccountAwareStorageBackend<V> aware)) {
-            return;
-        }
-        aware.scanAllAccountsWithRawKeys().forEach((rawKey, value) -> {
-            String account = hasAccountPrefix(rawKey) || aware.isDefaultAccountScoped(rawKey)
-                    ? null : owner.apply(rawKey, value);
-            if (!AccountResolver.isAccountId(account) || account.equals(aware.defaultAccountId)) {
-                return;
-            }
-            boolean ownerHasItsOwn = aware.getForAccount(account, rawKey).isPresent();
-            aware.applyRemovingLegacy(account,
-                    StorageBatch.puts(ownerHasItsOwn ? Map.of() : Map.of(rawKey, value)), Set.of(rawKey));
         });
     }
 

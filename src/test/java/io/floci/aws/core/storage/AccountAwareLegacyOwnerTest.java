@@ -9,7 +9,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -130,25 +129,6 @@ class AccountAwareLegacyOwnerTest {
                         .isEmpty()),
                 () -> assertTrue(readAs(OTHER, "policy/" + OWNER).isEmpty()),
                 () -> assertSame(owned, readAs(OWNER, "policy/" + OWNER).orElseThrow()));
-    }
-
-    @Test
-    void aStoreWhoseOwnerNeedsTheKeyAndTheValueTogetherIsGivenBothAndNoOtherAccountGetsAnEntry() {
-        Item matching = new Item(OWNER, "first");
-        Item mismatched = new Item(OTHER, "second");
-        raw.put("here/first", matching);
-        raw.put("there/second", mismatched);
-
-        AccountAwareStorageBackend.registerLegacyOwnerByEntry(storage,
-                (key, item) -> key.equals("here/" + item.marker()) ? item.account() : null);
-
-        assertEquals(Set.of(OWNER + "/here/first", DEFAULT_ACCOUNT + "/there/second"), raw.keys());
-        raw.clear();
-        raw.put("here/first", matching);
-        assertAll(
-                () -> assertTrue(readAs(OTHER, "here/first").isEmpty()),
-                () -> assertTrue(readAs(DEFAULT_ACCOUNT, "here/first").isEmpty()),
-                () -> assertSame(matching, readAs(OWNER, "here/first").orElseThrow()));
     }
 
     @Test
@@ -390,39 +370,9 @@ class AccountAwareLegacyOwnerTest {
         assertEquals(Set.of("led", "stale", OWNER + "/stale", "followed", "unowned"), raw.keys());
     }
 
-    @Test
-    void anEntryGoesToTheAccountOfTheRecordItIsKnownToBelongToAndAnyOtherStaysForALaterCall() {
-        Map<String, String> known = new HashMap<>();
-        known.put("tags-of-a", OWNER);
-        known.put("tags-of-own", OWNER);
-        known.put("tags-of-default", DEFAULT_ACCOUNT);
-        known.put("tags-of-unusable", "not-an-account");
-        raw.put("tags-of-a", new Item(null, "goes"));
-        raw.put("tags-of-b", new Item(null, "later"));
-        raw.put("tags-of-own", new Item(null, "dropped"));
-        raw.put(OWNER + "/tags-of-own", new Item(null, "own"));
-        raw.put("tags-of-default", new Item(null, "stays"));
-        raw.put("tags-of-unusable", new Item(null, "stays"));
-        raw.put(OTHER + "/tags-of-a", new Item(null, "another account's"));
-
-        AccountAwareStorageBackend.moveLegacyEntriesToKnownOwners(storage, (key, item) -> known.get(key));
-
-        assertEquals(Set.of(OWNER + "/tags-of-a", OWNER + "/tags-of-own", "tags-of-b", "tags-of-default",
-                "tags-of-unusable", OTHER + "/tags-of-a"), raw.keys());
-        assertEquals("own", raw.get(OWNER + "/tags-of-own").orElseThrow().marker());
-
-        known.put("tags-of-b", OTHER);
-        AccountAwareStorageBackend.moveLegacyEntriesToKnownOwners(storage, (key, item) -> known.get(key));
-
-        assertEquals(Set.of(OWNER + "/tags-of-a", OWNER + "/tags-of-own", OTHER + "/tags-of-b", "tags-of-default",
-                "tags-of-unusable", OTHER + "/tags-of-a"), raw.keys());
-        assertTrue(readAs(OWNER, "tags-of-b").isEmpty());
-        assertEquals("stays", readAs(DEFAULT_ACCOUNT, "tags-of-default").orElseThrow().marker());
-    }
-
     @ParameterizedTest
     @ValueSource(strings = {"123", "local-account"})
-    void aDefaultAccountThatIsNot12DigitsKeepsItsOwnKeysWhenAStoreRegistersAnOwnerOrMovesEntries(String account) {
+    void aDefaultAccountThatIsNot12DigitsKeepsItsOwnKeysWhenAStoreRegistersAnOwner(String account) {
         InMemoryStorage<String, Item> shortRaw = new InMemoryStorage<>();
         AccountAwareStorageBackend<Item> shortStorage = new AccountAwareStorageBackend<>(shortRaw, requests(request),
                 account);
@@ -430,7 +380,6 @@ class AccountAwareLegacyOwnerTest {
         shortRaw.put("bare", new Item(OWNER, "goes"));
 
         shortStorage.registerLegacyOwner(Item::account);
-        AccountAwareStorageBackend.moveLegacyEntriesToKnownOwners(shortStorage, (key, item) -> OWNER);
         shortStorage.moveLegacyEntriesToTheirOwners();
 
         assertEquals(Set.of(account + "/key", OWNER + "/bare"), shortRaw.keys());
