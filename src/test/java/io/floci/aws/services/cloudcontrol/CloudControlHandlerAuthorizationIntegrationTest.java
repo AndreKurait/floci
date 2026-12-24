@@ -94,7 +94,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
         String caller = auth(key, "cloudcontrol");
         String tagged = """
-                {"Effect":"Allow","Action":"sqs:CreateQueue","Resource":"*",
+                {"Effect":"Allow","Action":["sqs:CreateQueue","sqs:TagQueue"],"Resource":"*",
                  "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""";
         putPolicy(user, policyOf(CLOUD_CONTROL + "," + tagged));
         String role = role(cloudFormationTrust(), tagged);

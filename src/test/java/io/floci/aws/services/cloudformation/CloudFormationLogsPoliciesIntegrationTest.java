@@ -58,8 +58,8 @@ class CloudFormationLogsPoliciesIntegrationTest extends CloudFormationEnforcemen
                 CfnStackWaits.failingResourceAfter("It")), "UPDATE_ROLLBACK_COMPLETE");
         assertNull(destination().accessPolicy());
 
-        deploy("UpdateStack", caller(STACKS_ONLY, allow("iam:PassRole")), destination(role, policy("111122223333"),
-                ""), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("iam:PassRole", "logs:PutDestination")),
+                destination(role, policy("111122223333"), ""), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(reason(), containsString("is not authorized to perform: logs:PutDestinationPolicy"));
         assertNull(destination().accessPolicy());
 
@@ -106,7 +106,7 @@ class CloudFormationLogsPoliciesIntegrationTest extends CloudFormationEnforcemen
                   "{\\"RoleArn\\":\\"%s\\",\\"FilterPattern\\":\\"\\",\\"DestinationArn\\":\\"%s\\"}"}}}}}"""
                 .formatted(name, role, "arn:aws:kinesis:us-east-1:" + account + ":stream/" + name);
 
-        assertCreateRefused(caller(STACKS_ONLY), policy, "iam:PassRole", role);
+        assertCreateRefused(caller(STACKS_ONLY, allow("logs:PutAccountPolicy")), policy, "iam:PassRole", role);
 
         assertEquals(List.of(), logs.describeAccountPolicies(r -> r.policyType(PolicyType.SUBSCRIPTION_FILTER_POLICY))
                 .accountPolicies());

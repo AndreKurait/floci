@@ -108,7 +108,7 @@ class CloudFormationKmsReplicaKeyIntegrationTest extends CloudFormationEnforceme
     @Test
     void aCallerWhoMayNotPutAKeyPolicyChangesEverythingElse() {
         JsonPath primary = primary();
-        Map<String, String> caller = caller(STACKS_ONLY, REPLICATE);
+        Map<String, String> caller = caller(STACKS_ONLY, REPLICATE, allow("kms:UpdateKeyDescription"));
         deploy("CreateStack", caller, template(primary, "first", BEFORE, ""), "CREATE_COMPLETE");
         String id = output("Id");
         deploy("UpdateStack", caller, template(primary, "first", BEFORE.replace("one", "three"), ""),

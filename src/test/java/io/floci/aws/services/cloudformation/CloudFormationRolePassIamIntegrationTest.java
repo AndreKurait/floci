@@ -23,7 +23,6 @@ import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
-import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationRolePassIamIntegrationTest {
 
-    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String STACKS = """
+            {"Effect": "Allow", "NotAction": "iam:PassRole", "Resource": "*"}""";
     private static final String FIRST = "arn:aws:iam::" + ACCOUNT + ":role/first";
     private static final String SECOND = "arn:aws:iam::" + ACCOUNT + ":role/second";
 

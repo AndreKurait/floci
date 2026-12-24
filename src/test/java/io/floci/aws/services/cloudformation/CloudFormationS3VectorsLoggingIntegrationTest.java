@@ -51,15 +51,16 @@ class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforc
 
     @Test
     void aCallerThatMayNotReadTheTargetsSettingsGetsNoVectorBucket() {
-        Map<String, String> caller = caller(STACKS_ONLY, allow("s3:ListBucket", "s3:GetBucketLocation",
-                "s3:GetEncryptionConfiguration"));
+        Map<String, String> caller = caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket", "s3:ListBucket",
+                "s3:GetBucketLocation", "s3:GetEncryptionConfiguration"));
 
         assertCreateRefused(caller, template(logging("first/"), ""), "s3:GetBucketObjectLockConfiguration", target);
 
         logged().statusCode(404);
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, allow("s3:ListBucket", "s3:GetBucketLocation",
-                        "s3:GetEncryptionConfiguration", "s3:GetBucketObjectLockConfiguration")),
+        deploy("CreateStack", caller(STACKS_ONLY, allow("s3vectors:CreateVectorBucket", "s3:ListBucket",
+                        "s3:GetBucketLocation", "s3:GetEncryptionConfiguration",
+                        "s3:GetBucketObjectLockConfiguration")),
                 template(logging("first/"), ""), "CREATE_COMPLETE");
     }
 
@@ -69,7 +70,8 @@ class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforc
     void anUpdateLeavingTheLoggingAloneAsksItsCallerNothingOfTheTarget() {
         deploy("CreateStack", root, template(logging("first/"), ""), "CREATE_COMPLETE");
 
-        deploy("UpdateStack", caller(STACKS_ONLY), template(logging("first/") + TAGGED, ""), "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("s3vectors:TagResource")),
+                template(logging("first/") + TAGGED, ""), "UPDATE_COMPLETE");
 
         logged().statusCode(200).body(ENABLED + ".targetPrefix", equalTo("first/"));
     }
@@ -78,7 +80,8 @@ class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforc
     void anUpdateChangingTheLoggingAsksItsCallerForTheTargetsSettings() {
         deploy("CreateStack", root, template(logging("first/"), ""), "CREATE_COMPLETE");
 
-        deploy("UpdateStack", caller(STACKS_ONLY), template(logging("second/"), ""), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("s3vectors:PutVectorBucketLogging")),
+                template(logging("second/"), ""), "UPDATE_ROLLBACK_COMPLETE");
 
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: s3:ListBucket"));

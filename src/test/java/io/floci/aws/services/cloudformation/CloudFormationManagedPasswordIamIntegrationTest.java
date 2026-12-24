@@ -69,7 +69,8 @@ import static org.mockito.Mockito.when;
 class CloudFormationManagedPasswordIamIntegrationTest {
 
     private static final String REGION = "us-east-1";
-    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String DATABASES = allowEach(List.of("rds:*", "redshift:*", "redshift-serverless:*"), "*");
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*") + "," + DATABASES;
     private static final List<String> SECRET_ACTIONS = Stream.of("CreateSecret", "TagResource", "RotateSecret",
             "DescribeSecret", "UpdateSecret", "DeleteSecret", "GetRandomPassword")
             .map("secretsmanager:"::concat).toList();
@@ -198,8 +199,8 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     void withAnExecutionRoleTheRoleAloneNeedsThePermissions(Database database) {
         String key = key();
         String id = uniqueName("managed-");
-        String refused = role(statement("Allow", "rds:*", "*"));
-        String allowed = role(STORE + "," + allowEach(KEY_ACTIONS, key));
+        String refused = role(DATABASES);
+        String allowed = role(DATABASES + "," + STORE + "," + allowEach(KEY_ACTIONS, key));
 
         allow(statement("Allow", "*", "*"));
         assertRefused(create(caller, database, id, key, refused), "secretsmanager:");
@@ -269,8 +270,8 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     void aRoleGivenToCloudControlAloneNeedsThePermissions() {
         String key = key();
         String id = uniqueName("managed-");
-        String refused = role(statement("Allow", "rds:*", "*"));
-        String allowed = role(STORE + "," + allowEach(KEY_ACTIONS, key));
+        String refused = role(DATABASES);
+        String allowed = role(DATABASES + "," + STORE + "," + allowEach(KEY_ACTIONS, key));
 
         allow(statement("Allow", "*", "*"));
         assertRefusedByCloudControl(Database.RDS_CLUSTER, id, key, refused);
@@ -293,19 +294,20 @@ class CloudFormationManagedPasswordIamIntegrationTest {
 
         StackInstance withoutRole = deployInstance(target, managed);
         assertEquals("FAILED", withoutRole.stackInstanceStatus().detailedStatusAsString());
-        assertTrue(withoutRole.statusReason().contains("The request names no caller."), withoutRole.statusReason());
+        assertTrue(withoutRole.statusReason().contains("AWSCloudFormationStackSetExecutionRole"),
+                withoutRole.statusReason());
+
+        executionRole(target, DATABASES);
         StackInstance ownPassword = deployInstance(target,
                 cluster(uniqueName("own-"), "\"MasterUserPassword\": \"a-password-of-its-own\""));
         assertEquals("SUCCEEDED", ownPassword.stackInstanceStatus().detailedStatusAsString(),
                 ownPassword::statusReason);
-
-        executionRole(target, statement("Allow", "rds:*", "*"));
         StackInstance refused = deployInstance(target, managed);
         assertEquals("FAILED", refused.stackInstanceStatus().detailedStatusAsString());
         assertTrue(refused.statusReason().contains("AWSCloudFormationStackSetExecutionRole"), refused.statusReason());
 
         String permitted = "868700000002";
-        executionRole(permitted, STORE + "," + statement("Allow", "kms:*", "*"));
+        executionRole(permitted, DATABASES + "," + STORE + "," + statement("Allow", "kms:*", "*"));
         StackInstance allowed = deployInstance(permitted, managed);
         assertEquals("SUCCEEDED", allowed.stackInstanceStatus().detailedStatusAsString(), allowed::statusReason);
     }
@@ -313,10 +315,11 @@ class CloudFormationManagedPasswordIamIntegrationTest {
     @Test
     void aStackSetInstanceIsDeletedWithThePermissionsOfTheExecutionRoleInItsAccount() {
         String permitted = "868700000003";
-        executionRole(permitted, STORE + "," + statement("Allow", "kms:*", "*"));
+        executionRole(permitted, DATABASES + "," + STORE + "," + statement("Allow", "kms:*", "*"));
         assertDeployedAndDeleted(permitted, namespace("\"ManageAdminPassword\": true"));
 
-        // Without the role there is no one to delete a secret as, which a password of one's own does not need.
+        // A password of one's own is in no secret, so the role needs nothing for one.
+        executionRole("868700000004", DATABASES);
         assertDeployedAndDeleted("868700000004", namespace("\"AdminUserPassword\": \"Password-of-its-own-1\""));
     }
 

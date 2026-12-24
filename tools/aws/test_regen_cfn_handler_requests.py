@@ -138,6 +138,14 @@ def test_making_the_same_out_of_another_one_is_as_good():
                                           "test:CreateThingFromSource", "test:CreateThingReadReplica"]}
 
 
+def test_a_type_named_more_closely_than_its_action_is_made_by_the_one_that_makes_its_kind():
+    needed, _ = needs({"create": ["test:CreatePolicy", "test:AttachRolePolicy"],
+                       "delete": ["test:DetachRolePolicy", "test:DeletePolicyVersion", "test:DeletePolicy"]},
+                      "AWS::Test::ManagedPolicy")
+
+    assert actions(needed) == {"create": ["test:CreatePolicy"], "delete": ["test:DeletePolicy"]}
+
+
 def test_doing_something_to_the_thing_or_to_a_part_of_it_is_not():
     needed, _ = needs({"create": ["test:CreateThing", "test:StartThing", "test:CreateThingPolicy",
                                   "test:RegisterPartWithThing"],
@@ -232,6 +240,28 @@ def test_a_need_has_the_request_members_its_properties_give():
                     "conditions": {"Size": "Size"}}],
         "delete": [{"action": "test:DeleteThing", "call": "test:DeleteThing",
                     "members": {"Configuration.ThingArn": "ThingArn"}}]}
+
+
+def test_the_name_or_the_id_of_a_type_gives_the_variable_named_after_it():
+    fills = {"test:CreateThing": [{"type": "thing", "fill": {"ThingName": "thing.title"}},
+                                  {"type": "part", "fill": {"PartName": "Size"}}],
+             "test:DeleteThing": [{"type": "thing", "fill": {"ThingId": "Target"}},
+                                  {"type": "thing", "fill": {"ThingName": "OldName"}}]}
+    needed, _ = needs({"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]}, operations=fills,
+                      identifier=("Id",), properties=("Name", "Size"))
+
+    assert needed["create"][0]["members"] == {"thing.title": "Name", "Size": "Size"}
+    assert needed["delete"][0]["members"] == {"Target": "Id"}
+
+
+def test_a_page_says_what_gives_a_member_named_apart_and_the_other_request_is_as_good_where_none_does(monkeypatch):
+    monkeypatch.setitem(r.PAGES, (THING, r.DELETE), {"page": "", "members": {"Target": "ThingArn"}})
+    monkeypatch.setitem(r.EITHER, (THING, r.DELETE), ("test:RemovePart",))
+    fills = {"test:DeleteThing": [{"type": "thing", "fill": {"ThingName": "Target", "Group": "Owner"}}]}
+    needed, _ = needs({"delete": ["test:DeleteThing", "test:RemovePart", "test:StopThing"]}, operations=fills)
+
+    assert actions(needed) == {"delete": ["test:DeleteThing", "test:RemovePart"]}
+    assert needed["delete"][0]["members"] == {"Target": "ThingArn"}
 
 
 def test_check_fails_on_a_changed_table(tmp_path):

@@ -216,13 +216,16 @@ class CloudFormationStackSetInstanceDeleteIamIntegrationTest {
                 """.formatted(namespace, key);
     }
 
-    /** What the role may do: manage a password under the key, and delete its secret when {@code mayDelete}. */
+    /**
+     * What the role may do: make and delete a namespace, manage a password under the key, and delete its secret when
+     * {@code mayDelete}.
+     */
     private String rolePolicy(boolean mayDelete) {
         String store = Stream.concat(STORE_ACTIONS.stream(), mayDelete ? Stream.of(DELETE_SECRET) : Stream.of())
                 .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","));
         String keys = KEY_ACTIONS.stream().map(action -> statement("Allow", action, key))
                 .collect(Collectors.joining(","));
-        return policyOf(store + "," + keys);
+        return policyOf(statement("Allow", "redshift-serverless:*", "*") + "," + store + "," + keys);
     }
 
     /** The self-managed execution role of {@code target}, which trusts the root of the administrator account. */

@@ -111,6 +111,16 @@ class CfnHandlerAccessTest {
                 REGION).isPresent());
     }
 
+    /** The name of a log stream may have the separator in it, and its group is no part of its physical ID. */
+    @Test
+    void aNameThatReadsAsAWholeIdentifierLeavesTheResourceOpen() {
+        String stream = "arn:aws:logs:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":log-group:app:log-stream:";
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                on("Allow", "logs:DeleteLogStream", stream + "a|b"))));
+
+        assertEquals(Optional.empty(), access.refusal("AWS::Logs::LogStream", Work.DELETE, "a|b", Map.of(), REGION));
+    }
+
     /** Whether a stack's own tags are given to a resource is its type's, so one is neither there nor missing. */
     @Test
     void aTagIsKnownThatTheTemplateGivesOrNothingDoes() {

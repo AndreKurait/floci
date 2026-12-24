@@ -98,8 +98,8 @@ Cloud Control.
   permission list says what a handler may call and not what a request needs, except where a
   stack's resource needs them too: `CreateResource` and `DeleteResource` act as that role, or
   as the caller, for the
-  [`AWS::IAM::*`, `AWS::S3Tables::*` and `AWS::WAFv2::*` types and the roles given to other
-  types](cloudformation.md#permissions-for-a-stacks-resources), the
+  [`AWS::IAM::*` types, those of the services that hold data and of AWS WAF, and the roles
+  given to other types](cloudformation.md#permissions-for-a-stacks-resources), the
   [managed password](cloudformation.md#managed-passwords-under-iam-enforcement) of a
   database and [dynamic references](cloudformation.md#stack-output-references-fngetstackoutput).
   A refusal of one of these ends the request `FAILED` with the

@@ -62,10 +62,11 @@ A handler with no published permissions, or listing no writing action, needs non
 each.
 
 A member is given by the property of its own name, or else by the property named as the ARN variable the member fills
-(`BucketName`, which S3's `Bucket` fills), letter case aside. A create reads every property. Any other operation has
-the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property and
-the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves out
-a member no property gives, and an update's reads the type's other properties too.
+(`BucketName`, which S3's `Bucket` fills), letter case aside. For a create or a delete the type's `Name` or `Id` also
+gives the variable named after the type (`StreamName`, of a Stream). A create reads every property. Any other operation
+has the resource's identifier alone, so it reads the properties of the primary identifier; where that is one property
+and the request names its resource by one member, the one gives the other (`SecretId`, by `Id`). A need's request leaves
+out a member no property gives, and an update's reads the type's other properties too.
 
 `conditions` are the other members of a create that condition keys read (`AlarmActions`, by `cloudwatch:AlarmActions`),
 each a top-level member of the request's body given by the property of its own name. A key read from a header, from
@@ -105,7 +106,8 @@ SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 # The services whose types' needs are given so far; the others follow.
-SERVICES = ("S3Tables", "WAFv2")
+SERVICES = ("Backup", "DSQL", "DynamoDB", "ECR", "EFS", "ElastiCache", "KMS", "Kinesis", "Logs", "RDS", "Redshift",
+            "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS", "SSM", "SecretsManager", "WAFv2")
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
@@ -127,11 +129,28 @@ UNTAGGING = ("Untag", "Remove", "Delete")
 # What joins two things, which a type names by the noun and an action by the verb.
 JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
            "Attachment": {CREATE: "Attach", DELETE: "Detach"}}
+# What else a handler that lists it may make instead of the request named after the type, where no page says which.
+EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action
 # is asked for on, where the page's policies name none of the request's others. `instead`: the actions of other services
 # any one of which is needed instead of the type's own, each on the resource the property `on` gives, of that service.
+# `members`: the property giving a request member where the two are named apart.
+CACHE_CLUSTER = {
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+            "aws-resource-elasticache-cachecluster.html",
+    # "ClusterName": "A name for the cache cluster. If you don't specify a name, CloudFormation generates a unique
+    # physical ID and uses that ID for the cache cluster."
+    "members": {"CacheClusterId": "ClusterName"}}
+FUNCTION_URL = {
+    # "TargetFunctionArn": "The name of the Lambda function. Name formats: Function name [...] Function ARN [...]".
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lambda-url.html",
+    "members": {"FunctionName": "TargetFunctionArn"}}
 WAF_ACCESS = "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.html"
 PAGES = {
+    ("AWS::ElastiCache::CacheCluster", CREATE): CACHE_CLUSTER,
+    ("AWS::ElastiCache::CacheCluster", DELETE): CACHE_CLUSTER,
+    ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
+    ("AWS::Lambda::Url", UPDATE): FUNCTION_URL,
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
     ("AWS::WAFv2::WebACLAssociation", CREATE): {"page": WAF_ACCESS, "alone": "WebACLArn"},
     # "Permissions for DisassociateWebACL", of a REST API, and of a load balancer or a GraphQL API by their older
@@ -275,12 +294,18 @@ class Needs:
         named = [action for action in own if self.does(action, operation) & nouns(resource_type)]
         type_name = resource_type.split("::")[2]
         if not named:
+            # A type may be named more closely than its action: DeletePolicy ends a ManagedPolicy.
+            named = [action for action in own if action.split(":")[1].startswith(MAKERS[operation]) and any(
+                noun.endswith(done) for done in self.does(action, operation) for noun in nouns(resource_type) if done)]
+            if len(named) == 1:
+                return named
             instead = PAGES.get((resource_type, operation), {}).get("instead", ())
             return ([action for action in own if joins(action, type_name, operation)] or own) + [
                 action for action in writing if action in instead]
         makers = [action for action in named if action.split(":")[1].startswith(MAKERS[operation])] or named
-        return makers + [action for action in own if action not in named and operation == CREATE
-                         and from_another(action.split(":")[1], type_name)]
+        either = EITHER.get((resource_type, operation), ())
+        return makers + [action for action in own if action not in named and (action in either or operation == CREATE
+                         and from_another(action.split(":")[1], type_name))]
 
     def request(self, resource_type: str, operation: str, action: str) -> dict:
         """The action with the request it is needed for, as far as the table reads one."""
@@ -302,7 +327,14 @@ class Needs:
         alone = page.get("alone")
         members = {member: name for each in naming for member, name in
                    {**giving(each, properties, False), **giving(each, identifier, single)}.items()
-                   if alone in (None, name)}
+                   if alone in (None, name)} | page.get("members", {})
+        if operation in MAKERS:
+            # `Name` or `Id` alone is the type's own: `StreamName` of a Stream, `SecurityGroupId` of a SecurityGroup.
+            own = {noun + name.lower(): name for noun in nouns(resource_type) for name in ("Name", "Id")
+                   if name in properties}
+            known = {variable for each in naming for member, variable in each.items() if member in members}
+            members |= {member: own[variable.lower()] for each in naming for member, variable in each.items()
+                        if variable not in known and variable.lower() in own}
         named = {step for member in members for step in (member, member.split(".")[0])}
         read = conditions(self.condition_keys.get(call, {}), named, properties) if operation == CREATE else {}
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}

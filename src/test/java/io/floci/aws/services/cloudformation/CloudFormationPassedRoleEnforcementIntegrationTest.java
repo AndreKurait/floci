@@ -30,6 +30,8 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
 
     private static final String JSON_1_1 = "application/x-amz-json-1.1";
     private static final String HANDLE = ",\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}";
+    private static final String PASSES_NONE = """
+            {"Effect": "Allow", "NotAction": "iam:*", "Resource": "*"}""";
 
     /** Each type, the service its role is passed to, and its properties: the role's name, the account, the role's ARN. */
     private enum Passing {
@@ -143,9 +145,9 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
     @ParameterizedTest
     @EnumSource
     void aRoleIsGivenToAResourceOnlyByWhoMayPassIt(Passing passing) {
-        Map<String, String> passesToAnother = caller(STACKS_ONLY, pass(first, "glue"));
-        Map<String, String> passesTheFirst = caller(STACKS_ONLY, pass(first, passing.service));
-        Map<String, String> passesNone = caller(STACKS_ONLY);
+        Map<String, String> passesToAnother = caller(PASSES_NONE, pass(first, "glue"));
+        Map<String, String> passesTheFirst = caller(PASSES_NONE, pass(first, passing.service));
+        Map<String, String> passesNone = caller(PASSES_NONE);
 
         assertCreateRefused(passesToAnother, template(passing, "first", ""), "iam:PassRole", first);
         deleteStack(root);
@@ -154,7 +156,7 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         deploy("UpdateStack", passesNone, template(passing, "first", HANDLE), "UPDATE_COMPLETE");
         deploy("UpdateStack", passesTheFirst, template(passing, "second", HANDLE), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), containsString(second));
-        deploy("UpdateStack", caller(STACKS_ONLY, pass(second, passing.service)), template(passing, "second", HANDLE),
+        deploy("UpdateStack", caller(PASSES_NONE, pass(second, passing.service)), template(passing, "second", HANDLE),
                 "UPDATE_COMPLETE");
     }
 

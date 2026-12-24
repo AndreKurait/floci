@@ -38,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class CloudFormationSecretReplicaIamIntegrationTest {
 
     private static final String REPLICA_REGION = "us-west-2";
-    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*") + ","
+            + statement("Allow", "secretsmanager:*", "*");
     private static final String KEYS = statement("Allow", "kms:*", "*");
 
     @Inject

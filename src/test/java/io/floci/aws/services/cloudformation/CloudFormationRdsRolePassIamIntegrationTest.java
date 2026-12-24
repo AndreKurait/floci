@@ -35,7 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationRdsRolePassIamIntegrationTest {
 
-    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String DATABASES = statement("Allow", "rds:*", "*");
+    private static final String STACKS = statement("Allow", "cloudformation:*", "*") + "," + DATABASES;
 
     enum Resource {
         MONITORED_INSTANCE("""
@@ -121,8 +122,9 @@ class CloudFormationRdsRolePassIamIntegrationTest {
     void withAnExecutionRoleTheRoleAlonePassesIt(Resource resource) {
         allow(statement("Allow", "*", "*"));
 
-        assertRefused(resource, role("cloudformation", statement("Allow", "rds:*", "*")));
-        assertComplete(resource, role("cloudformation", passRole("\"Bool\": {\"aws:ViaAWSService\": \"false\"}")));
+        assertRefused(resource, role("cloudformation", DATABASES));
+        assertComplete(resource, role("cloudformation", DATABASES + ","
+                + passRole("\"Bool\": {\"aws:ViaAWSService\": \"false\"}")));
     }
 
     private void assertComplete(Resource resource, String executionRole) {

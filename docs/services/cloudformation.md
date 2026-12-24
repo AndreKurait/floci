@@ -599,8 +599,9 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 
-The types of Amazon S3 Tables and AWS WAF (`AWS::S3Tables::*`, `AWS::WAFv2::*`) need what their handlers cannot do
-without. The permissions a
+The types of the services that hold data need what their handlers cannot do without, as do those of AWS WAF: `Backup`,
+`DSQL`, `DynamoDB`, `ECR`, `EFS`, `ElastiCache`, `KMS`, `Kinesis`, `Logs`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`,
+`S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`, `SecretsManager` and `WAFv2`. The permissions a
 [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a
 handler are all it may need, more than one request takes, so Floci asks for less:
 
@@ -633,8 +634,11 @@ handler are all it may need, more than one request takes, so Floci asks for less
 - A refusal comes before the resource is touched.
 - A resource none of whose properties the update changes needs nothing, and nothing is done to it: one that was deleted
   outside the stack is not made again. The encryption, the tags and the other settings are each written only when the
-  update changes them. A web ACL or IP set that is gone when a property of it changes needs the action that makes it
-  too.
+  update changes them.
+- A resource that is gone when a property of it changes needs the action that makes it too, where Floci makes it again.
+- A new `DBInstanceIdentifier`, or another name of an RDS subnet or parameter group, and a moved
+  `AWS::Logs::SubscriptionFilter` need the action that deletes the replaced resource along with the update, because
+  Floci deletes that one before the update is through and not in the cleanup after it.
 - A resource whose create failed after it was made, which a stack with `DisableRollback` keeps, is finished by the next
   update that touches it, and that needs what creating it does.
 - Undoing an update needs what the update needed, and nothing where the update was refused. What the update created and

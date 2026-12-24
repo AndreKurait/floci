@@ -1,0 +1,205 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DBParameterGroup;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import software.amazon.awssdk.services.sns.SnsClient;
+
+import java.net.URI;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** A stack makes, changes and deletes what holds data only as the caller of its operation may. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationDataStoreAccessIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @TestHTTPResource
+    URI endpoint;
+
+    private final String stack = uniqueName("cfn-store-");
+    private final String user = uniqueName("deployer-");
+    private CloudFormationClient deployer;
+    private CloudFormationClient root;
+
+    /** One property of the type before and after an update, and the actions each operation needs. */
+    enum Store {
+        TOPIC("AWS::SNS::Topic", "\"DisplayName\": \"a\"", "\"DisplayName\": \"b\"",
+                "sns:CreateTopic", "sns:SetTopicAttributes", "sns:DeleteTopic", id -> {
+                    try (SnsClient sns = AwsTestClients.create(SnsClient.builder(), "test", Region.US_EAST_1)) {
+                        sns.deleteTopic(request -> request.topicArn(id));
+                    }
+                }),
+        LOG_GROUP("AWS::Logs::LogGroup", "\"RetentionInDays\": 1", "\"RetentionInDays\": 3",
+                "logs:CreateLogGroup", "logs:PutRetentionPolicy", "logs:DeleteLogGroup", id -> {
+                    try (CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        logs.deleteLogGroup(request -> request.logGroupName(id));
+                    }
+                }),
+        STREAM("AWS::Kinesis::Stream", "\"ShardCount\": 1", "\"ShardCount\": 1, \"RetentionPeriodHours\": 48",
+                "kinesis:CreateStream", "kinesis:IncreaseStreamRetentionPeriod", "kinesis:DeleteStream", id -> {
+                    try (KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        kinesis.deleteStream(request -> request.streamName(id));
+                    }
+                }),
+        SECRET("AWS::SecretsManager::Secret", "\"SecretString\": \"a\"",
+                "\"SecretString\": \"a\", \"Description\": \"b\"", "secretsmanager:CreateSecret",
+                "secretsmanager:UpdateSecret", "secretsmanager:DeleteSecret", id -> {
+                    try (SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), "test",
+                            Region.US_EAST_1)) {
+                        secrets.deleteSecret(request -> request.secretId(id).forceDeleteWithoutRecovery(true));
+                    }
+                });
+
+        private final String before;
+        private final String after;
+        private final String create;
+        private final String update;
+        private final String delete;
+        private final Consumer<String> remove;
+
+        Store(String type, String before, String after, String create, String update, String delete,
+              Consumer<String> remove) {
+            this.before = template(type, before);
+            this.after = template(type, after);
+            this.create = create;
+            this.update = update;
+            this.delete = delete;
+            this.remove = remove;
+        }
+    }
+
+    @BeforeEach
+    void clients() {
+        String key = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        deployer = AwsTestClients.create(CloudFormationClient.builder(), key, Region.US_EAST_1);
+        root = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void deleteTheStack() {
+        if (root.describeStacks().stacks().stream().anyMatch(found -> stack.equals(found.stackName()))) {
+            CfnStackWaits.deleteStack(root, stack);
+        }
+        deployer.close();
+        root.close();
+    }
+
+    @ParameterizedTest
+    @EnumSource(Store.class)
+    void isMadeChangedAndDeletedOnlyAsTheCallerMay(Store store) {
+        grant(store.update, store.delete);
+        CfnStackWaits.createStack(deployer, stack, store.before, "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", store.create);
+        CfnStackWaits.deleteStack(root, stack);
+
+        grant(store.create);
+        CfnStackWaits.createStack(deployer, stack, store.before, "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, store.after, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", store.update);
+
+        grant(store.update);
+        CfnStackWaits.updateStack(deployer, stack, store.after, "UPDATE_COMPLETE");
+        deployer.deleteStack(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(deployer, stack, "DELETE_FAILED");
+        assertReason("DELETE_FAILED", store.delete);
+
+        grant(store.delete);
+        CfnStackWaits.deleteStack(deployer, stack);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Store.class)
+    void isMadeAgainOnlyByWhoMayCreateIt(Store store) {
+        CfnStackWaits.createStack(root, stack, store.before, "CREATE_COMPLETE");
+        store.remove.accept(root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Store"))
+                .stackResourceDetail().physicalResourceId());
+
+        grant(store.update);
+        CfnStackWaits.updateStack(deployer, stack, store.after, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", store.create);
+
+        grant(store.update, store.create);
+        CfnStackWaits.updateStack(deployer, stack, store.after, "UPDATE_COMPLETE");
+    }
+
+    /** Floci deletes the replaced group before the update is through, where CloudFormation does it afterwards. */
+    @Test
+    void aReplacementThatDeletesAtOnceNeedsBothActions() {
+        String name = uniqueName("group-");
+        CfnStackWaits.createStack(root, stack, parameterGroup(name), "CREATE_COMPLETE");
+
+        grant("rds:CreateDBParameterGroup");
+        CfnStackWaits.updateStack(deployer, stack, parameterGroup(name + "-renamed"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "rds:DeleteDBParameterGroup");
+        assertEquals(List.of(name), groupNames(name));
+
+        grant("rds:CreateDBParameterGroup", "rds:DeleteDBParameterGroup");
+        CfnStackWaits.updateStack(deployer, stack, parameterGroup(name + "-renamed"), "UPDATE_COMPLETE");
+        assertEquals(List.of(name + "-renamed"), groupNames(name));
+    }
+
+    private static List<String> groupNames(String prefix) {
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), "test", Region.US_EAST_1)) {
+            return rds.describeDBParameterGroups().dbParameterGroups().stream()
+                    .map(DBParameterGroup::dbParameterGroupName).filter(name -> name.startsWith(prefix)).toList();
+        }
+    }
+
+    private static String parameterGroup(String name) {
+        return template("AWS::RDS::DBParameterGroup", """
+                "DBParameterGroupName": "%s", "Family": "postgres16", "Description": "d\"""".formatted(name));
+    }
+
+    private static String template(String type, String properties) {
+        return "{\"Resources\": {\"Store\": {\"Type\": \"" + type + "\", \"Properties\": {" + properties + "}}}}";
+    }
+
+    private void grant(String... actions) {
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(ACCOUNT, "iam"), user, "p", policyOf(
+                Stream.concat(Stream.of("cloudformation:*"), Stream.of(actions))
+                        .map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","))));
+    }
+
+    private void assertReason(String status, String action) {
+        List<String> reasons = root.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()
+                .filter(event -> status.equals(event.resourceStatusAsString()))
+                .map(event -> String.valueOf(event.resourceStatusReason())).toList();
+        assertTrue(reasons.stream().anyMatch(reason -> reason.contains(action)), reasons::toString);
+    }
+}

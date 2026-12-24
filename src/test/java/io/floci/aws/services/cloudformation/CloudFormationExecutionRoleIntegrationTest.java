@@ -41,7 +41,7 @@ class CloudFormationExecutionRoleIntegrationTest {
     private static final String OWNER = "252525252525";
     private static final String ASSUME_ROLE = """
             {"Version":"2012-10-17","Statement":[
-              {"Effect":"Allow","Action":"sts:AssumeRole","Resource":"*"}]}""";
+              {"Effect":"Allow","Action":["sts:AssumeRole","ssm:*"],"Resource":"*"}]}""";
     private static final String SERVICE_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
               "Principal":{"Service":"cloudformation.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
@@ -202,7 +202,8 @@ class CloudFormationExecutionRoleIntegrationTest {
         cleanup.push(sts::close);
         Credentials session = sts.assumeRole(request -> request.roleArn(caller).roleSessionName("stack-operation")
                 .policy(restrictSession ? """
-                        {"Statement":[{"Effect":"Allow","Action":"cloudformation:*","Resource":"*"}]}""" : null))
+                        {"Statement":[{"Effect":"Allow","Action":["cloudformation:*","ssm:*"],"Resource":"*"}]}"""
+                        : null))
                 .credentials();
         CloudFormationClient actualCaller = CloudFormationClient.builder().endpointOverride(endpoint)
                 .region(Region.US_EAST_1).httpClientBuilder(UrlConnectionHttpClient.builder())

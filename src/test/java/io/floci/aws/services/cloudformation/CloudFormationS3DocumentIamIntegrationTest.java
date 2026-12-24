@@ -50,7 +50,7 @@ class CloudFormationS3DocumentIamIntegrationTest {
     private static final String ACCOUNT = "741681410052";
     private static final Region REGION = Region.US_EAST_1;
     private static final String STACKS = statement("Allow", "cloudformation:*", "*") + ","
-            + statement("Allow", "iam:PassRole", "*");
+            + statement("Allow", "iam:PassRole", "*") + "," + statement("Allow", "sns:CreateTopic", "*");
     private static final String READ = statement("Allow", "s3:GetObject", "arn:aws:s3:::%s/document");
     private static final String TEMPLATE = """
             {"Resources": {"Topic": {"Type": "AWS::SNS::Topic"}}}""";

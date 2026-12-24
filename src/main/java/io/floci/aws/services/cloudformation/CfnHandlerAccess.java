@@ -136,11 +136,8 @@ public final class CfnHandlerAccess {
                 model.put(name, value);
             }
         });
-        Map<String, String> identified = physicalId == null ? new HashMap<>() : CfnHandlerRequests.identified(
-                CfnHandlerRequests.identifier(resourceType), physicalId, model);
-        // Not every physical ID is the type's primary identifier, so an ARN is none for a name and a name none for one.
-        identified.entrySet().removeIf(property -> AwsArnUtils.isArn(property.getValue())
-                != property.getKey().toLowerCase(Locale.ROOT).endsWith("arn"));
+        Map<String, String> identified = physicalId == null ? Map.of()
+                : identified(CfnHandlerRequests.identifier(resourceType), physicalId, model);
         List<String> arns = Stream.concat(Stream.ofNullable(physicalId),
                         model.properties().stream().map(attribute -> attribute.getValue().asString("")))
                 .filter(AwsArnUtils::isArn).distinct().toList();
@@ -150,6 +147,21 @@ public final class CfnHandlerAccess {
                 .equals(need.action().substring(0, need.action().indexOf(':')))).isPresent());
         return anyRefusal(needs, need -> access.neededRefusal(new Needed(need.action(), need.call(), null,
                 on(need, known).orElse(null), arns, Map.of(), ANY_TAGS), body(need, known), region));
+    }
+
+    /**
+     * What {@code physicalId} and {@code model} say of the properties of a primary identifier. Whether a physical ID is
+     * the whole identifier is its type's, and the name of a log stream may have the separator in it, so its parts are
+     * taken for the properties only where the model gives one of them too or one is the ARN of the property it is for.
+     */
+    private static Map<String, String> identified(List<String> properties, String physicalId, JsonNode model) {
+        Map<String, String> identified = CfnHandlerRequests.identified(properties, physicalId, model);
+        // Not every physical ID is the type's primary identifier, so an ARN is none for a name and a name none for one.
+        identified.entrySet().removeIf(property -> AwsArnUtils.isArn(property.getValue())
+                != property.getKey().toLowerCase(Locale.ROOT).endsWith("arn"));
+        boolean told = properties.size() == 1 || identified.entrySet().stream().anyMatch(property ->
+                model.has(property.getKey()) || AwsArnUtils.isArn(property.getValue()));
+        return told ? identified : Map.of();
     }
 
     /** The ARN the property {@link Need#on} names gives. */
