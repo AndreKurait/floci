@@ -944,6 +944,28 @@ class SecurityGroupNftCompilerTest {
         assertTrue(unpublished.contains(drop));
     }
 
+    /** Over a peering connection a peer comes from its private address, and over the internet from its public one. */
+    @Test
+    void ruleForTheRangeOfAnotherVpcIsNoneForItsInstanceWithAPublicAddress() {
+        SecurityGroup group = new SecurityGroup();
+        group.getIpPermissions().add(tcpEgress("10.1.0.0/16", 443));
+        group.getIpPermissionsEgress().add(tcpEgress("10.1.0.0/16", 443));
+        SecurityGroupNftCompiler.Endpoint target = endpoint("eni-a", "10.0.0.2", "172.17.0.2", group);
+        SecurityGroupNftCompiler.Endpoint peer = new SecurityGroupNftCompiler.Endpoint(
+                "000000000000", "us-east-1", "vpc-2", "eni-c", "10.1.0.3", "172.17.0.4",
+                Set.of("sg-2"), List.of(), Set.of("10.1.0.3"));
+
+        String published = isolatedRules(target, peer, Set.of("172.17.0.4"));
+        String unpublished = isolatedRules(target, peer, Set.of());
+
+        for (String direction : List.of("ingress ip saddr ", "egress ip daddr ")) {
+            assertFalse(published.contains(direction + "172.17.0.4 tcp dport 443 accept"), published);
+            assertTrue(unpublished.contains(direction + "172.17.0.4 tcp dport 443 accept"), unpublished);
+            assertTrue(published.contains(direction + "10.1.0.0/16 tcp dport 443 accept"), published);
+        }
+        assertTrue(published.contains("ingress ip saddr 172.17.0.4 drop"), published);
+    }
+
     private static String isolatedRules(SecurityGroupNftCompiler.Endpoint target, SecurityGroupNftCompiler.Endpoint peer,
                                         Set<String> publicAddresses) {
         return SecurityGroupNftCompiler.compile(target, List.of(peer), Map.of(), List.of(), true, any -> true,

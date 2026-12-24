@@ -366,6 +366,11 @@ class Ec2PublicPeerPacketIntegrationTest {
         String caller = launch(sdk, subnet(sdk, callerVpc, "10.93.1.0/24"), packetGroup(sdk, callerVpc, "client"),
                 "10.93.1.10", null);
         assertDropped(caller, destination);
+        // It does not come from its address in its own VPC.
+        sdk.authorizeSecurityGroupIngress(request -> request.groupId(frontendGroup).ipPermissions(
+                IpPermission.builder().ipProtocol("tcp").fromPort(8080).toPort(8080)
+                        .ipRanges(range -> range.cidrIp("10.93.0.0/16")).build()));
+        assertDropped(caller, destination);
         IpPermission permission = addressPermission(instance(sdk, caller).publicIpAddress());
         sdk.authorizeSecurityGroupIngress(request -> request.groupId(frontendGroup).ipPermissions(permission));
         assertPublicSource(sdk, caller, destination);
