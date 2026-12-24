@@ -6,7 +6,8 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -40,16 +41,19 @@ class CognitoIdentityUserPoolSignInIntegrationTest {
     @TestHTTPResource
     URI endpoint;
 
-    @Test
-    void aUserPoolsLoginGivesTheCredentialsOfTheAuthenticatedRole() {
+    @ParameterizedTest(name = "the user pool is in account {0}")
+    @ValueSource(strings = {ACCOUNT, "333333333333"})
+    void aUserPoolsLoginGivesTheCredentialsOfTheAuthenticatedRole(String userPoolAccount) {
         String name = "sign-in-" + UUID.randomUUID();
         try (CognitoIdentityClient identities = AwsTestClients.create(CognitoIdentityClient.builder(), ACCOUNT, REGION,
                 endpoint);
              IamClient iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, REGION, endpoint);
              CognitoIdentityClient browser = CognitoIdentityClient.builder().endpointOverride(endpoint).region(REGION)
                      .credentialsProvider(AnonymousCredentialsProvider.create()).build()) {
-            String userPool = userPools("CreateUserPool", Map.of("PoolName", name)).path("UserPool.Id");
-            String app = userPools("CreateUserPoolClient", Map.of("UserPoolId", userPool, "ClientName", name,
+            String userPool = userPools(userPoolAccount, "CreateUserPool", Map.of("PoolName", name))
+                    .path("UserPool.Id");
+            String app = userPools(userPoolAccount, "CreateUserPoolClient", Map.of("UserPoolId", userPool,
+                    "ClientName", name,
                     "ExplicitAuthFlows", List.of("ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH")))
                     .path("UserPoolClient.ClientId");
             String provider = "cognito-idp." + REGION + ".amazonaws.com/" + userPool;
@@ -68,8 +72,8 @@ class CognitoIdentityUserPoolSignInIntegrationTest {
                     """.formatted(pool, provider))).role().arn();
             try {
                 identities.setIdentityPoolRoles(r -> r.identityPoolId(pool).roles(Map.of("authenticated", role)));
-                Map<String, String> alice = signIn(userPool, app, "alice");
-                Map<String, String> bob = signIn(userPool, app, "bob");
+                Map<String, String> alice = signIn(userPoolAccount, userPool, app, "alice");
+                Map<String, String> bob = signIn(userPoolAccount, userPool, app, "bob");
 
                 String identity = browser.getId(r -> r.identityPoolId(pool)
                         .logins(Map.of(provider, alice.get("IdToken")))).identityId();
@@ -86,31 +90,34 @@ class CognitoIdentityUserPoolSignInIntegrationTest {
                         + " identity pool.", browser, identity, provider, bob.get("IdToken"));
                 assertRefused("Invalid login token. Missing a required claim: aud", browser, identity, provider,
                         alice.get("AccessToken"));
-                userPools("AdminUserGlobalSignOut", Map.of("UserPoolId", userPool, "Username", "alice"));
+                userPools(userPoolAccount, "AdminUserGlobalSignOut", Map.of("UserPoolId", userPool,
+                        "Username", "alice"));
                 assertRefused("Token is inactive", browser, identity, provider, alice.get("IdToken"));
             } finally {
                 iam.deleteRole(r -> r.roleName(name));
                 identities.deleteIdentityPool(r -> r.identityPoolId(pool));
-                userPools("DeleteUserPool", Map.of("UserPoolId", userPool));
+                userPools(userPoolAccount, "DeleteUserPool", Map.of("UserPoolId", userPool));
             }
         }
     }
 
     /** The tokens of a new user who signs in to the user pool. */
-    private static Map<String, String> signIn(String userPool, String app, String user) {
-        userPools("AdminCreateUser", Map.of("UserPoolId", userPool, "Username", user, "MessageAction", "SUPPRESS"));
-        userPools("AdminSetUserPassword", Map.of("UserPoolId", userPool, "Username", user, "Password", PASSWORD,
-                "Permanent", true));
-        return userPools("AdminInitiateAuth", Map.of("UserPoolId", userPool, "ClientId", app,
+    private static Map<String, String> signIn(String account, String userPool, String app, String user) {
+        userPools(account, "AdminCreateUser", Map.of("UserPoolId", userPool, "Username", user,
+                "MessageAction", "SUPPRESS"));
+        userPools(account, "AdminSetUserPassword", Map.of("UserPoolId", userPool, "Username", user,
+                "Password", PASSWORD, "Permanent", true));
+        return userPools(account, "AdminInitiateAuth", Map.of("UserPoolId", userPool, "ClientId", app,
                 "AuthFlow", "ADMIN_USER_PASSWORD_AUTH",
                 "AuthParameters", Map.of("USERNAME", user, "PASSWORD", PASSWORD)))
                 .path("AuthenticationResult");
     }
 
-    private static ExtractableResponse<Response> userPools(String action, Map<String, Object> request) {
+    private static ExtractableResponse<Response> userPools(String account, String action,
+                                                           Map<String, Object> request) {
         return given().contentType("application/x-amz-json-1.1")
                 .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + action)
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260101/" + REGION
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20260101/" + REGION
                         + "/cognito-idp/aws4_request, SignedHeaders=host, Signature=0")
                 .body(JacksonConfig.jsonMapper().writeValueAsString(request))
                 .when().post("/").then().statusCode(200).extract();
