@@ -1679,6 +1679,8 @@ host-port settings below), the link-local address its containers reach the
 Docker network. It is removed when the task stops, and a helper a previous run left behind is
 removed at startup with the task's other containers. It uses the security-group helper image,
 `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE`, which Floci builds locally by default.
+On a Docker network created `--internal`, Docker drops what goes to a link-local address, so a task there
+gets role credentials only with enforcement, whose helper may route them.
 
 As on AWS, two containers in one task can no longer listen on the same port, and a container
 reaches its siblings only on `localhost`, not at an address of its own. In both kinds of shared

@@ -275,21 +275,12 @@ class EcsContainerManagerSharedTaskNetworkTest {
     }
 
     @Test
-    void theHelperRoutesTheCredentialEndpointToTheProxyOnTheNetwork() {
+    void theHelperOfAFargateTaskWithARoleIsAskedForNoRouteAsItHasNoPrivileges() {
         when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(true);
-
-        manager.startTask(awsvpcTask(), taskDef(ROLE_ARN, container("app", 80)), List.of(), "us-east-1");
-
-        verify(firewallManager).runNamespaceSetup(eq("helper-id"), eq(SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
-                + " || exit 1\n" + EcsCredentialsEndpointRouting.commands("172.18.0.3")), anyString());
-    }
-
-    @Test
-    void theHelperOfAFargateTaskIsAskedForNoRouteAsItHasNoPrivileges() {
         EcsTask task = awsvpcTask();
         task.setLaunchType(LaunchType.FARGATE);
 
-        manager.startTask(task, taskDef(null, container("app", 80)), List.of(), "us-east-1");
+        manager.startTask(task, taskDef(ROLE_ARN, container("app", 80)), List.of(), "us-east-1");
 
         verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4,
                 "keep localhost on 127.0.0.1");

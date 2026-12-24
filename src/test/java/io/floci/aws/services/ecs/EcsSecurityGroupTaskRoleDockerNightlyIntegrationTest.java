@@ -162,7 +162,7 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireLinuxDockerWithEnforcement() {
-        Assumptions.assumeTrue(firewallManager.enabled());
+        Assumptions.assumeTrue(firewallManager.enabled() || !enforced());
         DockerAvailability.assumeLinuxDocker(dockerClient);
     }
 
@@ -221,12 +221,14 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
             assertTrue(logs.contains("CREDENTIALS ASIA"), logs);
             assertTrue(logs.contains("METADATA V2 " + taskArn), logs);
             assertTrue(logs.contains("LOCALHOST ['127.0.0.1']"), logs);
-            // What Linux answers at once where a route is a blackhole.
-            assertTrue(logs.contains("INSTANCE_METADATA EINVAL"), logs);
+            if (enforced()) {
+                // What Linux answers at once where a route is a blackhole.
+                assertTrue(logs.contains("INSTANCE_METADATA EINVAL"), logs);
+                assertTrue(logs.contains("DENIED_PORT blocked"), logs);
+            }
             if (guestReachesApi()) {
                 assertTrue(logs.contains("IDENTITY arn:aws:sts::000000000000:assumed-role/" + roleName + "/"), logs);
             }
-            assertTrue(logs.contains("DENIED_PORT blocked"), logs);
 
             ecsService.stopTask(cluster, taskArn, "protected task role test", REGION);
             awaitStopped(cluster, taskArn);
@@ -263,6 +265,11 @@ class EcsSecurityGroupTaskRoleDockerNightlyIntegrationTest {
     /** The Ec2 service the variants prepare the VPC through. */
     Ec2Service ec2() {
         return ec2Service;
+    }
+
+    /** Whether security groups are enforced, so that the task's namespace is a protected one. */
+    boolean enforced() {
+        return true;
     }
 
     /** Whether a guest can call Floci's API at all; not from an internal network when Floci runs on the host. */
