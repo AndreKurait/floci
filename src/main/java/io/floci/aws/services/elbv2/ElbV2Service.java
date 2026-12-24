@@ -2051,6 +2051,30 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public Listener modifyListener(String region, String listenerArn, String protocol, Integer port,
                                     String sslPolicy, List<String> certificates,
                                     List<Action> defaultActions, List<String> alpnPolicy) {
+        return changeListener(region, listenerArn, protocol, port, sslPolicy, certificates, defaultActions,
+                alpnPolicy, null);
+    }
+
+    /**
+     * Puts the listener back to the settings of {@code prior}, a copy of it from before {@link #modifyListener}
+     * changed it, with the ones that request cannot clear, such as an SSL policy the listener did not have. A
+     * certificate list the change cleared with the protocol goes back too; one it left alone stays as it is now. The
+     * attributes are put back by {@link #restoreListenerAttributes}.
+     */
+    public void restoreListenerSettings(String region, String listenerArn, Listener prior) {
+        // A Gateway Load Balancer's listener has one port and one protocol, which no request may name.
+        boolean gateway = "gateway".equals(requireLoadBalancer(region,
+                requireListener(region, listenerArn).getLoadBalancerArn()).getType());
+        changeListener(region, listenerArn, gateway ? null : prior.getProtocol(), gateway ? null : prior.getPort(),
+                prior.getSslPolicy(), prior.getDefaultCertificate() == null ? List.of()
+                        : List.of(prior.getDefaultCertificate()),
+                prior.getDefaultActions(), prior.getAlpnPolicy(), prior);
+    }
+
+    /** {@link #modifyListener}, or with {@code prior} {@link #restoreListenerSettings}. */
+    private Listener changeListener(String region, String listenerArn, String protocol, Integer port,
+                                    String sslPolicy, List<String> certificates,
+                                    List<Action> defaultActions, List<String> alpnPolicy, Listener prior) {
         validatePort(port, "port");
         requireOneDefaultCertificate(certificates);
         requireListener(region, listenerArn);
@@ -2063,7 +2087,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             requireAvailableListenerPort(listeners.getOrDefault(region, Map.of()), initial.getLoadBalancerArn(),
                     listenerArn, port != null ? port : initialState.port());
             if (validateExistingListener(region, initialState, initialLb, () -> {
-                requireListenerProtocolTransition(initialState.protocol(), protocol, sslPolicy, certificates);
+                if (prior == null) {
+                    requireListenerProtocolTransition(initialState.protocol(), protocol, sslPolicy, certificates);
+                }
                 requireListenerCertificates(region, protocol != null ? protocol : initialState.protocol(),
                         certificates != null ? certificates : initialState.certificates());
             })) {
@@ -2076,11 +2102,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             ListenerState expected = listenerState(listener, lb);
             Listener prospective = prospectiveListener(expected, protocol, port,
                     defaultCertificateOf(certificates), null);
+            if (prior != null) {
+                prospective.setDefaultCertificate(prior.getDefaultCertificate());
+                if (clearsSecuritySettings(prior.getProtocol(), expected.protocol())) {
+                    prospective.setCertificateList(new ArrayList<>(prior.getCertificateList()));
+                }
+            }
             boolean clearSecuritySettings = clearsSecuritySettings(expected.protocol(), protocol);
             requireAvailableListenerPort(listeners.getOrDefault(region, Map.of()), listener.getLoadBalancerArn(),
                     listenerArn, prospective.getPort());
             if (!validateExistingListener(region, expected, lb, () -> {
-                requireListenerProtocolTransition(expected.protocol(), protocol, sslPolicy, certificates);
+                if (prior == null) {
+                    requireListenerProtocolTransition(expected.protocol(), protocol, sslPolicy, certificates);
+                }
                 requireListenerCertificates(region, prospective.getProtocol(), prospective.servedCertificates());
                 requireCompatibleListenerProtocol(listenerArn, prospective.getPort(), prospective.getProtocol());
             })) {
@@ -2108,9 +2142,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     if (protocol != null) {
                         listener.setProtocol(protocol);
                     }
-                    if (clearSecuritySettings) {
+                    if (clearSecuritySettings && prior == null) {
                         listener.setSslPolicy(null);
-                    } else if (sslPolicy != null) {
+                    } else if (sslPolicy != null || prior != null) {
                         listener.setSslPolicy(sslPolicy);
                     }
                     if (certificates != null || clearSecuritySettings) {

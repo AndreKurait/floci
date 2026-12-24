@@ -1,0 +1,148 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.elbv2.ElbV2Service;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.Map;
+
+import static io.floci.aws.testing.CfnStackWaits.output;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** A failed update of a stack's listener that did not replace it leaves the listener as it was, its secret included. */
+@QuarkusTest
+class CloudFormationElbV2ListenerRollbackIntegrationTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String SECRET = "listener-rollback-secret";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    /** Declared before the stack, so its deletes run after the stack's: a listener still using one refuses it. */
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-elbv2-listener-rollback");
+
+    @Inject
+    ElbV2Service elb;
+
+    @Inject
+    AcmService acm;
+
+    private String certificate;
+    private String otherCertificate;
+    private String extraCertificate;
+
+    @BeforeEach
+    void requestCertificates() {
+        certificate = certificate();
+        otherCertificate = certificate();
+        extraCertificate = certificate();
+    }
+
+    // Catches: the stack ended in UPDATE_ROLLBACK_FAILED with the listener as the update left it.
+    @Test
+    void aLaterFailureGivesTheListenerBackAsItWas() {
+        String listener = output(stack.create(template(signIn(certificate, SECRET, "openid email"), "a", "120", false)),
+                "Listener");
+        Map<String, Object> before = stored(listener);
+        assertTrue(before.toString().contains(SECRET), "the comparison covers the stored secret");
+
+        stack.update(template(signIn(otherCertificate, "other", "openid"), "b", "200", true),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, stored(listener));
+
+        // From HTTPS to HTTP the listener also loses its SSL policy and all of its certificates.
+        stack.update(template(plain(), "b", null, true), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, stored(listener));
+
+        String events = stack.client(CloudFormationClient.builder())
+                .describeStackEvents(request -> request.stackName(stack.name())).toString();
+        assertFalse(events.contains(SECRET), events);
+    }
+
+    // Catches: a listener changed before its own attributes were refused kept the change in a stack that said it had
+    // rolled back.
+    @Test
+    void aListenerWhoseOwnAttributesAreRefusedIsGivenBackAsItWas() {
+        String listener = output(stack.create(template(signIn(certificate, SECRET, "openid email"), "a", "120", false)),
+                "Listener");
+        Map<String, Object> before = stored(listener);
+
+        stack.update(template(plain(), "b", "5", false), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, stored(listener));
+    }
+
+    /** The listener, its default rule and its tags, as they are stored. */
+    private Map<String, Object> stored(String listener) {
+        return Map.of("listener", MAPPER.valueToTree(elb.describeListeners(REGION, null, List.of(listener))),
+                "rules", MAPPER.valueToTree(elb.describeRules(REGION, listener, null)),
+                "tags", elb.describeTags(List.of(listener)));
+    }
+
+    /** An ACM certificate, deleted after the test. */
+    private String certificate() {
+        String name = "listener-rollback-" + Long.toString(System.nanoTime(), 36) + ".example.com";
+        String arn = acm.requestCertificate(name, null, null, null, null, null, null, Map.of(), REGION)
+                .getArn();
+        cleanup.register(() -> acm.deleteCertificate(arn, REGION));
+        return arn;
+    }
+
+    private static String signIn(String certificate, String secret, String scope) {
+        return """
+                "Protocol": "HTTPS", "Port": 443, "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+                "Certificates": [{"CertificateArn": "%s"}],
+                "DefaultActions": [
+                  {"Type": "authenticate-oidc", "Order": 1, "AuthenticateOidcConfig": {
+                    "Issuer": "https://login.example.test",
+                    "AuthorizationEndpoint": "https://login.example.test/authorize",
+                    "TokenEndpoint": "https://login.example.test/token",
+                    "UserInfoEndpoint": "https://login.example.test/userinfo",
+                    "ClientId": "client", "ClientSecret": "%s", "Scope": "%s"}},
+                  {"Type": "fixed-response", "Order": 2, "FixedResponseConfig": {"StatusCode": "200"}}]"""
+                .formatted(certificate, secret, scope);
+    }
+
+    private static String plain() {
+        return """
+                "Protocol": "HTTP", "Port": 8081,
+                "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}]""";
+    }
+
+    private String template(String settings, String team, String idleSeconds, boolean laterFails) {
+        String attributes = idleSeconds == null ? "" : """
+                "ListenerAttributes": [{"Key": "tcp.idle_timeout.seconds", "Value": "%s"}],"""
+                .formatted(idleSeconds);
+        return """
+                {"Resources": {
+                  "Alb": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
+                    "Subnets": ["%s", "%s"]}},
+                  "Listener": {"Type": "AWS::ElasticLoadBalancingV2::Listener", "Properties": {
+                    "LoadBalancerArn": {"Ref": "Alb"}, "Tags": [{"Key": "team", "Value": "%s"}], %s
+                    %s}},
+                  "Extra": {"Type": "AWS::ElasticLoadBalancingV2::ListenerCertificate", "Properties": {
+                    "ListenerArn": {"Ref": "Listener"}, "Certificates": [{"CertificateArn": "%s"}]}}
+                  %s
+                }, "Outputs": {"Listener": {"Value": {"Ref": "Listener"}}}}
+                """.formatted(Ec2Service.defaultSubnetId(REGION, "a", "000000000000"),
+                Ec2Service.defaultSubnetId(REGION, "b", "000000000000"), team, attributes, settings, extraCertificate,
+                laterFails ? CfnStackWaits.failingResourceAfter("Listener") : "");
+    }
+}

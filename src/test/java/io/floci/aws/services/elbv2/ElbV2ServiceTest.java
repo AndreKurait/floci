@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -44,6 +45,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -93,6 +95,7 @@ import static org.mockito.Mockito.when;
 class ElbV2ServiceTest {
 
     private static final String REGION = "us-west-2";
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     // Application Load Balancers require subnets in at least two Availability Zones.
     private static final List<String> ALB_SUBNETS = List.of("subnet-a", "subnet-b");
@@ -1357,6 +1360,45 @@ class ElbV2ServiceTest {
         assertEquals(newTarget, listener.getDefaultActions().getFirst().getTargetGroupArn());
         assertEquals(newTarget, service.describeRules(REGION, listener.getListenerArn(), null).getFirst()
                 .getActions().getFirst().getTargetGroupArn());
+    }
+
+    @Test
+    void aRestoredGatewayListenerGetsItsEarlierActionsBack() {
+        String lbArn = service.createLoadBalancer(REGION, "gateway-restore", "internal", "gateway", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of()).getLoadBalancerArn();
+        String oldTarget = createTargetGroup("gateway-restore-old");
+        String listenerArn = service.createListener(REGION, lbArn, null, null, null,
+                List.of(), List.of(forwardAction(oldTarget)), List.of(), Map.of()).getListenerArn();
+        Listener prior = copy(listenerArn);
+        service.modifyListener(REGION, listenerArn, null, null, null, null,
+                List.of(forwardAction(createTargetGroup("gateway-restore-new"))), null);
+
+        service.restoreListenerSettings(REGION, listenerArn, prior);
+
+        assertEquals(JSON.valueToTree(prior), JSON.valueToTree(copy(listenerArn)));
+        assertEquals(oldTarget, service.describeRules(REGION, listenerArn, null).getFirst()
+                .getActions().getFirst().getTargetGroupArn());
+    }
+
+    /** ModifyListener has no way to take these off a listener whose protocol stays. */
+    @Test
+    void aRestoredListenerLosesTheSecuritySettingsAndAlpnPolicyItDidNotHave() {
+        String lbArn = service.createLoadBalancer(REGION, "restore-security", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of()).getLoadBalancerArn();
+        String listenerArn = service.createListener(REGION, lbArn, "HTTP", 80, null, List.of(),
+                List.of(), List.of(), Map.of()).getListenerArn();
+        Listener prior = copy(listenerArn);
+        service.modifyListener(REGION, listenerArn, "HTTP", 8080, "ELBSecurityPolicy-2016-08",
+                List.of(HELD_CERTIFICATE), List.of(), List.of("HTTP1Only"));
+
+        service.restoreListenerSettings(REGION, listenerArn, prior);
+
+        assertEquals(JSON.valueToTree(prior), JSON.valueToTree(copy(listenerArn)));
+    }
+
+    private Listener copy(String listenerArn) {
+        return JSON.convertValue(service.describeListeners(REGION, null, List.of(listenerArn)).getFirst(),
+                Listener.class);
     }
 
     @Test

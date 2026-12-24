@@ -269,7 +269,7 @@ AWS::ElasticBeanstalk::ApplicationVersion	own
 AWS::ElasticBeanstalk::ConfigurationTemplate	own
 AWS::ElasticBeanstalk::Environment	own
 AWS::ElasticLoadBalancing::LoadBalancer	own
-AWS::ElasticLoadBalancingV2::Listener	none:the update cannot clear every property
+AWS::ElasticLoadBalancingV2::Listener	own
 AWS::ElasticLoadBalancingV2::ListenerCertificate	own
 AWS::ElasticLoadBalancingV2::ListenerRule	replay
 AWS::ElasticLoadBalancingV2::LoadBalancer	own

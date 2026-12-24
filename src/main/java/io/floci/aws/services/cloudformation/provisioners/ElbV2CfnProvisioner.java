@@ -94,6 +94,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final List<String> UPDATE_SNAPSHOTS = List.of(
             CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
             CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
@@ -109,6 +110,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private final ElbV2CfnTargetGroupAttributes targetGroupAttributes;
     private final ElbV2CfnTargetGroupControlPort targetGroupControlPort;
     private final ElbV2CfnListenerAttributes listenerAttributes;
+    private final ElbV2CfnListenerSettings listenerSettings;
 
     @Inject
     public ElbV2CfnProvisioner(ElbV2Service elbV2Service, CfnResourceAccess access) {
@@ -119,6 +121,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         this.targetGroupAttributes = new ElbV2CfnTargetGroupAttributes(elbV2Service);
         this.targetGroupControlPort = new ElbV2CfnTargetGroupControlPort(elbV2Service);
         this.listenerAttributes = new ElbV2CfnListenerAttributes(elbV2Service);
+        this.listenerSettings = new ElbV2CfnListenerSettings(elbV2Service);
     }
 
     @Override
@@ -250,7 +253,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps the snapshot of a target group or listener certificate update whose own undo did not
+     * Keeps the snapshot of a target group, listener or listener certificate update whose own undo did not
      * complete. The engine restores the previous resource and reports the rollback failure once; with
      * the snapshot, a ContinueUpdateRollback puts back the registrations or certificates the update
      * started from, instead of finding nothing to undo.
@@ -269,6 +272,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         }
         CfnRollback.carryFailedUndoSnapshot(previous, attempted,
                 CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR, HEALTH_UPDATE_SNAPSHOT_ATTR,
                 ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, TAGS_UPDATE_SNAPSHOT_ATTR);
     }
@@ -279,11 +284,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * load balancer is moved back to the subnets an update took it off, and a target group gets back
      * the registrations and health settings the update changed. A listener certificate resource gets
      * back the certificates the update changed on its listener. A listener without a record was
-     * modified in place, and putting that back needs a snapshot this provisioner does not keep, so
-     * the engine reports it as not rolled back, as it did for the switch; its tags and attributes are
-     * put back all the same. A rule without a record is reported the same way, here to have the engine
-     * write its previous priority, conditions and actions again, which an update sets in full, after
-     * its tags are back.
+     * modified in place, and gets back its settings, attributes and tags. A rule without a record is
+     * reported as not rolled back, to have the engine write its previous priority, conditions and
+     * actions again, which an update sets in full, after its tags are back.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -316,9 +319,10 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (LISTENER.equals(resource.getResourceType())) {
-            listenerAttributes.restore(resource);
+            restorePriorListener(resource);
+            return true;
         }
-        if (LISTENER.equals(resource.getResourceType()) || LISTENER_RULE.equals(resource.getResourceType())) {
+        if (LISTENER_RULE.equals(resource.getResourceType())) {
             restorePriorTags(resource);
         }
         return false;
@@ -355,10 +359,20 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restorePriorTargetGroup(StackResource resource) {
-        RuntimeException failure = null;
-        for (Runnable restore : List.<Runnable>of(() -> restorePriorTags(resource), () -> targetGroupAttributes.restore(resource),
+        restoreEach(() -> restorePriorTags(resource), () -> targetGroupAttributes.restore(resource),
                 () -> targetGroupControlPort.restore(resource),
-                () -> restorePriorRegistrations(resource), () -> restorePriorHealth(resource))) {
+                () -> restorePriorRegistrations(resource), () -> restorePriorHealth(resource));
+    }
+
+    private void restorePriorListener(StackResource resource) {
+        restoreEach(() -> listenerSettings.restore(resource), () -> listenerAttributes.restore(resource),
+                () -> restorePriorTags(resource));
+    }
+
+    /** Runs every restore, and throws the first failure once they all have run. */
+    private static void restoreEach(Runnable... restores) {
+        RuntimeException failure = null;
+        for (Runnable restore : restores) {
             try {
                 restore.run();
             } catch (RuntimeException e) {
@@ -871,25 +885,34 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         List<String> alpnPolicy = declaredAlpnPolicy.isEmpty() ? null : declaredAlpnPolicy;
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
-        Listener listener;
-        if (modifies) {
-            requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
-            ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
-            listener = elbV2Service.modifyListener(ctx.region(), ctx.priorPhysicalId(), protocol, port, sslPolicy,
-                    certificates, defaultActions, alpnPolicy);
-        } else {
+        Map<String, String> attributes = ElbV2CfnListenerAttributes.declared(props, ctx.engine());
+        Set<String> droppedAttributes = ElbV2CfnListenerAttributes.dropped(props, ctx);
+
+        if (!modifies) {
             ctx.requireCreate(r, props);
             requireSignIn("elasticloadbalancing:CreateListener", "DefaultActions", props, ctx);
-            listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
-                    defaultActions, alpnPolicy, tags);
+            Listener listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy,
+                    certificates, defaultActions, alpnPolicy, tags);
+            nameListener(r, listener.getListenerArn());
+            listenerAttributes.apply(r, attributes, droppedAttributes, ctx, true);
+            reconcileTags(r, tags, ctx);
+            return;
         }
+        requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
+        ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
+        nameListener(r, prior.getListenerArn());
+        listenerSettings.record(r, prior);
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorListener(r), () -> {
+            elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy, certificates,
+                    defaultActions, alpnPolicy);
+            listenerAttributes.apply(r, attributes, droppedAttributes, ctx, false);
+            reconcileTags(r, tags, ctx);
+        });
+    }
 
-        r.setPhysicalId(listener.getListenerArn());
-        r.getAttributes().put("ListenerArn", listener.getListenerArn());
-        boolean created = prior == null || (lbArn != null && !lbArn.equals(prior.getLoadBalancerArn()));
-        listenerAttributes.apply(r, ElbV2CfnListenerAttributes.declared(props, ctx.engine()),
-                ElbV2CfnListenerAttributes.dropped(props, ctx), ctx, created);
-        reconcileTags(r, tags, ctx);
+    private static void nameListener(StackResource r, String arn) {
+        r.setPhysicalId(arn);
+        r.getAttributes().put("ListenerArn", arn);
     }
 
     /**

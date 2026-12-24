@@ -825,7 +825,7 @@ class ElbV2CfnProvisionerTest {
         props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
         provisioner.provision(r, props, ctx(LISTENER_ARN));
 
-        assertFalse(provisioner.rollbackUpdate(r), "a listener changed in place is still not reported as rolled back");
+        assertTrue(provisioner.rollbackUpdate(r));
 
         verify(elb).removeTags(List.of(LISTENER_ARN), List.of("new"));
         verify(elb).addTags(List.of(LISTENER_ARN), Map.of("old", "1"));
@@ -1310,14 +1310,29 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
-    void anInPlaceListenerUpdateIsNotRolledBackHere() {
-        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+    void anInPlaceListenerUpdateIsRolledBackToTheListenersEarlierSettings() {
+        Listener stored = listener(LB_ARN);
+        stored.setPort(80);
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(stored));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(8080), isNull(), anyList(), anyList(), isNull()))
-                .thenReturn(listener(LB_ARN));
+                .thenAnswer(modify -> {
+                    stored.setPort(8080);
+                    return stored;
+                });
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Port", "8080"), ctx(LISTENER_ARN));
 
-        assertFalse(provisioner.rollbackUpdate(r), "no replacement means nothing this helper can undo");
+        // A restore that fails is owed until a ContinueUpdateRollback completes it.
+        doThrow(new AwsException("CertificateNotFound", "gone", 400)).doNothing()
+                .when(elb).restoreListenerSettings(eq(REGION), eq(LISTENER_ARN), any());
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<Listener> restored = ArgumentCaptor.forClass(Listener.class);
+        verify(elb, times(2)).restoreListenerSettings(eq(REGION), eq(LISTENER_ARN), restored.capture());
+        assertEquals(80, restored.getValue().getPort());
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(elb, times(2)).restoreListenerSettings(any(), any(), any());
         verify(elb, never()).deleteListener(anyString(), anyString());
     }
 

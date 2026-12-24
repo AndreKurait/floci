@@ -86,6 +86,7 @@ public final class CfnRollback {
     public static final String TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupAttributesUpdateSnapshot";
     public static final String TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupControlPortUpdateSnapshot";
     public static final String LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociListenerAttributesUpdateSnapshot";
+    public static final String LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR = "__FlociListenerSettingsUpdateSnapshot";
 
     /**
      * Holds what an update that kept an ELBv2 target group changed in its registrations: the targets
