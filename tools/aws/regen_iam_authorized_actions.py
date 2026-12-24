@@ -8607,6 +8607,7 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_stepfunctions_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_elbv2_cognito_permissions
                 import fetch_mwaa_kms_permissions
                 import fetch_rds_data_secret_permissions
                 import fetch_stepfunctions_task_permissions
