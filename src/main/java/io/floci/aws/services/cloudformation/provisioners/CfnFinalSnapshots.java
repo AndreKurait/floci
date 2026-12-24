@@ -74,11 +74,13 @@ final class CfnFinalSnapshots {
      * The failure of a delete whose snapshot could not be taken, which keeps the entity. It names the snapshot, and is
      * never a 404: the stack takes that for an entity already gone, and would drop the record of one still there.
      *
-     * @param what the kind of entity, as the message names it
+     * @param what       the kind of entity, as the message names it
+     * @param snapshotId null where the service makes the snapshot's id up
      */
     static AwsException refused(String what, String id, String snapshotId, AwsException failure) {
-        return new AwsException(failure.getErrorCode(), "Could not take the final snapshot " + snapshotId + " of "
-                + what + " " + id + ", so it was not deleted: " + failure.getMessage(),
+        return new AwsException(failure.getErrorCode(), "Could not take the final snapshot "
+                + (snapshotId == null ? "" : snapshotId + " ") + "of " + what + " " + id
+                + ", so it was not deleted: " + failure.getMessage(),
                 failure.getHttpStatus() == 404 ? 400 : failure.getHttpStatus());
     }
 }

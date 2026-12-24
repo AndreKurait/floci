@@ -11,6 +11,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeModification;
 import jakarta.enterprise.context.ApplicationScoped;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -28,10 +29,13 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final Logger LOG = Logger.getLogger(Ec2VolumeCfnProvisioner.class);
     private static final String VOLUME = "AWS::EC2::Volume";
     private static final String ATTACHMENT = "AWS::EC2::VolumeAttachment";
     private static final String SNAPSHOT_ATTR = "__FlociEc2VolumeUpdateSnapshot";
     private static final String TAG_KEYS_ATTR = "__FlociEc2VolumeTagKeys";
+    /** The id of the snapshot an attempt to delete the volume took, for the next attempt. */
+    private static final String FINAL_SNAPSHOT_ATTR = "__FlociEc2VolumeFinalSnapshot";
     /** "Update requires: Updates are not supported." */
     private static final List<String> FIXED = List.of("AvailabilityZone", "AvailabilityZoneId", "Encrypted",
             "KmsKeyId", "SnapshotId");
@@ -227,6 +231,67 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
 
     private Volume volume(String volumeId, String region) {
         return ec2.describeVolumes(region, List.of(volumeId), Map.of(), null, null).volumes().getFirst();
+    }
+
+    /**
+     * Deletes the volume or attachment of the stack. {@code DeletionPolicy: Snapshot}: a volume is deleted only once
+     * its snapshot is complete, and a snapshot that cannot be taken fails the delete and keeps it.
+     */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String volumeId = resource.getPhysicalId();
+        Volume volume = snapshotOwed(resource, region);
+        if (volume != null) {
+            takeFinalSnapshot(resource, volume, region);
+        }
+        delete(resource.getResourceType(), volumeId, region);
+    }
+
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        Volume volume = snapshotOwed(resource, region);
+        return volume == null ? Map.of() : Map.of("ec2:CreateSnapshot",
+                MAPPER.createObjectNode().put("VolumeId", volume.getVolumeId()));
+    }
+
+    /** The volume the stack's delete of {@code resource} snapshots first, or null when it takes no snapshot. */
+    private Volume snapshotOwed(StackResource resource, String region) {
+        if (!VOLUME.equals(resource.getResourceType()) || !CfnFinalSnapshots.owed(resource)) {
+            return null;
+        }
+        try {
+            return volume(resource.getPhysicalId(), region);
+        } catch (AwsException failure) {
+            if (!"InvalidVolume.NotFound".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Takes the snapshot and notes its id, which EC2 makes up. One that an earlier attempt took is kept only while the
+     * volume is being deleted, which nobody can write to any more. Otherwise a fresh one is taken, and only once that
+     * is complete does the old one go.
+     */
+    private void takeFinalSnapshot(StackResource resource, Volume volume, String region) {
+        String volumeId = volume.getVolumeId();
+        String earlier = resource.getAttributes().get(FINAL_SNAPSHOT_ATTR);
+        boolean taken = earlier != null && !ec2.describeSnapshots(region, List.of(), List.of(),
+                Map.of("snapshot-id", List.of(earlier))).isEmpty();
+        if (taken && "deleting".equals(volume.getState())) {
+            LOG.debugv("Snapshot {0} of volume {1} is already taken", earlier, volumeId);
+            return;
+        }
+        try {
+            resource.getAttributes().put(FINAL_SNAPSHOT_ATTR, ec2.createFinalSnapshot(region, volumeId,
+                    "Final snapshot of " + volumeId));
+        } catch (AwsException failure) {
+            throw CfnFinalSnapshots.refused("volume", volumeId, null, failure);
+        }
+        if (taken) {
+            ec2.deleteSnapshot(region, earlier, false);
+        }
     }
 
     @Override

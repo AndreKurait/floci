@@ -80,6 +80,39 @@ class CloudFormationEc2VolumeIntegrationTest {
                 .awsErrorDetails().errorCode());
     }
 
+    /** What makes DeleteVolume refuse the volume is found before the snapshot, so a failed delete leaves none. */
+    @Test
+    void aStackDeleteUnderSnapshotLeavesOneSnapshotHoweverOftenItIsTried() {
+        String volumeId = physicalId(CfnStackWaits.createStack(cfn, stackName,
+                template(GP3, "").replace("\"Properties\"", "\"DeletionPolicy\":\"Snapshot\",\"Properties\""),
+                "CREATE_COMPLETE"));
+        String instanceId = ec2.runInstances(request -> request.imageId("ami-12345678").instanceType("t3.micro")
+                .minCount(1).maxCount(1).placement(placement -> placement.availabilityZone("us-east-1a")))
+                .instances().getFirst().instanceId();
+        try {
+            ec2.waiter().waitUntilInstanceRunning(request -> request.instanceIds(instanceId));
+            ec2.attachVolume(request -> request.volumeId(volumeId).instanceId(instanceId).device("/dev/sdh"));
+
+            cfn.deleteStack(request -> request.stackName(stackName));
+            CfnStackWaits.awaitStatus(cfn, stackName, "DELETE_FAILED");
+            assertEquals("in-use", volume(volumeId).stateAsString());
+            assertEquals(0, snapshots(volumeId));
+
+            ec2.detachVolume(request -> request.volumeId(volumeId));
+            CfnStackWaits.deleteStack(cfn, stackName);
+            stackLive = false;
+
+            assertEquals(1, snapshots(volumeId));
+        } finally {
+            ec2.terminateInstances(request -> request.instanceIds(instanceId));
+        }
+    }
+
+    private int snapshots(String volumeId) {
+        return ec2.describeSnapshots(request -> request.filters(
+                filter -> filter.name("volume-id").values(volumeId))).snapshots().size();
+    }
+
     /** The volume can't be attached to the new instance before it is detached from the one replaced, on AWS too. */
     @Test
     void anUpdateThatReplacesTheInstanceDoesNotLeaveTheNewOneWithoutTheVolume() {

@@ -18621,6 +18621,52 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         });
     }
 
+    /**
+     * Takes the snapshot of a volume its owner is about to delete, and returns its id once the data is in it. A volume
+     * DeleteVolume would refuse is refused before the snapshot is taken. A snapshot that fails, or that holds no data
+     * where the volume may have some, is deleted again and reported as the failure it is for a last copy.
+     */
+    public String createFinalSnapshot(String region, String volumeId, String description) {
+        try {
+            deleteVolume(region, volumeId, true);
+        } catch (AwsException answer) {
+            if (!"DryRunOperation".equals(answer.getErrorCode())) {
+                throw answer;
+            }
+        }
+        String snapshotId = createSnapshot(region, volumeId, description, List.of(), false).getSnapshotId();
+        CompletableFuture<Void> copy = ebsDataCopiesByResource.get(
+                ebsDataCopyKey(callerAccountId(), region, snapshotId));
+        if (copy != null) {
+            copy.join();
+        }
+        Snapshot taken = snapshots.get(key(region, snapshotId)).orElseThrow(() -> new AwsException(
+                "InvalidSnapshot.NotFound", "The snapshot '" + snapshotId + "' was deleted while it was taken.", 400));
+        String failure = finalSnapshotFailure(taken);
+        if (failure == null) {
+            return snapshotId;
+        }
+        AwsException refused = new AwsException("IncorrectState", "No snapshot of volume " + volumeId
+                + " could be completed: " + failure, 400);
+        try {
+            deleteSnapshot(region, snapshotId, false);
+        } catch (RuntimeException cleanupFailure) {
+            refused.addSuppressed(cleanupFailure);
+        }
+        throw refused;
+    }
+
+    /** Why {@code snapshot} is no copy of all its volume may hold, or null when it is one. */
+    private String finalSnapshotFailure(Snapshot snapshot) {
+        if (!"completed".equals(snapshot.getState())) {
+            return snapshot.getStateMessage() != null ? snapshot.getStateMessage()
+                    : "it is still " + snapshot.getState();
+        }
+        return snapshot.isHoldsData() || !blockDevicesConfigured() ? null
+                : "Floci cannot copy the volume's data now (Docker does not answer, the volume helper image has no"
+                + " zstd, or an image mount or a guest VM keeps the data)";
+    }
+
     /** Whether volume block devices are on in the configuration, whether or not Docker answers now. */
     private boolean blockDevicesConfigured() {
         return config.services().ec2().volumeBlockDevices() && !config.services().ec2().mock();
@@ -27697,8 +27743,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (dryRun) {
                 throw dryRunOperation();
             }
-            deleteVolumeRecord(region, key(region, volumeId), volume, false);
+            // Stored before the file is touched: a delete that fails after that leaves a volume nobody attaches or
+            // snapshots any more, so a snapshot taken before stays the last word on its data.
+            String state = volume.getState();
+            storeVolumeState(region, volume, "deleting");
+            try {
+                deleteVolumeRecord(region, key(region, volumeId), volume, false);
+            } catch (AwsException failure) {
+                if ("VolumeInUse".equals(failure.getErrorCode())) {
+                    // Refused before anything was deleted.
+                    storeVolumeState(region, volume, state);
+                }
+                throw failure;
+            }
         });
+    }
+
+    private void storeVolumeState(String region, Volume volume, String state) {
+        volume.setState(state);
+        volumes.put(key(region, volume.getVolumeId()), volume);
     }
 
     private static final class RefCountedLock {

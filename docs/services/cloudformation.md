@@ -3402,8 +3402,8 @@ Deviations from AWS to be aware of:
   resource finishes, and is then deleted with the rest.
 
 - `DeletionPolicy: Snapshot` takes a snapshot of an `AWS::RDS::DBInstance` that is neither a cluster member
-  nor a read replica, or of an `AWS::RDS::DBCluster`, an `AWS::DocDB::DBCluster`, an `AWS::Neptune::DBCluster`
-  or an `AWS::Redshift::Cluster`, before the resource is deleted: by `DeleteStack`, when an update drops the
+  nor a read replica, or of an `AWS::RDS::DBCluster`, an `AWS::DocDB::DBCluster`, an `AWS::Neptune::DBCluster`,
+  an `AWS::Redshift::Cluster` or an `AWS::EC2::Volume`, before the resource is deleted: by `DeleteStack`, when an update drops the
   resource from the template, and when the rollback of a create or of an update deletes it. Any other type is
   deleted without one. The resource is deleted only once its snapshot exists. A snapshot that cannot be taken
   (a cluster that is not available, a paused Redshift cluster, a Neptune cluster on the Neo4j backend, which
@@ -3419,6 +3419,13 @@ Deviations from AWS to be aware of:
   stack's role needs `rds:CreateDBSnapshot`, `rds:CreateDBClusterSnapshot` (also for DocumentDB and Neptune)
   or `redshift:CreateClusterSnapshot` as well as the action that deletes the resource, which is asked right
   before that resource is deleted; one that may not take the snapshot is left as it is.
+- `DeletionPolicy: Snapshot` on an `AWS::EC2::Volume` deletes the volume once its snapshot is `completed`. The
+  snapshot's description is `Final snapshot of <volume id>`. A volume that `DeleteVolume` would refuse, such as
+  one attached to an instance outside the stack, fails the delete before a snapshot is taken. With volume block
+  devices on, so does a snapshot that would hold none of the [volume's data](ec2.md#snapshot-data), for example
+  because Docker does not answer; in metadata mode a volume has no data and its snapshot needs none. A retry
+  takes a fresh snapshot and then deletes the one of the earlier attempt, or keeps that one when the volume is
+  already `deleting`. The stack's role needs `ec2:CreateSnapshot` as well as `ec2:DeleteVolume`.
 - `UpdateReplacePolicy: Snapshot` takes a snapshot only for an `AWS::RDS::DBInstance`, an
   `AWS::RDS::DBCluster`, an `AWS::Redshift::Cluster`, an `AWS::DocDB::DBCluster` or an
   `AWS::Neptune::DBCluster`. A cluster snapshot is taken before the displaced cluster is deleted, and a
