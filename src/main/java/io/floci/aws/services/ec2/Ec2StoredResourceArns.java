@@ -67,7 +67,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                     ? ec2.storedInstanceTags(resolved.toString()) : Map.of();
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        for (Tag tag : ec2.resourceTags(account, region, parts[1])) {
+        // The ARN of an IPAM, of its scopes and of its pools names no Region.
+        List<Tag> held = arn.region().isEmpty() && parts[0].startsWith("ipam")
+                ? ec2.tagsInAnyRegion(account, parts[1]) : ec2.resourceTags(account, region, parts[1]);
+        for (Tag tag : held) {
             tags.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue());
         }
         return tags;

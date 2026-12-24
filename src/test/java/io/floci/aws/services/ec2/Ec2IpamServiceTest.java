@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.AsnAssociation;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -183,6 +185,19 @@ class Ec2IpamServiceTest {
         assertEquals(List.of(), ec2.resourceTags(REGION, ipam.getIpamId()));
     }
 
+    /** The ARNs of an IPAM and its pools name no Region, and a request from any Region finds them. */
+    @Test
+    void theTagsOfAPoolAreReadFromAnotherRegionToo() {
+        IpamPool pool = poolWith("10.0.0.0/16");
+        ec2.createTags(REGION, List.of(pool.getIpamPoolId()), List.of(new Tag("team", "red")));
+        ec2.createTags(REGION, List.of(pool.getIpamId()), List.of(new Tag("team", "blue")));
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(ec2, new RegionResolver("eu-west-1", "000000000000"));
+
+        assertEquals(Map.of("team", "red"), stored.storedTags(pool.getIpamPoolArn()));
+        assertEquals(Map.of("team", "blue"), stored.storedTags(service.requireIpam(REGION, pool.getIpamId())
+                .getIpamArn()));
+    }
+
     @Test
     void theTagsAnEarlierVersionKeptOnTheIpamMoveToTheOtherTags() {
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -191,14 +206,16 @@ class Ec2IpamServiceTest {
         saved.setIpamId("ipam-0123456789abcdef0");
         saved.setOwnerId("000000000000");
         saved.setRegion(REGION);
-        saved.setTags(new ArrayList<>(List.of(new Tag("team", "red"))));
+        saved.setTags(new ArrayList<>(List.of(new Tag("team", "red"), new Tag("owner", "network"))));
+        ec2.createTags(REGION, List.of(saved.getIpamId()), List.of(new Tag("owner", "platform")));
         InMemoryStorage<String, Ipam> ipams = new InMemoryStorage<>();
         ipams.put(REGION + "|" + saved.getIpamId(), saved);
 
         new Ec2IpamService(config, ipams, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 ec2);
 
-        assertEquals("red", ec2.resourceTags(REGION, saved.getIpamId()).getFirst().getValue());
+        assertEquals(Map.of("team", "red", "owner", "platform"), ec2.resourceTags(REGION, saved.getIpamId()).stream()
+                .collect(Collectors.toMap(Tag::getKey, Tag::getValue)));
         assertEquals(List.of(), ipams.get(REGION + "|" + saved.getIpamId()).orElseThrow().getTags());
     }
 
