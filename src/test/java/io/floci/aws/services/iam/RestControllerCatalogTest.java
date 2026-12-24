@@ -68,22 +68,33 @@ class RestControllerCatalogTest {
 
     /** The modeled route the resource method serves, under the scope it is authorized under; null for none. */
     private static String modeledRoute(Set<String> scopes, Class<?> controller, Method method) {
-        String httpMethod = null;
-        for (Annotation annotation : method.getAnnotations()) {
-            HttpMethod verb = annotation.annotationType().getAnnotation(HttpMethod.class);
-            httpMethod = verb == null ? httpMethod : verb.value();
-        }
+        String httpMethod = httpMethod(method);
         if (httpMethod == null) {
             return null;
         }
-        String path = modelPath(template(controller.getAnnotation(jakarta.ws.rs.Path.class))
-                + template(method.getAnnotation(jakarta.ws.rs.Path.class)));
+        String path = modelPath(controller, method);
         for (String scope : scopes) {
             if (IamRestRoutes.vendored().takesRoute(scope, httpMethod, path, new MultivaluedHashMap<>())) {
                 return httpMethod + " " + path + " of " + scope;
             }
         }
         return null;
+    }
+
+    /** The HTTP method the resource method serves; null for a method that is none. */
+    static String httpMethod(Method method) {
+        String httpMethod = null;
+        for (Annotation annotation : method.getAnnotations()) {
+            HttpMethod verb = annotation.annotationType().getAnnotation(HttpMethod.class);
+            httpMethod = verb == null ? httpMethod : verb.value();
+        }
+        return httpMethod;
+    }
+
+    /** A path of a request the resource method serves, as the AWS models give it. */
+    static String modelPath(Class<?> controller, Method method) {
+        return modelPath(template(controller.getAnnotation(jakarta.ws.rs.Path.class))
+                + template(method.getAnnotation(jakarta.ws.rs.Path.class)));
     }
 
     // jakarta.ws.rs.Path clashes with the java.nio.file.Path the scan walks.
@@ -107,7 +118,7 @@ class RestControllerCatalogTest {
         return path.toString().replaceAll("/+", "/").replaceFirst("^/_[^/]+(?=/)", "");
     }
 
-    private static Set<String> scopes() throws IOException {
+    static Set<String> scopes() throws IOException {
         Set<String> scopes = new TreeSet<>();
         try (InputStream in = IamRestRoutes.class.getClassLoader().getResourceAsStream(IamRestRoutes.RESOURCE_NAME)) {
             JsonNode models = JacksonConfig.jsonMapper().readTree(in).path("models");
@@ -118,7 +129,7 @@ class RestControllerCatalogTest {
         return scopes;
     }
 
-    private static List<Class<?>> controllers() throws IOException, URISyntaxException {
+    static List<Class<?>> controllers() throws IOException, URISyntaxException {
         Path classes = Path.of(IamRestRoutes.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         List<Class<?>> controllers = new ArrayList<>();
         try (Stream<Path> files = Files.walk(classes)) {
