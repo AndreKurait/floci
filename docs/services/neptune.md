@@ -70,6 +70,11 @@ A cluster created or modified with `EnableIAMDatabaseAuthentication` lets in onl
 | `RemoveTagsFromResource` | Remove tags from a cluster or instance by key |
 <!-- floci:actions:end -->
 
+Clusters, instances and snapshots have ARNs in RDS's format, `arn:aws:rds:<region>:<account>:cluster:<identifier>`
+for a cluster, [as on AWS](https://docs.aws.amazon.com/neptune/latest/userguide/tagging-arns.html); policies and
+the calls that take an ARN name them so, letter by letter. A cluster or instance saved by a Floci that gave
+`neptune` in place of `rds` has the RDS form from its next start.
+
 ## CloudFormation
 
 A stack makes `AWS::Neptune::DBCluster`, `DBInstance`, `DBSubnetGroup`, `DBParameterGroup` and

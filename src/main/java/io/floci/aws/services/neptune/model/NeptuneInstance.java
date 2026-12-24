@@ -1,5 +1,6 @@
 package io.floci.aws.services.neptune.model;
 
+import io.floci.aws.services.neptune.NeptuneResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -59,7 +60,9 @@ public class NeptuneInstance {
     }
 
     public String getDbInstanceArn() { return dbInstanceArn; }
-    public void setDbInstanceArn(String dbInstanceArn) { this.dbInstanceArn = dbInstanceArn; }
+    public void setDbInstanceArn(String dbInstanceArn) {
+        this.dbInstanceArn = NeptuneResourceType.savedArn(dbInstanceArn);
+    }
 
     public String getDbiResourceId() { return dbiResourceId; }
     public void setDbiResourceId(String dbiResourceId) { this.dbiResourceId = dbiResourceId; }

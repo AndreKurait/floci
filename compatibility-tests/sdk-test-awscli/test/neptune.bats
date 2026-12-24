@@ -31,7 +31,7 @@ teardown() {
     [ "$id" = "$CLUSTER_ID" ]
     [ "$engine" = "neptune" ]
     [ "$status" = "available" ]
-    [[ "$arn" == arn:aws:neptune:* ]]
+    [[ "$arn" == arn:aws:rds:* ]]
     [ "$port" -gt 0 ]
 }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.neptune.model;
 
+import io.floci.aws.services.neptune.NeptuneResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -77,7 +78,9 @@ public class NeptuneCluster {
     }
 
     public String getDbClusterArn() { return dbClusterArn; }
-    public void setDbClusterArn(String dbClusterArn) { this.dbClusterArn = dbClusterArn; }
+    public void setDbClusterArn(String dbClusterArn) {
+        this.dbClusterArn = NeptuneResourceType.savedArn(dbClusterArn);
+    }
 
     public String getDbClusterResourceId() { return dbClusterResourceId; }
     public void setDbClusterResourceId(String dbClusterResourceId) { this.dbClusterResourceId = dbClusterResourceId; }

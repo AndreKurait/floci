@@ -202,7 +202,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             cluster.setReaderEndpoint(endpointHost);
             cluster.setPort(proxyPort);
             cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-            cluster.setDbClusterArn(regionResolver.buildArn("neptune", region, NeptuneResourceType.CLUSTER.prefix() + id));
+            cluster.setDbClusterArn(regionResolver.buildArn("rds", region, NeptuneResourceType.CLUSTER.prefix() + id));
             cluster.setDbClusterResourceId("cluster-" + UUID.randomUUID().toString()
                     .replace("-", "").substring(0, 24).toUpperCase());
             cluster.setCreatedAt(Instant.now());
@@ -304,11 +304,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         if (!AwsArnUtils.looksLikeArn(arn)) {
             return false;
         }
-        return scanSnapshots().stream().anyMatch(snapshot -> arn.equalsIgnoreCase(snapshot.dbClusterSnapshotArn()))
+        return scanSnapshots().stream().anyMatch(snapshot -> arn.equals(snapshot.dbClusterSnapshotArn()))
                 || scanClusters().stream()
-                        .anyMatch(c -> arn.equalsIgnoreCase(c.getDbClusterArn()))
+                        .anyMatch(c -> arn.equals(c.getDbClusterArn()))
                 || scanInstances().stream()
-                        .anyMatch(i -> arn.equalsIgnoreCase(i.getDbInstanceArn()));
+                        .anyMatch(i -> arn.equals(i.getDbInstanceArn()));
     }
 
     public Collection<NeptuneCluster> listDbClusters(String filterId) {
@@ -319,7 +319,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             // resolve a same-named local cluster.
             if (AwsArnUtils.looksLikeArn(filterId)) {
                 return scanClusters().stream()
-                        .filter(c -> filterId.equalsIgnoreCase(c.getDbClusterArn()))
+                        .filter(c -> filterId.equals(c.getDbClusterArn()))
                         .toList();
             }
             return scanClusters().stream().filter(c -> filterId.equalsIgnoreCase(c.getDbClusterIdentifier())).toList();
@@ -885,7 +885,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         return scanSnapshots().stream()
                 .filter(snapshot -> clusterIdentifier == null || clusterIdentifier.isBlank()
                         || clusterIdentifier.equalsIgnoreCase(snapshot.dbClusterIdentifier())
-                        || clusterIdentifier.equalsIgnoreCase(snapshot.dbClusterArn()))
+                        || clusterIdentifier.equals(snapshot.dbClusterArn()))
                 .sorted(Comparator.comparing(NeptuneClusterSnapshot::dbClusterSnapshotIdentifier))
                 .toList();
     }
@@ -966,7 +966,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     private NeptuneCluster snapshotSource(String identifier) {
         return scanClusters().stream().filter(cluster ->
                         identifier != null && (identifier.equalsIgnoreCase(cluster.getDbClusterIdentifier())
-                                || identifier.equalsIgnoreCase(cluster.getDbClusterArn())))
+                                || identifier.equals(cluster.getDbClusterArn())))
                 .findFirst().orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
                         "Neptune cluster " + identifier + " not found.", 404));
     }
@@ -985,7 +985,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         }
         if (AwsArnUtils.looksLikeArn(identifier)) {
             return scanSnapshots().stream().filter(snapshot ->
-                    identifier.equalsIgnoreCase(snapshot.dbClusterSnapshotArn())).findFirst();
+                    identifier.equals(snapshot.dbClusterSnapshotArn())).findFirst();
         }
         String key = clusterKey(currentRegion(), identifier.toLowerCase(Locale.ROOT));
         if (snapshots instanceof AccountAwareStorageBackend<NeptuneClusterSnapshot> aware) {
@@ -1119,7 +1119,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
                 instance.setEndpoint(cluster.getEndpoint());
                 instance.setPort(cluster.getPort());
                 instance.setIamDatabaseAuthenticationEnabled(iamEnabled);
-                instance.setDbInstanceArn(regionResolver.buildArn("neptune", region, NeptuneResourceType.DB_INSTANCE.resource(id)));
+                instance.setDbInstanceArn(regionResolver.buildArn("rds", region, NeptuneResourceType.DB_INSTANCE.resource(id)));
                 instance.setDbiResourceId("db-" + UUID.randomUUID().toString()
                         .replace("-", "").substring(0, 24).toUpperCase());
                 instance.setCreatedAt(Instant.now());
@@ -1161,7 +1161,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             // listDbClusters for why the match is against the stored ARN.
             if (AwsArnUtils.looksLikeArn(filterId)) {
                 return scanInstances().stream()
-                        .filter(i -> filterId.equalsIgnoreCase(i.getDbInstanceArn()))
+                        .filter(i -> filterId.equals(i.getDbInstanceArn()))
                         .toList();
             }
             return scanInstances().stream().filter(i -> filterId.equalsIgnoreCase(i.getDbInstanceIdentifier())).toList();
@@ -1293,7 +1293,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             }
             case CLUSTER -> {
                 NeptuneCluster cluster = scanClusters().stream()
-                        .filter(c -> resourceName.equalsIgnoreCase(c.getDbClusterArn()))
+                        .filter(c -> resourceName.equals(c.getDbClusterArn()))
                         .findFirst()
                         .orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
                                 "Neptune cluster " + id + " not found.", 404));
@@ -1304,7 +1304,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             }
             case DB_INSTANCE -> {
                 NeptuneInstance instance = scanInstances().stream()
-                        .filter(i -> resourceName.equalsIgnoreCase(i.getDbInstanceArn()))
+                        .filter(i -> resourceName.equals(i.getDbInstanceArn()))
                         .findFirst()
                         .orElseThrow(() -> new AwsException("DBInstanceNotFound",
                                 "Neptune instance " + id + " not found.", 404));

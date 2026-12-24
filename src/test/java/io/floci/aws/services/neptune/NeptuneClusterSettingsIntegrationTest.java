@@ -18,7 +18,7 @@ class NeptuneClusterSettingsIntegrationTest {
     private static final String FORM = "application/x-www-form-urlencoded";
     private static final String ID = "tf-neptune-settings";
     private static final String INSTANCE_ID = "tf-neptune-settings-db";
-    private static final String ARN = "arn:aws:neptune:us-east-1:000000000000:cluster:" + ID;
+    private static final String ARN = "arn:aws:rds:us-east-1:000000000000:cluster:" + ID;
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/neptune-load";
 
     private static RequestSpecification signedAs(String service, String action) {

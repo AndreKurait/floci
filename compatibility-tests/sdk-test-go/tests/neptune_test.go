@@ -36,7 +36,7 @@ func TestNeptuneCluster(t *testing.T) {
 		assert.Equal(t, clusterId, aws.ToString(out.DBCluster.DBClusterIdentifier))
 		assert.Equal(t, "neptune", aws.ToString(out.DBCluster.Engine))
 		assert.Equal(t, "available", aws.ToString(out.DBCluster.Status))
-		assert.Contains(t, aws.ToString(out.DBCluster.DBClusterArn), "arn:aws:neptune:")
+		assert.Contains(t, aws.ToString(out.DBCluster.DBClusterArn), "arn:aws:rds:")
 		assert.Greater(t, aws.ToInt32(out.DBCluster.Port), int32(0))
 	})
 

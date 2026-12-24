@@ -14,11 +14,13 @@ import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.neptune.model.NeptuneException;
+import software.amazon.awssdk.services.neptune.model.Tag;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -123,6 +125,72 @@ class NeptuneClusterSnapshotAuthorizationTest {
                     String accessKeyId = key.accessKeyId();
                     iam.deleteAccessKey(request -> request.userName(user).accessKeyId(accessKeyId));
                 }
+                for (String name : iam.listUserPolicies(request -> request.userName(user)).policyNames()) {
+                    iam.deleteUserPolicy(request -> request.userName(user).policyName(name));
+                }
+                iam.deleteUser(request -> request.userName(user));
+            }
+        }
+    }
+
+    /** An ARN is compared letter by letter, as IAM compares it: one in another case names no cluster and no snapshot. */
+    @Test
+    void anArnInAnotherCaseReachesNeitherAClusterNorASnapshot() throws Exception {
+        String prefix = "neptune-case-" + UUID.randomUUID().toString().substring(0, 8);
+        String source = prefix + "-source";
+        String snapshot = prefix + "-snapshot";
+        String target = prefix + "-target";
+        String user = prefix + "-user";
+        StaticCredentialsProvider adminCredentials = credentials("000000000000", "test");
+        try (NeptuneClient admin = client(adminCredentials);
+             IamClient iam = IamClient.builder().endpointOverride(endpoint()).region(Region.US_EAST_1)
+                     .credentialsProvider(adminCredentials).build()) {
+            iam.createUser(request -> request.userName(user));
+            AccessKey key = iam.createAccessKey(request -> request.userName(user)).accessKey();
+            try {
+                String clusterArn = admin.createDBCluster(request -> request.dbClusterIdentifier(source)
+                        .engine("neptune")).dbCluster().dbClusterArn();
+                String snapshotArn = admin.createDBClusterSnapshot(request -> request.dbClusterIdentifier(source)
+                        .dbClusterSnapshotIdentifier(snapshot)).dbClusterSnapshot().dbClusterSnapshotArn();
+                Map<String, Object> allow = Map.of("Effect", "Allow", "Action", "rds:*", "Resource", "*");
+                Map<String, Object> deny = Map.of("Effect", "Deny", "Action", "rds:*",
+                        "Resource", List.of(clusterArn, snapshotArn));
+                String document = JacksonConfig.jsonMapper().writeValueAsString(
+                        Map.of("Version", "2012-10-17", "Statement", List.of(allow, deny)));
+                iam.putUserPolicy(request -> request.userName(user).policyName("snapshot").policyDocument(document));
+                String clusterInCapitals = clusterArn.replace(source, source.toUpperCase(Locale.ROOT));
+                String snapshotInCapitals = snapshotArn.replace(snapshot, snapshot.toUpperCase(Locale.ROOT));
+                Tag tag = Tag.builder().key("team").value("blue").build();
+                try (NeptuneClient scoped = client(credentials(key.accessKeyId(), key.secretAccessKey()))) {
+                    denied(() -> scoped.deleteDBClusterSnapshot(request ->
+                            request.dbClusterSnapshotIdentifier(snapshotArn)));
+                    denied(() -> scoped.addTagsToResource(request -> request.resourceName(clusterArn).tags(tag)));
+                    assertThrows(NeptuneException.class, () -> scoped.deleteDBClusterSnapshot(request ->
+                            request.dbClusterSnapshotIdentifier(snapshotInCapitals)));
+                    assertThrows(NeptuneException.class, () -> scoped.restoreDBClusterFromSnapshot(request ->
+                            request.dbClusterIdentifier(target).snapshotIdentifier(snapshotInCapitals).engine("neptune")));
+                    for (String arn : List.of(clusterInCapitals, snapshotInCapitals)) {
+                        assertThrows(NeptuneException.class, () -> scoped.addTagsToResource(request ->
+                                request.resourceName(arn).tags(tag)));
+                        assertThrows(NeptuneException.class, () -> scoped.listTagsForResource(request ->
+                                request.resourceName(arn)));
+                    }
+                }
+                assertTrue(service.hasClusterSnapshot(snapshot));
+                assertFalse(service.hasCluster(target));
+                for (String arn : List.of(clusterArn, snapshotArn)) {
+                    assertEquals(List.of(), admin.listTagsForResource(request -> request.resourceName(arn)).tagList());
+                }
+            } finally {
+                if (service.hasClusterSnapshot(snapshot)) {
+                    admin.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(snapshot));
+                }
+                for (String id : List.of(target, source)) {
+                    if (service.hasCluster(id)) {
+                        admin.deleteDBCluster(request -> request.dbClusterIdentifier(id).skipFinalSnapshot(true));
+                    }
+                }
+                iam.deleteAccessKey(request -> request.userName(user).accessKeyId(key.accessKeyId()));
                 for (String name : iam.listUserPolicies(request -> request.userName(user)).policyNames()) {
                     iam.deleteUserPolicy(request -> request.userName(user).policyName(name));
                 }

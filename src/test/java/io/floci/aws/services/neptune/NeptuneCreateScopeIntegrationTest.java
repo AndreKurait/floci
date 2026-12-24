@@ -74,13 +74,13 @@ class NeptuneCreateScopeIntegrationTest {
                 RequestScopes.runAs("111111111111", "us-east-1", () -> {
                     NeptuneCluster cluster = service.createDbCluster("shared", "1.3.2.1", false);
                     assertEquals("111111111111-us-east-1", cluster.getContainerId());
-                    assertEquals("arn:aws:neptune:us-east-1:111111111111:cluster:shared", cluster.getDbClusterArn());
+                    assertEquals("arn:aws:rds:us-east-1:111111111111:cluster:shared", cluster.getDbClusterArn());
                     assertEquals(cluster.getContainerId(), service.getDbCluster("shared").getContainerId());
                 });
                 RequestScopes.runAs("000000000000", "eu-west-1", () -> {
                     NeptuneCluster cluster = service.createDbCluster("shared", "1.3.2.1", false);
                     assertEquals("000000000000-eu-west-1", cluster.getContainerId());
-                    assertEquals("arn:aws:neptune:eu-west-1:000000000000:cluster:shared", cluster.getDbClusterArn());
+                    assertEquals("arn:aws:rds:eu-west-1:000000000000:cluster:shared", cluster.getDbClusterArn());
                     assertEquals(cluster.getContainerId(), service.getDbCluster("shared").getContainerId());
                 });
                 verify(containers, never()).stopByClusterId(anyString());

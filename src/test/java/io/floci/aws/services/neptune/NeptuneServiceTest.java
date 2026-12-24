@@ -333,6 +333,8 @@ class NeptuneServiceTest {
         clusterStorage.putForAccount("000000000000", "legacy", legacy);
 
         assertEquals("legacy", service.getDbCluster("legacy").getDbClusterIdentifier());
+        assertEquals("arn:aws:rds:us-east-1:000000000000:cluster:legacy",
+                service.getDbCluster("legacy").getDbClusterArn());
 
         currentRegion = "eu-west-1";
         assertEquals("DBClusterNotFoundFault",

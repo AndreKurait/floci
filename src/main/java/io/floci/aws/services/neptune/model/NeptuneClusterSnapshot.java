@@ -1,5 +1,6 @@
 package io.floci.aws.services.neptune.model;
 
+import io.floci.aws.services.neptune.NeptuneResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -24,6 +25,7 @@ public record NeptuneClusterSnapshot(String dbClusterSnapshotIdentifier,
                                      boolean metadataOnly,
                                      String archiveBase64) {
     public NeptuneClusterSnapshot {
+        dbClusterArn = NeptuneResourceType.savedArn(dbClusterArn);
         tags = Map.copyOf(tags);
         settings = new NeptuneClusterSettings(copy(settings.availabilityZones()), settings.port(),
                 settings.backupRetentionPeriod(), settings.preferredBackupWindow(), settings.preferredMaintenanceWindow(),

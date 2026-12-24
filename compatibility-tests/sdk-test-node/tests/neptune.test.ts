@@ -43,7 +43,7 @@ describe('Neptune Clusters', () => {
       expect(cluster.DBClusterIdentifier).toBe(clusterId);
       expect(cluster.Engine).toBe('neptune');
       expect(cluster.Status).toBe('available');
-      expect(cluster.DBClusterArn).toMatch(/^arn:aws:neptune:/);
+      expect(cluster.DBClusterArn).toMatch(/^arn:aws:rds:/);
       expect(cluster.Port).toBeGreaterThan(0);
     } finally {
       await deleteCluster(clusterId);

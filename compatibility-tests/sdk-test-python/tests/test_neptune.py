@@ -20,7 +20,7 @@ class TestNeptuneCluster:
             assert cluster["DBClusterIdentifier"] == cluster_id
             assert cluster["Engine"] == "neptune"
             assert cluster["Status"] == "available"
-            assert cluster["DBClusterArn"].startswith("arn:aws:neptune:")
+            assert cluster["DBClusterArn"].startswith("arn:aws:rds:")
             assert cluster["Port"] > 0
         finally:
             neptune_client.delete_db_cluster(
@@ -142,7 +142,7 @@ class TestNeptuneInstance:
             assert instance["DBInstanceIdentifier"] == instance_id
             assert instance["DBClusterIdentifier"] == neptune_cluster
             assert instance["DBInstanceStatus"] == "available"
-            assert instance["DBInstanceArn"].startswith("arn:aws:neptune:")
+            assert instance["DBInstanceArn"].startswith("arn:aws:rds:")
         finally:
             neptune_client.delete_db_instance(DBInstanceIdentifier=instance_id)
 

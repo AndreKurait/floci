@@ -750,7 +750,7 @@ class NeptuneRestartTest {
     private void storeForAnotherAccount(String id) {
         NeptuneCluster other = new NeptuneCluster();
         other.setDbClusterIdentifier(id);
-        other.setDbClusterArn("arn:aws:neptune:eu-west-1:111111111111:cluster:" + id);
+        other.setDbClusterArn("arn:aws:rds:eu-west-1:111111111111:cluster:" + id);
         clusters().putForAccount("111111111111", "eu-west-1/" + id, other);
     }
 

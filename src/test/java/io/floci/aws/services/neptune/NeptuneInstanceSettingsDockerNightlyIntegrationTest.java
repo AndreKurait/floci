@@ -21,7 +21,7 @@ class NeptuneInstanceSettingsDockerNightlyIntegrationTest {
     private static final String CLUSTER_ID = "tf-neptune-instances";
     private static final String WRITER_ID = "tf-neptune-instances-writer";
     private static final String READER_ID = "tf-neptune-instances-reader";
-    private static final String WRITER_ARN = "arn:aws:neptune:us-east-1:000000000000:db:" + WRITER_ID;
+    private static final String WRITER_ARN = "arn:aws:rds:us-east-1:000000000000:db:" + WRITER_ID;
 
     private static RequestSpecification rds(String action) {
         return given()
