@@ -730,8 +730,12 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // tens of seconds per start and, run many at once, overloaded the daemon. Small code is copied
         // into the container below, which is faster than a volume's helper round trip.
         LambdaCodeVolumes.CodeVolume codeVolume = null;
+        // A package that stays where it is unpacked needs no copy at all, however small it is.
+        Optional<String> mountedCode = code == null || codeStore == null ? Optional.empty() : codeStore.mountable(code);
         if (hotReloadMount != null) {
             specBuilder.withReadOnlyBind(hotReloadMount, TASK_DIR);
+        } else if (mountedCode.isPresent()) {
+            specBuilder.withReadOnlyBind(mountedCode.get(), TASK_DIR);
         } else if (code != null && shouldUseCodeVolume(code)) {
             codeVolume = codeVolumes.reserve(fn, image);
             reservedCodeVolume = codeVolume;
@@ -789,7 +793,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // Hot-reload functions skip the tar-copy — the bind-mount already wires the host path.
         DockerClient dockerClient = lifecycleManager.getDockerClient();
         AdditionalDockerNetworks.attach(dockerClient, containerId, additionalNetworks);
-        if (code != null && codeVolume == null) {
+        if (code != null && codeVolume == null && mountedCode.isEmpty()) {
             copyCodeToContainer(dockerClient, containerId, fn, code);
         }
 

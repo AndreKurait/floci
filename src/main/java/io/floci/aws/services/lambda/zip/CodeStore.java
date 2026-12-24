@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda.zip;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.docker.OwnMounts;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -23,10 +24,13 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -86,6 +90,12 @@ public class CodeStore implements AccountPurgeable {
 
     private final Path baseDir;
     /**
+     * Where each account's packages stay, named by their digest, also when nobody has them any more. Null when each
+     * deployment unpacks its package into a directory of its own, which goes with the last function that has it.
+     */
+    private final Path keptDir;
+    private final OwnMounts mounts;
+    /**
      * How many functions and versions lead to each package. Guarded by itself, as every change of a link is. Those of an
      * earlier run are missing until one of them is needed ({@link #usersOf}).
      */
@@ -98,12 +108,19 @@ public class CodeStore implements AccountPurgeable {
     private final Set<Path> unused = new HashSet<>();
 
     @Inject
-    public CodeStore(EmulatorConfig config) {
-        this.baseDir = Path.of(config.services().lambda().codePath());
+    public CodeStore(EmulatorConfig config, OwnMounts mounts) {
+        this(Path.of(config.services().lambda().codePath()),
+                config.services().lambda().packagesPath().map(Path::of).orElse(null), mounts);
     }
 
     public CodeStore(Path baseDir) {
+        this(baseDir, null, null);
+    }
+
+    public CodeStore(Path baseDir, Path keptDir, OwnMounts mounts) {
         this.baseDir = baseDir;
+        this.keptDir = keptDir == null ? null : keptDir.toAbsolutePath().normalize();
+        this.mounts = mounts;
     }
 
     /**
@@ -119,6 +136,9 @@ public class CodeStore implements AccountPurgeable {
                 entries(region).stream().filter(path -> path.toString().endsWith(VERSIONS_DIR_SUFFIX))
                         .forEach(this::deleteStaged);
             }
+        }
+        if (keptDir != null) {
+            entries(keptDir).forEach(this::deleteStaged);
         }
         Path layers = baseDir.resolve(LAYERS_DIR);
         deleteStaged(layers);
@@ -192,6 +212,50 @@ public class CodeStore implements AccountPurgeable {
         Path target = codePath.toAbsolutePath().normalize();
         Path directory = packagesOf(target).resolve(UUID.randomUUID().toString());
         unpacking.into(directory);
+        lead(target, directory);
+    }
+
+    /** The package with this base64 SHA-256 that stays for the account {@code codePath} belongs to; null when there is none. */
+    Path kept(Path codePath, String sha256) {
+        if (keptDir == null || sha256 == null) {
+            return null;
+        }
+        Path directory = keptAt(codePath, sha256);
+        return Files.isDirectory(directory) ? directory : null;
+    }
+
+    private Path keptAt(Path codePath, String sha256) {
+        return packagesOf(codePath.toAbsolutePath().normalize())
+                .resolve(HexFormat.of().formatHex(Base64.getDecoder().decode(sha256)));
+    }
+
+    /**
+     * As {@link #deploy(Path, Unpacking)}, for a package with this base64 SHA-256, which stays where packages stay at
+     * all. It has its name only once it is whole.
+     */
+    void deploy(Path codePath, String sha256, Unpacking unpacking) throws IOException {
+        if (keptDir == null || sha256 == null) {
+            deploy(codePath, unpacking);
+            return;
+        }
+        Path directory = keptAt(codePath, sha256);
+        Path staged = directory.resolveSibling(ZipExtractor.STAGING + UUID.randomUUID());
+        try {
+            unpacking.into(staged);
+            Files.move(staged, directory, StandardCopyOption.ATOMIC_MOVE);
+        } catch (FileSystemException e) {
+            if (!Files.isDirectory(directory)) {
+                throw e;
+            }
+            LOG.debugv("The package at {0} was unpacked by another deployment meanwhile", directory);
+        } finally {
+            FileTrees.delete(staged);
+        }
+        lead(codePath.toAbsolutePath().normalize(), directory);
+    }
+
+    /** Leads {@code target} to the package that was just unpacked into {@code directory}. */
+    private void lead(Path target, Path directory) throws IOException {
         synchronized (users) {
             // This deployment, so that the package goes when it fails.
             users.put(directory, 1);
@@ -202,7 +266,11 @@ public class CodeStore implements AccountPurgeable {
                 link = link(directory, target);
             } catch (UnsupportedOperationException | FileSystemException e) {
                 LOG.debugv("{0} has its files itself, as it cannot be a symbolic link: {1}", target, e.getMessage());
-                ZipExtractor.install(directory, target);
+                if (stays(directory)) {
+                    FileTrees.copy(directory, target);
+                } else {
+                    ZipExtractor.install(directory, target);
+                }
                 return;
             }
             install(link, target);
@@ -296,7 +364,22 @@ public class CodeStore implements AccountPurgeable {
     /** Where the packages of the account are that {@code codePath} belongs to. */
     private Path packagesOf(Path codePath) {
         Path base = baseDir.toAbsolutePath().normalize();
-        return base.resolve(base.relativize(codePath).getName(0)).resolve(PACKAGES_DIR);
+        Path account = base.relativize(codePath).getName(0);
+        return keptDir == null ? base.resolve(account).resolve(PACKAGES_DIR) : keptDir.resolve(account);
+    }
+
+    /** Whether {@code directory}, a package's, stays whoever has it. */
+    private boolean stays(Path directory) {
+        return keptDir != null && directory.startsWith(keptDir);
+    }
+
+    /**
+     * Where a container finds the package in {@code directory} on the Docker host, to mount it read-only. Only a package
+     * that stays can be mounted: a running container would lose the files of another one with the last function that has
+     * it.
+     */
+    public Optional<String> mountable(Path directory) {
+        return stays(directory) ? mounts.onHost(directory) : Optional.empty();
     }
 
     private static void replace(Path previous, Path link) throws IOException {
@@ -325,6 +408,9 @@ public class CodeStore implements AccountPurgeable {
 
     /** Takes one user from a package, and deletes it with the last one, or leaves that to the last one who holds it. */
     private void release(Path directory) {
+        if (stays(directory)) {
+            return;
+        }
         synchronized (users) {
             if (users.merge(directory, -1, Integer::sum) > 0) {
                 return;
@@ -349,6 +435,9 @@ public class CodeStore implements AccountPurgeable {
 
     /** How many functions and versions lead to a package, 0 when it is gone. Called with {@link #users} locked. */
     private int usersOf(Path directory) throws IOException {
+        if (stays(directory)) {
+            return Files.isDirectory(directory) ? 1 : 0;
+        }
         Path account = directory.getParent().getParent();
         if (!users.containsKey(directory) && !countedAccounts.contains(account)) {
             Map<Path, Integer> earlier = new HashMap<>();
@@ -451,6 +540,9 @@ public class CodeStore implements AccountPurgeable {
         }
         try {
             FileTrees.delete(account);
+            if (keptDir != null) {
+                FileTrees.delete(keptDir.resolve(sanitizeName(accountId)));
+            }
         } catch (IOException e) {
             throw new UncheckedIOException("Could not delete the function code of account " + accountId, e);
         }

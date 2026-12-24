@@ -29,7 +29,7 @@ FROM registry.access.redhat.com/ubi9-micro:9.9
 
 WORKDIR /app
 RUN echo 'floci:x:1001:0:Floci:/app:/sbin/nologin' >> /etc/passwd \
-    && mkdir -p /app/data \
+    && mkdir -p /app/data /app/packages \
     && chown -R 1001:root /app \
     && chmod -R g+rwX /app
 VOLUME /app/data
