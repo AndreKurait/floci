@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -79,7 +80,7 @@ class CodePipelineV2ConditionsTest {
 
         storageFactory = new InMemoryStorageFactory();
         service = new CodePipelineService(storageFactory, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambdaService, s3Service);
+                mock(CodeDeployService.class), lambdaService, s3Service, allowing(CodePipelineRoleAccess.class));
     }
 
     private void lambdaReturns(String functionError) {
@@ -268,8 +269,9 @@ class CodePipelineV2ConditionsTest {
         // Catches: a stage skipped by beforeEntry publishing a STARTED stage event with no terminal event.
         EventBridgeService eventBridge = mock(EventBridgeService.class);
         service = new CodePipelineService(storageFactory, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambdaService, s3Service,
-                new CodePipelineEventPublisher(eventBridge, null, mapper), 500L, 100L,
+                mock(CodeDeployService.class), lambdaService, s3Service, allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(eventBridge, null, allowing(CodePipelineRoleAccess.class), mapper),
+                500L, 100L,
                 TimeUnit.SECONDS.toNanos(5), () -> { });
         ObjectNode deploy = lambdaStage("Deploy");
         addRule(deploy, "beforeEntry", "SKIP", "VariableCheck")
@@ -425,8 +427,8 @@ class CodePipelineV2ConditionsTest {
         AtomicBoolean cleanupProbed = new AtomicBoolean();
         AtomicReference<ObjectNode> pendingOverride = new AtomicReference<>();
         service = new CodePipelineService(storageFactory, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambdaService, s3Service,
-                new CodePipelineEventPublisher(null, null, mapper), 500L, 100L,
+                mock(CodeDeployService.class), lambdaService, s3Service, allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper), 500L, 100L,
                 TimeUnit.MILLISECONDS.toNanos(200), () -> {
                     if (cleanupProbed.compareAndSet(false, true)) {
                         ObjectNode request = pendingOverride.get();

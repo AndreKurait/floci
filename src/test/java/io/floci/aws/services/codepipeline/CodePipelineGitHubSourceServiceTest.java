@@ -8,6 +8,7 @@ import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
@@ -39,10 +40,12 @@ import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipEntry;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -416,7 +419,8 @@ class CodePipelineGitHubSourceServiceTest {
         server.start();
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
         service = new CodePipelineService(new InMemoryStorageFactory(), mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), mock(LambdaService.class), s3Service) {
+                mock(CodeDeployService.class), mock(LambdaService.class), s3Service,
+                allowing(CodePipelineRoleAccess.class)) {
             @Override
             protected String githubArchiveBaseUrl() {
                 return baseUrl;
@@ -443,7 +447,8 @@ class CodePipelineGitHubSourceServiceTest {
     private CodePipelineService serviceServing(byte[] archive, long archiveCap, long uncompressedCap,
                                                int entryCap) {
         return new CodePipelineService(new InMemoryStorageFactory(), mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), mock(LambdaService.class), s3Service) {
+                mock(CodeDeployService.class), mock(LambdaService.class), s3Service,
+                allowing(CodePipelineRoleAccess.class)) {
             @Override
             byte[] fetchGitHubArchive(URI uri) {
                 fetched.add(uri.toString());
@@ -514,7 +519,7 @@ class CodePipelineGitHubSourceServiceTest {
     private ZipFile deployedArtifact(String objectKey) throws Exception {
         ArgumentCaptor<byte[]> data = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service).putObject(eq("out"), eq(objectKey), data.capture(),
-                eq("application/zip"), eq(Map.of()));
+                eq("application/zip"), eq(Map.of()), any(PutObjectOptions.class));
         return ZipFile.builder().setSeekableByteChannel(new SeekableInMemoryByteChannel(data.getValue())).get();
     }
 

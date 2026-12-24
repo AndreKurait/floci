@@ -3,14 +3,17 @@ package io.floci.aws.services.codepipeline;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution.ActionExecution;
+import io.floci.aws.services.codepipeline.model.CodePipelinePipeline;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -38,13 +41,16 @@ public class CodePipelineEventPublisher {
 
     private final EventBridgeService eventBridgeService;
     private final SnsService snsService;
+    private final CodePipelineRoleAccess roleAccess;
     private final ObjectMapper mapper;
 
     @Inject
     public CodePipelineEventPublisher(EventBridgeService eventBridgeService,
-                                      SnsService snsService, ObjectMapper mapper) {
+                                      SnsService snsService, CodePipelineRoleAccess roleAccess,
+                                      ObjectMapper mapper) {
         this.eventBridgeService = eventBridgeService;
         this.snsService = snsService;
+        this.roleAccess = roleAccess;
         this.mapper = mapper;
     }
 
@@ -96,15 +102,22 @@ public class CodePipelineEventPublisher {
     }
 
     /**
-     * The SNS notification a Manual approval action sends when it starts waiting.
+     * The SNS notification a Manual approval action whose configuration names a topic sends when it starts waiting,
+     * as the action's role.
      *
      * <p>Runs on a worker thread with no request context, so the publish is wrapped in
      * {@link RequestScopes#runAs} to resolve the topic in the pipeline's own account.
      * The subject is truncated to the 100 characters SNS allows.</p>
      */
-    public void approvalNeeded(CodePipelineExecution execution, ActionExecution action,
-                               String notificationArn, String customData,
-                               String externalEntityLink, double expires) {
+    public void approvalNeeded(CodePipelinePipeline pipeline, JsonNode declared, CodePipelineExecution execution,
+                               ActionExecution action, double expires) {
+        JsonNode configuration = declared.path("configuration");
+        String notificationArn = JsonNodes.asText(configuration.path("NotificationArn"), null);
+        if (notificationArn == null || notificationArn.isBlank()) {
+            return;
+        }
+        String customData = JsonNodes.asText(configuration.path("CustomData"), null);
+        String externalEntityLink = JsonNodes.asText(configuration.path("ExternalEntityLink"), null);
         try {
             ObjectNode message = mapper.createObjectNode();
             String consoleLink = consoleUrl(execution.getRegion()) + "?region=" + execution.getRegion()
@@ -130,8 +143,12 @@ public class CodePipelineEventPublisher {
                     + " action " + action.getActionName();
             String truncated = subject.length() > MAX_SNS_SUBJECT_LENGTH
                     ? subject.substring(0, MAX_SNS_SUBJECT_LENGTH) : subject;
-            RequestScopes.runAs(execution.getAccountId(), () -> snsService.publish(
-                    notificationArn, null, message.toString(), truncated, execution.getRegion()));
+            ObjectNode request = mapper.createObjectNode().put("TopicArn", notificationArn)
+                    .put("Subject", truncated).put("Message", message.toString());
+            RequestScopes.runAs(execution.getAccountId(), execution.getRegion(), () -> {
+                roleAccess.require(pipeline, declared, "sns:Publish", request);
+                snsService.publish(notificationArn, null, message.toString(), truncated, execution.getRegion());
+            });
         } catch (Exception e) {
             LOG.warnv("CodePipeline approval notification to {0} skipped: {1}",
                     notificationArn, e.getMessage());

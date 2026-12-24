@@ -95,7 +95,7 @@ class CodePipelineIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
         service = new CodePipelineService(new InMemoryStorageFactory("000000000000"), bean(ObjectMapper.class),
                 bean(CodeBuildService.class), bean(CodeDeployService.class), bean(LambdaService.class),
-                bean(S3Service.class), bean(CodePipelineEventPublisher.class),
+                bean(S3Service.class), bean(CodePipelineRoleAccess.class), bean(CodePipelineEventPublisher.class),
                 SOURCE_POLL_INTERVAL.toMillis(),
                 bean(EmulatorConfig.class).services().codepipeline().workerPollIntervalMs(),
                 CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());

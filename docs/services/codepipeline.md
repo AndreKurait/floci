@@ -74,6 +74,31 @@ The following providers execute against local Floci services:
 | Approval | Manual | Waits for `PutApprovalResult` |
 | Custom/third-party | Any registered action | Uses poll, acknowledge, success, and failure job APIs |
 
+With IAM enforcement on, an action makes its calls as the pipeline's `roleArn`, or as the action's own `roleArn`, as the
+[PipelineDeclaration](https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_PipelineDeclaration.html) page
+says. The pipeline's role has to be one of the pipeline's account that trusts `codepipeline.amazonaws.com`, and a role
+an action names has to trust the pipeline's role, which needs `sts:AssumeRole` on it when it is in another account. A
+condition rule's own `roleArn` has to trust `codepipeline.amazonaws.com` as the pipeline's does. The role is checked on
+the request each call sends:
+
+| Call | Permission |
+|---|---|
+| Source S3 | `s3:GetObject`, or `s3:GetObjectVersion` for a version a source revision override names |
+| Deploy S3 | `s3:PutObject` |
+| CodeBuild | `codebuild:StartBuild` and `codebuild:BatchGetBuilds` |
+| CodeDeploy | `codedeploy:CreateDeployment` and `codedeploy:GetDeployment` |
+| Lambda, and the `LambdaInvoke` rule | `lambda:InvokeFunction` |
+| CodePipeline | `codepipeline:StartPipelineExecution` |
+| Manual approval with a `NotificationArn` | `sns:Publish` |
+
+These are among the permissions the user guide gives the service role for each action, such as the
+[CodeBuild action](https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CodeBuild.html) and the
+[CodeDeploy action](https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CodeDeploy.html); the
+others it lists are for calls Floci does not make. A refused call fails its action with `AccessDeniedException` in
+`errorDetails`, a refused rule is not met, a refused notification is logged and not sent, and an S3 source its role may
+not read is not polled. The guide does not say which keys CodePipeline sends when it assumes the pipeline's role; Floci
+sends the pipeline's ARN as `aws:SourceArn` and its account as `aws:SourceAccount`, as other services do.
+
 AWS-managed providers without a corresponding Floci execution adapter fail the action with an
 AWS-shaped action error. Floci does not call real AWS accounts or third-party SaaS providers.
 

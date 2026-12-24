@@ -1,0 +1,262 @@
+package io.floci.aws.services.codepipeline;
+
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.quarkus.test.junit.mockito.InjectSpy;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+
+/**
+ * Under IAM enforcement a pipeline's actions make their calls as the pipeline's role, which has to trust CodePipeline
+ * for the pipeline, or as the role an action names, which has to trust the pipeline's. Every pipeline here reads its
+ * source as a role of the source action's own, and makes the next action's call as its own role.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CodePipelineRoleIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final String OWN = REGION + ":" + ACCOUNT + ":";
+
+    /**
+     * An action, its configuration, what the role needs and on what, and what its service answers a role that may:
+     * nothing where the test makes the target, else that there is none.
+     */
+    enum Action {
+        S3("Deploy", "S3", "'BucketName':'%1$s','ObjectKey':'out.zip','Extract':'false'", "s3:PutObject",
+                "arn:aws:s3:::%s/out.zip", ""),
+        LAMBDA("Invoke", "Lambda", "'FunctionName':'%1$s'", "lambda:InvokeFunction",
+                "arn:aws:lambda:" + OWN + "function:%s", "Function not found"),
+        CODEBUILD("Build", "CodeBuild", "'ProjectName':'%1$s'", "codebuild:StartBuild",
+                "arn:aws:codebuild:" + OWN + "project/%s", "%s"),
+        CODEDEPLOY("Deploy", "CodeDeploy", "'ApplicationName':'%1$s','DeploymentGroupName':'%1$s'",
+                "codedeploy:CreateDeployment", "arn:aws:codedeploy:" + OWN + "deploymentgroup:%1$s/%1$s",
+                "No application found"),
+        CODEPIPELINE("Invoke", "CodePipeline", "'PipelineName':'%1$s-nested'", "codepipeline:StartPipelineExecution",
+                "arn:aws:codepipeline:" + OWN + "%s-nested", "Pipeline not found");
+
+        private final String category;
+        private final String provider;
+        private final String configuration;
+        private final String permission;
+        private final String resource;
+        private final String answer;
+
+        Action(String category, String provider, String configuration, String permission, String resource,
+               String answer) {
+            this.category = category;
+            this.provider = provider;
+            this.configuration = configuration.replace('\'', '"');
+            this.permission = permission;
+            this.resource = resource;
+            this.answer = answer;
+        }
+    }
+
+    @Inject
+    CodePipelineService pipelines;
+
+    @Inject
+    IamService iam;
+
+    @Inject
+    S3Service s3;
+
+    @InjectSpy
+    SnsService sns;
+
+    @Inject
+    ObjectMapper mapper;
+
+    private final String target = "pipeline-role-" + System.nanoTime();
+    private final String sourceRole = target + "-source";
+    private final String object = "arn:aws:s3:::" + target + "/app.zip";
+
+    @BeforeEach
+    void setUp() {
+        s3.createBucket(target, REGION);
+        s3.putBucketVersioning(target, "Enabled");
+        s3.putObject(target, "app.zip", "source".getBytes(StandardCharsets.UTF_8), "application/zip", Map.of());
+        iam.createRole(target, "/", trust("\"Service\":\"codepipeline.amazonaws.com\""), null, 0, null);
+        allow(target, "s3:PutObject", "arn:aws:s3:::none/*");
+        iam.createRole(sourceRole, "/", trust("\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":role/" + target + "\""), null, 0,
+                null);
+        allow(sourceRole, "s3:GetObject", object);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        call("DeletePipeline", "{\"name\":\"" + target + "\"}");
+        for (String role : List.of(target, sourceRole)) {
+            iam.deleteRolePolicy(role, "Calls");
+            iam.deleteRole(role);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Action.class)
+    void anActionIsMadeOnlyByARoleAllowedTheRequestItSends(Action action) {
+        createPipeline(action.category, action.provider, action.configuration.formatted(target));
+        allow(target, action.permission, action.resource.formatted("another"));
+
+        String refusal = failureOf("Next");
+        assertTrue(refusal.contains("is not authorized to perform: " + action.permission), refusal);
+
+        allow(target, action.permission, action.resource.formatted(target));
+        String failure = failureOf("Next");
+
+        assertTrue(action.answer.isEmpty() ? failure.isEmpty()
+                : !failure.contains("not authorized") && failure.contains(action.answer.formatted(target)), failure);
+    }
+
+    @Test
+    void aSourceIsReadOnlyByARoleAllowedTheVersionItNames() {
+        createPipeline("Deploy", "S3", Action.S3.configuration.formatted(target));
+        allow(target, "s3:PutObject", "*");
+        String version = s3.headObject(target, "app.zip").getVersionId();
+
+        assertEquals("", failureOf("Source"));
+        String refusal = failureOf("Source", version);
+        assertTrue(refusal.contains("is not authorized to perform: s3:GetObjectVersion"), refusal);
+
+        allow(sourceRole, "s3:GetObjectVersion", object);
+        assertEquals("", failureOf("Source", version));
+        refusal = failureOf("Source");
+        assertTrue(refusal.contains("is not authorized to perform: s3:GetObject on"), refusal);
+    }
+
+    @Test
+    void aRoleThatDoesNotTrustThePipelinesRoleMakesNoCall() {
+        createPipeline("Deploy", "S3", Action.S3.configuration.formatted(target));
+        iam.updateAssumeRolePolicy(sourceRole, trust("\"Service\":\"codepipeline.amazonaws.com\""));
+
+        String refusal = failureOf("Source");
+
+        assertTrue(refusal.contains("is not authorized to perform: sts:AssumeRole"), refusal);
+    }
+
+    @Test
+    void aPipelineRoleThatDoesNotTrustCodePipelineMakesNoCall() {
+        createPipeline("Deploy", "S3", Action.S3.configuration.formatted(target));
+        iam.updateAssumeRolePolicy(target, trust("\"Service\":\"codebuild.amazonaws.com\""));
+
+        String refusal = failureOf("Source");
+
+        assertTrue(refusal.contains("does not trust codepipeline.amazonaws.com"), refusal);
+    }
+
+    @Test
+    void anApprovalIsAnnouncedOnlyToATopicTheRoleMayPublishTo() {
+        String topic = sns.createTopic(target, null, null, REGION).getTopicArn();
+        createPipeline("Approval", "Manual", "\"NotificationArn\":\"" + topic + "\"");
+
+        String refused = start(null);
+        await().atMost(Duration.ofSeconds(20)).until(() -> "InProgress".equals(status("Next")));
+        call("StopPipelineExecution", "{\"pipelineName\":\"" + target + "\",\"pipelineExecutionId\":\"" + refused
+                + "\",\"abandon\":true}");
+        awaitEnd(refused);
+        verify(sns, never()).publish(eq(topic), any(), any(), any(), any());
+
+        allow(target, "sns:Publish", topic);
+        String allowed = start(null);
+
+        verify(sns, timeout(20_000)).publish(eq(topic), any(), any(), any(), any());
+        call("StopPipelineExecution", "{\"pipelineName\":\"" + target + "\",\"pipelineExecutionId\":\"" + allowed
+                + "\",\"abandon\":true}");
+        awaitEnd(allowed);
+        sns.deleteTopic(topic, REGION);
+    }
+
+    private void createPipeline(String category, String provider, String configuration) {
+        call("CreatePipeline", """
+                {"pipeline":{"name":"%1$s","roleArn":"arn:aws:iam::%2$s:role/%1$s",
+                 "artifactStore":{"type":"S3","location":"%1$s"},"stages":[
+                 {"name":"Source","actions":[{"name":"Source","roleArn":"arn:aws:iam::%2$s:role/%3$s",
+                  "actionTypeId":{"category":"Source","owner":"AWS","provider":"S3","version":"1"},
+                  "configuration":{"S3Bucket":"%1$s","S3ObjectKey":"app.zip","PollForSourceChanges":"false"},
+                  "outputArtifacts":[{"name":"App"}]}]},
+                 {"name":"Next","actions":[{"name":"Next","inputArtifacts":[{"name":"App"}],
+                  "actionTypeId":{"category":"%4$s","owner":"AWS","provider":"%5$s","version":"1"},
+                  "configuration":{%6$s}}]}]}}"""
+                .formatted(target, ACCOUNT, sourceRole, category, provider, configuration));
+    }
+
+    /** Runs the pipeline: the message the action of {@code stage} failed with, or an empty text when it was made. */
+    private String failureOf(String stage) {
+        return failureOf(stage, null);
+    }
+
+    private String failureOf(String stage, String version) {
+        awaitEnd(start(version));
+        return "Failed".equals(status(stage)) ? latest(stage).path("summary").asString() : "";
+    }
+
+    private String start(String version) {
+        String overrides = version == null ? "" : """
+                ,"sourceRevisions":[{"actionName":"Source","revisionType":"S3_OBJECT_VERSION_ID",
+                "revisionValue":"%s"}]"""
+                .formatted(version);
+        return call("StartPipelineExecution", "{\"name\":\"" + target + "\"" + overrides + "}")
+                .path("pipelineExecutionId").asString();
+    }
+
+    private void awaitEnd(String execution) {
+        await().atMost(Duration.ofSeconds(20)).until(() -> List.of("Succeeded", "Failed", "Stopped").contains(
+                call("GetPipelineExecution", "{\"pipelineName\":\"" + target + "\",\"pipelineExecutionId\":\""
+                        + execution + "\"}").at("/pipelineExecution/status").asString()));
+    }
+
+    private String status(String stage) {
+        return latest(stage).path("status").asString("");
+    }
+
+    private JsonNode latest(String stage) {
+        for (JsonNode state : call("GetPipelineState", "{\"name\":\"" + target + "\"}").path("stageStates")) {
+            if (stage.equals(state.path("stageName").asString())) {
+                return state.at("/actionStates/0/latestExecution");
+            }
+        }
+        throw new AssertionError("No stage " + stage);
+    }
+
+    private JsonNode call(String operation, String request) {
+        return pipelines.handle(operation, mapper.readTree(request), REGION, ACCOUNT);
+    }
+
+    private static String trust(String principal) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{%s},"Action":"sts:AssumeRole"}]}"""
+                .formatted(principal);
+    }
+
+    private void allow(String role, String action, String resource) {
+        iam.putRolePolicy(role, "Calls", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"%s","Resource":"%s"}]}"""
+                .formatted(action, resource));
+    }
+}

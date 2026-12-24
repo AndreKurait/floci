@@ -3,6 +3,7 @@ package io.floci.aws.services.codepipeline;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution.ActionExecution;
+import io.floci.aws.services.codepipeline.model.CodePipelinePipeline;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,7 +46,8 @@ class CodePipelineEventPublisherTest {
     @SuppressWarnings("unchecked")
     void summaryAloneStillProducesAnExecutionResultBlock() throws Exception {
         CodePipelineEventPublisher publisher =
-                new CodePipelineEventPublisher(eventBridgeService, snsService, MAPPER);
+                new CodePipelineEventPublisher(eventBridgeService, snsService, allowing(CodePipelineRoleAccess.class),
+                MAPPER);
 
         CodePipelineExecution execution = new CodePipelineExecution();
         execution.setRegion("us-east-1");
@@ -70,7 +73,8 @@ class CodePipelineEventPublisherTest {
     @SuppressWarnings("unchecked")
     void missingErrorCodeIsOmittedRatherThanTheLiteralStringNull() throws Exception {
         CodePipelineEventPublisher publisher =
-                new CodePipelineEventPublisher(eventBridgeService, snsService, MAPPER);
+                new CodePipelineEventPublisher(eventBridgeService, snsService, allowing(CodePipelineRoleAccess.class),
+                MAPPER);
 
         CodePipelineExecution execution = new CodePipelineExecution();
         execution.setRegion("us-east-1");
@@ -103,7 +107,8 @@ class CodePipelineEventPublisherTest {
             "us-iso-east-1,   console.aws.amazon.com"})
     void approvalLinksUseTheConsoleHostOfThePipelinesPartition(String region, String host) throws Exception {
         CodePipelineEventPublisher publisher =
-                new CodePipelineEventPublisher(eventBridgeService, snsService, MAPPER);
+                new CodePipelineEventPublisher(eventBridgeService, snsService, allowing(CodePipelineRoleAccess.class),
+                MAPPER);
 
         CodePipelineExecution execution = new CodePipelineExecution();
         execution.setRegion(region);
@@ -114,7 +119,8 @@ class CodePipelineEventPublisherTest {
         action.setActionName("Approve");
         action.setToken("token-1");
 
-        publisher.approvalNeeded(execution, action, "topic-arn", null, null, 1700000000);
+        JsonNode declared = MAPPER.readTree("{\"configuration\":{\"NotificationArn\":\"topic-arn\"}}");
+        publisher.approvalNeeded(new CodePipelinePipeline(), declared, execution, action, 1700000000);
 
         ArgumentCaptor<String> captor = ArgumentCaptor.forClass(String.class);
         verify(snsService).publish(eq("topic-arn"), isNull(), captor.capture(), any(), eq(region));
@@ -130,7 +136,8 @@ class CodePipelineEventPublisherTest {
     void startTimeKeepsTheMillisecondsOfTheStoredStartTime() throws Exception {
         // Catches: start-time truncated to whole seconds, up to 999 ms before the stored start.
         CodePipelineEventPublisher publisher =
-                new CodePipelineEventPublisher(eventBridgeService, snsService, MAPPER);
+                new CodePipelineEventPublisher(eventBridgeService, snsService, allowing(CodePipelineRoleAccess.class),
+                MAPPER);
 
         CodePipelineExecution execution = new CodePipelineExecution();
         execution.setRegion("us-east-1");

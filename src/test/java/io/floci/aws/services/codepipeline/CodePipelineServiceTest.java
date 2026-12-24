@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -105,7 +106,7 @@ class CodePipelineServiceTest {
             mock(CodeBuildService.class),
             mock(CodeDeployService.class),
             lambdaService,
-            mock(S3Service.class), configWithPollInterval(500L));
+            mock(S3Service.class), allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
 
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
@@ -207,7 +208,7 @@ class CodePipelineServiceTest {
                     mock(CodeBuildService.class),
                     mock(CodeDeployService.class),
                     mock(LambdaService.class),
-                    mock(S3Service.class),
+                    mock(S3Service.class), allowing(CodePipelineRoleAccess.class),
                     configWithPollInterval(interval));
             try {
                 assertDoesNotThrow(configured::resumePersistedExecutions,
@@ -292,7 +293,8 @@ class CodePipelineServiceTest {
         for (long interval : new long[] {0L, -1L, Long.MIN_VALUE}) {
             CodePipelineService pipelineService = new CodePipelineService(new InMemoryStorageFactory(), mapper,
                     mock(CodeBuildService.class), mock(CodeDeployService.class), mock(LambdaService.class),
-                    mock(S3Service.class), configWithPollIntervals(interval, 739L));
+                    mock(S3Service.class),
+                    allowing(CodePipelineRoleAccess.class), configWithPollIntervals(interval, 739L));
             try {
                 assertEquals(500L, pipelineService.sourcePollIntervalMs,
                         "source interval " + interval + " must fall back to 500ms");
@@ -353,7 +355,9 @@ class CodePipelineServiceTest {
         // An interval that is not positive: the worker pauses for the 100 ms fallback instead.
         CodePipelineService pipelineService = new CodePipelineService(new InMemoryStorageFactory(), mapper,
                 codeBuild, mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
-                new CodePipelineEventPublisher(null, null, mapper), 500L, Long.MIN_VALUE,
+                allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper), 500L,
+                Long.MIN_VALUE,
                 TimeUnit.SECONDS.toNanos(5), () -> { }, time.scheduler(), time::sleepMillis);
         String pipeline = "worker-poll-timeline";
         try {
@@ -399,11 +403,14 @@ class CodePipelineServiceTest {
         if (direct) {
             return new CodePipelineService(new InMemoryStorageFactory(), mapper, codeBuild,
                     mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
-                    new CodePipelineEventPublisher(null, null, mapper), 500L, interval,
+                    allowing(CodePipelineRoleAccess.class),
+                    new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper), 500L,
+                    interval,
                     TimeUnit.SECONDS.toNanos(5), () -> { });
         }
         return new CodePipelineService(new InMemoryStorageFactory(), mapper, codeBuild,
                 mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
                 configWithPollIntervals(500L, interval));
     }
 
@@ -488,7 +495,7 @@ class CodePipelineServiceTest {
                 mock(CodeBuildService.class),
                 mock(CodeDeployService.class),
                 mock(LambdaService.class),
-                mock(S3Service.class), configWithPollInterval(500L));
+                mock(S3Service.class), allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         CodePipelinePipeline pipeline = mapper.readValue("""
                 {
                     "accountId": "000000000000",
@@ -549,7 +556,8 @@ class CodePipelineServiceTest {
                 mock(CodeBuildService.class),
                 mock(CodeDeployService.class),
                 mock(LambdaService.class),
-                s3Service, new CodePipelineEventPublisher(null, null, mapper),
+                s3Service, allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(null, null, allowing(CodePipelineRoleAccess.class), mapper),
                 CodePipelineService.DEFAULT_SOURCE_POLL_INTERVAL_MS, 100L,
                 CodePipelineService.DEFAULT_RUN_FINISH_WAIT_NANOS, () -> { }, time.scheduler());
         String pipelineRequest = """
@@ -972,7 +980,8 @@ class CodePipelineServiceTest {
             }
         };
         CodePipelineService tagged = new CodePipelineService(refusing, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambdaService, mock(S3Service.class));
+                mock(CodeDeployService.class), lambdaService, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class));
         String pipelineArn = "arn:aws:codepipeline:us-east-1:000000000000:refused";
         String actionTypeArn = "arn:aws:codepipeline:us-east-1:000000000000:actiontype:Custom/Build/Provider0/1";
         handle(tagged, "CreatePipeline", pipelineRequest("refused",
@@ -1014,7 +1023,8 @@ class CodePipelineServiceTest {
             }
         };
         CodePipelineService guarded = new CodePipelineService(factory, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambdaService, mock(S3Service.class));
+                mock(CodeDeployService.class), lambdaService, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class));
         String arn = "arn:aws:codepipeline:us-east-1:000000000000:guarded";
         handle(guarded, "CreatePipeline", pipelineRequest("guarded", "[{\"key\": \"team\", \"value\": \"web\"}]"));
         parking.parkNextWrite();
@@ -1061,7 +1071,8 @@ class CodePipelineServiceTest {
             }
         };
         CodePipelineService guarded = new CodePipelineService(refusing, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambdaService, mock(S3Service.class));
+                mock(CodeDeployService.class), lambdaService, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class));
         String webhookArn = "arn:aws:codepipeline:us-east-1:000000000000:webhook:guarded-hook";
         handle(guarded, "PutWebhook", """
                 {"webhook": {"name": "guarded-hook", "targetPipeline": "one", "targetAction": "ManualApproval"},
@@ -1121,6 +1132,7 @@ class CodePipelineServiceTest {
                 .when(factory).create(anyString(), eq("codepipeline-pipelines.json"), any());
         CodePipelineService legacyState = new CodePipelineService(factory, mapper, mock(CodeBuildService.class),
                 mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
                 configWithPollInterval(500L));
         CodePipelinePipeline legacy = new CodePipelinePipeline();
         legacy.setName("legacy");
@@ -1216,7 +1228,8 @@ class CodePipelineServiceTest {
         CapturingStorageFactory storage = new CapturingStorageFactory();
         CodePipelineService catchUpService = new CodePipelineService(storage, mapper,
                 mock(CodeBuildService.class), mock(CodeDeployService.class),
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         String pipelineName = "enabled-catch-up";
         try {
             createExternalActionPipeline(catchUpService, pipelineName, """
@@ -1283,7 +1296,8 @@ class CodePipelineServiceTest {
         storage.fixedExecutionStartTime = 10.0;
         CodePipelineService pipelineService = new CodePipelineService(storage, mapper,
                 mock(CodeBuildService.class), mock(CodeDeployService.class),
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         String pipeline = "ordinal-admission";
         try {
             createExternalActionPipeline(pipelineService, pipeline, """
@@ -1334,7 +1348,8 @@ class CodePipelineServiceTest {
         CapturingStorageFactory storage = new CapturingStorageFactory();
         CodePipelineService pipelineService = new CodePipelineService(storage, mapper,
                 mock(CodeBuildService.class), mock(CodeDeployService.class),
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
         String pipeline = "ordinal-reverse-arrival";
         try {
             createExternalActionPipeline(pipelineService, pipeline, """
@@ -1730,6 +1745,7 @@ class CodePipelineServiceTest {
         CapturingStorageFactory captured = new CapturingStorageFactory();
         CodePipelineService pipelineService = new CodePipelineService(captured, mapper, codeBuild,
                 mock(CodeDeployService.class), mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
                 configWithPollInterval(500L));
         try (ExecutorService requests = Executors.newSingleThreadExecutor()) {
             createExternalActionPipeline(pipelineService, pipeline, """
@@ -1901,7 +1917,7 @@ class CodePipelineServiceTest {
             synchronized (execution) {
                 queued = workers.submit(() -> {
                     worker.set(Thread.currentThread());
-                    service.runAction(new CodePipelinePipeline(), execution, "External", action);
+                    service.runAction(ownPipeline(), execution, "External", action);
                 });
                 ThreadStates.awaitBlockedOrDone(worker, queued);
                 assertFalse(queued.isDone());
@@ -2060,7 +2076,15 @@ class CodePipelineServiceTest {
                                             CodeDeployService codeDeployService) {
         return new CodePipelineService(
                 new InMemoryStorageFactory(), mapper, codeBuildService, codeDeployService,
-                mock(LambdaService.class), mock(S3Service.class), configWithPollInterval(500L));
+                mock(LambdaService.class), mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
+    }
+
+    private static CodePipelinePipeline ownPipeline() {
+        CodePipelinePipeline pipeline = new CodePipelinePipeline();
+        pipeline.setAccountId(ACCOUNT);
+        pipeline.setRegion(REGION);
+        return pipeline;
     }
 
     private void createExternalActionPipeline(CodePipelineService pipelineService,
@@ -2257,7 +2281,7 @@ class CodePipelineServiceTest {
             createExternalActionPipeline(pipelineService, pipeline, action.toString());
             CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
             Future<?> running = workers.submit(() ->
-                    pipelineService.runAction(new CodePipelinePipeline(), execution, "External", action));
+                    pipelineService.runAction(ownPipeline(), execution, "External", action));
             try {
                 assertTrue(providerEntered.await(5, TimeUnit.SECONDS));
                 ActionExecution state = execution.getActionExecutions().getFirst();
@@ -2300,7 +2324,7 @@ class CodePipelineServiceTest {
             createExternalActionPipeline(pipelineService, pipeline, LAMBDA_ACTION);
             CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
             Future<?> running = workers.submit(() ->
-                    pipelineService.runAction(new CodePipelinePipeline(), execution, "External", action));
+                    pipelineService.runAction(ownPipeline(), execution, "External", action));
             try {
                 assertTrue(providerEntered.await(5, TimeUnit.SECONDS));
                 stopExecution(pipelineService, pipeline, executionId, false);
@@ -2346,7 +2370,7 @@ class CodePipelineServiceTest {
             createExternalActionPipeline(pipelineService, pipeline, CODEDEPLOY_ACTION);
             CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
             Future<?> running = workers.submit(() ->
-                    pipelineService.runAction(new CodePipelinePipeline(), execution, "External", action));
+                    pipelineService.runAction(ownPipeline(), execution, "External", action));
             try {
                 // The worker is inside a poll, so it observes neither stop until the deployment has failed.
                 assertTrue(pollEntered.await(5, TimeUnit.SECONDS));
@@ -2393,7 +2417,7 @@ class CodePipelineServiceTest {
             createExternalActionPipeline(pipelineService, pipeline, CODEDEPLOY_ACTION);
             CodePipelineExecution execution = waitingExecution(storage, pipeline, executionId, 1, "External");
 
-            pipelineService.runAction(new CodePipelinePipeline(), execution, "External",
+            pipelineService.runAction(ownPipeline(), execution, "External",
                     mapper.readTree(CODEDEPLOY_ACTION));
 
             assertTrue(execution.isStopRequested(), "The stop must have been issued inside the provider");
@@ -2421,6 +2445,7 @@ class CodePipelineServiceTest {
         CodePipelineEventPublisher events = mock(CodePipelineEventPublisher.class);
         CodePipelineService pipelineService = new CodePipelineService(storage, mapper,
                 mock(CodeBuildService.class), mock(CodeDeployService.class), lambda, mock(S3Service.class),
+                allowing(CodePipelineRoleAccess.class),
                 events, 500L, 1L, TimeUnit.SECONDS.toNanos(5), () -> { });
         String pipeline = "abandon-before-provider-launch";
         String executionId = "admitted-execution";
@@ -2433,7 +2458,7 @@ class CodePipelineServiceTest {
                 return null;
             }).when(events).actionStateChange(any(), any(), eq("STARTED"));
 
-            pipelineService.runAction(new CodePipelinePipeline(), execution, "External",
+            pipelineService.runAction(ownPipeline(), execution, "External",
                     mapper.readTree(LAMBDA_ACTION));
 
             ActionExecution state = execution.getActionExecutions().getFirst();
@@ -2449,7 +2474,7 @@ class CodePipelineServiceTest {
 
     private CodePipelineService serviceOnSharedStorage(CodeDeployService codeDeployService, LambdaService lambda) {
         return new CodePipelineService(storage, mapper, mock(CodeBuildService.class), codeDeployService,
-                lambda, mock(S3Service.class), configWithPollInterval(500L));
+                lambda, mock(S3Service.class), allowing(CodePipelineRoleAccess.class), configWithPollInterval(500L));
     }
 
     private LambdaService blockingLambda(CountDownLatch entered, CountDownLatch release, boolean fails) {

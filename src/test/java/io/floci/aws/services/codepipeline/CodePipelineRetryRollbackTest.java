@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -79,19 +80,20 @@ class CodePipelineRetryRollbackTest {
 
         s3 = s3Service;
         service = new CodePipelineService(new InMemoryStorageFactory(), mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambdaService, s3Service);
+                mock(CodeDeployService.class), lambdaService, s3Service, allowing(CodePipelineRoleAccess.class));
     }
 
     private CodePipelineService newService(StorageFactory storage, LambdaService lambda) {
         return new CodePipelineService(storage, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambda, s3);
+                mock(CodeDeployService.class), lambda, s3, allowing(CodePipelineRoleAccess.class));
     }
 
     private CodePipelineService newService(StorageFactory storage, LambdaService lambda,
                                            EventBridgeService eventBridge) {
         return new CodePipelineService(storage, mapper, mock(CodeBuildService.class),
-                mock(CodeDeployService.class), lambda, s3,
-                new CodePipelineEventPublisher(eventBridge, null, mapper), 500L, 100L,
+                mock(CodeDeployService.class), lambda, s3, allowing(CodePipelineRoleAccess.class),
+                new CodePipelineEventPublisher(eventBridge, null, allowing(CodePipelineRoleAccess.class), mapper),
+                500L, 100L,
                 TimeUnit.SECONDS.toNanos(5), () -> { });
     }
 
