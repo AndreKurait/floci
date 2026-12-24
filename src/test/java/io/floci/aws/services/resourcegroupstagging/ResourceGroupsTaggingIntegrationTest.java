@@ -2,6 +2,7 @@ package io.floci.aws.services.resourcegroupstagging;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -11,19 +12,23 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
 /**
  * Integration tests for the Resource Groups Tagging API.
  * Uses JSON 1.1 protocol (X-Amz-Target: ResourceGroupsTaggingAPI_20170126.*).
  * Unscoped queries also return tagged resources other test classes left in the shared
- * application, so they assert on this class's ARNs rather than on result counts.
+ * application, so they assert on this class's ARNs rather than on result counts, and read
+ * every page.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -132,16 +137,25 @@ class ResourceGroupsTaggingIntegrationTest {
     @Test
     @Order(3)
     void getResourcesAll() {
-        given()
-            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
-            .contentType(CONTENT_TYPE)
-            .body("{}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("ResourceTagMappingList.size()", greaterThanOrEqualTo(3))
-            .body("ResourceTagMappingList.ResourceARN", hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
+        List<String> arns = new ArrayList<>();
+        String request = "{}";
+        String paginationToken;
+        do {
+            JsonPath page = given()
+                .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+                .contentType(CONTENT_TYPE)
+                .body(request)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract().jsonPath();
+            arns.addAll(page.getList("ResourceTagMappingList.ResourceARN"));
+            paginationToken = page.getString("PaginationToken");
+            request = "{\"PaginationToken\": \"" + paginationToken + "\"}";
+        } while (!paginationToken.isEmpty());
+
+        assertThat(arns, hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
     }
 
     @Test
