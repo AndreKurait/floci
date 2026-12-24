@@ -37,7 +37,7 @@ final class SesMetricData {
     static final Set<String> DIMENSION_NAMES =
             Set.of("EMAIL_IDENTITY", "CONFIGURATION_SET", "ISP", "TENANT_NAME");
 
-    private static final String EMAIL_IDENTITY = "EMAIL_IDENTITY";
+    static final String EMAIL_IDENTITY = "EMAIL_IDENTITY";
     private static final String CONFIGURATION_SET = "CONFIGURATION_SET";
     private static final String ISP = "ISP";
     private static final String TENANT_NAME = "TENANT_NAME";

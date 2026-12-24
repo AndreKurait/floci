@@ -1052,17 +1052,42 @@ public class SesService {
 
     /**
      * The ARN of the caller's identity whose sends a metric query by {@code name} reads: {@link SesMetricData} matches
-     * a name without regard to case, so another spelling of an identity's name is that identity. It is the one in
-     * lower case, unless SES holds one only as given, or only in other letters.
+     * a name without regard to case, so another spelling of an identity's name is that identity. It is the one SES
+     * holds as given, else the one in lower case, unless SES holds one only in other letters.
      */
     public String metricIdentityArn(String name, String region) {
+        return AwsArnUtils.Arn.of("ses", region, callerAccountId(), SesResourceType.IDENTITY.resource(
+                metricIdentity(name, identitiesAlike(name, region)))).toString();
+    }
+
+    private static String metricIdentity(String name, List<String> alike) {
+        if (alike.contains(name)) {
+            return name;
+        }
         String lowerCase = name.toLowerCase(Locale.ROOT);
-        List<String> alike = identityService.listIdentities(null, region).stream().map(Identity::getIdentity)
+        return alike.isEmpty() || alike.contains(lowerCase) ? lowerCase : alike.getFirst();
+    }
+
+    private List<String> identitiesAlike(String name, String region) {
+        return identityService.listIdentities(null, region).stream().map(Identity::getIdentity)
                 .filter(name::equalsIgnoreCase).toList();
-        String identity = alike.isEmpty() || alike.contains(lowerCase) ? lowerCase
-                : alike.contains(name) ? name : alike.getFirst();
-        return AwsArnUtils.Arn.of("ses", region, callerAccountId(), SesResourceType.IDENTITY.resource(identity))
-                .toString();
+    }
+
+    /**
+     * Those of {@code emails} a metric query by {@code name} may read: not the ones sent from an identity that differs
+     * in case alone from the one {@link #metricIdentityArn} names, which is the only one the query is checked on.
+     */
+    List<SentEmail> withoutOtherIdentities(List<SentEmail> emails, String name, String region) {
+        List<String> alike = name == null ? List.of() : identitiesAlike(name, region);
+        if (alike.size() < 2) {
+            return emails;
+        }
+        String read = metricIdentity(name, alike);
+        return emails.stream().filter(email -> {
+            String address = email.getSource() == null ? "" : extractEmailAddress(email.getSource());
+            String sender = name.contains("@") ? address : address.substring(address.lastIndexOf('@') + 1);
+            return sender.equals(read) || !alike.contains(sender);
+        }).toList();
     }
 
     /**

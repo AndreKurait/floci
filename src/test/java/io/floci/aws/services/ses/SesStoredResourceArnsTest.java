@@ -206,6 +206,11 @@ class SesStoredResourceArnsTest {
         assertEquals(Optional.of(IDENTITY + "Mixed.example.net"), metricIdentity("Mixed.example.net"));
         assertEquals(Optional.of(IDENTITY + "Mixed.example.net"), metricIdentity("mixed.example.net"));
 
+        identities.verifyDomainIdentity("mixed.example.net", REGION);
+        assertEquals(Optional.of(IDENTITY + "Mixed.example.net"), metricIdentity("Mixed.example.net"));
+        assertEquals(Optional.of(IDENTITY + "mixed.example.net"), metricIdentity("mixed.example.net"));
+        assertEquals(Optional.of(IDENTITY + "mixed.example.net"), metricIdentity("MIXED.example.net"));
+
         assertEquals(Optional.empty(),
                 stored.resolveNamedForOperation("ses:GetEmailIdentity", "identity", "EXAMPLE.com", REGION));
         assertEquals(Optional.empty(), stored.resolveNamedForOperation("ses:BatchGetMetricData",

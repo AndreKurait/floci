@@ -64,14 +64,17 @@ public class SesMetricsController {
                     + "PERMANENT_BOUNCE, DELIVERY_CLICK, TRANSIENT_BOUNCE]";
     private static final String NAMESPACE_ENUM = "[VDM]";
 
+    private final SesService sesService;
     private final SesSentEmailService sentEmailService;
     private final SesAccountService accountService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public SesMetricsController(SesSentEmailService sentEmailService, SesAccountService accountService,
-                                RegionResolver regionResolver, ObjectMapper objectMapper) {
+    public SesMetricsController(SesService sesService, SesSentEmailService sentEmailService,
+                                SesAccountService accountService, RegionResolver regionResolver,
+                                ObjectMapper objectMapper) {
+        this.sesService = sesService;
         this.sentEmailService = sentEmailService;
         this.accountService = accountService;
         this.regionResolver = regionResolver;
@@ -105,7 +108,8 @@ public class SesMetricsController {
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode results = result.putArray("Results");
         for (SesMetricData.Query query : queries) {
-            results.add(render(query, SesMetricData.aggregate(emails, query)));
+            results.add(render(query, SesMetricData.aggregate(sesService.withoutOtherIdentities(
+                    emails, query.dimensions().get(SesMetricData.EMAIL_IDENTITY), region), query)));
         }
         // Never populated in any probe: a bad request fails the whole call rather than one query.
         result.putArray("Errors");

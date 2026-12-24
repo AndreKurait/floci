@@ -89,6 +89,10 @@ class SesMetricsV2IntegrationTest {
     }
 
     private static void send(String destination) {
+        send(SENDER, destination);
+    }
+
+    private static void send(String sender, String destination) {
         v2(AUTH)
                 .body("""
                     {
@@ -97,7 +101,7 @@ class SesMetricsV2IntegrationTest {
                       "Content": {"Simple": {"Subject": {"Data": "metrics"},
                                              "Body": {"Text": {"Data": "hi"}}}}
                     }
-                    """.formatted(SENDER, destination))
+                    """.formatted(sender, destination))
         .when().post("/v2/email/outbound-emails").then().statusCode(200);
     }
 
@@ -501,6 +505,34 @@ class SesMetricsV2IntegrationTest {
                                   "StartDate": %d, "EndDate": %d}]}
                     """.formatted(capEnd - 60 * DAY, capEnd))
         .when().post("/v2/email/metrics/batch").then().statusCode(200);
+    }
+
+    /** A query is checked on one identity, so it reads none of the sends of another that differs in case alone. */
+    @Test
+    @Order(9)
+    void batchGetMetricData_keepsIdentitiesThatDifferInCaseApart() {
+        String domain = "@metrics-case.example.net";
+        List<String> senders = List.of("Letters" + domain, "letters" + domain);
+        for (String sender : senders) {
+            v2(AUTH).body("{\"EmailIdentity\":\"" + sender + "\"}")
+            .when().post("/v2/email/identities").then().statusCode(200);
+        }
+        send(senders.getFirst(), "one@example.com");
+        send(senders.getLast(), "one@example.com");
+        send(senders.getLast(), "two@example.com");
+
+        assertEquals(1, sends(senders.getFirst()));
+        assertEquals(2, sends(senders.getLast()));
+        assertEquals(2, sends("LETTERS" + domain));
+        assertEquals(3, sends(domain.substring(1)));
+        for (String sender : senders) {
+            given().header("Authorization", AUTH).when().delete("/v2/email/identities/" + sender);
+        }
+        assertEquals(3, sends("LETTERS" + domain));
+    }
+
+    private static int sends(String identity) {
+        return total(dimensionQuery("EMAIL_IDENTITY", identity), "v");
     }
 
     @Test
