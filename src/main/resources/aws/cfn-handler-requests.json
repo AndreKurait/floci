@@ -9312,19 +9312,6 @@
               "PublicIpv4Pool": "PublicIpv4Pool"
             },
             "requestTags": true
-          },
-          {
-            "action": "ec2:AcceptAddressTransfer",
-            "call": "ec2:AcceptAddressTransfer",
-            "requestTags": true
-          },
-          {
-            "action": "ec2:AssociateAddress",
-            "call": "ec2:AssociateAddress",
-            "members": {
-              "AllocationId": "AllocationId",
-              "InstanceId": "InstanceId"
-            }
           }
         ],
         "update": [
@@ -9348,10 +9335,6 @@
             "members": {
               "AllocationId": "AllocationId"
             }
-          },
-          {
-            "action": "ec2:DisassociateAddress",
-            "call": "ec2:DisassociateAddress"
           }
         ],
         "tag": [
@@ -9378,6 +9361,20 @@
           "Address",
           "InstanceId"
         ]
+      },
+      "granting": {
+        "InstanceId": {
+          "create": [
+            {
+              "action": "ec2:AssociateAddress",
+              "call": "ec2:AssociateAddress",
+              "members": {
+                "AllocationId": "AllocationId",
+                "InstanceId": "InstanceId"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::EC2::EIPAssociation": {

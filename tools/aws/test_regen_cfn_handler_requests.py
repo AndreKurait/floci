@@ -670,6 +670,15 @@ def test_every_other_type_needs_something_to_be_made_or_deleted():
     assert all({name, name.split()[0]} & set(table["unasked"]) for name in silent)
 
 
+def test_what_only_moves_an_address_neither_makes_nor_releases_one():
+    address = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::EC2::EIP"]
+
+    assert {work: [need["action"] for need in address["needs"][work]] for work in ("create", "delete")} == {
+        "create": ["ec2:AllocateAddress"], "delete": ["ec2:ReleaseAddress"]}
+    assert {name: [need["action"] for need in needs["create"]] for name, needs in address["granting"].items()} == {
+        "InstanceId": ["ec2:AssociateAddress"]}
+
+
 def test_only_a_key_is_on_where_its_template_does_not_say():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 

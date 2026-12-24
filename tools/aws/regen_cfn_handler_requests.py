@@ -206,8 +206,8 @@ JOINING = {"Association": {CREATE: "Associate", DELETE: "Disassociate"},
            "Attachment": {CREATE: "Attach", DELETE: "Detach"}}
 # What else a handler that lists it may make instead of the request named after the type, where no page says which.
 EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
-# What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action
-# is asked for on, where the page's policies name none of the request's others. `instead`: the actions of other services
+# What an AWS page says of a type's needs that no source above does. `alone`: the one property naming what the action is
+# asked for on, where the page's policies name none of the request's others. `instead`: the actions of other services
 # any one of which is needed instead of the type's own, each on the resource the property `on` gives, of that service.
 # `members`: the property giving a request member where the two are named apart. `needs`: the one action the page says
 # is needed, which takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the
@@ -236,6 +236,7 @@ NAMESPACE_POLICY = {
 GROUP_RULES = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html"
 INBOUND = {"SecurityGroupIngress": ("ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress")}
 OUTBOUND = {"SecurityGroupEgress": ("ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupEgress")}
+ADDRESS = {"page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-eip.html"}
 GATEWAY = {
     # "Attaches an internet gateway, or a virtual private gateway to a VPC, enabling connectivity between the internet
     # and the VPC", "You must specify either InternetGatewayId or VpnGatewayId, but not both."
@@ -555,6 +556,12 @@ PAGES = {
     ("AWS::EC2::VPCEndpointServicePermissions", CREATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
+    # "You can allocate an Elastic IP address from an address pool", "can, optionally, associate it with an Amazon EC2
+    # instance". Floci takes over no address with a TransferAddress but allocates one. The API's ReleaseAddress "releases
+    # the specified Elastic IP address", and DisassociateAddress only takes it from what it is with.
+    ("AWS::EC2::EIP", CREATE): ADDRESS | {"needs": "ec2:AllocateAddress", "covers": ("Address",),
+                                          "own": {"InstanceId": ("ec2:AssociateAddress",)}},
+    ("AWS::EC2::EIP", DELETE): ADDRESS | {"needs": "ec2:ReleaseAddress"},
     # "NetworkAclId": "The ID of the new network ACL to associate with the subnet", which for a delete is the default one
     # and not that of the template.
     ("AWS::EC2::SubnetNetworkAclAssociation", DELETE): {
