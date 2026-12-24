@@ -492,6 +492,28 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(creates, IP_SET, UNTAGGED, Set.of("team")));
     }
 
+    /** A schema names the tags of each entry of the list, or of the first; the entries of another type are not its own. */
+    @ParameterizedTest
+    @CsvSource({"CapacityReservation, capacity-reservation", "ClientVpnEndpoint, client-vpn-endpoint"})
+    void theTagsOfEveryEntryOfAListAreTheResourcesOwn(String name, String own) {
+        String type = "AWS::EC2::" + name;
+        String creates = statement("Allow", "ec2:Create" + name);
+        String second = """
+                {"TagSpecifications": [{"ResourceType": "%s", "Tags": []},
+                                       {"ResourceType": "%s", "Tags": [{"Key": "team", "Value": "red"}]}]}""";
+        String deny = """
+                , {"Effect": "Deny", "Action": "ec2:Create%s", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:RequestTag/team": "red"}}}""".formatted(name);
+
+        AwsException refused = assertRefused(() -> create(creates, type, second.formatted(own, own), Set.of()));
+        assertTrue(refused.getMessage().contains("ec2:CreateTags"), refused.getMessage());
+        assertDoesNotThrow(() -> create(creates + "," + statement("Allow", "ec2:CreateTags"), type,
+                second.formatted(own, own), Set.of()));
+        assertRefused(() -> create(statement("Allow", "*") + deny, type, second.formatted(own, own), Set.of()));
+        assertDoesNotThrow(() -> create(creates, type, second.formatted(own, "instance"), Set.of()));
+        assertDoesNotThrow(() -> create(creates, type, "{}", Set.of()));
+    }
+
     @Test
     void aDenyOnWhatIsNotKnownDoesNotRefuseAndOneOnWhatIsDoes() {
         String all = statement("Allow", "*");

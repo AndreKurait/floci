@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -40,6 +42,9 @@ public final class CfnHandlerRequests {
     private static final String LIST_MEMBER = "[]";
     /** Where a schema holds its properties, which its pointers start with and a resource's model does not have. */
     private static final String SCHEMA_PROPERTIES = "/properties";
+    /** The step of a schema's tag property that is an entry of a list: each, or the first for them all. */
+    private static final Pattern LIST_ENTRY = Pattern.compile("/(?:\\*|\\d+)(?=/|$)");
+    private static final Pattern LOWER_THEN_UPPER = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
 
     /**
      * What a handler does with a resource. A change of its tags alone takes other actions than any other update:
@@ -256,22 +261,8 @@ public final class CfnHandlerRequests {
 
     /** The tags {@code desiredState} gives the resource, in the property its schema names, as a list or as a map. */
     public static Map<String, String> tags(String resourceType, JsonNode desiredState) {
-        String pointer = tagPointer(resourceType);
-        if (pointer == null) {
-            return Map.of();
-        }
         Map<String, String> tags = new LinkedHashMap<>();
-        JsonNode given = desiredState.at(pointer);
-        if (given.isObject()) {
-            given.properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
-        } else {
-            for (JsonNode tag : given) {
-                String key = JsonNodes.asText(tag.path("Key"), null);
-                if (key != null) {
-                    tags.put(key, JsonNodes.asText(tag.path("Value"), ""));
-                }
-            }
-        }
+        tagValues(resourceType, desiredState).forEach(given -> tags.putAll(tags(given)));
         return tags;
     }
 
@@ -290,10 +281,45 @@ public final class CfnHandlerRequests {
         if (value != null) {
             model.set(holder, value);
         }
-        JsonNode given = model.at(pointer);
-        Map<String, String> tags = tags(resourceType, model);
-        return given.isMissingNode() || given.isNull() || given.isObject()
-                || given.isArray() && tags.size() == given.size() ? Optional.of(tags) : Optional.empty();
+        boolean readable = tagValues(resourceType, model).stream().allMatch(given -> given.isMissingNode()
+                || given.isNull() || given.isObject() || given.isArray() && tags(given).size() == given.size());
+        return readable ? Optional.of(tags(resourceType, model)) : Optional.empty();
+    }
+
+    /**
+     * What {@code state} has where the schema says the type's tags are. Below a list, of which a schema names the first
+     * entry or each, that is every entry's but those for another type of resource, as EC2's create calls take them.
+     */
+    private static List<JsonNode> tagValues(String resourceType, JsonNode state) {
+        String pointer = tagPointer(resourceType);
+        if (pointer == null) {
+            return List.of();
+        }
+        Matcher entry = LIST_ENTRY.matcher(pointer);
+        if (!entry.find()) {
+            return List.of(state.at(pointer));
+        }
+        JsonNode list = state.at(pointer.substring(0, entry.start()));
+        String own = LOWER_THEN_UPPER.matcher(resourceType.substring(resourceType.lastIndexOf(':') + 1))
+                .replaceAll("-").toLowerCase(Locale.ROOT);
+        return (list.isArray() ? list.valueStream() : Stream.of(list))
+                .filter(specification -> own.equals(JsonNodes.asText(specification.path("ResourceType"), own)))
+                .map(specification -> specification.at(pointer.substring(entry.end()))).toList();
+    }
+
+    private static Map<String, String> tags(JsonNode given) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        if (given.isObject()) {
+            given.properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
+        } else {
+            for (JsonNode tag : given) {
+                String key = JsonNodes.asText(tag.path("Key"), null);
+                if (key != null) {
+                    tags.put(key, JsonNodes.asText(tag.path("Value"), ""));
+                }
+            }
+        }
+        return tags;
     }
 
     /**

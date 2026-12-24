@@ -157,6 +157,22 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     /** Any action an update may take would do for the rest of it, which says nothing of who may give access. */
+    /** The tags of a capacity reservation are in the entries of a list, of which the change is one more. */
+    @Test
+    void anUpdateThatGivesATagInAnEntryOfAListNeedsTheActionThatTags() {
+        type = "AWS::EC2::CapacityReservation";
+        String one = """
+                {"TagSpecifications": [{"ResourceType": "capacity-reservation", "Tags": [
+                    {"Key": "team", "Value": "red"}]}]}""";
+        String two = one.replace("}]}]}", """
+                }]}, {"ResourceType": "capacity-reservation", "Tags": [{"Key": "cost", "Value": "1"}]}]}""");
+
+        assertRefused(update(allowed("ec2:DeleteTags"), "{}", one), "ec2:CreateTags");
+        assertRefused(update(allowed("ec2:DeleteTags"), one, two), "ec2:CreateTags");
+        assertAllowed(update(allowed("ec2:CreateTags"), one, two));
+        assertAllowed(update(allowed("ec2:DeleteTags"), two, one));
+    }
+
     @Test
     void aPropertyThatSaysWhoMayUseTheResourceNeedsItsOwnAction() {
         type = "AWS::ECR::Repository";
