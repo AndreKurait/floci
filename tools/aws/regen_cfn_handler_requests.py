@@ -1167,14 +1167,14 @@ class Needs:
             named_after(variable) not in others and may_name(resource_type, member, variable)
             for member, variable in naming[0].items())
         alone = page.get("alone")
+        asked = {member.lower() for each in naming for member in each}
         members = {}
         for each in naming:
             by_property, by_identifier = giving(each, properties, False), giving(each, identifier, single)
-            # `Id` is also what an experiment template's ARN and that of an action it runs each name their own by.
             by_property, by_identifier = (
                 {member: name for member, name in found.items()
-                 if name.lower() != each[member].lower() or name.lower() not in BARE
-                 or may_name(resource_type, member, name)} for found in (by_property, by_identifier))
+                 if name.lower() != each[member].lower() or not of_another(resource_type, member, name, asked)}
+                for found in (by_property, by_identifier))
             if operation == DELETE:
                 # Nobody gives a delete its properties: the stack may hold what a request member is named as.
                 by_property = {member: name for member, name in by_property.items()
@@ -1302,6 +1302,15 @@ def may_name(resource_type: str, member: str, variable: str) -> bool:
         if thing not in ("", "resource", "id", "name", "arn"):
             return any(noun.endswith(thing) or thing.endswith(noun) for noun in nouns(resource_type))
     return True
+
+
+def of_another(resource_type: str, member: str, variable: str, asked: Collection[str]) -> bool:
+    """Whether the variable the request member fills is only named as the property is and names something else: `Id` is
+    also what the ARN of an action names it by that an experiment template runs, and `ClusterName` what that of a
+    multi-Region cluster does, where the request has a `ClusterName` beside its `MultiRegionClusterName`."""
+    name, last = variable.lower(), member.removesuffix("[]").rsplit(".", 1)[-1].lower()
+    return name in BARE and not may_name(resource_type, member, variable) \
+        or name in asked and last != name and last.endswith(name)
 
 
 def from_another(name: str, type_name: str) -> bool:

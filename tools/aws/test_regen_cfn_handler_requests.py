@@ -475,6 +475,14 @@ def test_the_id_of_another_thing_is_not_the_identifier_though_its_arn_calls_it_i
     assert "parts{}.partId" not in needed["create"][0].get("members", {})
 
 
+def test_a_member_that_says_which_other_thing_it_names_is_not_the_identifier():
+    fills = {"test:DeleteThing": [{"type": "farthing", "fill": {"ThingName": "FarThingName"}},
+                                  fill("ThingName", "ThingName")]}
+    needed, _ = needs({"delete": ["test:DeleteThing"]}, operations=fills, identifier=("ThingName",))
+
+    assert needed["delete"][0]["members"] == {"ThingName": "ThingName"}
+
+
 def test_a_delete_is_named_by_the_properties_named_as_its_members_too():
     fills = {"test:DeleteThing": [{"type": "thing", "fill": {"Thing": "thingName", "Of": "size", "Part": "PartId"}}]}
     needed, _ = needs({"delete": ["test:DeleteThing"]}, operations=fills, identifier=("Id",),

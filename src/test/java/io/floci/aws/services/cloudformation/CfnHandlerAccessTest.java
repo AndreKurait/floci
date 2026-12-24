@@ -81,6 +81,20 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(on("Allow", create, arn + "rulegroupsnamespace/ws-1/rules"), RULES, foreign));
     }
 
+    /** The request names a multi-Region cluster too, whose ARN has a {@code ClusterName} as the cluster's has. */
+    @Test
+    void aClusterIsDeletedByWhoMayDeleteItAlone() {
+        String arn = "arn:aws:memorydb:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":cluster/";
+
+        assertDoesNotThrow(() -> deleteCluster(on("Allow", "memorydb:DeleteCluster", arn + "orders"), arn + "orders"));
+        assertRefused(() -> deleteCluster(on("Allow", "memorydb:DeleteCluster", arn + "other"), arn + "orders"));
+    }
+
+    private static void deleteCluster(String statements, String arn) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements))).requireChange("AWS::MemoryDB::Cluster",
+                List.of(Work.DELETE), null, UnaryOperator.identity(), "orders", Map.of("ARN", arn), REGION);
+    }
+
     /** The ARN the stack holds of a resource decides, and where it holds none nothing is refused for it. */
     @ParameterizedTest
     @CsvSource({"portal/*, true", "portal/a1b2, true", "portal/c3d4, false", "other/*, false"})

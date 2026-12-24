@@ -20961,7 +20961,7 @@
             "call": "memorydb:DeleteCluster",
             "members": {
               "FinalSnapshotName": "FinalSnapshotName",
-              "MultiRegionClusterName": "ClusterName",
+              "MultiRegionClusterName": "MultiRegionClusterName",
               "ClusterName": "ClusterName"
             }
           }
