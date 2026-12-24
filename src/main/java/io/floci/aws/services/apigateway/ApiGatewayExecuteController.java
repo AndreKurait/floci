@@ -63,6 +63,7 @@ import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
@@ -2264,12 +2265,12 @@ public class ApiGatewayExecuteController {
         }
         Map<String, List<String>> forwarded = IamEnforcementFilter.withUnnamedForwardedCall(context);
         Decision decision = "*".equals(resource)
-                ? callerCallAuthorizer.authorizeUnscopedRequest(caller.accessKey(), caller.accountId(), caller.userArn(),
-                        action, region, null, false, forwarded)
+                ? callerCallAuthorizer.authorizeUnscoped(caller.accessKey(), caller.accountId(), caller.userArn(),
+                        action, region, forwarded)
                 : callerCallAuthorizer.authorizeWithResourceKeys(caller.accessKey(), caller.accountId(),
                         caller.userArn(), action, resource, regionResolver.partitionForRegion(region), forwarded);
         return decision == Decision.ALLOW ? Optional.empty()
-                : Optional.of("The verified caller's policies do not allow " + action + " on " + resource);
+                : Optional.of(AccessDeniedMessages.notAuthorized(caller.userArn(), action, resource, null));
     }
 
     /**

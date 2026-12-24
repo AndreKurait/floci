@@ -766,8 +766,8 @@ public class WebSocketIntegrationInvoker {
             }
             Map<String, List<String>> forwarded = IamEnforcementFilter.withUnnamedForwardedCall(context);
             return "*".equals(resource)
-                    ? callerCallAuthorizer.authorizeUnscopedRequest(caller.accessKey(), caller.accountId(),
-                            caller.userArn(), action, region, null, false, forwarded)
+                    ? callerCallAuthorizer.authorizeUnscoped(caller.accessKey(), caller.accountId(),
+                            caller.userArn(), action, region, forwarded)
                     : callerCallAuthorizer.authorizeWithResourceKeys(caller.accessKey(), caller.accountId(),
                             caller.userArn(), action, resource, regionResolver.getPartition(), forwarded);
         }

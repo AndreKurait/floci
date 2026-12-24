@@ -176,14 +176,16 @@ public class CallerCallAuthorizer {
     /** Evaluates an action whose AWS authorization model has no resource type, against {@code *}. */
     public Decision authorizeUnscopedRequest(String accessKey, String account, String callerArn, String action,
                                             String region, String sourceIp, boolean secureTransport) {
-        return authorizeUnscopedRequest(accessKey, account, callerArn, action, region, sourceIp, secureTransport,
-                Map.of());
+        return authorizeUnscoped(accessKey, account, callerArn, action, region,
+                transportContext(sourceIp, secureTransport));
     }
 
-    /** Includes generated backend conditions while retaining endpoint-supplied transport facts. */
-    public Decision authorizeUnscopedRequest(String accessKey, String account, String callerArn, String action,
-                                            String region, String sourceIp, boolean secureTransport,
-                                            Map<String, List<String>> requestContext) {
+    /**
+     * As {@link #authorizeUnscopedRequest}, for a call a service makes for the caller with the keys
+     * {@code requestContext} gives: the connection the caller's own request came on gives it none.
+     */
+    public Decision authorizeUnscoped(String accessKey, String account, String callerArn, String action,
+                                      String region, Map<String, List<String>> requestContext) {
         if (!enforcementEnabled()) {
             return Decision.ALLOW;
         }
@@ -198,13 +200,8 @@ public class CallerCallAuthorizer {
                 || (!localRoot && !iam.resolveAccountId(accessKey).filter(account::equals).isPresent())) {
             return Decision.DENY;
         }
-        Map<String, List<String>> context = new HashMap<>(requestContext);
-        if (sourceIp != null && !sourceIp.isBlank()) {
-            context.put("aws:SourceIp", List.of(sourceIp));
-        }
-        context.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
         return RequestScopes.callAs(account, region, () -> authorizeCaller(accessKey, callerArn, action,
-                "*", null, region, localRoot, context));
+                "*", null, region, localRoot, requestContext));
     }
 
     /**

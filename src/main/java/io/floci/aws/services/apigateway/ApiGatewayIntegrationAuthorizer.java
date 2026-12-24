@@ -25,7 +25,9 @@ import java.util.function.Function;
 /**
  * Decides the call an API Gateway integration makes to its backend. An integration without credentials calls as
  * the API Gateway service, so the target's resource policy decides alone. One with a role calls as that role: it
- * has to be in the API's account and trust API Gateway, and its policies and the target's decide together.
+ * has to be in the API's account and trust API Gateway, and its policies and the target's decide together. One that
+ * passes the caller through, on a method whose signature was verified, calls as that caller: the endpoint that verified
+ * it has the same checks asked of the caller ({@link #serviceRequestRefusalAs}).
  *
  * <p>Only active with IAM enforcement on.
  */
