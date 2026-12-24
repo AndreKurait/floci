@@ -80,6 +80,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class GlueService {
@@ -471,21 +472,35 @@ public class GlueService {
 
     public synchronized void deleteDatabase(String name, String region) {
         String databaseName = getDatabase(name).getName();
-        List<String> tableNames = tableStore.scan(k -> true).stream()
-                .filter(table -> databaseName.equals(table.getDatabaseName()))
-                .map(Table::getName)
-                .toList();
-        tableNames.forEach(tableName -> deleteTable(name, tableName));
-        List<String> functionArns = functionStore.scan(k -> true).stream()
-                .filter(function -> databaseName.equals(function.getDatabaseName()))
-                .map(function -> userDefinedFunctionArn(region, databaseName, function.getFunctionName()))
-                .toList();
+        tableNames(databaseName).forEach(tableName -> deleteTable(name, tableName));
+        List<String> functionArns = functionArns(databaseName, region);
         StorageOperations.deleteMatchingAtomically(functionStore,
                 function -> databaseName.equals(function.getDatabaseName()));
         resourceGroupsTaggingService.deleteResources(functionArns, region);
         databaseStore.delete(databaseName);
         resourceGroupsTaggingService.deleteResources(List.of(databaseArn(region, databaseName)), region);
         LOG.infov("Deleted Glue Database: {0}", name);
+    }
+
+    /** The ARNs of the tables and the functions in a database, which deleting it deletes too. */
+    List<String> heldArns(String name, String region) {
+        String databaseName = normalizeName(name);
+        return Stream.concat(tableNames(databaseName).stream().map(table -> tableArn(region, databaseName, table)),
+                functionArns(databaseName, region).stream()).toList();
+    }
+
+    private List<String> tableNames(String databaseName) {
+        return tableStore.scan(k -> true).stream()
+                .filter(table -> databaseName.equals(table.getDatabaseName()))
+                .map(Table::getName)
+                .toList();
+    }
+
+    private List<String> functionArns(String databaseName, String region) {
+        return functionStore.scan(k -> true).stream()
+                .filter(function -> databaseName.equals(function.getDatabaseName()))
+                .map(function -> userDefinedFunctionArn(region, databaseName, function.getFunctionName()))
+                .toList();
     }
 
     public synchronized void createTable(String databaseName, Table table) {

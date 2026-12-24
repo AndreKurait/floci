@@ -5193,7 +5193,7 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /**
      * Deleting a Glue database deletes the tables and the user-defined functions in it, so it takes a grant on all of
-     * them beside the catalog's and the database's, however the request spells the database.
+     * them beside the catalog's and the database's, however the request spells the database, and none of them denied.
      */
     @Test
     void aGlueDatabaseIsDeletedOnlyByWhoMayDeleteAllItHolds() {
@@ -5210,7 +5210,19 @@ class IamRequestResourceEnforcementIntegrationTest {
             user.policy(allowOn("glue:DeleteDatabase", needed.stream().filter(arn -> !arn.equals(missing)).toList()));
             refusedJson(glue(user, "DeleteDatabase", delete), "glue:DeleteDatabase on resource: " + missing);
         }
-        glue("GetDatabase", delete).statusCode(200);
+        String table = glueArn + "table/" + database + "/orders";
+        String function = glueArn + "userDefinedFunction/" + database + "/mask";
+        String denied = allowOn("glue:DeleteDatabase", "*") + "," + denyOn("glue:DeleteDatabase", table) + ","
+                + denyOn("glue:DeleteDatabase", function);
+        user.policy(denied);
+        glue("CreateTable", "{\"DatabaseName\":\"" + database + "\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        refusedJson(glue(user, "DeleteDatabase", delete), "glue:DeleteDatabase on resource: " + table);
+        glue("DeleteTable", "{\"DatabaseName\":\"" + database + "\",\"Name\":\"orders\"}").statusCode(200);
+        glue("CreateUserDefinedFunction", "{\"DatabaseName\":\"" + database + "\",\"FunctionInput\":"
+                + "{\"FunctionName\":\"mask\"}}").statusCode(200);
+        refusedJson(glue(user, "DeleteDatabase", delete), "glue:DeleteDatabase on resource: " + function);
+
         user.policy(allowOn("glue:DeleteDatabase", needed));
         glue(user, "DeleteDatabase", delete).statusCode(200);
     }

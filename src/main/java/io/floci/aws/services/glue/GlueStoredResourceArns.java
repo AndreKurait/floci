@@ -10,7 +10,7 @@ import java.util.Optional;
 
 /**
  * What IAM asks Glue of the resources a request names: the lower case a database, a table or a function is stored in,
- * and the tags of the resource an ARN names.
+ * the tables and functions in the database a delete names, and the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class GlueStoredResourceArns implements StoredResourceArns {
@@ -31,6 +31,12 @@ public class GlueStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /** The tables and functions in the database {@code DeleteDatabase} names by its {@code Name}. */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return "Name".equals(member) ? glue.heldArns(value, region) : List.of();
     }
 
     @Override

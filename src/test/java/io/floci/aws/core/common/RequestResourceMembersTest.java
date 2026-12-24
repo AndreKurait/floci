@@ -1442,6 +1442,8 @@ class RequestResourceMembersTest {
                     List<String> named = operation.getValue().stream()
                             .filter(other -> (other == resource || named(other) && !other.signer()
                                     || signedFor(other, given)
+                                    || other.through() != null && other.types().contains(type)
+                                    && given.containsKey(other.through())
                                     || sharesAMember(other, given, table.formats().get(namespace))
                                     || selectedAlone(other, given)
                                     || fillsFromTheArn(other, resource, type)
@@ -1455,7 +1457,7 @@ class RequestResourceMembersTest {
                                     ? oneOfEach(format.format(), resource, account)
                                     : other == resource
                                     ? withTheCallersToo(inTheRequestsRegionToo(expected, resource), resource).stream()
-                                    : other.signer() ? Stream.of(arn)
+                                    : other.signer() || other.through() != null ? Stream.of(arn)
                                     : withTheCallersToo(List.of(ownArnGiven(table.formats().get(namespace)
                                     .get(other.types().getFirst()), other, given).orElseGet(() -> expected(table
                                     .formats().get(namespace).get(other.types().getFirst()).format(), other,

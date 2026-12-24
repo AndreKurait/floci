@@ -7716,7 +7716,8 @@ def with_required_held(resources: list[dict], operation: str, formats: dict[str,
     action as requiring that no row names and that what a row names holds, its format having that one's variables beside
     its own. Glue's DeleteDatabase acts on each `table/<database>/*` and `userDefinedFunction/<database>/*`: "all delete
     operations require permission on all children of that resource"
-    (https://docs.aws.amazon.com/glue/latest/dg/glue-specifying-resource-arns.html)."""
+    (https://docs.aws.amazon.com/glue/latest/dg/glue-specifying-resource-arns.html). Those the service holds are named
+    one by one too, through what the delete names, so a statement on one of them decides it."""
     if not operation.split(":", 1)[1].startswith("Delete"):
         return resources
     named = {kind for resource in resources for kind in _kinds(resource)}
@@ -7726,7 +7727,11 @@ def with_required_held(resources: list[dict], operation: str, formats: dict[str,
         holder = next((resource for resource in resources if resource.get("fill") and set(resource["fill"]) < own), None)
         if holder is not None:
             added.append(dict(holder, type=kind))
-    return resources + added
+    through: dict[str, list[str]] = {}
+    for row in added:
+        if len(row["fill"]) == 1:
+            through.setdefault(*row["fill"].values(), []).append(row["type"])
+    return resources + added + [{"types": kinds, "through": member} for member, kinds in through.items()]
 
 
 def with_required_source(resources: list[dict], operation: str, formats: dict[str, str], required: set[str],

@@ -10950,15 +10950,17 @@ def test_a_delete_acts_on_all_that_what_it_deletes_holds_where_its_action_requir
     def acts_on(operation: str, *required: str) -> list[dict]:
         return r.with_required_held(rows, f"glue:{operation}", formats, set(required))
 
-    # Every table of the database, in the catalog the database is in.
-    assert acts_on("DeleteDatabase", "database", "rootcatalog", "table") == [*rows, dict(database, type="table")]
+    # Every table of the database, in the catalog the database is in, and each one it holds.
+    assert acts_on("DeleteDatabase", "database", "rootcatalog", "table") == [
+        *rows, dict(database, type="table"), {"types": ["table"], "through": "Name"}]
     # Not one its action does not require, one the database does not hold, or one of another call.
     assert acts_on("DeleteDatabase", "database") == acts_on("DeleteDatabase", "session") == rows
     assert acts_on("UpdateDatabase", "table") == rows
-    held = {row["type"]: row["fill"] for row in
-            json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["glue:DeleteDatabase"]["resources"]}
-    assert held == {"rootcatalog": {}, "database": {"DatabaseName": "Name"}, "table": {"DatabaseName": "Name"},
-                    "userdefinedfunction": {"DatabaseName": "Name"}}
+    *named, held = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["glue:DeleteDatabase"]["resources"]
+    assert {row["type"]: row["fill"] for row in named} == {
+        "rootcatalog": {}, "database": {"DatabaseName": "Name"}, "table": {"DatabaseName": "Name"},
+        "userdefinedfunction": {"DatabaseName": "Name"}}
+    assert (held["types"], held["through"]) == (["table", "userdefinedfunction"], "Name")
 
 
 def test_a_create_acts_on_what_it_copies_and_makes_the_other_type_its_action_requires():
