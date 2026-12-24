@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.ServiceCatalogRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import java.util.Map;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 
 /** What a stack makes or changes in Service Catalog needs the rights of the calls that do it. */
 @QuarkusTest
@@ -29,7 +31,9 @@ class CloudFormationServiceCatalogIamIntegrationTest extends CloudFormationEnfor
     @Test
     void theVersionsOfAProductNeedTheirOwnRights() {
         assertCreateRefused(caller(STACKS_ONLY, allow(SERVICE + "CreateProduct", SERVICE + "DeleteProduct")),
-                product("one", "v1", "v2"), SERVICE + "CreateProvisioningArtifact", "*");
+                product("one", "v1", "v2"), SERVICE + "CreateProvisioningArtifact", ":product/prod-");
+        ServiceCatalogRequests.call("SearchProductsAsAdmin", account, "us-east-1", "{}")
+                .body("ProductViewDetails", empty());
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, allow(SERVICE + "CreateProduct",
                 SERVICE + "CreateProvisioningArtifact")), product("one", "v1", "v2"), "CREATE_COMPLETE");
@@ -86,7 +90,8 @@ class CloudFormationServiceCatalogIamIntegrationTest extends CloudFormationEnfor
     void aPortfolioIsSharedAndOpenedOnlyByWhoMayDoSo() {
         String makes = allow(SERVICE + "CreatePortfolio", SERVICE + "DeletePortfolio");
         String share = beside("PortfolioShare", "\"AccountId\": \"222222222222\", \"ShareTagOptions\": %s");
-        assertCreateRefused(caller(STACKS_ONLY, makes), share.formatted(false), SERVICE + "CreatePortfolioShare", "*");
+        assertCreateRefused(caller(STACKS_ONLY, makes), share.formatted(false), SERVICE + "CreatePortfolioShare",
+                ":portfolio/port-");
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, makes, allow(SERVICE + "CreatePortfolioShare")),
                 share.formatted(false), "CREATE_COMPLETE");

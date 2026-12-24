@@ -40,7 +40,7 @@ public class ServiceCatalogJsonHandler {
                 case "DeletePortfolio" -> empty(() -> service.deletePortfolio(text(request, "Id")));
                 case "CreateProduct" -> productResponse(service.createProduct(request, region, accountId));
                 case "UpdateProduct" -> productResponse(service.updateProduct(text(request, "Id"), request));
-                case "DescribeProductAsAdmin" -> productResponse(service.describeProduct(text(request, "Id")));
+                case "DescribeProductAsAdmin" -> productResponse(service.describeProduct(request, "Id", "Name"));
                 case "SearchProductsAsAdmin" -> listProducts();
                 case "SearchProducts" -> searchProducts(request, region, accountId);
                 case "ListProvisioningArtifacts" -> provisioningArtifacts(text(request, "ProductId"));
@@ -295,11 +295,7 @@ public class ServiceCatalogJsonHandler {
     }
 
     private Response describeProductForUser(JsonNode request) {
-        String id = text(request, "Id");
-        if (id == null || id.isBlank()) {
-            id = text(request, "Name");
-        }
-        ObjectNode product = service.describeProduct(id);
+        ObjectNode product = service.describeProduct(request, "Id", "Name");
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ProductViewSummary", productView(product).path("ProductViewSummary"));
         ArrayNode artifacts = response.putArray("ProvisioningArtifacts");
@@ -354,9 +350,8 @@ public class ServiceCatalogJsonHandler {
 
     private Response describeProvisioningArtifact(JsonNode request) {
         String artifactId = text(request, "ProvisioningArtifactId");
-        String productId = text(request, "ProductId");
         String artifactName = text(request, "ProvisioningArtifactName");
-        ObjectNode product = service.describeProduct(productId != null ? productId : artifactId);
+        ObjectNode product = service.describeProduct(request, "ProductId", "ProductName");
         JsonNode ids = product.path("ProvisioningArtifactIds");
         JsonNode names = product.path("ProvisioningArtifactNames");
         int index = -1;

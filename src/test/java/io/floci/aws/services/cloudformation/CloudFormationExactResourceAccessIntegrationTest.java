@@ -50,6 +50,17 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
     }
 
     @Test
+    void aPortfolioAndAProductAreChangedAndDeletedOnlyByWhoMayDoItToThem() {
+        String catalog = "servicecatalog:";
+        assertEachIsAsked(shelf("one", false), shelf("two", true), List.of(
+                new Held(catalog + "UpdatePortfolio", catalog + "DeletePortfolio", "Portfolio"),
+                new Held(catalog + "UpdatePortfolioShare", catalog + "DeletePortfolioShare", "Portfolio"),
+                new Held(catalog + "UpdateProduct", catalog + "DeleteProduct", "Product"),
+                new Held(catalog + "CreateProvisioningArtifact", catalog + "DeleteProduct", "Product"),
+                new Held(catalog + "DeleteProvisioningArtifact", catalog + "DeleteProduct", "Product")));
+    }
+
+    @Test
     void aVideoStreamKeepsItsDataForLessTimeOnlyByWhoMayUpdateTheRetention() {
         deploy("CreateStack", root, videoStream(24), "CREATE_COMPLETE");
         String stream = "arn:aws:kinesisvideo:us-east-1:" + account + ":stream/" + suffix + "/*";
@@ -173,6 +184,24 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                   "Policy": {"Type": "AWS::APS::ResourcePolicy", "Properties": {
                     "WorkspaceArn": {"Ref": "Workspace"}, %s}}},
                  "Outputs": {"Workspace": {"Value": {"Ref": "Workspace"}}}}""".formatted(alias, policy(action));
+    }
+
+    private static String shelf(String step, boolean sharesTagOptions) {
+        return """
+                {"Resources": {
+                  "Portfolio": {"Type": "AWS::ServiceCatalog::Portfolio", "Properties": {
+                    "DisplayName": "p", "ProviderName": "%1$s"}},
+                  "Share": {"Type": "AWS::ServiceCatalog::PortfolioShare", "Properties": {
+                    "PortfolioId": {"Ref": "Portfolio"}, "AccountId": "222222222222", "ShareTagOptions": %2$s}},
+                  "Product": {"Type": "AWS::ServiceCatalog::CloudFormationProduct", "Properties": {
+                    "Name": "p", "Owner": "%1$s", "ProvisioningArtifactParameters": [
+                      {"Name": "%1$s", "Info": {"LoadTemplateFromURL": "https://t/%1$s"}}]}}},
+                 "Outputs": {
+                  "Portfolio": {"Value": {"Fn::Sub":
+                    "arn:aws:catalog:us-east-1:${AWS::AccountId}:portfolio/${Portfolio}"}},
+                  "Product": {"Value": {"Fn::Sub":
+                    "arn:aws:catalog:us-east-1:${AWS::AccountId}:product/${Product}"}}}}"""
+                .formatted(step, sharesTagOptions);
     }
 
     private static String policy(String action) {

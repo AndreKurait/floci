@@ -32297,39 +32297,74 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateProduct"
+            "action": "servicecatalog:CreateProduct",
+            "call": "servicecatalog:CreateProduct",
+            "requestTags": true,
+            "tagsIncluded": true
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateProduct"
+            "action": "servicecatalog:UpdateProduct",
+            "call": "servicecatalog:UpdateProduct",
+            "members": {
+              "Id": "Id"
+            }
           },
           {
-            "action": "servicecatalog:DeleteProvisioningArtifact"
+            "action": "servicecatalog:DeleteProvisioningArtifact",
+            "call": "servicecatalog:DeleteProvisioningArtifact",
+            "members": {
+              "ProductId": "Id"
+            }
           },
           {
-            "action": "servicecatalog:CreateProvisioningArtifact"
+            "action": "servicecatalog:CreateProvisioningArtifact",
+            "call": "servicecatalog:CreateProvisioningArtifact",
+            "members": {
+              "ProductId": "Id"
+            }
           },
           {
-            "action": "servicecatalog:UpdateProvisioningArtifact"
+            "action": "servicecatalog:UpdateProvisioningArtifact",
+            "call": "servicecatalog:UpdateProvisioningArtifact",
+            "members": {
+              "ProductId": "Id"
+            }
           },
           {
-            "action": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact"
+            "action": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact",
+            "call": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact",
+            "members": {
+              "ProductId": "Id"
+            }
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteProduct"
+            "action": "servicecatalog:DeleteProduct",
+            "call": "servicecatalog:DeleteProduct",
+            "members": {
+              "Id": "Id"
+            }
           }
         ],
         "tag": [
           {
-            "action": "servicecatalog:TagResource"
+            "action": "servicecatalog:TagResource",
+            "call": "servicecatalog:TagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
           }
         ],
         "untag": [
           {
-            "action": "servicecatalog:UntagResource"
+            "action": "servicecatalog:UntagResource",
+            "call": "servicecatalog:UntagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
           }
         ]
       },
@@ -32361,17 +32396,23 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateConstraint"
+            "action": "servicecatalog:CreateConstraint",
+            "call": "servicecatalog:CreateConstraint",
+            "members": {
+              "ProductId": "ProductId"
+            }
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateConstraint"
+            "action": "servicecatalog:UpdateConstraint",
+            "call": "servicecatalog:UpdateConstraint"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteConstraint"
+            "action": "servicecatalog:DeleteConstraint",
+            "call": "servicecatalog:DeleteConstraint"
           }
         ]
       }
@@ -32383,17 +32424,23 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateConstraint"
+            "action": "servicecatalog:CreateConstraint",
+            "call": "servicecatalog:CreateConstraint",
+            "members": {
+              "ProductId": "ProductId"
+            }
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateConstraint"
+            "action": "servicecatalog:UpdateConstraint",
+            "call": "servicecatalog:UpdateConstraint"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteConstraint"
+            "action": "servicecatalog:DeleteConstraint",
+            "call": "servicecatalog:DeleteConstraint"
           }
         ]
       }
@@ -32405,17 +32452,23 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateConstraint"
+            "action": "servicecatalog:CreateConstraint",
+            "call": "servicecatalog:CreateConstraint",
+            "members": {
+              "ProductId": "ProductId"
+            }
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateConstraint"
+            "action": "servicecatalog:UpdateConstraint",
+            "call": "servicecatalog:UpdateConstraint"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteConstraint"
+            "action": "servicecatalog:DeleteConstraint",
+            "call": "servicecatalog:DeleteConstraint"
           }
         ]
       }
@@ -32427,27 +32480,46 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreatePortfolio"
+            "action": "servicecatalog:CreatePortfolio",
+            "call": "servicecatalog:CreatePortfolio",
+            "requestTags": true,
+            "tagsIncluded": true
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdatePortfolio"
+            "action": "servicecatalog:UpdatePortfolio",
+            "call": "servicecatalog:UpdatePortfolio",
+            "members": {
+              "Id": "Id"
+            }
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeletePortfolio"
+            "action": "servicecatalog:DeletePortfolio",
+            "call": "servicecatalog:DeletePortfolio",
+            "members": {
+              "Id": "Id"
+            }
           }
         ],
         "tag": [
           {
-            "action": "servicecatalog:TagResource"
+            "action": "servicecatalog:TagResource",
+            "call": "servicecatalog:TagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
           }
         ],
         "untag": [
           {
-            "action": "servicecatalog:UntagResource"
+            "action": "servicecatalog:UntagResource",
+            "call": "servicecatalog:UntagResource",
+            "members": {
+              "resourceArn": "Id"
+            }
           }
         ]
       },
@@ -32461,12 +32533,22 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:AssociatePrincipalWithPortfolio"
+            "action": "servicecatalog:AssociatePrincipalWithPortfolio",
+            "call": "servicecatalog:AssociatePrincipalWithPortfolio",
+            "members": {
+              "PrincipalARN": "PrincipalARN",
+              "PortfolioId": "PortfolioId"
+            }
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DisassociatePrincipalFromPortfolio"
+            "action": "servicecatalog:DisassociatePrincipalFromPortfolio",
+            "call": "servicecatalog:DisassociatePrincipalFromPortfolio",
+            "members": {
+              "PrincipalARN": "PrincipalARN",
+              "PortfolioId": "PortfolioId"
+            }
           }
         ]
       }
@@ -32479,12 +32561,14 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:AssociateProductWithPortfolio"
+            "action": "servicecatalog:AssociateProductWithPortfolio",
+            "call": "servicecatalog:AssociateProductWithPortfolio"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DisassociateProductFromPortfolio"
+            "action": "servicecatalog:DisassociateProductFromPortfolio",
+            "call": "servicecatalog:DisassociateProductFromPortfolio"
           }
         ]
       }
@@ -32497,17 +32581,29 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreatePortfolioShare"
+            "action": "servicecatalog:CreatePortfolioShare",
+            "call": "servicecatalog:CreatePortfolioShare",
+            "members": {
+              "PortfolioId": "PortfolioId"
+            }
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdatePortfolioShare"
+            "action": "servicecatalog:UpdatePortfolioShare",
+            "call": "servicecatalog:UpdatePortfolioShare",
+            "members": {
+              "PortfolioId": "PortfolioId"
+            }
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeletePortfolioShare"
+            "action": "servicecatalog:DeletePortfolioShare",
+            "call": "servicecatalog:DeletePortfolioShare",
+            "members": {
+              "PortfolioId": "PortfolioId"
+            }
           }
         ]
       }
@@ -32519,17 +32615,23 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateConstraint"
+            "action": "servicecatalog:CreateConstraint",
+            "call": "servicecatalog:CreateConstraint",
+            "members": {
+              "ProductId": "ProductId"
+            }
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateConstraint"
+            "action": "servicecatalog:UpdateConstraint",
+            "call": "servicecatalog:UpdateConstraint"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteConstraint"
+            "action": "servicecatalog:DeleteConstraint",
+            "call": "servicecatalog:DeleteConstraint"
           }
         ]
       }
@@ -32541,17 +32643,20 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateServiceAction"
+            "action": "servicecatalog:CreateServiceAction",
+            "call": "servicecatalog:CreateServiceAction"
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateServiceAction"
+            "action": "servicecatalog:UpdateServiceAction",
+            "call": "servicecatalog:UpdateServiceAction"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteServiceAction"
+            "action": "servicecatalog:DeleteServiceAction",
+            "call": "servicecatalog:DeleteServiceAction"
           }
         ]
       }
@@ -32565,12 +32670,20 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:AssociateServiceActionWithProvisioningArtifact"
+            "action": "servicecatalog:AssociateServiceActionWithProvisioningArtifact",
+            "call": "servicecatalog:AssociateServiceActionWithProvisioningArtifact",
+            "members": {
+              "ProductId": "ProductId"
+            }
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact"
+            "action": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact",
+            "call": "servicecatalog:DisassociateServiceActionFromProvisioningArtifact",
+            "members": {
+              "ProductId": "ProductId"
+            }
           }
         ]
       }
@@ -32582,17 +32695,23 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateConstraint"
+            "action": "servicecatalog:CreateConstraint",
+            "call": "servicecatalog:CreateConstraint",
+            "members": {
+              "ProductId": "ProductId"
+            }
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateConstraint"
+            "action": "servicecatalog:UpdateConstraint",
+            "call": "servicecatalog:UpdateConstraint"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteConstraint"
+            "action": "servicecatalog:DeleteConstraint",
+            "call": "servicecatalog:DeleteConstraint"
           }
         ]
       }
@@ -32604,17 +32723,20 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:CreateTagOption"
+            "action": "servicecatalog:CreateTagOption",
+            "call": "servicecatalog:CreateTagOption"
           }
         ],
         "update": [
           {
-            "action": "servicecatalog:UpdateTagOption"
+            "action": "servicecatalog:UpdateTagOption",
+            "call": "servicecatalog:UpdateTagOption"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DeleteTagOption"
+            "action": "servicecatalog:DeleteTagOption",
+            "call": "servicecatalog:DeleteTagOption"
           }
         ]
       }
@@ -32627,12 +32749,14 @@
       "needs": {
         "create": [
           {
-            "action": "servicecatalog:AssociateTagOptionWithResource"
+            "action": "servicecatalog:AssociateTagOptionWithResource",
+            "call": "servicecatalog:AssociateTagOptionWithResource"
           }
         ],
         "delete": [
           {
-            "action": "servicecatalog:DisassociateTagOptionFromResource"
+            "action": "servicecatalog:DisassociateTagOptionFromResource",
+            "call": "servicecatalog:DisassociateTagOptionFromResource"
           }
         ]
       }

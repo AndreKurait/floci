@@ -994,6 +994,10 @@
       "provider-deployment": {"tag": ["securityhub:TagResource"], "untag": ["securityhub:UntagResource"]},
       "provider-tenant": {"tag": ["securityhub:TagResource"], "untag": ["securityhub:UntagResource"]}
     },
+    "servicecatalog": {
+      "Application": {"tag": ["servicecatalog:TagResource"], "untag": ["servicecatalog:UntagResource"], "requestKeys": {"servicecatalog:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "servicecatalog:UntagResource": ["aws:TagKeys"]}},
+      "AttributeGroup": {"tag": ["servicecatalog:TagResource"], "untag": ["servicecatalog:UntagResource"], "requestKeys": {"servicecatalog:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "servicecatalog:UntagResource": ["aws:TagKeys"]}}
+    },
     "servicediscovery": {
       "*": {"tag": ["servicediscovery:TagResource"], "untag": ["servicediscovery:UntagResource"], "on": "*", "requestKeys": {"servicediscovery:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "servicediscovery:UntagResource": ["aws:TagKeys"]}}
     },

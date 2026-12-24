@@ -570,6 +570,11 @@
       "layout": "list"
     },
     {
+      "namespace": "servicecatalog",
+      "page": "list_service-catalog",
+      "layout": "list"
+    },
+    {
       "namespace": "servicediscovery",
       "page": "list_servicediscovery",
       "layout": "list"
@@ -1947,6 +1952,16 @@
       "description": "Grants permission to remove tags from a Security Hub resource"
     },
     {
+      "action": "servicecatalog:TagResource",
+      "page": "list_service-catalog",
+      "description": "Grants permission to tag a service catalog appregistry resource"
+    },
+    {
+      "action": "servicecatalog:UntagResource",
+      "page": "list_service-catalog",
+      "description": "Grants permission to remove a tag from a service catalog appregistry resource"
+    },
+    {
       "action": "servicediscovery:TagResource",
       "page": "list_servicediscovery",
       "description": "Grants permission to add one or more tags to the specified resource"
@@ -3042,6 +3057,13 @@
       ],
       "securityhub:TagResource": [],
       "securityhub:UntagResource": [],
+      "servicecatalog:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "servicecatalog:UntagResource": [
+        "aws:TagKeys"
+      ],
       "servicediscovery:TagResource": [
         "aws:RequestTag/${TagKey}",
         "aws:TagKeys"

@@ -48,8 +48,8 @@ public class ServiceCatalogService implements PassedRoleLookup {
     static final String CONTROL_TOWER_PRODUCT_NAME = "AWS Control Tower Account Factory";
     static final String CONTROL_TOWER_ARTIFACT_ID = "pa-flocicontrol1";
 
-    private final StorageBackend<String, ObjectNode> portfolioStore;
-    private final StorageBackend<String, ObjectNode> productStore;
+    private final RegionScopedStorage<ObjectNode> portfolioStore;
+    private final RegionScopedStorage<ObjectNode> productStore;
     private final StorageBackend<String, ObjectNode> tagOptionStore;
     private final StorageBackend<String, ObjectNode> associationStore;
     private final StorageBackend<String, ObjectNode> shareStore;
@@ -252,6 +252,11 @@ public class ServiceCatalogService implements PassedRoleLookup {
         return requireProduct(id).deepCopy();
     }
 
+    /** The product a request names by the one or the other of the two members; see {@link #resolveProduct}. */
+    ObjectNode describeProduct(JsonNode request, String idMember, String nameMember) {
+        return resolveProduct(request, idMember, nameMember).deepCopy();
+    }
+
     public List<ObjectNode> listProducts() {
         return productStore.scan(key -> true).stream().map(ObjectNode::deepCopy).toList();
     }
@@ -270,7 +275,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public ObjectNode provisionProduct(JsonNode request, String region, String accountId) {
         ensureControlTowerCatalog(region, accountId);
         String name = requireText(request, "ProvisionedProductName");
-        ObjectNode product = resolveProduct(request);
+        ObjectNode product = resolveProduct(request, "ProductId", "ProductName");
         String productId = text(product, "Id");
         String artifactId = resolveArtifactId(product, request);
         ObjectNode existing = provisionedProductStore.scan(key -> true).stream()
@@ -375,22 +380,25 @@ public class ServiceCatalogService implements PassedRoleLookup {
         return account.getId();
     }
 
-    private ObjectNode resolveProduct(JsonNode request) {
-        String productId = text(request, "ProductId");
-        if (productId != null && !productId.isBlank()) {
+    /**
+     * The product a request names by its {@code idMember} or, giving none, by its {@code nameMember}: by the member
+     * IAM checks the request on, so an ID that names nothing is refused whatever the name beside it.
+     */
+    private ObjectNode resolveProduct(JsonNode request, String idMember, String nameMember) {
+        String productId = text(request, idMember);
+        if (productId != null) {
             // Strict id-only lookup: requireProduct also matches provisioning-artifact ids,
             // which would let an artifact id in ProductId resolve its owning product.
+            requireIdentifier(productId, idMember);
             return productStore.get(productId)
                     .orElseThrow(() -> notFound("product", productId));
         }
-        String productName = text(request, "ProductName");
+        String productName = text(request, nameMember);
         if (productName != null && !productName.isBlank()) {
             // Names are not unique keys: an ambiguous name must fail rather than
             // first-match into an arbitrary product (which could be, or displace,
             // the Account Factory product).
-            List<ObjectNode> matches = productStore.scan(key -> true).stream()
-                    .filter(product -> productName.equals(text(product, "Name")))
-                    .toList();
+            List<ObjectNode> matches = productsNamed(productName);
             if (matches.size() > 1) {
                 throw new AwsException("DuplicateResourceException",
                         "More than one product matches name: " + productName, 400);
@@ -400,7 +408,11 @@ public class ServiceCatalogService implements PassedRoleLookup {
             }
             return matches.get(0);
         }
-        throw new AwsException("InvalidParametersException", "ProductId or ProductName is required", 400);
+        throw new AwsException("InvalidParametersException", idMember + " or " + nameMember + " is required", 400);
+    }
+
+    private List<ObjectNode> productsNamed(String name) {
+        return productStore.scan(key -> true).stream().filter(product -> name.equals(text(product, "Name"))).toList();
     }
 
     /**
@@ -584,13 +596,55 @@ public class ServiceCatalogService implements PassedRoleLookup {
 
     private ObjectNode requireProduct(String identifier, String parameter) {
         requireIdentifier(identifier, parameter);
-        ObjectNode direct = productStore.get(identifier).orElse(null);
-        if (direct != null) {
-            return direct;
+        return findProduct(identifier).orElseThrow(() -> notFound("product", identifier));
+    }
+
+    /** The product of that ID, or the one with a provisioning artifact of that ID. */
+    private Optional<ObjectNode> findProduct(String identifier) {
+        return productStore.get(identifier).or(() -> productStore.scan(key -> true).stream()
+                .filter(product -> productMatches(identifier, product)).findFirst());
+    }
+
+    /** The ARN of the product a call naming it by {@code identifier} acts on; empty when there is none. */
+    Optional<String> productArn(String identifier) {
+        return findProduct(identifier).map(product -> text(product, "ARN"));
+    }
+
+    Optional<String> portfolioArn(String id) {
+        return portfolioStore.get(id).map(portfolio -> text(portfolio, "ARN"));
+    }
+
+    /**
+     * The ARN of the one product of that name; empty for none or several. ProvisionProduct makes the Account Factory's
+     * where the Region has none yet, so its name is known before it is there.
+     */
+    Optional<String> productArnNamed(String name, String region) {
+        List<ObjectNode> named = productsNamed(name);
+        if (named.isEmpty() && CONTROL_TOWER_PRODUCT_NAME.equals(name)) {
+            return Optional.of(regionResolver.buildArn("catalog", region,
+                    ServiceCatalogResourceType.PRODUCT.resource(CONTROL_TOWER_PRODUCT_ID)));
         }
-        return productStore.scan(key -> true).stream()
-                .filter(product -> productMatches(identifier, product))
-                .findFirst().orElseThrow(() -> notFound("product", identifier));
+        return named.size() == 1 ? Optional.of(text(named.getFirst(), "ARN")) : Optional.empty();
+    }
+
+    /**
+     * The tags of the portfolio or product {@code arn} names, read in the account and Region the ARN names, whichever
+     * account asks; empty for one Service Catalog does not hold.
+     */
+    Optional<Map<String, String>> storedTags(String arn) {
+        return stored(arn, ServiceCatalogResourceType.PORTFOLIO, portfolioStore)
+                .or(() -> stored(arn, ServiceCatalogResourceType.PRODUCT, productStore))
+                .map(this::tags);
+    }
+
+    private Optional<ObjectNode> stored(String arn, ServiceCatalogResourceType type,
+                                        RegionScopedStorage<ObjectNode> store) {
+        return AwsArnUtils.resourceIfArnFor(arn, "catalog").filter(resource -> resource.startsWith(type.prefix()))
+                .flatMap(resource -> {
+                    AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    return store.readInAccount(parsed.accountId(), parsed.region(),
+                            resource.substring(type.prefix().length()));
+                });
     }
 
     private boolean productMatches(String identifier, ObjectNode product) {
@@ -739,13 +793,18 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (!add.isArray() && !remove.isArray()) {
             return;
         }
-        Map<String, String> tags = new LinkedHashMap<>();
-        resource.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key"), ""),
-                JsonNodes.asText(tag.path("Value"), "")));
+        Map<String, String> tags = tags(resource);
         remove.forEach(key -> tags.remove(JsonNodes.asText(key, "")));
         add.forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key"), ""), JsonNodes.asText(tag.path("Value"), "")));
         ArrayNode list = resource.putArray("Tags");
         tags.forEach((key, value) -> list.addObject().put("Key", key).put("Value", value));
+    }
+
+    private Map<String, String> tags(JsonNode resource) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        resource.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key"), ""),
+                JsonNodes.asText(tag.path("Value"), "")));
+        return tags;
     }
 
     private void copyIfPresent(JsonNode source, ObjectNode target, String... fields) {
@@ -1205,7 +1264,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     }
 
     public ObjectNode describeProvisioningParameters(JsonNode request) {
-        ObjectNode product = resolveProduct(request);
+        ObjectNode product = resolveProduct(request, "ProductId", "ProductName");
         resolveArtifactId(product, request);
         return product.deepCopy();
     }

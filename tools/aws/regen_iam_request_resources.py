@@ -1159,11 +1159,6 @@ NOT_COVERED: dict[str, str] = {
     "execute-api": _REST,
     "s3express": "not read: Floci serves no directory bucket, and a request signed for S3 Express One Zone is checked on "
                  "S3's routes, as the `s3` action its route maps it to",
-    "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
-                      "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
-                      "portfolio or product imported from another account keeps its owner's account in its ARN while "
-                      "requests name it by its id alone; and AppRegistry's applications and attribute groups are "
-                      "named in the path",
     "ssmmessages": "not read yet: SsmChannelAuthentication authorizes the served operations itself, "
                    "CreateControlChannel, OpenControlChannel and CreateDataChannel unscoped and "
                    "OpenDataChannel on its session",
@@ -2671,6 +2666,18 @@ def doc_names(lead: str, kind: str, formats: dict[str, str]) -> bool:
     return False
 
 
+DOC_WHOLE_RE = re.compile(r"^(?:the )?(?P<phrase>[a-z][a-z0-9 -]*?) (?P<kind>name|id|identifier)$")
+
+
+def doc_whole(lead: str, kind: str) -> str | None:
+    """What a member's documentation says it is of the type where it says nothing else, a "name" or an "id": "The
+    product identifier" and "The product name" of a `Product`; None for any other."""
+    match = DOC_WHOLE_RE.match(lead)
+    if match is None or re.sub(r"[^a-z0-9]", "", match.group("phrase")) != re.sub(r"[^a-z0-9]", "", kind.lower()):
+        return None
+    return "name" if match.group("kind") == "name" else "id"
+
+
 def worded_as(phrase: str, kind: str) -> bool:
     """Whether a phrase has every word of a type of several, in order and ending with the last: "the reputation
     management policy" a `reputation-policy`."""
@@ -2941,7 +2948,10 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
       type's ARN (`JobFlowId`, beside `RunJobFlow`'s `ClusterArn`), or an account id member for an `AccountId`. One
       whose documentation names the type but is the other kind (a stream processor's name for its id variable) is
       found by the type's service by that member (`find`), the id open when it finds none; on a create, no
-      documentation fills a variable of another or no kind.
+      documentation fills a variable of another or no kind, and one that must give an idempotency token makes a new
+      resource whatever its name, so finds none (Service Catalog's CreateProduct).
+    - A non-create's bare `Id` or `Name` documented as nothing but the type's fills its variable of that kind
+      ("The product identifier.").
     - A field of a structure named as a top-level member filling the same variable fills it only when that member
       is absent or null (Cloud Map's `DnsConfig.NamespaceId`).
     - A bare id of the type a non-create operation is about, which its action does not act on, names the types the
@@ -3080,11 +3090,15 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                         and not (creating and said != kind_of(variable) and kind_of(variable) != "identifier"):
                     candidates.append(("fill", fact["path"]))
                 elif len(variables) == 1 and not fact["path"].endswith("[]"):
-                    # A create asking for "A name for" its new resource does not select an existing id.
-                    if creating and made == stem(kind) and fact["lead"].startswith("a name for "):
+                    # A create asking for "A name for" its new resource does not select an existing id, nor does one
+                    # that must give a token to tell its repeats apart.
+                    if creating and made == stem(kind) and (fact["lead"].startswith("a name for ")
+                                                            or requires_token(models, name)):
                         continue
                     candidates.append(("find", fact["path"]))
             elif aliased != effective and related(aliased, kind_stem) and compatible(field, variable):
+                candidates.append(("fill", fact["path"]))
+            elif not creating and field.lower() in BARE and doc_whole(fact["lead"], kind) == kind_of(variable):
                 candidates.append(("fill", fact["path"]))
             elif variable == "AccountId" and path in accounts:
                 candidates.append(("fill", fact["path"]))
@@ -3393,20 +3407,37 @@ def optional_members(models: dict[str, dict], operation: str) -> set[str]:
 def exclusive_name_find(models: dict[str, dict], operation: str, kind: str, formats: dict[str, str],
                         facts: dict[str, dict], selector: str) -> list[dict]:
     """The type, found by its service by the one member documented as its name given instead of `selector`, the id
-    filling it (`exclusive_siblings`), when the request leaves that id out; none where no one member is."""
+    filling it (`exclusive_siblings`), when the request leaves that id out; none where no one member is. A read gives
+    nothing a name, so its optional `Name`, "The product name.", is that member beside an optional `Id` though neither
+    says it is given instead of the other (Service Catalog's `DescribeProduct`)."""
     siblings = exclusive_siblings(models, operation, selector)
     names = [path for path, fact in facts.items()
              if path in siblings and not fact["path"].endswith("[]")
              and doc_kind(fact["lead"]) == "name" and doc_names(fact["lead"], kind, formats)]
+    optional = optional_members(models, operation)
+    if not names and selector in optional and re.match(r"(Describe|Get)[A-Z]", operation):
+        names = [path for path, fact in facts.items() if path in optional and doc_whole(fact["lead"], kind) == "name"]
     return [{"type": kind, "fill": {}, "find": names, "when": {selector: [None]}}] if len(names) == 1 else []
+
+
+def requires_token(models: dict[str, dict], operation: str) -> bool:
+    """Whether the operation's request must give an idempotency token."""
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is not None and "input" in spec:
+            request = model["shapes"][spec["input"]["shape"]]
+            if any(request["members"][member].get("idempotencyToken") for member in request.get("required", [])):
+                return True
+    return False
 
 
 def exclusive_siblings(models: dict[str, dict], operation: str, selector: str) -> set[str]:
     """The members of the operation's request beside `selector`, an optional member holding a string, in the same
     structure, documented as given instead of it: "You must specify either the launch template ID or the launch
     template name, but not both", or naming it ("You must specify the `LaunchTemplateName` or the `LaunchTemplateId`,
-    but not both"); by their paths as `selector` spells its own (`LaunchTemplateConfigs[].LaunchTemplateSpecification
-    .LaunchTemplateName`). None where `selector` is required, or holds no string."""
+    but not both", or "You must provide the name or ID, but not both"); by their paths as `selector` spells its own
+    (`LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName`). None where `selector` is required, or
+    holds no string."""
     found: set[str] = set()
     steps = selector.split(".")
     for model in models.values():
@@ -3431,7 +3462,7 @@ def exclusive_siblings(models: dict[str, dict], operation: str, selector: str) -
             text = _lead_text(ref.get("documentation"))
             if other != field and other not in structure.get("required", []) \
                     and shapes[ref["shape"]].get("type") == "string" and "but not both" in text \
-                    and ("either" in text or field.lower() in text):
+                    and ("either" in text or "the name or id" in text or field.lower() in text):
                 found.add(f"{prefix}.{other}" if prefix else other)
     return found
 
@@ -3909,7 +3940,9 @@ def account_members(models: dict[str, dict], operation: str) -> list[str]:
     """The top-level members of the operation's request whose shape is an account id, by name, carried in its body or
     where a REST request locates it, its path or its query (CodeArtifact's `domain-owner`); not one naming the
     account of another record of the service, by that record's shape name (CloudFormation's
-    `StackInstanceAccount`, the account of a `StackInstance`, not of the stack set it belongs to)."""
+    `StackInstanceAccount`, the account of a `StackInstance`, not of the stack set it belongs to), nor one beside a
+    structure that may name an account by its type, which says who that structure would: the account Service Catalog
+    shares a portfolio with (`AccountId` beside `OrganizationNode`)."""
     found: set[str] = set()
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -3926,6 +3959,9 @@ def account_members(models: dict[str, dict], operation: str) -> list[str]:
             # An account id beside an ARN of the same name, Lambda's `SourceAccount` beside its `SourceArn`, is the
             # account of the resource that ARN names, not of one the request acts on.
             if name.endswith("Account") and name.removesuffix("Account") + "Arn" in request:
+                continue
+            if any("ACCOUNT" in model["shapes"][field["shape"]].get("enum", [])
+                   for other in request.values() for field in model["shapes"][other["shape"]].get("members", {}).values()):
                 continue
             qualifier = re.match(r"^(\w+?)Account(?:Id)?$", name[:1].upper() + name[1:])
             of_another = qualifier is not None \

@@ -2923,7 +2923,7 @@ AWS Data Exports, AWS Pricing Calculator, Cost Explorer, CloudTrail, Global Acce
 Timestream for InfluxDB, Amazon Redshift, the Amazon Redshift Data API, AWS Payment Cryptography, AWS DataSync, Amazon EMR,
 Amazon Rekognition, IAM Identity Center, Amazon Inspector, Amazon Macie, AWS Fault Injection Service, AWS Resource
 Access Manager, CloudWatch Observability Access Manager, AWS Resource Explorer, AWS Account Management, AWS Control
-Catalog, Amazon OpenSearch Service, IAM Access Analyzer, AWS Security Hub, Amazon GuardDuty, Lambda, AWS Glue, Amazon SQS, Amazon SNS, Amazon Kinesis Data Streams, Amazon EventBridge Pipes, Aurora DSQL, STS, Amazon EKS, AWS Batch, AWS AppSync, AWS Backup, AWS Resource Groups, Amazon CloudWatch Logs, Amazon CloudWatch, Amazon Comprehend, AWS Config, AWS DMS, Amazon ElastiCache, AWS Identity Store, Amazon MemoryDB, Amazon Route 53 Resolver, Amazon SageMaker, Amazon Transcribe, AWS Transfer Family, Amazon EFS, Amazon SES, AWS AppConfig, AWS CodeArtifact, Amazon CodeGuru Reviewer, AWS Network Firewall, AWS Organizations, AWS WAF, Amazon Lightsail and AWS Elastic Beanstalk they come from a table generated from AWS's Service Reference and botocore, `src/main/resources/aws/iam-request-resources.json`, which gives each
+Catalog, Amazon OpenSearch Service, IAM Access Analyzer, AWS Security Hub, Amazon GuardDuty, Lambda, AWS Glue, Amazon SQS, Amazon SNS, Amazon Kinesis Data Streams, Amazon EventBridge Pipes, Aurora DSQL, STS, Amazon EKS, AWS Batch, AWS AppSync, AWS Backup, AWS Resource Groups, Amazon CloudWatch Logs, Amazon CloudWatch, Amazon Comprehend, AWS Config, AWS DMS, Amazon ElastiCache, AWS Identity Store, Amazon MemoryDB, Amazon Route 53 Resolver, Amazon SageMaker, Amazon Transcribe, AWS Transfer Family, Amazon EFS, Amazon SES, AWS AppConfig, AWS CodeArtifact, Amazon CodeGuru Reviewer, AWS Network Firewall, AWS Organizations, AWS WAF, Amazon Lightsail, AWS Service Catalog and AWS Elastic Beanstalk they come from a table generated from AWS's Service Reference and botocore, `src/main/resources/aws/iam-request-resources.json`, which gives each
 operation's action, the resource types that action acts on with their ARN formats, and the request
 members that name them: a member holding a resource's ARN, which counts when it matches the format
 of a type the action acts on, or members filling the variables of a type's format. Nothing in it is
@@ -3068,7 +3068,12 @@ restore's `SourceBackupId` included, and a tag call on whichever of the two its 
 Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
 on `scalable-target/*` when there is none yet, as for a `RegisterScalableTarget` registering a new one;
-its tag operations name it by its ARN. A Redshift Data API request is checked on the cluster its
+its tag operations name it by its ARN. A portfolio or product of Service Catalog, whose ARN is of the service
+`catalog` ([AWS's reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_service-catalog.html)),
+is checked by the id a request gives, the portfolio never in the account it is shared with; a product also by the
+id of one of its provisioning artifacts or by the name given instead of an id, on `product/*` when not exactly one has
+that name; and a tag option's association on the portfolio or product its `ResourceId` names. What the reference gives no
+resource type, such as `AssociateProductWithPortfolio` or `DeleteConstraint`, is checked on `*`. A Redshift Data API request is checked on the cluster its
 `ClusterIdentifier` names, or on the ARN of the Redshift Serverless workgroup its `WorkgroupName`
 names by name or by ARN, which ends in the id Redshift Serverless gives it, `workgroup/<id>`, and on
 `workgroup/*` when there is no such workgroup; one naming its session, by `SessionId`, on the
@@ -5303,7 +5308,8 @@ floci populates:
   configurations, endpoints and training jobs, BCM Data Exports for its exports, Rekognition for its collections,
   Macie for its member accounts, X-Ray for its sampling rules, Network Firewall for its firewalls, firewall policies
   and rule groups, Organizations for its accounts, roots, OUs, policies and resource policy, WAF for its web ACLs, IP
-  sets, regex pattern sets and rule groups, Lightsail for its instances, disks, static IPs and key pairs, API Gateway
+  sets, regex pattern sets and rule groups, Lightsail for its instances, disks, static IPs and key pairs, Service
+  Catalog for its portfolios and products, API Gateway
   for its REST APIs, stages, custom domain names, API keys, usage plans and VPC links and its HTTP and WebSocket APIs
   and their stages,
   S3 for its general purpose buckets once ABAC is enabled on them (`PutBucketAbac`), S3 evaluating the key "only

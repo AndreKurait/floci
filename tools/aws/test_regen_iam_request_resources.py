@@ -2007,6 +2007,16 @@ def test_an_account_member_naming_another_records_account_gives_none(tmp_path):
     assert r.account_members(models, "DescribeStackInstance") == ["OwnerAccount"]
 
 
+def test_an_account_beside_a_structure_that_may_name_one_is_whom_the_resource_is_shared_with():
+    # Service Catalog's CreatePortfolioShare gives the portfolio to an account, or to an organization's node.
+    service = model({"CreateThingShare": {"ThingId": "String", "AccountId": "AccountId", "Node": "Node"}})
+    service["shapes"].update(NodeType={"type": "string", "enum": ["ORGANIZATION", "ACCOUNT"]},
+                             Node={"type": "structure", "members": {"Type": {"shape": "NodeType"}}})
+    assert r.account_members({"svc": service}, "CreateThingShare") == []
+    service["shapes"]["NodeType"]["enum"] = ["ORGANIZATION"]
+    assert r.account_members({"svc": service}, "CreateThingShare") == ["AccountId"]
+
+
 def test_account_member_inference_does_not_cross_service_models(tmp_path):
     write_models(tmp_path, {"svc": model({"GetThing": {"ownerAccount": "String"}}),
                             "other": model({"ListThings": {"ownerAccount": "AccountId"}})})
@@ -4463,6 +4473,34 @@ def test_a_member_whose_documentation_names_the_type_fills_it_or_is_found_by_its
     assert r.with_documented("svc:UpdatePipeline", ["pipeline"], DOCUMENTED, updates, held) == held
 
 
+def test_a_bare_member_documented_as_nothing_but_the_types_id_or_name_is_that():
+    fields = {"Id": ("String", "The processor identifier."), "Name": ("String", "The processor name.")}
+    by_id = {"type": "processor", "fill": {"ProcessorId": "Id"}}
+    by_name = {"type": "processor", "fill": {}, "find": ["Name"], "when": {"Id": [None]}}
+    reads = documented("DescribeProcessor", fields)
+    assert r.with_documented("svc:DescribeProcessor", ["processor"], DOCUMENTED, {"svc": reads}, []) == [by_id, by_name]
+    # Beside an id every request gives, or in an update, which may rename one, it is no other way to name it.
+    reads["shapes"]["In"]["required"] = ["Id"]
+    assert r.with_documented("svc:DescribeProcessor", ["processor"], DOCUMENTED, {"svc": reads}, []) == [by_id]
+    updates = {"svc": documented("UpdateProcessor", fields)}
+    assert r.with_documented("svc:UpdateProcessor", ["processor"], DOCUMENTED, updates, []) == [by_id]
+    # Another type's id, and what a create gives, are none of it.
+    others = {"svc": documented("DescribeProcessor", {"Id": ("String", "The processor job identifier.")})}
+    assert r.with_documented("svc:DescribeProcessor", ["processor"], DOCUMENTED, others, []) == []
+    creates = {"svc": documented("CreateProcessor", {"Name": ("String", "The processor name.")})}
+    assert r.with_documented("svc:CreateProcessor", ["processor"], DOCUMENTED, creates, []) == []
+
+
+def test_a_create_that_must_give_a_token_finds_nothing_by_its_name():
+    creates = documented("CreateProcessor", {"Name": ("String", "The name of the processor."),
+                                             "Token": ("String", "A unique identifier.")})
+    found = [{"type": "processor", "fill": {}, "find": ["Name"]}]
+    creates["shapes"]["In"]["members"]["Token"]["idempotencyToken"] = True
+    assert r.with_documented("svc:CreateProcessor", ["processor"], DOCUMENTED, {"svc": creates}, []) == found
+    creates["shapes"]["In"]["required"] = ["Token"]
+    assert r.with_documented("svc:CreateProcessor", ["processor"], DOCUMENTED, {"svc": creates}, []) == []
+
+
 def test_a_member_whose_documentation_says_it_is_an_arn_holds_one():
     tags = {"svc": documented("AddTags", {"ResourceId": ("String", "Specifies the ARN of the trail or dashboard to "
                                                                   "which one or more tags will be added.")})}
@@ -6164,6 +6202,9 @@ def test_documented_alternate_name_resolves_an_optional_id(operation):
     resource = {"type": "widget", "fill": {"WidgetId": "WidgetId"}}
     models = cluster_model(operation, docs)
     assert r.with_documented("svc:" + operation, ["widget"], formats, models, [resource]) == [
+        resource, {"type": "widget", "fill": {}, "find": ["WidgetName"], "when": {"WidgetId": [None]}}]
+    said = dict(docs, WidgetName="<p>The name of the widget. You must provide the name or ID, but not both.</p>")
+    assert r.with_documented("svc:" + operation, ["widget"], formats, cluster_model(operation, said), [resource]) == [
         resource, {"type": "widget", "fill": {}, "find": ["WidgetName"], "when": {"WidgetId": [None]}}]
     # A required id, an ordinary rename, and a create's new name are not alternate selectors.
     assert r.with_documented("svc:" + operation, ["widget"], formats,

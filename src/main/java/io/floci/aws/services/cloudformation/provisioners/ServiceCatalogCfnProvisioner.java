@@ -139,9 +139,6 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
             throw new AwsException("InvalidParametersException",
                     "Specify either ProvisioningArtifactParameters or SourceConnection.", 400);
         }
-        if (versions.size() > 1) {
-            require("CreateProvisioningArtifact", ctx);
-        }
         String type = text(values, "ProductType");
         ObjectNode request = identified(tagged(product(values), tags))
                 .put("ProductType", type == null ? "CLOUD_FORMATION_TEMPLATE" : type);
@@ -149,17 +146,17 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
             request.set(VERSIONS, versions.get(0));
         }
         r.setPhysicalId(text(catalog.createProduct(request, ctx.region(), ctx.accountId()), "Id"));
+        // Each is asked for on the product just made, which a refusal leaves to the rollback of the stack.
         for (int i = 1; i < versions.size(); i++) {
-            catalog.createProvisioningArtifact(added(r.getPhysicalId(), versions.get(i)), ctx.region(),
-                    ctx.accountId());
+            ObjectNode version = added(r.getPhysicalId(), versions.get(i));
+            require("CreateProvisioningArtifact", version, ctx);
+            catalog.createProvisioningArtifact(version, ctx.region(), ctx.accountId());
         }
     }
 
-    /** Requires {@code action} as the same direct request does: on no resource, as IAM reads none of this service. */
-    private void require(String action, ProvisionContext ctx) {
-        if (access.enforces()) {
-            access.requireAllowed("servicecatalog:" + action, "*", Map.of(), ctx.region());
-        }
+    /** Requires what the direct call {@code action} with {@code request} needs, on the product it names. */
+    private void require(String action, ObjectNode request, ProvisionContext ctx) {
+        access.require("servicecatalog:" + action, request, ctx.region());
     }
 
     private static ObjectNode added(String product, JsonNode version) {
@@ -182,7 +179,7 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
                 .forEach(settings::remove);
         boolean changes = settings.size() > 1;
         if (changes) {
-            require("UpdateProduct", ctx);
+            require("UpdateProduct", settings, ctx);
         }
         JsonNode versions = values.path(VERSIONS);
         Map<String, JsonNode> before = versionsBefore(held, ctx);
@@ -204,13 +201,13 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
             }
         }
         if (!made.isEmpty()) {
-            require("CreateProvisioningArtifact", ctx);
+            require("CreateProvisioningArtifact", made.getFirst(), ctx);
         }
         if (!described.isEmpty()) {
-            require("UpdateProvisioningArtifact", ctx);
+            require("UpdateProvisioningArtifact", described.getFirst(), ctx);
         }
         if (!dropped.isEmpty()) {
-            require("DeleteProvisioningArtifact", ctx);
+            require("DeleteProvisioningArtifact", artifact(id, dropped.iterator().next()), ctx);
         }
         change(r, text(held, "ARN"), tags, ctx, () -> {
             if (changes) {

@@ -65,7 +65,7 @@ earlier version, which is still removed so that it cannot block
 | `UpdatePortfolioShare` | Create or overwrite a portfolio share with a fresh token; identical to `CreatePortfolioShare` and no existing share is required. |
 | `CreatePortfolioShare` | Share a portfolio with an account or organization node; completes immediately. |
 | `DescribePortfolioShareStatus` | Report the status of a share operation by its token; always terminal. |
-| `DescribeProduct` | Return a product's consumer view; omits `Budgets` and `LaunchPaths`, and a `Name` given instead of `Id` is still resolved as an id. |
+| `DescribeProduct` | Return a product's consumer view; omits `Budgets` and `LaunchPaths`. |
 | `DescribePortfolioShares` | List a portfolio's shares with `PageSize` / `PageToken` pagination; every share reports `Accepted: true`. |
 | `ListPortfoliosForProduct` | List the portfolios a product is associated with. |
 | `CopyProduct` | Copy a product's metadata synchronously; the returned copy token is already terminal. |
@@ -144,6 +144,14 @@ were created in. `CopyProduct` copies a product of any Region of the request's p
 the Region the request is sent to.
 
 `ProvisionProduct` resolves the product named by `ProductId` or `ProductName` and rejects one the catalog does not hold with `ResourceNotFoundException`; a request naming neither is rejected with `InvalidParametersException`. A supplied `ProvisioningArtifactId` or `ProvisioningArtifactName` must belong to that product, and when neither is supplied the product's first artifact is used.
+
+`DescribeProduct`, `DescribeProductAsAdmin`, `DescribeProvisioningArtifact` and `DescribeProvisioningParameters` find
+their product the same way. An ID given decides alone: when no product has it, the request is refused whatever name
+stands beside it, and an artifact's ID finds no product here. A name several products have is rejected with
+`DuplicateResourceException`.
+A `DescribeProvisioningArtifact` without `ProductId` and `ProductName` is rejected with `InvalidParametersException`.
+[AWS's page](https://docs.aws.amazon.com/servicecatalog/latest/dg/API_DescribeProvisioningArtifact.html) gives the
+artifact "for the specified product" but requires neither; what AWS answers to a request with neither was not measured.
 
 When the resolved product is the Account Factory product, `ProvisionProduct` creates a real Organizations member account through the Organizations service — reusing an existing account when `AccountEmail` already matches one — moves it under the OU named by the `ManagedOrganizationalUnit` provisioning parameter, and persists an `AVAILABLE` provisioned product of type `CONTROL_TOWER_ACCOUNT`. Organizational-unit display labels such as `Infrastructure (ou-...)` are resolved to their underlying OU IDs. Any other product persists an `AVAILABLE` provisioned product of type `CFN_STACK` and never touches Organizations.
 
@@ -275,7 +283,7 @@ A stack creates, updates and deletes these types:
 - A setting that the template drops, such as `Description`, stays as it is.
 - With IAM enforcement on, a launch role constraint and the `AssumeRole` of a service action need
   `iam:PassRole` for the role, and each version of a product after the first needs
-  `servicecatalog:CreateProvisioningArtifact`.
+  `servicecatalog:CreateProvisioningArtifact` on that product.
 - `StackInstanceControl` and `SourcePortfolioId` are accepted and ignored.
 - `AWS::ServiceCatalog::AcceptedPortfolioShare` and `CloudFormationProvisionedProduct` are not provisioned: Floci
   shows no portfolio to another account, and `ProvisionProduct` makes no stack.

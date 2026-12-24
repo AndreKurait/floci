@@ -86,7 +86,8 @@ import java.util.Optional;
  * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
  * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
  * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
- * a deployment parameter); looked up lazily
+ * a deployment parameter; Service Catalog, for the product a name or a provisioning artifact's id names, the portfolio
+ * or product a tag option is associated with, and the tags of either); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
