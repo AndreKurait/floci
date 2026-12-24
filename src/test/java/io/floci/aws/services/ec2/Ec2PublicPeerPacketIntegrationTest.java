@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.FlociDockerHttpClient;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.services.elb.ElbClassicDnsRecordSource;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerDetector;
@@ -36,6 +37,7 @@ import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceStateName;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.NatGateway;
+import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancingClient;
 
 import java.io.IOException;
 import java.net.URI;
@@ -71,6 +73,8 @@ class Ec2PublicPeerPacketIntegrationTest {
                     "floci.services.ec2.vpc-networks.enabled", "true",
                     "floci.services.ec2.aws-faithful-private-ip", "true",
                     "floci.services.ec2.container-ips-routable", "true",
+                    "floci.services.elb.mock", "false",
+                    "floci.services.elb.vpc-frontends", "true",
                     "floci.network.security-group-enforcement.enabled", "true",
                     "floci.network.vpc-routing.enabled", "true",
                     "floci.network.vpc-routing.public-aws-api", "false",
@@ -81,6 +85,7 @@ class Ec2PublicPeerPacketIntegrationTest {
     @Inject EmulatorConfig config;
     @Inject Ec2Service service;
     @Inject VpcRoutingManager routing;
+    @Inject ElbClassicDnsRecordSource balancers;
     @Inject DockerClient docker;
     @InjectMock AmiImageResolver images;
     @TestHTTPResource URI endpoint;
@@ -309,6 +314,73 @@ class Ec2PublicPeerPacketIntegrationTest {
                 .natGatewayId(nat.natGatewayId()));
         assertEquals(publicSource, fetch(caller, destination).stdout().strip());
         sdk.revokeSecurityGroupIngress(request -> request.groupId(serverGroup).ipPermissions(natSource));
+        assertDropped(caller, destination);
+    }
+
+    // Catches: an instance with a public address reached its public peers but no load balancer's public address.
+    @Test
+    void publicInstanceReachesALoadBalancerThroughItsInternetGatewayFromItsPublicAddress() {
+        Ec2Client sdk = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder())
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build();
+        cleanup.addFirst(sdk::close);
+        ElasticLoadBalancingClient elb = ElasticLoadBalancingClient.builder().endpointOverride(endpoint)
+                .region(Region.US_EAST_1).httpClientBuilder(UrlConnectionHttpClient.builder())
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build();
+        cleanup.addFirst(elb::close);
+        String serverVpc = routedVpc(sdk, "10.92.0.0/16");
+        String serverSubnet = subnet(sdk, serverVpc, "10.92.1.0/24");
+        String frontendGroup = packetGroup(sdk, serverVpc, "frontend");
+        String backendGroup = packetGroup(sdk, serverVpc, "backend");
+        sdk.authorizeSecurityGroupIngress(request -> request.groupId(backendGroup).ipPermissions(
+                IpPermission.builder().ipProtocol("tcp").fromPort(8080).toPort(8080)
+                        .userIdGroupPairs(pair -> pair.groupId(frontendGroup)).build()));
+        String backend = launch(sdk, serverSubnet, backendGroup, "10.92.1.10",
+                Base64.getEncoder().encodeToString("""
+                        #!/bin/sh
+                        set -eu
+                        mkdir -p /www/cgi-bin
+                        cat > /www/cgi-bin/identity <<'CGI'
+                        #!/bin/sh
+                        printf 'Content-Type: text/plain\\r\\n\\r\\n%s' "$HTTP_X_FORWARDED_FOR"
+                        CGI
+                        chmod 755 /www/cgi-bin/identity
+                        httpd -p 10.92.1.10:8080 -h /www
+                        """.getBytes(StandardCharsets.UTF_8)));
+        String name = "public-peers";
+        String hostname = elb.createLoadBalancer(request -> request.loadBalancerName(name).scheme("internet-facing")
+                .subnets(serverSubnet).securityGroups(frontendGroup).listeners(listener -> listener.protocol("HTTP")
+                        .loadBalancerPort(8080).instanceProtocol("HTTP").instancePort(8080))).dnsName();
+        cleanup.addFirst(() -> elb.deleteLoadBalancer(request -> request.loadBalancerName(name)));
+        elb.configureHealthCheck(request -> request.loadBalancerName(name).healthCheck(check -> check
+                .target("TCP:8080").interval(5).timeout(2).healthyThreshold(2).unhealthyThreshold(2)));
+        elb.registerInstancesWithLoadBalancer(request -> request.loadBalancerName(name)
+                .instances(instance -> instance.instanceId(backend)));
+        await().atMost(Duration.ofSeconds(60)).until(() -> "InService".equals(elb.describeInstanceHealth(request ->
+                request.loadBalancerName(name)).instanceStates().getFirst().state()));
+        String destination = balancers.resolveIpv4(hostname).orElseThrow().addresses().getFirst();
+
+        String callerVpc = routedVpc(sdk, "10.93.0.0/16");
+        String caller = launch(sdk, subnet(sdk, callerVpc, "10.93.1.0/24"), packetGroup(sdk, callerVpc, "client"),
+                "10.93.1.10", null);
+        assertDropped(caller, destination);
+        IpPermission permission = addressPermission(instance(sdk, caller).publicIpAddress());
+        sdk.authorizeSecurityGroupIngress(request -> request.groupId(frontendGroup).ipPermissions(permission));
+        assertPublicSource(sdk, caller, destination);
+
+        String table = sdk.describeRouteTables(request -> request.filters(
+                filter -> filter.name("vpc-id").values(callerVpc),
+                filter -> filter.name("association.main").values("true"))).routeTables().getFirst().routeTableId();
+        sdk.deleteRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0"));
+        assertDropped(caller, destination);
+        String gateway = sdk.describeInternetGateways(request -> request.filters(
+                filter -> filter.name("attachment.vpc-id").values(callerVpc))).internetGateways().getFirst()
+                .internetGatewayId();
+        sdk.createRoute(request -> request.routeTableId(table).destinationCidrBlock("0.0.0.0/0").gatewayId(gateway));
+        assertPublicSource(sdk, caller, destination);
+        sdk.revokeSecurityGroupIngress(request -> request.groupId(frontendGroup).ipPermissions(permission));
         assertDropped(caller, destination);
     }
 
