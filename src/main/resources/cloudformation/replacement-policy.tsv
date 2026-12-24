@@ -290,7 +290,7 @@ AWS::Lambda::CodeSigningConfig	engine
 AWS::Lambda::EventInvokeConfig	engine
 AWS::Lambda::EventSourceMapping	unchecked:not read yet
 AWS::Lambda::Function	engine
-AWS::Lambda::LayerVersion	unchecked:not read yet
+AWS::Lambda::LayerVersion	engine
 AWS::Lambda::LayerVersionPermission	engine
 AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.
 AWS::Lambda::NetworkConnector	own:A reused connector can change its physical id from an id to an ARN.
