@@ -68,6 +68,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -180,9 +181,10 @@ class RuntimeApiServerTest {
         int selectedPort = findFreePort();
         Vertx failing = spy(vertx);
         AtomicInteger created = new AtomicInteger();
+        CompletableFuture<Void> firstClosed = new CompletableFuture<>();
         doAnswer(invocation -> {
             if (created.incrementAndGet() == 1) {
-                return invocation.callRealMethod();
+                return closing((HttpServer) invocation.callRealMethod(), firstClosed);
             }
             HttpServer throwing = mock(HttpServer.class);
             when(throwing.requestHandler(any())).thenThrow(new IllegalStateException("cannot listen"));
@@ -194,7 +196,17 @@ class RuntimeApiServerTest {
         CompletableFuture<Void> start = assertDoesNotThrow(selected::start);
 
         assertThrows(ExecutionException.class, () -> start.get(5, TimeUnit.SECONDS));
+        // The start fails while the first server still binds, so its address refuses before that server ever listens.
+        firstClosed.get(5, TimeUnit.SECONDS);
         awaitRefused("127.0.0.1", selectedPort);
+    }
+
+    /** {@code server} behind a mock that passes every call on to it and completes {@code closed} once it closed. */
+    private static HttpServer closing(HttpServer server, CompletableFuture<Void> closed) {
+        HttpServer watched = mock(HttpServer.class, delegatesTo(server));
+        doAnswer(invocation -> server.close().onSuccess(closed::complete).onFailure(closed::completeExceptionally))
+                .when(watched).close();
+        return watched;
     }
 
     /** One that is closed while it still binds would go on listening. */
