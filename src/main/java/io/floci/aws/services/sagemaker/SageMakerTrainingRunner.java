@@ -12,6 +12,7 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -173,7 +174,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             job.trainingStartTime = System.currentTimeMillis();
             job.secondaryStatus = "Training";
             service.updateTrainingJob(job);
-            logs = logStreamer.attachForAccount(job.accountId, containerId, LOG_GROUP,
+            logs = logStreamer.writingAs(logWriter(job)).attachForAccount(job.accountId, containerId, LOG_GROUP,
                     job.trainingJobName + "/algo-1", job.region, "sagemaker:" + job.trainingJobName);
             Integer exit = waitForExit(containerId, timeout(job));
             if (stopRequested.remove(identity(job))) {
@@ -499,9 +500,16 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         return Duration.ZERO;
     }
 
-    /** The role SageMaker reads the job's input and writes its output as. */
+    /** The role SageMaker reads the job's input and writes its output and its logs as. */
     private static ServiceRole executionRole(TrainingJobResource job) {
         return new ServiceRole(job.roleArn, job.accountId, ServicePrincipals.of("sagemaker"), job.trainingJobArn);
+    }
+
+    // The execution role needs logs:CreateLogGroup, logs:CreateLogStream and logs:PutLogEvents for a job's logs:
+    // https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html
+    private static ContainerLogSink.Writer logWriter(TrainingJobResource job) {
+        ServiceRole role = executionRole(job);
+        return new ContainerLogSink.Writer(role.accountId(), role.arn(), role.servicePrincipal(), role.sourceArn());
     }
 
     String uploadModelArtifacts(String containerId, TrainingJobResource job) throws Exception {

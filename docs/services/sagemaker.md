@@ -140,6 +140,14 @@ The role's trust policy is evaluated with the
 [`aws:SourceArn`](https://docs.aws.amazon.com/sagemaker/latest/dg/security-confused-deputy-prevention.html) AWS documents:
 the training job's ARN for a job, and `arn:aws:sagemaker:<region>:<account>:*`, not the endpoint's ARN, for an endpoint.
 
+## Logs under IAM enforcement
+
+With IAM enforcement on, a training job's output goes to `/aws/sagemaker/TrainingJobs` as its `RoleArn`, whose
+[execution role permissions](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html) include
+`logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutLogEvents`. Floci asks for `logs:CreateLogGroup` only while
+the log group does not exist. A job whose role may not write its logs still trains, and its output is in Floci's own log
+alone. AWS documents no failure for such a job, and what AWS does was not measured.
+
 ## Endpoint hosting
 
 `CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`.

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -435,11 +436,16 @@ class SageMakerTrainingRunnerTest {
         when(inspect.exec()).thenReturn(exited);
         when(fixture.docker.inspectContainerCmd("container-id")).thenReturn(inspect);
         TrainingJobResource job = fixture.job("111111111111");
+        job.trainingJobArn = "arn:aws:sagemaker:us-east-1:111111111111:training-job/purged";
+        job.roleArn = "arn:aws:iam::111111111111:role/train";
 
         fixture.run(job);
 
         verify(fixture.logStreamer).attachForAccount(eq("111111111111"), eq("container-id"),
                 eq("/aws/sagemaker/TrainingJobs"), eq("purged/algo-1"), eq("us-east-1"), anyString());
+        // Its role needs logs:CreateLogStream and logs:PutLogEvents, which only a streamer that writes as it asks for.
+        verify(fixture.logStreamer).writingAs(new ContainerLogSink.Writer("111111111111", job.roleArn,
+                "sagemaker.amazonaws.com", job.trainingJobArn));
         assertEquals("Failed", job.trainingJobStatus);
         fixture.runner.stopManagedContainers();
     }
@@ -555,7 +561,7 @@ class SageMakerTrainingRunnerTest {
     private static final class PurgeFixture {
         private final DockerClient docker = mock(DockerClient.class);
         private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
         private final ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
         private final EmulatorConfig config = StateDirectories.config();
         private final SageMakerService service = mock(SageMakerService.class);

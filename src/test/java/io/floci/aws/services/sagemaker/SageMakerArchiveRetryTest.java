@@ -52,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -87,8 +88,8 @@ class SageMakerArchiveRetryTest {
         ContainerBuilder builder = new ContainerBuilder(config,
                 mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
         manager = new SageMakerEndpointManager(builder, lifecycle, config, mock(ContainerDetector.class), s3);
-        runner = new SageMakerTrainingRunner(builder, lifecycle, mock(ContainerLogStreamer.class), config,
-                mock(ContainerDetector.class), s3, mapper, mock(SageMakerGpuResolver.class));
+        runner = new SageMakerTrainingRunner(builder, lifecycle, mock(ContainerLogStreamer.class, RETURNS_SELF),
+                config, mock(ContainerDetector.class), s3, mapper, mock(SageMakerGpuResolver.class));
         job = new TrainingJobResource();
         job.trainingJobName = "retry-training";
         job.region = REGION;
