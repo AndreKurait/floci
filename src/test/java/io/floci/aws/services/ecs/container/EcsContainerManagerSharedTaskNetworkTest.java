@@ -27,6 +27,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
@@ -281,6 +282,17 @@ class EcsContainerManagerSharedTaskNetworkTest {
 
         verify(firewallManager).runNamespaceSetup(eq("helper-id"), eq(SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
                 + " || exit 1\n" + EcsCredentialsEndpointRouting.commands("172.18.0.3")), anyString());
+    }
+
+    @Test
+    void theHelperOfAFargateTaskIsAskedForNoRouteAsItHasNoPrivileges() {
+        EcsTask task = awsvpcTask();
+        task.setLaunchType(LaunchType.FARGATE);
+
+        manager.startTask(task, taskDef(null, container("app", 80)), List.of(), "us-east-1");
+
+        verify(firewallManager).runNamespaceSetup("helper-id", SecurityGroupFirewallManager.LOCALHOST_ON_IPV4,
+                "keep localhost on 127.0.0.1");
     }
 
     @Test

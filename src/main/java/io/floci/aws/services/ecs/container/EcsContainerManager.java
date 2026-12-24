@@ -2035,7 +2035,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
                     hostPortBindAddress(), namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
-            prepareTaskNamespace(task, namespace.helperId(), taskRoleEndpoint);
+            prepareTaskNamespace(namespace.helperId(), taskRoleEndpoint, refusesInstanceMetadata(task));
             boolean attached = vpcNetworks != null && vpcNetworks.attach(regionResolver.getAccountId(), region, eni.getVpcId(),
                     eni.getSubnetId(), namespace.helperId(), eni.getPrivateIpAddress(), !eni.getIpv6Addresses().isEmpty()).isPresent();
             if (vpcNetworks != null && vpcNetworks.enabled() && !attached) {
@@ -2208,7 +2208,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId), hostPortBindAddress(),
                 namespaceHosts(flociAccess), TASK_NAMESPACE_IPV6, linkLocalIps, serviceConnectHostEntries(task));
         try {
-            prepareTaskNamespace(task, namespace.helperId(), taskRoleEndpoint);
+            // The shared helper has no privileges, so it can set no route that refuses the instance metadata.
+            prepareTaskNamespace(namespace.helperId(), taskRoleEndpoint, false);
         } catch (RuntimeException e) {
             lifecycleManager.removeIfExists(namespace.helperId());
             throw e;
@@ -2225,6 +2226,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
             // The second fails in a namespace without IPv6, which has no way to the address anyway.
             + " && { ip -6 route replace blackhole fd00:ec2::254/128 2>/dev/null || :; }";
 
+    private static boolean refusesInstanceMetadata(EcsTask task) {
+        return task.getLaunchType() == LaunchType.FARGATE;
+    }
+
     /**
      * Sets up the helper's namespace before the task's containers join it, in one command. The name
      * {@code localhost} is 127.0.0.1 alone, as in the hosts file the ECS agent writes for a Fargate task.
@@ -2233,9 +2238,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * leaving its subnet (an {@code --internal} network): the endpoint stays 169.254.170.2 to the task, and
      * the namespace forwards it to the proxy's in-subnet address.
      */
-    private void prepareTaskNamespace(EcsTask task, String helperId, TaskRoleCredentialEndpoint taskRoleEndpoint) {
+    private void prepareTaskNamespace(String helperId, TaskRoleCredentialEndpoint taskRoleEndpoint,
+                                      boolean refuseInstanceMetadata) {
         String setup = SecurityGroupFirewallManager.LOCALHOST_ON_IPV4
-                + (task.getLaunchType() == LaunchType.FARGATE ? NO_INSTANCE_METADATA : "");
+                + (refuseInstanceMetadata ? NO_INSTANCE_METADATA : "");
         if (!taskRoleEndpoint.vending()) {
             firewallManager.runNamespaceSetup(helperId, setup, "keep localhost on 127.0.0.1");
             return;
