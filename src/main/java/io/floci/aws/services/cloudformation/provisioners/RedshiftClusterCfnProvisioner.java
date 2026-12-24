@@ -178,6 +178,9 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         // provision() is the update path too. A same-id cluster already on file is reconciled;
         // a derived id that differs from the prior physical id is a replacement handled via ReplacementCleanup.
         Cluster cluster;
+        if (!ctx.reusesPriorEntity(id)) {
+            ctx.requireCreate(r, props);
+        }
         if (ctx.reusesPriorEntity(id)) {
             String passwordToApply = null;
             if (!manageMasterPassword && masterUserPassword != null) {
@@ -490,6 +493,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
 
         if (!ctx.reusesPriorEntity(id)) {
+            ctx.requireCreate(r, props);
             redshiftService.createClusterParameterGroup(id, family, description);
         }
 

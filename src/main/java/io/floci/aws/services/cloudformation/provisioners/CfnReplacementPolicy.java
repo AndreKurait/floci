@@ -27,6 +27,11 @@ final class CfnReplacementPolicy {
         return "engine".equals(Holder.BY_TYPE.get(resourceType));
     }
 
+    /** Whether the provisioner deletes the replaced resource itself, before the update is through. */
+    static boolean deletesInline(String resourceType) {
+        return Holder.BY_TYPE.getOrDefault(resourceType, "").startsWith("inline:");
+    }
+
     static Map<String, String> parse(List<String> lines) {
         return CfnPolicyTable.parse(RESOURCE_NAME, lines, CfnReplacementPolicy::validPolicy);
     }

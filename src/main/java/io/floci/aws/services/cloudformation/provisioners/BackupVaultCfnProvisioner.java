@@ -103,6 +103,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 return;
             }
         }
+        ctx.requireCreate(r, props);
         BackupVault created = backupService.createBackupVault(name, encryptionKeyArn,
                 UUID.randomUUID().toString(), tags, ctx.region());
         try {

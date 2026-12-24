@@ -179,6 +179,7 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             }
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             stream = kinesisService.createStream(name, shardCount, streamMode, maxRecordSize, tags, retention,
                     encryptionType, encryptionKeyId, onDemand, ctx.region());
             if (!metrics.isEmpty()) {

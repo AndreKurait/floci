@@ -386,6 +386,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
+        if (ctx.isUpdate() && !snsService.topicExists(ctx.priorPhysicalId(), ctx.region())) {
+            ctx.requireCreate(r, props);
+        }
         SnsService.TopicCreation creation = snsService.createTopicWithStatus(
                 topicName, attributes, Map.of(), ctx.region());
         Topic topic = creation.topic();

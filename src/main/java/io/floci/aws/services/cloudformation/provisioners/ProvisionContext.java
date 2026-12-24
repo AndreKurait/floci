@@ -150,7 +150,10 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
-    /** Requires what creating the resource needs, for an update that makes it because it is gone. */
+    /**
+     * Requires what creating the resource needs, right before the provisioner makes it: an update makes one that is
+     * gone, or that it finds it has to replace.
+     */
     void requireCreate(StackResource resource, JsonNode props) {
         if (handlerWork != null && isUpdate()) {
             handlerWork.requireCreate(resource, props, this);

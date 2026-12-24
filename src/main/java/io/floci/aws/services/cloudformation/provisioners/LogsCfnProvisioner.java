@@ -238,6 +238,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             }
             reconcileResourcePolicy(name, resourcePolicy, policyDropped, ctx.region());
         } else {
+            ctx.requireCreate(r, props);
             logsService.createLogGroup(name, retentionInDays, tags, Boolean.TRUE.equals(deletionProtection),
                     hasKey ? keys.requireDeclared(kmsKeyId, null, logsService.buildArn(name, ctx.region())) : null,
                     logGroupClass, ctx.region());

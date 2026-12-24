@@ -610,6 +610,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null) {
             group = rdsService.modifyDbSubnetGroup(name, subnetIds, region);
         } else {
+            ctx.requireCreate(r, props);
             group = rdsService.createDbSubnetGroup(name, description, subnetIds, region, tags);
             deleteRenamedResource(priorPhysicalId, name, id -> rdsService.deleteDbSubnetGroup(id, region), "DB subnet group");
         }
@@ -659,6 +660,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             group = existing;
             updateParameters(r, props, ctx, name, region);
         } else {
+            ctx.requireCreate(r, props);
             // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
             setParameters(r, props, engine, name, region,
@@ -698,6 +700,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             group = existing;
             updateParameters(r, props, ctx, name, region);
         } else {
+            ctx.requireCreate(r, props);
             group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
                     region);
             setParameters(r, props, engine, name, region,
@@ -825,6 +828,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             instance = null;
         }
         boolean created = instance == null;
+        if (created) {
+            ctx.requireCreate(r, props);
+        }
         String caCertificate = resolveOptional(props, "CACertificateIdentifier", engine);
         Integer promotionTier = parseOptionalIntProp(props, "PromotionTier", engine);
         RdsService.validatePromotionTier(promotionTier);
@@ -1533,6 +1539,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> declaredTags = declaredTags(props, engine);
         Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
         boolean created = cluster == null;
+        if (created) {
+            ctx.requireCreate(r, props);
+        }
         String backupWindow = resolveOptional(props, "PreferredBackupWindow", engine);
         String maintenanceWindow = resolveOptional(props, "PreferredMaintenanceWindow", engine);
         if (created) {

@@ -71,6 +71,7 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
                 throw error;
             }
         } else {
+            ctx.requireCreate(resource, props);
             association = ssm.createAssociation(name, text(resolved, "AssociationName"),
                     documentVersion(resolved), instanceId, targets(resolved), parameters(resolved),
                     text(resolved, "ScheduleExpression"), text(resolved, "MaxErrors"),

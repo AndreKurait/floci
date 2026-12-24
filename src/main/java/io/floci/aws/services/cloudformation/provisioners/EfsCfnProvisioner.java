@@ -223,6 +223,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             request.setProvisionedThroughputInMibps(desired.provisionedThroughput());
             request.setBackup(backupOnCreate(desired.backupStatus(), availabilityZone != null));
             request.setTags(toTags(desired.tags()));
+            ctx.requireCreate(r, props);
             fileSystem = efsService.createFileSystem(request, region);
         }
         String fileSystemId = fileSystem.getFileSystemId();
@@ -277,6 +278,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             request.setIpAddressType(ipAddressType);
             request.setIpv6Address(ipv6Address);
             request.setSecurityGroups(securityGroups);
+            ctx.requireCreate(r, props);
             mountTarget = efsService.createMountTarget(request, region);
         }
         String mountTargetId = mountTarget.getMountTargetId();
@@ -330,6 +332,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             request.setPosixUser(posixUser);
             request.setRootDirectory(rootDirectory);
             request.setTags(toTags(tags));
+            ctx.requireCreate(r, props);
             accessPoint = efsService.createAccessPoint(region, request);
         }
         String accessPointId = accessPoint.getAccessPointId();

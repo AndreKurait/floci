@@ -79,6 +79,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
             updateInPlace(r, props, ctx, existing);
             return;
         }
+        ctx.requireCreate(r, props);
         createKey(r, props, ctx);
         if (ctx.isUpdate() && !stub) {
             // The key the update started from is gone, so this one is the update's to undo. A stub

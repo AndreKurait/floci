@@ -148,6 +148,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
                     r.getAttributes().get(GENERATE_IDENTITY_ATTR), ctx);
             reconcileReplicas(secret, replicas, ctx);
         } else {
+            ctx.requireCreate(r, props);
             String value = resolveSecretValue(props, ctx);
             secret = secretsManagerService.createSecretOfType(name, value, null, description, kmsKeyId,
                     ctx.resolveOptional(props, "Type"), tagList(tags), region);

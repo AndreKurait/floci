@@ -419,6 +419,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         TableDefinition table = declares(importSource) ? describeOrNull(scope, tableName) : null;
         boolean created = false;
         if (table == null) {
+            if (ctx.isUpdate() && describeOrNull(scope, tableName) == null) {
+                ctx.requireCreate(r, props);
+            }
             try {
                 if (declares(importSource)) {
                     if (!lsis.isEmpty()) {

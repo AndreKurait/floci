@@ -40,6 +40,7 @@ public final class CfnHandlerWork {
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
     private final boolean restores;
+    private boolean asksCreate;
 
     /** @param restores whether the resource is put back by a rollback, which {@link #requireUndo} asked for */
     CfnHandlerWork(CfnResourceAccess access, CfnHandlerAccess handlers, boolean restores) {
@@ -67,10 +68,14 @@ public final class CfnHandlerWork {
                     boolean recovers) {
         String type = resource.getResourceType();
         PropertyChanges changes = ctx.changes(type, properties);
-        if (!ctx.isUpdate() || unfinished || changes.requiresReplacement()
-                || CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
-            handlers.requireCreate(type, properties, ctx.engine()::resolveNode, ctx.engine().stackTagKeys(),
-                    ctx.region());
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes());
+        if (!ctx.isUpdate() || unfinished || stub || changes.requiresReplacement()) {
+            requireCreate(resource, properties, ctx);
+            if (ctx.isUpdate() && !stub && changes.requiresReplacement() && CfnReplacementPolicy.deletesInline(type)) {
+                // Its provisioner deletes the replaced resource while the update runs, not in the cleanup after it.
+                handlers.requireChange(type, List.of(Work.DELETE), null, UnaryOperator.identity(),
+                        ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
+            }
             return true;
         }
         List<Work> works = updateWorks(type, changes, ctx);
@@ -136,11 +141,12 @@ public final class CfnHandlerWork {
     }
 
     /**
-     * Requires what creating the resource takes, for an update or a rollback that finds it gone. A rollback fails then
-     * either way, as what it would make is not the resource it puts back.
+     * Requires what creating the resource takes, once for a provision: for an update or a rollback that finds it gone
+     * too. A rollback fails then either way, as what it would make is not the resource it puts back.
      */
     void requireCreate(StackResource resource, JsonNode properties, ProvisionContext ctx) {
-        if (handlers.asks(resource.getResourceType())) {
+        if (!asksCreate && handlers.asks(resource.getResourceType())) {
+            asksCreate = true;
             handlers.requireCreate(resource.getResourceType(), properties, ctx.engine()::resolveNode,
                     ctx.engine().stackTagKeys(), ctx.region());
         }

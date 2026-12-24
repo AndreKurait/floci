@@ -240,6 +240,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             cluster = prior != null ? prior : findCluster(id);
             if (cluster == null) {
                 LOG.warnv("ElastiCache cache cluster {0} was deleted outside the stack, recreating it", id);
+                ctx.requireCreate(r, props);
                 cluster = createCluster(id, engine, port, props, ctx);
             } else {
                 warnIgnoredClusterChanges(id, cluster, props, ctx);
@@ -413,6 +414,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             group = prior != null ? prior : findReplicationGroup(id);
             if (group == null) {
                 LOG.warnv("ElastiCache replication group {0} was deleted outside the stack, recreating it", id);
+                ctx.requireCreate(r, props);
                 group = createReplicationGroup(id, description, props, ctx);
             } else {
                 warnIgnoredReplicationGroupChanges(id, group, description, props, ctx);
