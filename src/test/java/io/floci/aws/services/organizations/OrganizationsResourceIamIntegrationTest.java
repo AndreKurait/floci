@@ -80,10 +80,10 @@ class OrganizationsResourceIamIntegrationTest {
 
     @Test
     void aPolicyIsAttachedAndDetachedOnlyWhereTheCallerMay() {
+        call(MANAGEMENT, "EnablePolicyType", "{\"RootId\":\"" + root + "\",\"PolicyType\":\"TAG_POLICY\"}").statusCode(200);
         String policy = call(MANAGEMENT, "CreatePolicy", """
                 {"Name":"tags","Description":"","Type":"TAG_POLICY","Content":"{\\"tags\\":{}}"}""")
                 .statusCode(200).extract().path("Policy.PolicySummary.Id");
-        call(MANAGEMENT, "EnablePolicyType", "{\"RootId\":\"" + root + "\",\"PolicyType\":\"TAG_POLICY\"}").statusCode(200);
         call(MANAGEMENT, "AttachPolicy", attaching(policy, other)).statusCode(200);
         try {
             allow(arn("policy", "*"), arn("ou", own));

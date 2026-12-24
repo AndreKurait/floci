@@ -27,6 +27,7 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
 
     private static final String DESCRIBE_HANDSHAKE = "organizations:DescribeHandshake";
     private static final String DESCRIBE_EFFECTIVE_POLICY = "organizations:DescribeEffectivePolicy";
+    private static final String OPEN_ORGANIZATION = "/o-*/";
     private static final Pattern READ = Pattern.compile("organizations:(?:Describe|List)");
 
     private final OrganizationsService organizations;
@@ -67,6 +68,18 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
     @Override
     public List<String> through(String member, String value, String region) {
         return organizations.findResourceArn(regionResolver.getAccountId(), value).stream().toList();
+    }
+
+    /**
+     * The ARN with the id of the caller's organization in it, which a request never gives: what a create makes is in
+     * that organization, as a policy of its management account names it ({@code ou/o-<organization>/*}).
+     */
+    @Override
+    public Optional<String> spelled(String arn) {
+        return arn.contains(OPEN_ORGANIZATION)
+                ? organizations.findOrganizationId(regionResolver.getAccountId())
+                        .map(id -> arn.replace(OPEN_ORGANIZATION, "/" + id + "/"))
+                : Optional.empty();
     }
 
     @Override

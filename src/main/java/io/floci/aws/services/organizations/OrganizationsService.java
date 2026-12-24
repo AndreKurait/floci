@@ -1353,6 +1353,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     // ──────────────────────────── What IAM reads ────────────────────────────
 
+    /** The id of the organization the account is in; empty for an account in none. */
+    public Optional<String> findOrganizationId(String accountId) {
+        return findOrganizationForAccount(accountId).map(Organization::getId);
+    }
+
     /** The ARN of the account in the caller's organization, as DescribeAccount finds it; empty for none. */
     public Optional<String> findAccountArn(String callerAccountId, String accountId) {
         return findOrganizationForAccount(callerAccountId)
