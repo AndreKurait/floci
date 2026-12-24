@@ -215,6 +215,16 @@ public final class RequestResources {
         return List.copyOf(published);
     }
 
+    /**
+     * The members of a request of {@code operation} that name the service's default resource when it leaves them out,
+     * as {@code cluster} does of an ECS service; none for an operation the table does not read.
+     */
+    public static Set<String> defaulted(String operation) {
+        return operation == null || !reads(operation) ? Set.of() : RequestResourceMembers.table().operations()
+                .get(operation).stream().flatMap(resource -> resource.defaults().keySet().stream())
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
     /** The table's own spelling of an operation named in any case, or null for one it does not read. */
     private static String operationNamed(String operation) {
         if (operation == null) {

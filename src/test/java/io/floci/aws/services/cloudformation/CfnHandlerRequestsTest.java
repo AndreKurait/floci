@@ -148,6 +148,8 @@ class CfnHandlerRequestsTest {
         assertEquals(Map.of("LogGroupName", "a|b", "LogStreamName", "c"), CfnHandlerRequests.identified(
                 List.of("LogGroupName", "LogStreamName"), "c", object().put("LogGroupName", "a|b")));
         assertEquals(Map.of(), CfnHandlerRequests.identified(properties, "office", null));
+        assertEquals(Map.of("ClientId", "c1"), CfnHandlerRequests.identified(List.of("UserPoolId", "ClientId"), "c1",
+                object().put("ClientId", "c1")));
     }
 
     @Test

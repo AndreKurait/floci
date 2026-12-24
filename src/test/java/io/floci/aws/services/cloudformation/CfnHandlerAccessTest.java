@@ -91,6 +91,45 @@ class CfnHandlerAccessTest {
         assertEquals(Optional.empty(), access.refusal(selection, Work.DELETE, "s1", Map.of(), REGION));
     }
 
+    /** A client's ID is not the ID of its user pool, which only the template tells. */
+    @Test
+    void aChildIsNotTakenForWhatItIsPartOf() {
+        String client = "AWS::Cognito::UserPoolClient";
+        String pools = "arn:aws:cognito-idp:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":userpool/";
+        CfnHandlerAccess access = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                on("Allow", "cognito-idp:*", pools + "us-east-1_office"))));
+
+        assertEquals(Optional.empty(), access.refusal(client, Work.DELETE, "c1", Map.of("ClientId", "c1"), REGION));
+        assertDoesNotThrow(() -> changeClient(access, "us-east-1_office"));
+        AwsException refused = assertRefused(() -> changeClient(access, "us-east-1_home"));
+        assertTrue(refused.getMessage().contains(pools + "us-east-1_home"), refused.getMessage());
+    }
+
+    /** A delete does not say which cluster, group or function the resource is part of; the stack holds its ARN. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', textBlock = """
+            AWS::ECS::Service; ecs:DeleteService; ecs; service/prod/web; %s
+            AWS::Scheduler::Schedule; scheduler:DeleteSchedule; scheduler; schedule/reports/nightly; nightly
+            AWS::Lambda::Permission; lambda:RemovePermission; lambda; function:web; %s|invoke
+            """)
+    void aResourceIsNotTakenForOneOfTheDefault(String type, String action, String service, String resource, String id) {
+        String arn = "arn:aws:" + service + ":us-east-1:" + CfnResourceAccesses.ACCOUNT + ":" + resource;
+        Map<String, String> held = id.contains("%s") ? Map.of() : Map.of("Arn", arn);
+
+        CfnHandlerAccess allowed = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                on("Allow", action, arn))));
+        assertEquals(Optional.empty(), allowed.refusal(type, Work.DELETE, id.formatted(arn), held, REGION));
+        CfnHandlerAccess denied = new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(
+                on("Allow", action, "*") + "," + on("Deny", action, arn))));
+        assertTrue(denied.refusal(type, Work.DELETE, id.formatted(arn), held, REGION).isPresent());
+    }
+
+    private static void changeClient(CfnHandlerAccess access, String userPool) {
+        access.requireChange("AWS::Cognito::UserPoolClient", List.of(Work.UPDATE),
+                JacksonConfig.jsonMapper().createObjectNode().put("UserPoolId", userPool), UnaryOperator.identity(),
+                "c1", Map.of("ClientId", "c1"), REGION);
+    }
+
     /** API Gateway's actions are the methods of its calls: a POST makes the API and a PUT under its tags tags it. */
     @Test
     void anApiIsMadeWithTheMethodOfTheCallAndTaggedWithThatOfAnother() {

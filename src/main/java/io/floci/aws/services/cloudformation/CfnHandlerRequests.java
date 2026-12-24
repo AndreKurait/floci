@@ -174,7 +174,8 @@ public final class CfnHandlerRequests {
             return values;
         }
         List<String> missing = properties.stream().filter(property -> !values.containsKey(property)).toList();
-        if (missing.size() == 1) {
+        // An identifier that is another property's value, as a child's own ID is, says nothing of the missing one.
+        if (missing.size() == 1 && !values.containsValue(identifier)) {
             values.put(missing.getFirst(), identifier);
         }
         return values;

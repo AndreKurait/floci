@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
@@ -13,6 +14,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -47,6 +49,8 @@ import java.util.stream.Stream;
 public final class CfnHandlerAccess {
 
     private static final String HIDDEN_PREFIX = "__Floci";
+    /** What a request names a resource by that may be any one. */
+    private static final String OPEN = "*";
     private static final String TAG_KEYS = "aws:TagKeys";
     private static final String REQUEST_TAG = "aws:RequestTag/";
     private static final List<String> ANY_TAGS = List.of(REQUEST_TAG + "*", TAG_KEYS);
@@ -201,10 +205,14 @@ public final class CfnHandlerAccess {
                 model.put(name, value);
             }
         });
+        List<String> identifier = CfnHandlerRequests.identifier(resourceType);
         Map<String, String> identified = physicalId == null ? Map.of()
-                : identified(CfnHandlerRequests.identifier(resourceType), physicalId, model);
-        List<String> arns = Stream.concat(Stream.ofNullable(physicalId),
-                        model.properties().stream().map(attribute -> attribute.getValue().asString("")))
+                : identified(identifier, physicalId, model, properties);
+        // A physical ID of several parts may have the ARN of what the resource is part of as one of them.
+        Stream<String> parts = physicalId == null ? Stream.empty() : identifier.size() == 1 ? Stream.of(physicalId)
+                : Arrays.stream(physicalId.split("\\|"));
+        List<String> arns = Stream.concat(parts, model.properties().stream()
+                        .map(attribute -> attribute.getValue().asString("")))
                 .filter(AwsArnUtils::isArn).distinct().toList();
         Function<String, JsonNode> known = property -> identified.containsKey(property)
                 ? JsonNodeFactory.instance.stringNode(identified.get(property))
@@ -212,15 +220,37 @@ public final class CfnHandlerAccess {
         needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.parse(arn).service()
                 .equals(need.action().substring(0, need.action().indexOf(':')))).isPresent());
         return anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null,
-                on(need, known).orElse(null), arns, Map.of(), ANY_TAGS), bodies(need, known), region));
+                on(need, known).orElse(null), arns, Map.of(), ANY_TAGS), bodiesOfHeld(need, known), region));
     }
 
     /**
-     * What {@code physicalId} and {@code model} say of the properties of a primary identifier. Whether a physical ID is
-     * the whole identifier is its type's, and the name of a log stream may have the separator in it, so its parts are
-     * taken for the properties only where the model gives one of them too or one is the ARN of the property it is for.
+     * The requests of {@code need} on a resource the stack has. What names what the resource is part of is open where
+     * nothing here tells it: a request without it is on the service's default, as an ECS service on the default
+     * cluster, and the stack may have put the resource elsewhere.
      */
-    private static Map<String, String> identified(List<String> properties, String physicalId, JsonNode model) {
+    private static List<ObjectNode> bodiesOfHeld(Need need, Function<String, JsonNode> properties) {
+        List<ObjectNode> bodies = bodies(need, properties);
+        for (String member : RequestResources.defaulted(need.call())) {
+            bodies.stream().filter(body -> !body.has(member)).forEach(body -> body.put(member, OPEN));
+        }
+        return bodies;
+    }
+
+    /**
+     * What {@code physicalId}, the attributes and the template say of the properties of a primary identifier. Whether a
+     * physical ID is the whole identifier is its type's, and the name of a log stream may have the separator in it, so
+     * its parts are taken for the properties only where one of them is known too or one is the ARN of the property it
+     * is for.
+     */
+    private static Map<String, String> identified(List<String> properties, String physicalId, ObjectNode attributes,
+                                                  Function<String, JsonNode> template) {
+        ObjectNode model = JacksonConfig.jsonMapper().createObjectNode();
+        for (String property : properties) {
+            JsonNode value = attributes.has(property) ? attributes.get(property) : template.apply(property);
+            if (value != null) {
+                model.set(property, value);
+            }
+        }
         Map<String, String> identified = CfnHandlerRequests.identified(properties, physicalId, model);
         // Not every physical ID is the type's primary identifier, so an ARN is none for a name and a name none for one.
         identified.entrySet().removeIf(property -> AwsArnUtils.isArn(property.getValue())
