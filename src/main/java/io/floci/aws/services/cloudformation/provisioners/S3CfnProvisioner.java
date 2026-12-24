@@ -97,6 +97,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * the first back.
      */
     private static final String POLICY_TAKEOVER_ATTR = "__FlociBucketPolicyTakeover";
+    /** Kept with a bucket whose put-back of another resource's policy failed, which a later cleanup makes again. */
+    private static final String OWED_PUT_BACK_NOTE = "policyPutBack";
     private static final String RETENTION_POINTER = "#/ObjectLockConfiguration/Rule/DefaultRetention";
     private static final String BUCKET_OWNER_ENFORCED_CONTROLS = new XmlBuilder()
             .start("OwnershipControls", AwsNamespaces.S3).start("Rule")
@@ -926,14 +928,31 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * bucket whose policy the update wrote over that of another resource of the stack gets the policy of that resource
      * back instead, while it still holds what the update wrote. Always false, so the stack then writes the previous
      * policy: another resource can have overwritten it since.
+     *
+     * <p>A put-back that fails leaves the bucket owed to the next cleanup, which makes it again instead of taking the
+     * policy off a bucket whose own resource never got it back, so a rollback that was skipped does not lose it.
      */
     private boolean takeMovedPolicyBack(StackResource resource, Collection<StackResource> peers) {
-        ReplacementCleanup.rollback(resource, (type, bucketName, region) -> {
-            if (!putBackPolicyOfAnotherResource(resource, bucketName)) {
-                clearBucketPolicy(bucketName, peers);
-            }
-        });
+        try {
+            ReplacementCleanup.rollback(resource, (type, bucketName, region) -> {
+                if (!putBackPolicyOfAnotherResource(resource, bucketName)) {
+                    clearBucketPolicy(bucketName, peers);
+                }
+            });
+        } catch (RuntimeException failure) {
+            keepPutBackOwed(resource);
+            throw failure;
+        }
         return false;
+    }
+
+    /** Names the failed put-back on the bucket the rollback could not leave, for the cleanup that comes after it. */
+    private static void keepPutBackOwed(StackResource resource) {
+        String bucketName = ReplacementCleanup.rollbackDeletes(resource);
+        String taken = resource.getAttributes().get(POLICY_TAKEOVER_ATTR);
+        if (bucketName != null && taken != null) {
+            ReplacementCleanup.note(resource, bucketName, OWED_PUT_BACK_NOTE, taken);
+        }
     }
 
     @Override
@@ -955,12 +974,19 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
         resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         return BUCKET_POLICY.equals(resource.getResourceType())
-                ? ReplacementCleanup.complete(resource, (type, bucketName, region) -> clearBucketPolicy(bucketName, peers))
+                ? ReplacementCleanup.complete(resource, (type, bucketName, region) -> {
+                    if (!putBackOwedPolicy(resource, bucketName)) {
+                        clearBucketPolicy(bucketName, peers);
+                    }
+                })
                 : completeUpdate(resource);
     }
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        if (BUCKET_POLICY.equals(resource.getResourceType())) {
+            return completeUpdate(resource, List.of());
+        }
         if (resource.getAttributes().containsKey(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR)) {
             return new UpdateCleanupResult(true, true, null, 0, null);
         }
@@ -1329,19 +1355,39 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      */
     private boolean putBackPolicyOfAnotherResource(StackResource resource, String bucketName) {
         JsonNode taken = CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR);
-        if (taken == null) {
+        if (taken == null || !isTakeoverOf(taken, bucketName)) {
             return false;
         }
+        boolean restore = putBackTakenPolicy(taken, bucketName);
+        resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
+        return restore;
+    }
+
+    /**
+     * As {@link #putBackPolicyOfAnotherResource}, for the put-back an earlier rollback of {@code resource} could not
+     * make and left with {@code bucketName}. A failure propagates, so the bucket stays owed and is not cleared.
+     */
+    private boolean putBackOwedPolicy(StackResource resource, String bucketName) {
+        String owed = ReplacementCleanup.noted(resource, bucketName, OWED_PUT_BACK_NOTE);
+        if (owed == null) {
+            return false;
+        }
+        JsonNode taken = MAPPER.readTree(owed);
+        return isTakeoverOf(taken, bucketName) && putBackTakenPolicy(taken, bucketName);
+    }
+
+    /** A record of another bucket is not this one's. */
+    private static boolean isTakeoverOf(JsonNode taken, String bucketName) {
         String recorded = CfnRollback.snapshotText(taken, "bucket");
-        if (recorded != null && !recorded.equals(bucketName)) {
-            return false;
-        }
+        return recorded == null || recorded.equals(bucketName);
+    }
+
+    private boolean putBackTakenPolicy(JsonNode taken, String bucketName) {
         s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
         boolean restore = holdsPolicyOfTheCreate(bucketName, CfnRollback.snapshotText(taken, "wrote"));
         if (restore) {
             s3Service.putBucketPolicy(bucketName, CfnRollback.snapshotText(taken, "previous"));
         }
-        resource.getAttributes().remove(POLICY_TAKEOVER_ATTR);
         return restore;
     }
 
