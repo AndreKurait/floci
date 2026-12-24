@@ -67,7 +67,8 @@ class EksClusterNodeInstanceIntegrationTest {
 
     @Test
     void clusterNodeInstancesAreExposedThroughEc2QueryApi() {
-        String account = "123456789012";
+        // An account of the test's own: the first DescribeInstances names no instance.
+        String account = "731000000213";
         String clusterName = "node-exp-" + UUID.randomUUID().toString().substring(0, 8);
         Cluster cluster = new Cluster();
         cluster.setName(clusterName);
