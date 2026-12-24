@@ -49,6 +49,13 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return rds.findStoredArn(type, names, region);
     }
 
+    /** A name that fills a DB snapshot's ARN is a DB snapshot's; {@link #find} looks for a cluster's snapshot too. */
+    @Override
+    public Optional<String> findByVariables(String type, Map<String, String> variables, String region) {
+        return RdsResourceType.DB_SNAPSHOT.stem().equals(type) ? Optional.empty()
+                : StoredResourceArns.super.findByVariables(type, variables, region);
+    }
+
     @Override
     public List<String> through(String member, String value, String region) {
         return "ExportTaskIdentifier".equals(member)

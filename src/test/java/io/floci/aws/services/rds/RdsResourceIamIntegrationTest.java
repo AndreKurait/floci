@@ -640,6 +640,37 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"aurora-postgresql", "docdb", "neptune"})
+    void aDbSnapshotIsCheckedAsItselfBesideAClusterSnapshotOfItsName(String engine) {
+        String name = "iam-snapshot-" + UUID.randomUUID().toString().substring(0, 8);
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            create(root, "db", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "db", name));
+            String snapshot = create(root, "snapshot", name, "us-east-1", "team-a");
+            deleteAfterwards(client -> delete(client, "snapshot", name));
+            String cluster = name + "-cluster";
+            root.createDBCluster(r -> r.dbClusterIdentifier(cluster).engine(engine)
+                    .masterUsername("neptune".equals(engine) ? null : "admin")
+                    .masterUserPassword("neptune".equals(engine) ? null : "Password12345"));
+            deleteAfterwards(client -> delete(client, "cluster", cluster));
+            String clusterSnapshot = root.createDBClusterSnapshot(r -> r.dbClusterIdentifier(cluster)
+                    .dbClusterSnapshotIdentifier(name)).dbClusterSnapshot().dbClusterSnapshotArn();
+            deleteAfterwards(client -> client.deleteDBClusterSnapshot(r -> r.dbClusterSnapshotIdentifier(name)));
+            try (RdsClient limited = deniedOn(snapshot)) {
+                denied(() -> modify(limited, "snapshot", name, "us-east-1"));
+                denied(() -> limited.copyDBSnapshot(r -> r.sourceDBSnapshotIdentifier(name)
+                        .targetDBSnapshotIdentifier(name + "-copy")));
+                denied(() -> limited.restoreDBInstanceFromDBSnapshot(r -> r.dbSnapshotIdentifier(name)
+                        .dbInstanceIdentifier(name + "-restored")));
+                denied(() -> delete(limited, "snapshot", name));
+            }
+            try (RdsClient limited = deniedOn(clusterSnapshot)) {
+                modify(limited, "snapshot", name, "us-east-1");
+            }
+        }
+    }
+
     @Test
     void aDescribeInAnotherLetterCaseIsCheckedAsTheResourceItFinds() {
         String name = "Iam-Describe-" + UUID.randomUUID().toString().substring(0, 8);
