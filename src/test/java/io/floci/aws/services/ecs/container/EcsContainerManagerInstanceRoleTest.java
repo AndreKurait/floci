@@ -17,6 +17,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerInstance;
 import io.floci.aws.services.ecs.model.EcsTask;
+import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -45,6 +46,7 @@ import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -90,6 +92,7 @@ class EcsContainerManagerInstanceRoleTest {
     private EcsContainerManager manager;
     private ContainerLifecycleManager lifecycleManager;
     private DockerClient dockerClient;
+    private LaunchedContainerAwsEnv awsEnv;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -120,7 +123,7 @@ class EcsContainerManagerInstanceRoleTest {
         when(config.services().ecs().additionalDockerNetworks()).thenReturn(Optional.empty());
         when(config.services().ecs().taskRoleCredentials().enabled()).thenReturn(false);
 
-        LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
+        awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(anyString(), any(), any())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=eu-west-1", "AWS_REGION=eu-west-1",
                 "AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test",
@@ -295,6 +298,36 @@ class EcsContainerManagerInstanceRoleTest {
 
         assertTrue(env().contains("AWS_ACCESS_KEY_ID=test"), env().toString());
         assertEquals(404, get("/latest/meta-data/iam/security-credentials/", null).statusCode());
+    }
+
+    // Catches: a stand-in for the metadata service in the same task that the SDK of its neighbour never asks.
+    @Test
+    void aContainerWhoseTaskDefinitionNamesAMetadataServiceIsNotKeptFromAskingIt() {
+        when(awsEnv.sdkBaselineEnv(anyString(), any(), any()))
+                .thenReturn(List.of("AWS_REGION=eu-west-1", LaunchedContainerAwsEnv.NO_INSTANCE_METADATA));
+        KeyValuePair standIn = new KeyValuePair("AWS_EC2_METADATA_SERVICE_ENDPOINT", "http://127.0.0.1:1080");
+
+        assertTrue(envWithoutAnInstance().contains("AWS_EC2_METADATA_DISABLED=true"));
+
+        List<String> named = envWithoutAnInstance(standIn);
+        assertTrue(named.contains("AWS_EC2_METADATA_SERVICE_ENDPOINT=http://127.0.0.1:1080"), named.toString());
+        assertTrue(named.stream().noneMatch(kv -> kv.startsWith("AWS_EC2_METADATA_DISABLED=")), named.toString());
+
+        List<String> refused = envWithoutAnInstance(standIn, new KeyValuePair("AWS_EC2_METADATA_DISABLED", "true"));
+        assertTrue(refused.contains("AWS_EC2_METADATA_DISABLED=true"), refused.toString());
+    }
+
+    /** What a container with this environment of its own gets in a task on no container instance, as on Fargate. */
+    private List<String> envWithoutAnInstance(KeyValuePair... own) {
+        EcsTask task = task(UUID.randomUUID().toString().replace("-", ""), null);
+        task.setEc2InstanceId(null);
+        TaskDefinition definition = taskDefinition(null);
+        definition.getContainerDefinitions().getFirst().setEnvironment(List.of(own));
+        manager.startTask(task, definition, null, "eu-west-1");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> envs = ArgumentCaptor.forClass(List.class);
+        verify(builder, atLeastOnce()).withEnv(envs.capture());
+        return envs.getAllValues().getLast();
     }
 
     private List<String> env() {
