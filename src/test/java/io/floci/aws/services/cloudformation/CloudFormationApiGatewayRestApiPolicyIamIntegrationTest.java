@@ -18,6 +18,8 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
 import java.net.URI;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -42,7 +44,8 @@ class CloudFormationApiGatewayRestApiPolicyIamIntegrationTest {
     private static final String ACCOUNT = "741681410047";
     private static final Region REGION = Region.US_EAST_1;
     private static final String ACTION = "apigateway:UpdateRestApiPolicy";
-    private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    private static final String STACKS = Stream.of("cloudformation:*", "apigateway:POST", "apigateway:PATCH",
+            "apigateway:DELETE").map(action -> statement("Allow", action, "*")).collect(Collectors.joining(","));
     private static final String POLICY = """
             {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "execute-api:Invoke",
              "Principal": "*", "Resource": "execute-api:/*"}]}""";

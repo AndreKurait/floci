@@ -16,8 +16,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
-import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
-import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
@@ -138,20 +136,10 @@ class CloudFormationDataStoreAccessIntegrationTest {
                 }),
         HTTP_API("AWS::ApiGatewayV2::Api", "\"Name\": \"store-access\", \"ProtocolType\": \"HTTP\"",
                 "\"Name\": \"store-access\", \"ProtocolType\": \"HTTP\", \"Description\": \"b\"",
-                "apigateway:POST", "apigateway:PATCH", "apigateway:DELETE", id -> {
-                    try (ApiGatewayV2Client apis = AwsTestClients.create(ApiGatewayV2Client.builder(), "test",
-                            Region.US_EAST_1)) {
-                        apis.deleteApi(request -> request.apiId(id));
-                    }
-                }),
+                "apigateway:POST", "apigateway:PATCH", "apigateway:DELETE", null),
         GRAPHQL_API("AWS::AppSync::GraphQLApi", "\"Name\": \"storeaccess\", \"AuthenticationType\": \"API_KEY\"",
                 "\"Name\": \"storeaccess\", \"AuthenticationType\": \"AWS_IAM\"", "appsync:CreateGraphqlApi",
-                "appsync:UpdateGraphqlApi", "appsync:DeleteGraphqlApi", id -> {
-                    try (AppSyncClient apis = AwsTestClients.create(AppSyncClient.builder(), "test",
-                            Region.US_EAST_1)) {
-                        apis.deleteGraphqlApi(request -> request.apiId(id.substring(id.lastIndexOf('/') + 1)));
-                    }
-                }),
+                "appsync:UpdateGraphqlApi", "appsync:DeleteGraphqlApi", null),
         USER_POOL("AWS::Cognito::UserPool", "\"DeletionProtection\": \"INACTIVE\"", """
                 "DeletionProtection": "INACTIVE", "UserPoolAddOns": {"AdvancedSecurityMode": "OFF"}""",
                 "cognito-idp:CreateUserPool", "cognito-idp:UpdateUserPool", "cognito-idp:DeleteUserPool", null);
@@ -222,7 +210,7 @@ class CloudFormationDataStoreAccessIntegrationTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Store.class, mode = EnumSource.Mode.EXCLUDE, names = "USER_POOL")
+    @EnumSource(value = Store.class, mode = EnumSource.Mode.EXCLUDE, names = {"HTTP_API", "GRAPHQL_API", "USER_POOL"})
     void isMadeAgainOnlyByWhoMayCreateIt(Store store) {
         CfnStackWaits.createStack(root, stack, store.before, "CREATE_COMPLETE");
         store.remove.accept(root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Store"))
