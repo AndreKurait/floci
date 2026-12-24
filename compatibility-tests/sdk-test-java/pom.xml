@@ -90,6 +90,10 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
+            <artifactId>acmpca</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
             <artifactId>amp</artifactId>
         </dependency>
         <dependency>
@@ -325,6 +329,11 @@
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>inspector2</artifactId>
         </dependency>
+        <!-- Amazon Inspector Scan client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>inspectorscan</artifactId>
+        </dependency>
         <!-- AWS Security Hub client -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -414,6 +423,11 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesis</artifactId>
+        </dependency>
+        <!-- Sync HTTP client: explicit local RDS response deadline -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>apache-client</artifactId>
         </dependency>
         <!-- Kinesis Video Streams client -->
         <dependency>

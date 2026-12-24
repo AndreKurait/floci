@@ -16,6 +16,7 @@ import io.floci.aws.services.iam.StsCloudTrailEvents;
 import io.floci.aws.services.iam.StsQueryHandler;
 import io.floci.aws.services.neptune.NeptuneQueryHandler;
 import io.floci.aws.services.neptune.NeptuneService;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsQueryHandler;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.redshift.RedshiftQueryHandler;
@@ -23,6 +24,7 @@ import io.floci.aws.services.ses.SesQueryHandler;
 import io.floci.aws.services.sns.SnsQueryHandler;
 import io.floci.aws.services.sqs.SqsQueryHandler;
 import io.smallrye.common.annotation.RunOnVirtualThread;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
@@ -33,12 +35,15 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,6 +68,8 @@ public class AwsQueryController {
     static final String QUERY_GET_PATH = "/_query";
 
     private static final Logger LOG = Logger.getLogger(AwsQueryController.class);
+    /** In-flight creates share one identifier space, including before a backend has finished starting. */
+    private static final Set<String> FAMILY_CREATES = ConcurrentHashMap.newKeySet();
 
     private final CloudFormationQueryHandler cloudFormationQueryHandler;
     private final ElastiCacheQueryHandler elastiCacheQueryHandler;
@@ -72,6 +79,7 @@ public class AwsQueryController {
     private final DocDbQueryHandler docDbQueryHandler;
     private final DocDbService docDbService;
     private final RdsService rdsService;
+    private final RdsFamilyIdentifiers familyIdentifiers;
     /** ARNs already reported as held by both services, so the warning is logged once each. */
     private final Set<String> reportedArnCollisions = ConcurrentHashMap.newKeySet();
     private final SqsQueryHandler sqsQueryHandler;
@@ -90,6 +98,7 @@ public class AwsQueryController {
     private final RedshiftQueryHandler redshiftQueryHandler;
     private final AwsQueryServiceResolver serviceResolver;
     private final RegionResolver regionResolver;
+    private final Instance<StoredResourceArns> storedResourceArns;
 
     @Inject
     public AwsQueryController(CloudFormationQueryHandler cloudFormationQueryHandler,
@@ -100,6 +109,7 @@ public class AwsQueryController {
                               DocDbQueryHandler docDbQueryHandler,
                               DocDbService docDbService,
                               RdsService rdsService,
+                              RdsFamilyIdentifiers familyIdentifiers,
                               SqsQueryHandler sqsQueryHandler, SnsQueryHandler snsQueryHandler,
                               SesQueryHandler sesQueryHandler,
                               IamQueryHandler iamQueryHandler, StsQueryHandler stsQueryHandler,
@@ -113,7 +123,8 @@ public class AwsQueryController {
                               ElasticBeanstalkQueryHandler elasticBeanstalkQueryHandler,
                               RedshiftQueryHandler redshiftQueryHandler,
                               AwsQueryServiceResolver serviceResolver,
-                              RegionResolver regionResolver) {
+                              RegionResolver regionResolver,
+                              Instance<StoredResourceArns> storedResourceArns) {
         this.cloudFormationQueryHandler = cloudFormationQueryHandler;
         this.elastiCacheQueryHandler = elastiCacheQueryHandler;
         this.rdsQueryHandler = rdsQueryHandler;
@@ -122,6 +133,7 @@ public class AwsQueryController {
         this.docDbQueryHandler = docDbQueryHandler;
         this.docDbService = docDbService;
         this.rdsService = rdsService;
+        this.familyIdentifiers = familyIdentifiers;
         this.sqsQueryHandler = sqsQueryHandler;
         this.snsQueryHandler = snsQueryHandler;
         this.sesQueryHandler = sesQueryHandler;
@@ -138,6 +150,7 @@ public class AwsQueryController {
         this.redshiftQueryHandler = redshiftQueryHandler;
         this.serviceResolver = serviceResolver;
         this.regionResolver = regionResolver;
+        this.storedResourceArns = storedResourceArns;
     }
 
     @POST
@@ -190,15 +203,91 @@ public class AwsQueryController {
         return response;
     }
 
+    /**
+     * The request with each name its service stores in lower case given as it is stored, so that every handler finds
+     * the resource whatever letters the request names it in ({@link RequestResources#storedNames}).
+     */
+    private MultivaluedMap<String, String> withStoredNames(String service, MultivaluedMap<String, String> formParams,
+                                                           String region) {
+        String namespace = switch (service) {
+            case "rds", "docdb", "neptune" -> "rds";
+            case "elasticache" -> service;
+            default -> null;
+        };
+        if (namespace == null) {
+            return formParams;
+        }
+        Map<String, String> form = new HashMap<>();
+        formParams.keySet().forEach(parameter -> form.put(parameter, formParams.getFirst(parameter)));
+        StoredResourceArns stored = storedResourceArns.stream()
+                .filter(candidate -> namespace.equals(candidate.namespace())).findFirst().orElse(null);
+        // Copies the lists too, so that the request keeps the letters it came in.
+        MultivaluedMap<String, String> named = new MultivaluedHashMap<>(formParams);
+        RequestResources.storedNames(namespace, form, regionResolver.partitionForRegion(region), region,
+                regionResolver.getAccountId(), stored).forEach(named::putSingle);
+        return named;
+    }
+
     private Response dispatchToHandler(String service, String action,
-                                       MultivaluedMap<String, String> formParams,
+                                       MultivaluedMap<String, String> request,
                                        String authorization, String region) {
+        MultivaluedMap<String, String> formParams = withStoredNames(service, request, region);
+        if (Set.of("rds", "docdb", "neptune").contains(service)) {
+            String member = switch (action) {
+                case "CreateDBClusterSnapshot" -> "DBClusterSnapshotIdentifier";
+                case "CreateDBCluster", "RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime" ->
+                        "DBClusterIdentifier";
+                case "ModifyDBCluster" -> "NewDBClusterIdentifier";
+                case "CreateDBInstance", "CreateDBInstanceReadReplica", "RestoreDBInstanceFromDBSnapshot" ->
+                        "DBInstanceIdentifier";
+                case "RestoreDBInstanceToPointInTime" -> "TargetDBInstanceIdentifier";
+                case "ModifyDBInstance" -> "NewDBInstanceIdentifier";
+                default -> null;
+            };
+            String identifier = member == null ? null : formParams.getFirst(member);
+            if (identifier != null && !identifier.isBlank()) {
+                String existsCode = member.contains("Snapshot") ? "DBClusterSnapshotAlreadyExistsFault"
+                        : member.contains("Cluster") ? "DBClusterAlreadyExistsFault" : "DBInstanceAlreadyExists";
+                String identity = regionResolver.getAccountId() + "/" + region + "/"
+                        + existsCode + "/" + identifier.toLowerCase(Locale.ROOT);
+                if (!FAMILY_CREATES.add(identity)) {
+                    return xmlErrorResponse(existsCode, "The identifier is already being created.", 400);
+                }
+                try {
+                    return dispatchOwnedIdentifier(service, action, formParams, request, authorization, region);
+                } finally {
+                    FAMILY_CREATES.remove(identity);
+                }
+            }
+        }
+        return dispatchOwnedIdentifier(service, action, formParams, request, authorization, region);
+    }
+
+    private Response dispatchOwnedIdentifier(String service, String action,
+                                             MultivaluedMap<String, String> formParams,
+                                             MultivaluedMap<String, String> request,
+                                             String authorization, String region) {
+        if (Set.of("rds", "docdb", "neptune").contains(service)) {
+            Response ambiguity = ambiguousSnapshotFamily(action, formParams, region);
+            if (ambiguity != null) {
+                return ambiguity;
+            }
+        }
+        String version = formParams.getFirst("Version");
+        if ("monitoring".equals(service) && version != null
+                && !("2009-05-15".equals(version)
+                    ? Set.of("ListMetrics", "GetMetricStatistics").contains(action)
+                    : QUERY_SERVICES.stream().anyMatch(candidate -> candidate.name().equals(service)
+                        && candidate.apiVersions().contains(version) && candidate.actions().contains(action)))) {
+            return xmlErrorResponse("InvalidAction", "Could not find operation " + action + " for version "
+                    + version, 404);
+        }
         return switch (service) {
-            case "sqs" -> sqsQueryHandler.handle(action, formParams, region);
-            case "sns" -> snsQueryHandler.handle(action, formParams, region);
+            case "sqs" -> sqsQueryHandler.handle(action, formParams, region, authorization);
+            case "sns" -> snsQueryHandler.handle(action, formParams, region, authorization);
             case "iam" -> iamQueryHandler.handle(action, formParams, authorization);
             case "sts" -> stsQueryHandler.handle(action, formParams);
-            case "elasticache" -> elastiCacheQueryHandler.handle(action, formParams, region);
+            case "elasticache" -> elastiCacheQueryHandler.handle(action, formParams, request, region);
             case "rds" -> {
                 // Neptune signs requests with "rds" credential scope (same wire protocol).
                 // Route to Neptune when Engine=neptune (create ops), when the cluster/instance
@@ -208,14 +297,16 @@ public class AwsQueryController {
                 String clusterId = formParams.getFirst("DBClusterIdentifier");
                 String instanceId = formParams.getFirst("DBInstanceIdentifier");
 
-                Response identifierClash = rdsAlreadyHoldsIdentifier(action, formParams, region);
-                if (identifierClash != null) {
-                    yield identifierClash;
-                }
+                requireFreeIdentifier(action, formParams, region);
 
                 if ("neptune".equalsIgnoreCase(engine)
                         || neptuneService.hasCluster(clusterId)
                         || neptuneService.hasInstance(instanceId)
+                        || ("CreateDBClusterSnapshot".equals(action)
+                                && neptuneService.findSnapshotSource(clusterId).isPresent())
+                        || (!"CreateDBClusterSnapshot".equals(action)
+                                && neptuneService.hasClusterSnapshot(formParams.getFirst("DBClusterSnapshotIdentifier")))
+                        || neptuneService.hasClusterSnapshot(formParams.getFirst("SnapshotIdentifier"))
                         || neptuneService.hasResourceWithArn(formParams.getFirst("ResourceName"))) {
                     yield neptuneQueryHandler.handle(action, formParams);
                 }
@@ -231,22 +322,22 @@ public class AwsQueryController {
                        || namesDocDbResource(formParams.getFirst("ResourceName"), region)) {
                         yield docDbQueryHandler.handle(action, formParams);
                 }
-                yield rdsQueryHandler.handle(action, formParams, region);
+                yield rdsQueryHandler.handle(action, formParams, region, authorization);
             }
-            case "neptune" -> isFamilyListing(action, formParams)
-                    ? rdsQueryHandler.handle(action, formParams, region)
-                    : neptuneQueryHandler.handle(action, formParams);
+            case "neptune" -> {
+                requireFreeIdentifier(action, formParams, region);
+                yield isFamilyListing(action, formParams)
+                        ? rdsQueryHandler.handle(action, formParams, region, authorization)
+                        : neptuneQueryHandler.handle(action, formParams);
+            }
             case "docdb" -> {
                 // The same check as on the rds scope: DocumentDB is reachable under either, and a
                 // create that skipped it here would put a second record under an ARN RDS owns.
-                Response clash = rdsAlreadyHoldsIdentifier(action, formParams, region);
-                if (clash != null) {
-                    yield clash;
-                }
+                requireFreeIdentifier(action, formParams, region);
                 // The list form answers for the whole RDS family on either endpoint; the RDS
                 // handler assembles it from both stores.
                 if (isFamilyListing(action, formParams)) {
-                    yield rdsQueryHandler.handle(action, formParams, region);
+                    yield rdsQueryHandler.handle(action, formParams, region, authorization);
                 }
                 yield docDbQueryHandler.handle(action, formParams);
             }
@@ -254,7 +345,7 @@ public class AwsQueryController {
             case "monitoring" -> cloudWatchMetricsQueryHandler.handle(action, formParams, region);
             case "cloudformation" -> cloudFormationQueryHandler.handle(action, formParams, region);
             case "cognito-idp" -> handleCognitoQuery(action, formParams, region);
-            case "ec2" -> ec2QueryHandler.handle(action, formParams, region);
+            case "ec2" -> ec2QueryHandler.handle(action, formParams, region, authorization);
             case "elasticloadbalancing" -> isElbClassicRequest(action, formParams)
                     ? elbClassicQueryHandler.handle(action, formParams, region)
                     : elbV2QueryHandler.handle(action, formParams, region);
@@ -314,40 +405,75 @@ public class AwsQueryController {
     }
 
     /**
-     * The AlreadyExists answer when a create names an identifier RDS already holds here, or null.
+     * Refuses a create naming an identifier one of the three services already holds here.
      *
      * <p>One identifier space covers the whole RDS family: a live account refuses to create an
      * Aurora cluster named like an existing DocumentDB one. Answering that way is what stops two
      * services holding one identifier in one region, which no ARN could then tell apart — so the
-     * check has to run on every route that reaches DocumentDB, not only the {@code rds} scope.
+     * check has to run on every route that reaches them, not only the {@code rds} scope.
      *
      * <p>Only the identifier being created is checked: {@code CreateDBInstance} names its parent
-     * cluster too, and that cluster existing in RDS is the normal case rather than a clash. The
-     * restores create a cluster and {@code CreateDBClusterSnapshot} a snapshot, so those identifiers
-     * are checked against both stores, which share one cluster and cluster-snapshot ARN space.
+     * cluster too, and that cluster existing in RDS is the normal case rather than a clash. A modify that
+     * renames is checked the same way for the name it gives.
      */
-    private Response rdsAlreadyHoldsIdentifier(String action,
-                                               MultivaluedMap<String, String> formParams,
-                                               String region) {
-        if ("CreateDBCluster".equals(action) && rdsService.hasClusterOrInstance(
-                formParams.getFirst("DBClusterIdentifier"), null, region)) {
-            return xmlErrorResponse("DBClusterAlreadyExistsFault", "DB Cluster already exists", 400);
+    private void requireFreeIdentifier(String action, MultivaluedMap<String, String> formParams, String region) {
+        switch (action) {
+            case "CreateDBCluster", "RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime" ->
+                    familyIdentifiers.requireFreeCluster(formParams.getFirst("DBClusterIdentifier"), region);
+            case "CreateDBInstance", "CreateDBInstanceReadReplica", "RestoreDBInstanceFromDBSnapshot" ->
+                    familyIdentifiers.requireFreeInstance(formParams.getFirst("DBInstanceIdentifier"), region);
+            case "RestoreDBInstanceToPointInTime" ->
+                    familyIdentifiers.requireFreeInstance(formParams.getFirst("TargetDBInstanceIdentifier"), region);
+            case "ModifyDBCluster" ->
+                    familyIdentifiers.requireClusterRename(formParams.getFirst("DBClusterIdentifier"),
+                            formParams.getFirst("NewDBClusterIdentifier"), region);
+            case "ModifyDBInstance" ->
+                    familyIdentifiers.requireInstanceRename(formParams.getFirst("DBInstanceIdentifier"),
+                            formParams.getFirst("NewDBInstanceIdentifier"), region);
+            case "CreateDBClusterSnapshot" -> {
+                String snapshotId = formParams.getFirst("DBClusterSnapshotIdentifier");
+                if (rdsService.hasClusterSnapshot(snapshotId, region)
+                        || docDbService.hasClusterSnapshot(snapshotId, region)
+                        || neptuneService.hasClusterSnapshot(snapshotId)) {
+                    throw new AwsException("DBClusterSnapshotAlreadyExistsFault",
+                            "DB cluster snapshot " + snapshotId + " already exists.", 400);
+                }
+            }
+            default -> {
+            }
         }
-        if ("CreateDBInstance".equals(action) && rdsService.hasClusterOrInstance(
-                null, formParams.getFirst("DBInstanceIdentifier"), region)) {
-            return xmlErrorResponse("DBInstanceAlreadyExists", "DB Instance already exists", 400);
-        }
-        if ("RestoreDBClusterFromSnapshot".equals(action) || "RestoreDBClusterToPointInTime".equals(action)) {
-            String clusterId = formParams.getFirst("DBClusterIdentifier");
-            if (rdsService.hasClusterOrInstance(clusterId, null, region) || docDbService.hasCluster(clusterId, region)) {
-                return xmlErrorResponse("DBClusterAlreadyExistsFault", "DB Cluster already exists", 400);
+    }
+
+    /** A shared RDS ARN cannot select a family when legacy stores contain the same snapshot. */
+    private Response ambiguousSnapshotFamily(String action, MultivaluedMap<String, String> params, String region) {
+        String identifier = switch (action) {
+            case "DeleteDBClusterSnapshot", "DescribeDBClusterSnapshots" ->
+                    params.getFirst("DBClusterSnapshotIdentifier");
+            case "RestoreDBClusterFromSnapshot" -> params.getFirst("SnapshotIdentifier");
+            case "ListTagsForResource", "AddTagsToResource", "RemoveTagsFromResource" ->
+                    params.getFirst("ResourceName");
+            default -> null;
+        };
+        if (identifier != null && !identifier.isBlank()) {
+            int owners = (rdsService.hasClusterSnapshot(identifier, region) ? 1 : 0)
+                    + (docDbService.hasClusterSnapshot(identifier, region) ? 1 : 0)
+                    + (neptuneService.hasClusterSnapshot(identifier) ? 1 : 0);
+            if (owners > 1) {
+                return xmlErrorResponse("InvalidParameterCombination",
+                        "The snapshot identifier is ambiguous across RDS-family stores.", 400);
             }
         }
         if ("CreateDBClusterSnapshot".equals(action)) {
-            String snapshotId = formParams.getFirst("DBClusterSnapshotIdentifier");
-            if (rdsService.hasClusterSnapshot(snapshotId, region) || docDbService.hasClusterSnapshot(snapshotId, region)) {
-                return xmlErrorResponse("DBClusterSnapshotAlreadyExistsFault",
-                        "DB cluster snapshot " + snapshotId + " already exists.", 400);
+            String source = params.getFirst("DBClusterIdentifier");
+            if (source != null && !source.isBlank()) {
+                boolean ofRds = rdsService.hasClusterOrInstance(source, null, region)
+                        || rdsService.hasClusterOrInstance(source.toLowerCase(Locale.ROOT), null, region);
+                int owners = (ofRds ? 1 : 0) + (docDbService.hasCluster(source, region) ? 1 : 0)
+                        + (neptuneService.findSnapshotSource(source).isPresent() ? 1 : 0);
+                if (owners > 1) {
+                    return xmlErrorResponse("InvalidParameterCombination",
+                            "The source cluster identifier is ambiguous across RDS-family stores.", 400);
+                }
             }
         }
         return null;
@@ -448,6 +574,7 @@ public class AwsQueryController {
         Set<String> actions = switch (version) {
             case "2009-05-15" -> Set.of("ListMetrics", "GetMetricStatistics");
             case CLOUDWATCH_API_VERSION -> QueryServiceModels.of("monitoring").operations();
+            case "2013-01-16" -> QueryServiceModels.legacyCloudWatchOperations();
             default -> Set.of();
         };
         if (!actions.contains(action)) {
@@ -514,11 +641,13 @@ public class AwsQueryController {
             QueryService.modeled("elasticache", "ValidateIamAuthToken"),
             QueryService.modeled("rds"),
             QueryService.modeled("monitoring"),
+            new QueryService("monitoring", Set.of("2013-01-16"),
+                    QueryServiceModels.legacyCloudWatchOperations(), Map.of()),
             QueryService.modeled("cloudformation"),
             QueryService.modeled("email"),
             new QueryService("cognito-idp", Set.of(), COGNITO_ACTIONS, Map.of()),
             QueryService.modeled("ec2"),
-            QueryService.modeled("elasticloadbalancing"),
+            QueryService.modeled("elasticloadbalancing", "DescribeProvisionedCapacity"),
             QueryService.modeled("autoscaling"),
             QueryService.modeled("elasticbeanstalk"),
             QueryService.modeled("redshift"),
@@ -540,6 +669,8 @@ public class AwsQueryController {
             Map.entry("DescribeSnapshots", "ec2"),
             // ElastiCache defines it too, but Floci's ElastiCache does not serve it.
             Map.entry("CopySnapshot", "ec2"),
+            Map.entry("CreateSnapshot", "ec2"),
+            Map.entry("DeleteSnapshot", "ec2"),
             Map.entry("DescribeAccountLimits", "elasticloadbalancing"),
             Map.entry("CreateIntegration", "redshift"),
             Map.entry("DeleteIntegration", "redshift"),

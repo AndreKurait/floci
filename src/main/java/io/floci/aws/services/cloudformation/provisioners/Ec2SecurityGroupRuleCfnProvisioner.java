@@ -4,18 +4,23 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
+import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collection;
@@ -25,6 +30,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -32,7 +39,7 @@ import java.util.stream.Stream;
  * {@code AWS::EC2::SecurityGroupIngress} and {@code AWS::EC2::SecurityGroupEgress} (issue #1992).
  *
  * <p>The rule-object to {@link IpPermission} mapping lives here as
- * {@link #toIpPermission(JsonNode, CloudFormationTemplateEngine)} because the inline
+ * {@link #toIpPermission(JsonNode, ProvisionContext)} because the inline
  * {@code SecurityGroupIngress}/{@code SecurityGroupEgress} properties of
  * {@code AWS::EC2::SecurityGroup} take the same shape. {@link Ec2SecurityGroupCfnProvisioner}
  * provisions the group and calls this method, so there is one mapping rather than two.
@@ -40,21 +47,80 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisioner {
 
+    private static final String GROUP = "AWS::EC2::SecurityGroup";
     private static final String INGRESS = "AWS::EC2::SecurityGroupIngress";
     private static final String EGRESS = "AWS::EC2::SecurityGroupEgress";
+    private static final Set<String> COMMON_PROPERTIES =
+            Set.of("CidrIp", "CidrIpv6", "Description", "FromPort", "GroupId", "IpProtocol", "ToPort");
+    private static final Set<String> INGRESS_PROPERTIES =
+            Set.of("GroupName", "SourcePrefixListId", "SourceSecurityGroupId",
+                    "SourceSecurityGroupName", "SourceSecurityGroupOwnerId");
+    private static final Set<String> EGRESS_PROPERTIES =
+            Set.of("DestinationPrefixListId", "DestinationSecurityGroupId");
     /** The description an in-place update replaced, for {@link #rollbackUpdate} to put back. */
     static final String DESCRIPTION_SNAPSHOT_ATTR = "__FlociSgRuleDescription";
 
     private final Ec2Service ec2Service;
+    private final CfnResourceAccess access;
+    /**
+     * The stack of each rule that a resource made since the start. Resources that are created side by side do not see
+     * each other's attributes, so the one that repeats a rule of its stack learns it here.
+     */
+    private final Map<String, String> stackByRuleId = new ConcurrentHashMap<>();
+    /** Held from a rule's creation until its stack is noted, so whoever meets the rule finds its stack too. */
+    private final StripedLocks ruleCreation = new StripedLocks(64);
 
     @Inject
-    public Ec2SecurityGroupRuleCfnProvisioner(Ec2Service ec2Service) {
+    public Ec2SecurityGroupRuleCfnProvisioner(Ec2Service ec2Service, CfnResourceAccess access) {
         this.ec2Service = ec2Service;
+        this.access = access;
     }
 
     @Override
     public Set<String> resourceTypes() {
         return Set.of(INGRESS, EGRESS);
+    }
+
+    @Override
+    public Set<String> importIdentifiers(String resourceType) {
+        return Set.of("Id");
+    }
+
+    @Override
+    public void importResource(StackResource resource, JsonNode properties, Map<String, String> identifiers,
+                               ProvisionContext ctx) {
+        boolean egress = EGRESS.equals(resource.getResourceType());
+        properties = importProperties(properties, egress, ctx.engine());
+        if (!properties.hasNonNull("IpProtocol")
+                || (!properties.hasNonNull("GroupId") && (egress || !properties.hasNonNull("GroupName")))) {
+            throw new AwsException("ValidationError", "A security group rule requires IpProtocol and a group", 400);
+        }
+        toIpPermission(properties, ctx);
+        String id = identifiers.get("Id");
+        SecurityGroupRule rule = ec2Service.describeSecurityGroupRules(ctx.region(), List.of(), List.of(id)).stream()
+                .filter(candidate -> candidate.isEgress() == egress).findFirst().orElseThrow(() ->
+                        new AwsException("ValidationError", "Security group rule " + id + " does not exist", 400));
+        resource.setPhysicalId(rule.getSecurityGroupRuleId());
+        resource.getAttributes().put("Id", rule.getSecurityGroupRuleId());
+    }
+
+    private JsonNode importProperties(JsonNode properties, boolean egress, CloudFormationTemplateEngine engine) {
+        Set<String> directionProperties = egress ? EGRESS_PROPERTIES : INGRESS_PROPERTIES;
+        CfnPropertyTypes.Reader reader = new CfnPropertyTypes.Reader(engine);
+        ObjectNode resolved = JsonNodeFactory.instance.objectNode();
+        for (Map.Entry<String, JsonNode> property : properties.properties()) {
+            String key = property.getKey();
+            if (!COMMON_PROPERTIES.contains(key) && !directionProperties.contains(key)) {
+                throw new AwsException("ValidationError", "Unsupported security group rule property " + key, 400);
+            }
+            String shape = "FromPort".equals(key) || "ToPort".equals(key) ? "Integer" : "String";
+            JsonNode value = reader.read("/" + key, property.getValue(), shape);
+            if (value != null) {
+                resolved.set(key, value);
+            }
+        }
+        reader.finish();
+        return resolved;
     }
 
     @Override
@@ -67,30 +133,49 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         };
 
         String groupId = resolveGroupId(props, ctx);
-        IpPermission perm = toIpPermission(props, ctx.engine());
+        IpPermission perm = toIpPermission(props, ctx);
 
-        // UpdateStack re-executes every resource with the physical id it got at create time, and the
-        // authorize APIs are append-only, so the rule the previous execution created has to go:
-        // otherwise an unchanged rule doubles up on the group, and a changed one leaves its old
-        // permission behind. These resources are immutable in CloudFormation — every property change
-        // is a replacement — so the update semantics are authorize-then-revoke.
-        //
-        // Authorize first, revoke second. The other order leaves the group with neither rule when
-        // the new authorization fails, and rollback keeps the old physical id without recreating
-        // its permission, so the stack settles as UPDATE_ROLLBACK_COMPLETE minus a valid rule.
-        String previousRuleId = r.getPhysicalId();
-
+        // The rule this one replaces: the prior physical id an update names, else the one the resource records, as
+        // upstream reads it, so a description-only change finds the previous rule in either case.
+        String previousRuleId = ctx.priorPhysicalId() != null ? ctx.priorPhysicalId() : r.getPhysicalId();
         boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");
+        if (ctx.isUpdate() && groupId != null && !groupId.isBlank()) {
+            SecurityGroupRule current = ec2Service.describeSecurityGroupRules(
+                            ctx.region(), List.of(groupId), List.of(previousRuleId)).stream()
+                    .filter(rule -> rule.isEgress() != ingress && matchesPermission(rule, perm, ctx, groupId))
+                    .findFirst().orElse(null);
+            if (current != null) {
+                if ((props.has("Description") || ctx.previouslyDeclared("Description"))
+                        && !Objects.equals(current.getDescription(), ctx.resolveOptional(props, "Description"))) {
+                    // The description this in-place update replaces, for rollbackUpdate to put back.
+                    ObjectNode prior = JacksonConfig.jsonMapper().createObjectNode()
+                            .put("region", ctx.region()).put("groupId", groupId).put("ruleId", previousRuleId);
+                    prior.put("description", current.getDescription() == null ? "" : current.getDescription());
+                    r.getAttributes().put(DESCRIPTION_SNAPSHOT_ATTR, prior.toString());
+                    if (ingress) {
+                        ec2Service.updateSecurityGroupRuleDescriptionsIngress(ctx.region(), groupId, List.of(perm));
+                    } else {
+                        ec2Service.updateSecurityGroupRuleDescriptionsEgress(ctx.region(), groupId, List.of(perm));
+                    }
+                }
+                name(r, previousRuleId);
+                return;
+            }
+            ctx.requireCreate(r, props);
+            if (hadPrevious && !isHeldByAnother(previousRuleId, r, ctx)) {
+                requireRevoke(ctx.region(), previousRuleId);
+            }
+        }
+
         List<SecurityGroupRule> rules;
         try {
-            rules = authorize(ingress, ctx.region(), groupId, perm);
+            rules = authorize(ingress, ctx, groupId, perm);
         } catch (AwsException e) {
             if (!"InvalidPermission.Duplicate".equals(e.getErrorCode())) {
                 throw e;
             }
             // A change to the description alone names the very rule the previous run created, which EC2
-            // rejects as a duplicate. That rule already stands, so only its description is updated;
-            // a duplicate of any other rule is a real failure, except of the group's default egress.
+            // rejects as a duplicate. That rule already stands, so only its description is updated.
             Optional<SecurityGroupRule> same = hadPrevious
                     ? findSameCidrRule(ctx.region(), groupId, previousRuleId, perm) : Optional.empty();
             if (same.isPresent()) {
@@ -99,36 +184,87 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 prior.put("description", same.get().getDescription());
                 r.getAttributes().put(DESCRIPTION_SNAPSHOT_ATTR, prior.toString());
                 describe(ctx.region(), groupId, same.get(), perm);
-                r.getAttributes().put("Id", previousRuleId);
+                name(r, previousRuleId);
                 return;
             }
-            SecurityGroupRule defaultRule = ingress ? null : findDefaultEgressRule(groupId, perm, ctx).orElse(null);
-            if (defaultRule == null) {
-                throw e;
+            // CloudFormation deploys a rule that the stack has already: in the group itself, as CDK declares the
+            // default egress rule again with disableInlineRules, or by another resource. The rule stands, and this
+            // resource names it too. A duplicate of any other rule is a real failure.
+            SecurityGroupRule standing = ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of())
+                    .stream().filter(rule -> rule.isEgress() != ingress && matchesPermission(rule, perm, ctx, groupId))
+                    .filter(rule -> madeByStack(groupId, rule.getSecurityGroupRuleId(), r, ctx))
+                    .findFirst().orElseThrow(() -> e);
+            String standingId = standing.getSecurityGroupRuleId();
+            boolean groupsDefault = isGroupsDefault(standing, r, ctx);
+            if (groupsDefault) {
+                // Nothing else declares it, so it is this resource's now, as it declares it.
+                describe(ctx.region(), groupId, standing, perm);
             }
-            describe(ctx.region(), groupId, defaultRule, perm);
-            if (hadPrevious) {
-                // The update can still fail, so the previous rule stands until it commits.
+            if (ctx.isUpdate() && hadPrevious && !previousRuleId.equals(standingId)
+                    && !isHeldByAnother(previousRuleId, r, ctx)) {
+                // The update can still fail, so the previous rule stands until it commits. A rule that something else
+                // of the stack has stays when it fails, and the group's default one goes with this resource.
                 Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
-                r.setPhysicalId(defaultRule.getSecurityGroupRuleId());
-                r.getAttributes().put("Id", defaultRule.getSecurityGroupRuleId());
-                ReplacementCleanup.record(r, ctx, priorAttributes);
+                name(r, standingId);
+                ReplacementCleanup.record(r, ctx, priorAttributes, true, groupsDefault);
                 return;
             }
-            rules = List.of(defaultRule);
+            rules = List.of(standing);
         }
 
-        if (hadPrevious) {
-            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
-        }
         // Ref and Fn::GetAtt Id both return the rule id, as they do in CloudFormation. The logical
         // id is only a fallback for the (unreachable in practice) case of no rule being recorded —
         // a null physical id would make the stack skip this resource on delete.
         String ruleId = !rules.isEmpty() && rules.get(0).getSecurityGroupRuleId() != null
                 ? rules.get(0).getSecurityGroupRuleId()
                 : r.getLogicalId();
+        if (hadPrevious && !previousRuleId.equals(ruleId) && !isHeldByAnother(previousRuleId, r, ctx)) {
+            revoke(ctx.region(), previousRuleId);
+        }
+        name(r, ruleId);
+    }
+
+    /**
+     * Has the resource name the rule. Equal rules of a stack are one rule with one id on AWS, and removing one of
+     * their resources leaves it (measured in github.com/go-to-k/cdkd/pull/4506). So the resource also claims it, and
+     * {@link #delete(StackResource, String, Collection)} is told of the others that do.
+     */
+    private static void name(StackResource r, String ruleId) {
         r.setPhysicalId(ruleId);
         r.getAttributes().put("Id", ruleId);
+        CfnWrittenPolicy.claim(r.getAttributes(), List.of(ruleId), null);
+    }
+
+    private boolean matchesPermission(SecurityGroupRule rule, IpPermission permission,
+                                      ProvisionContext ctx, String groupId) {
+        // Protocol and ports as EC2 compares them: an all-traffic rule has no ports, whatever either side names.
+        IpPermission standing = new IpPermission();
+        standing.setIpProtocol(rule.getIpProtocol());
+        standing.setFromPort(rule.getFromPort());
+        standing.setToPort(rule.getToPort());
+        if (!SecurityGroupPolicy.ruleShape(standing).equals(SecurityGroupPolicy.ruleShape(permission))) {
+            return false;
+        }
+        if (permission.getIpRanges().size() == 1) {
+            return CidrCanonicalizer.sameBlock(rule.getCidrIpv4(), permission.getIpRanges().getFirst().getCidrIp());
+        }
+        if (permission.getIpv6Ranges().size() == 1) {
+            return CidrCanonicalizer.sameBlock(rule.getCidrIpv6(), permission.getIpv6Ranges().getFirst().getCidrIpv6());
+        }
+        if (permission.getPrefixListIds().size() == 1) {
+            return Objects.equals(rule.getPrefixListId(), permission.getPrefixListIds().getFirst().getPrefixListId());
+        }
+        if (permission.getUserIdGroupPairs().size() != 1 || rule.getReferencedGroupInfo() == null) {
+            return false;
+        }
+        UserIdGroupPair peer = permission.getUserIdGroupPairs().getFirst();
+        String peerId = peer.getGroupId();
+        if (peerId == null && peer.getGroupName() != null) {
+            // A peer's name is resolved in the default VPC, as authorize resolved it when it recorded the rule.
+            peerId = ec2Service.defaultVpcGroupIdByName(ctx.region(), peer.getGroupName()).orElse(null);
+        }
+        return peerId != null && peerId.equals(rule.getReferencedGroupInfo().getGroupId())
+                && (peer.getUserId() == null || peer.getUserId().equals(rule.getReferencedGroupInfo().getUserId()));
     }
 
     /** A description-only update records no replacement, so the default would leave the snapshot behind. */
@@ -136,6 +272,17 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
         return CfnResourceProvisioner.super.completeUpdate(resource);
+    }
+
+    /** The rule that a recorded replacement left stays while another resource of the stack names it. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, (type, ruleId, region) -> {
+            if (!CfnWrittenPolicy.isClaimed(CfnWrittenPolicy.attributesOf(peers), ruleId)) {
+                delete(type, ruleId, region);
+            }
+        });
     }
 
     @Override
@@ -161,10 +308,47 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         return true;
     }
 
-    private List<SecurityGroupRule> authorize(boolean ingress, String region, String groupId, IpPermission perm) {
-        return ingress
-                ? ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm))
-                : ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
+    private List<SecurityGroupRule> authorize(boolean ingress, ProvisionContext ctx, String groupId, IpPermission perm) {
+        synchronized (ruleCreation.lockFor(String.valueOf(groupId))) {
+            List<SecurityGroupRule> rules = ingress
+                    ? ec2Service.authorizeSecurityGroupIngress(ctx.region(), groupId, List.of(perm))
+                    : ec2Service.authorizeSecurityGroupEgress(ctx.region(), groupId, List.of(perm));
+            rules.stream().map(SecurityGroupRule::getSecurityGroupRuleId).filter(Objects::nonNull)
+                    .forEach(id -> stackByRuleId.put(id, stackKey(ctx)));
+            return rules;
+        }
+    }
+
+    private void revoke(String region, String ruleId) {
+        requireRevoke(region, ruleId);
+        ec2Service.deleteSecurityGroupRule(region, ruleId);
+        stackByRuleId.remove(ruleId);
+    }
+
+    /** Requires what revoking the rule needs on its group, which the stack knows by the rule's ID alone. */
+    private void requireRevoke(String region, String ruleId) {
+        if (access.enforces()) {
+            ec2Service.describeSecurityGroupRules(region, List.of(), List.of(ruleId)).forEach(rule -> access.require(
+                    rule.isEgress() ? "ec2:RevokeSecurityGroupEgress" : "ec2:RevokeSecurityGroupIngress",
+                    JacksonConfig.jsonMapper().createObjectNode().put("GroupId", rule.getGroupId()), region));
+        }
+    }
+
+    private static String stackKey(ProvisionContext ctx) {
+        return String.join("/", ctx.accountId(), ctx.region(), ctx.stackName());
+    }
+
+    /**
+     * Whether the group is the stack's own, or another resource of the stack made the rule. Its own by its type: a
+     * custom resource can return the id of any group.
+     */
+    private boolean madeByStack(String groupId, String ruleId, StackResource resource, ProvisionContext ctx) {
+        return stackKey(ctx).equals(stackByRuleId.get(ruleId)) || isNamedByAnother(ruleId, resource, ctx)
+                || ctx.engine().attributesOf(GROUP, groupId).isPresent();
+    }
+
+    private static boolean isNamedByAnother(String ruleId, StackResource resource, ProvisionContext ctx) {
+        return CfnWrittenPolicy.peersOf(ctx, resource).stream().anyMatch(attributes -> ruleId.equals(attributes.get("Id")));
     }
 
     /**
@@ -202,42 +386,39 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     /**
-     * The rule EC2 gave the stack's group when it was created, if that is what {@code perm} declares.
-     * The declared rule takes its place rather than failing as a duplicate: CDK writes one for every
-     * group with {@code disableInlineRules} and {@code allowAllOutbound}. A rule that a resource of the
-     * stack already declares, on its own or inline, is not the default any more.
+     * Whether the rule is one EC2 gives each new group, all traffic to every address without a description, and no
+     * resource of the stack declares it yet, on its own or in the group.
      */
-    private Optional<SecurityGroupRule> findDefaultEgressRule(String groupId, IpPermission perm, ProvisionContext ctx) {
-        Optional<Map<String, String>> group = ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId);
-        if (group.isEmpty()) {
-            return Optional.empty();
-        }
-        return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
-                .filter(rule -> rule.isEgress() && rule.getDescription() == null
-                        && "-1".equals(rule.getIpProtocol()) && "-1".equals(perm.getIpProtocol())
-                        && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()))
-                        && sameCidr(rule, perm))
-                .filter(rule -> !ctx.engine().hasPhysicalId(rule.getSecurityGroupRuleId())
-                        && !Ec2SecurityGroupCfnProvisioner.declaresInline(group.get(), rule))
-                .findFirst();
+    private boolean isGroupsDefault(SecurityGroupRule rule, StackResource resource, ProvisionContext ctx) {
+        return rule.isEgress() && rule.getDescription() == null && "-1".equals(rule.getIpProtocol())
+                && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()))
+                && !stackByRuleId.containsKey(rule.getSecurityGroupRuleId())
+                && !isNamedByAnother(rule.getSecurityGroupRuleId(), resource, ctx)
+                && !isDeclaredInline(rule, ctx);
+    }
+
+    /** Whether the rule stays when this resource leaves it: another names it, or its group declares it inline. */
+    private boolean isHeldByAnother(String ruleId, StackResource resource, ProvisionContext ctx) {
+        return isNamedByAnother(ruleId, resource, ctx)
+                || isHeldInline(ctx.region(), ruleId, rule -> isDeclaredInline(rule, ctx));
+    }
+
+    private static boolean isDeclaredInline(SecurityGroupRule rule, ProvisionContext ctx) {
+        return ctx.engine().attributesOf(GROUP, rule.getGroupId())
+                .filter(group -> Ec2SecurityGroupCfnProvisioner.declaresInline(group, rule)).isPresent();
     }
 
     /**
-     * True when the group declares the rule inline too and has no other record of it, as after an
-     * update that moved the rule into the group: the group did not authorize again what it had.
+     * Whether the rule's group declares it inline too, as {@code declaredInline} tells, and has no other record of it,
+     * as after an update that moved the rule into the group: the group did not authorize again what it had.
      */
-    @Override
-    public boolean isDeclaredElsewhere(StackResource resource, String region,
-                                       Collection<StackResource> stackResources) {
-        String ruleId = resource.getPhysicalId();
+    private boolean isHeldInline(String region, String ruleId, Predicate<SecurityGroupRule> declaredInline) {
         if (ruleId == null || !ruleId.startsWith("sgr-")) {
             return false;
         }
         SecurityGroupRule rule = ec2Service.describeSecurityGroupRules(region, List.of(), List.of(ruleId)).stream()
                 .findFirst().orElse(null);
-        if (rule == null || rule.getGroupId() == null || stackResources.stream()
-                .filter(group -> rule.getGroupId().equals(group.getPhysicalId()))
-                .noneMatch(group -> Ec2SecurityGroupCfnProvisioner.declaresInline(group.getAttributes(), rule))) {
+        if (rule == null || rule.getGroupId() == null || !declaredInline.test(rule)) {
             return false;
         }
         String key = Ec2SecurityGroupCfnProvisioner.ruleKey(rule);
@@ -245,6 +426,21 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 .noneMatch(other -> other.isEgress() == rule.isEgress()
                         && !ruleId.equals(other.getSecurityGroupRuleId())
                         && key.equals(Ec2SecurityGroupCfnProvisioner.ruleKey(other)));
+    }
+
+    @Override
+    public boolean isDeclaredElsewhere(StackResource resource, String region, Collection<StackResource> stackResources) {
+        return isHeldInline(region, resource.getPhysicalId(), rule -> stackResources.stream()
+                .anyMatch(group -> GROUP.equals(group.getResourceType()) && rule.getGroupId().equals(group.getPhysicalId())
+                        && Ec2SecurityGroupCfnProvisioner.declaresInline(group.getAttributes(), rule)));
+    }
+
+    /** The rule stays while another resource of the stack names it. */
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        if (!CfnWrittenPolicy.isClaimed(CfnWrittenPolicy.attributesOf(peers), resource.getPhysicalId())) {
+            delete(resource, region);
+        }
     }
 
     @Override
@@ -256,7 +452,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         // revoked explicitly. deleteSecurityGroupRule already absorbs the two cases a stack delete
         // runs into, returning false for a rule that is no longer recorded and succeeding when the
         // group itself is gone, so a throw from here is a real failure and belongs to the caller.
-        ec2Service.deleteSecurityGroupRule(region, physicalId);
+        revoke(region, physicalId);
     }
 
     /**
@@ -264,16 +460,13 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
      * SecurityGroupIngress/Egress resource, or one entry of a security group's inline
      * {@code SecurityGroupIngress}/{@code SecurityGroupEgress} list — onto the EC2 model.
      */
-    public static IpPermission toIpPermission(JsonNode rule, CloudFormationTemplateEngine engine) {
+    public static IpPermission toIpPermission(JsonNode rule, ProvisionContext ctx) {
+        CloudFormationTemplateEngine engine = ctx.engine();
         IpPermission perm = new IpPermission();
         String protocol = resolve(rule, "IpProtocol", engine);
         perm.setIpProtocol(protocol != null ? protocol : "-1");
-        if (rule != null && rule.hasNonNull("FromPort")) {
-            perm.setFromPort(JsonNodes.asInt(rule.get("FromPort"), 0));
-        }
-        if (rule != null && rule.hasNonNull("ToPort")) {
-            perm.setToPort(JsonNodes.asInt(rule.get("ToPort"), 0));
-        }
+        perm.setFromPort(ctx.resolveOptionalInt(rule, "FromPort"));
+        perm.setToPort(ctx.resolveOptionalInt(rule, "ToPort"));
         // One Description property covers whichever peer the rule names, matching CloudFormation.
         String description = resolve(rule, "Description", engine);
         String cidr = resolve(rule, "CidrIp", engine);
@@ -317,6 +510,11 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             range6.setCidrIpv6(cidr6);
             range6.setDescription(description);
             perm.getIpv6Ranges().add(range6);
+        }
+        if (prefixList != null && !prefixList.isBlank()) {
+            // The destination or source list is part of the rule's identity: two rules differing only in it are
+            // distinct, and a rule that dropped it would be a rule to nowhere.
+            perm.getPrefixListIds().add(new PrefixListId(prefixList, description));
         }
         if (peer != null && !peer.isBlank()) {
             UserIdGroupPair pair = new UserIdGroupPair();

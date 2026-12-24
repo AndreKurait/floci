@@ -21,7 +21,11 @@ import java.util.function.Supplier;
  */
 public interface ResourcePolicyProvider {
 
-    record ResourcePolicy(String policyDocument, String ownerAccountId) {}
+    record ResourcePolicy(String policyDocument, String ownerAccountId, boolean grantRequired) {
+        public ResourcePolicy(String policyDocument, String ownerAccountId) {
+            this(policyDocument, ownerAccountId, false);
+        }
+    }
 
     /**
      * Parses a regional, account-owned ARN for the service. Resource-name constraints remain
@@ -96,6 +100,16 @@ public interface ResourcePolicyProvider {
     }
 
     /**
+     * Policies applying to a permission checked as part of {@code operationAction}. The permission's own
+     * {@code action} still decides policy statements; the operation identifies whether an existing resource's
+     * policy participates at all, as for settings carried by a CreateBucket request naming another account's bucket.
+     */
+    default List<ResourcePolicy> getResourcePolicies(String credentialScope, String action,
+                                                    String operationAction, String resourceArn) {
+        return getResourcePolicies(credentialScope, action, resourceArn);
+    }
+
+    /**
      * The ARN the resource is actually named by, which policies are matched against. A request's
      * resource ARN is built in the request's partition; a provider whose resources outlive that
      * (an S3 bucket reachable from any partition) returns it in the partition the resource lives
@@ -110,12 +124,14 @@ public interface ResourcePolicyProvider {
     }
 
     /**
-     * As {@link #resolveResourceArn(String, String)}, for a request checked as {@code action}: a provider whose service
-     * reaches a resource another account holds by the name a request gives for some actions alone returns it as that
-     * account's for those (an AMP workspace, which a caller the workspace's policy names reaches by its id for the
-     * actions that policy gives). The default is the two-argument resolution.
+     * As {@link #resolveResourceArn(String, String)}, for a request decided for {@code action}, for a service whose
+     * resource is named for some actions only by an ARN in another account (an AMP workspace shared for its
+     * Prometheus-compatible APIs alone). The default ignores the action.
      *
-     * @param action the action being checked, e.g. "aps:QueryMetrics"; null when none is
+     * @param credentialScope the signing credential scope, e.g. "aps"
+     * @param action          the action the request is decided for, e.g. "aps:RemoteWrite"
+     * @param resourceArn     the resource ARN built from the request
+     * @return the resource ARN policies should see
      */
     default String resolveResourceArn(String credentialScope, String action, String resourceArn) {
         return resolveResourceArn(credentialScope, resourceArn);

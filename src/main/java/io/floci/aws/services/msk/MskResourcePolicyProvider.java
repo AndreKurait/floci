@@ -19,6 +19,12 @@ import java.util.Optional;
  * consumer group of a cluster, which the AMP user guide has the cluster's policy grant actions on, gets the cluster's
  * policy, as attached to the cluster ({@link IamAuthorizedActions#exporterNamedResource}), a group whose ID holds a
  * {@code *} too.
+ *
+ * <p>So does a transactional ID of a cluster. The MSK developer guide lets the cluster policy "define Kafka data plane
+ * permissions on a granular basis for the connecting clients"
+ * (https://docs.aws.amazon.com/msk/latest/developerguide/aws-access-mult-vpc.html), and a transactional ID is one of
+ * the four resources those permissions are on
+ * (https://docs.aws.amazon.com/msk/latest/developerguide/kafka-actions.html).
  */
 @ApplicationScoped
 public class MskResourcePolicyProvider implements ResourcePolicyProvider {
@@ -38,13 +44,28 @@ public class MskResourcePolicyProvider implements ResourcePolicyProvider {
         if (parsed.isEmpty()) {
             return List.of();
         }
-        // A group's ID may hold a *, as its name in the group's ARN does; a cluster pattern names no cluster.
-        String clusterArn = IamAuthorizedActions.exporterNamedResource(resourceArn).orElse(resourceArn);
+        // A group ID or transactional ID may hold a *, as its name in the ARN does; a cluster pattern names no cluster.
+        String clusterArn = clusterOfTransactionalId(parsed.get())
+                .or(() -> IamAuthorizedActions.exporterNamedResource(resourceArn)).orElse(resourceArn);
         if (clusterArn.contains("*") || clusters.getClusterForAccount(parsed.get().accountId(), clusterArn).isEmpty()) {
             return List.of();
         }
         String policy = clusters.clusterPolicyForAccount(parsed.get().accountId(), clusterArn)
                 .map(MskClusterPolicy::getPolicy).orElse(null);
         return ResourcePolicyProvider.attached(objectMapper, clusterArn, policy);
+    }
+
+    /** The cluster of {@code transactional-id/<cluster name>/<cluster uuid>/<id>}, whose ID may hold any character. */
+    private static Optional<String> clusterOfTransactionalId(AwsArnUtils.Arn arn) {
+        if (!arn.resource().startsWith(MskResourceType.TRANSACTIONAL_ID.prefix())) {
+            return Optional.empty();
+        }
+        String[] parts = arn.resourceAfterType().split("/", 3);
+        if (parts.length < 3) {
+            return Optional.empty();
+        }
+        String cluster = MskResourceType.CLUSTER.prefix() + parts[0] + "/" + parts[1];
+        return Optional.of(new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(), cluster)
+                .toString());
     }
 }

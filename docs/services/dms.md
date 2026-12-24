@@ -18,6 +18,7 @@ control-plane state.
 | Action | Description |
 | --- | --- |
 | `CreateReplicationSubnetGroup` | Creates a replication subnet group from existing EC2 subnets. |
+| `ModifyReplicationSubnetGroup` | Replaces the subnets of a group, and its description when one is given. |
 | `DescribeReplicationSubnetGroups` | Lists replication subnet groups, optionally filtered by identifier. |
 | `DeleteReplicationSubnetGroup` | Deletes the specified replication subnet group. |
 | `ListTagsForResource` | Lists the tags on one or more DMS resource ARNs. |
@@ -184,9 +185,10 @@ returned.
   for the five types Floci serves. The Service Reference names such a key for the other DMS types
   too (`dms:data-provider-tag/<key>` and the rest), which Floci does not serve, so those keys hold
   nothing. `dms:req-tag/<key>`, the tags a request applies, is not read yet.
-- An ARN that is unparseable, names a different DMS resource type, names another account
-  or Region, or names a group that does not exist returns `ResourceNotFoundFault`. Tagging
-  is not a cross-account or cross-Region operation on AWS and is not one here either.
+- An ARN that is unparseable, names a different DMS resource type, names another account,
+  Region or partition or leaves one out, or names a group that does not exist returns
+  `ResourceNotFoundFault`. Tagging is not a cross-account or cross-Region operation on AWS and is
+  not one here either.
 - Deleting a resource deletes its tags with it.
 
 ### IAM enforcement
@@ -277,6 +279,8 @@ From `ReplicationTaskSettings` the run reads these members:
   `RecoverableErrorThrottling` (default `true`), `RecoverableErrorThrottlingMax` (default 1800 seconds)
   and `RecoverableErrorStopRetryAfterThrottlingMax` (default `true`), for a lost binary log connection
   of a MySQL or MariaDB source.
+- `ChangeProcessingDdlHandlingPolicy.HandleSourceTableTruncated`, whether a truncate of a source table empties its
+  target table. The DMS User Guide gives no default; Floci uses `true`, as its example has.
 
 `DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered
 by schema and table name. It takes the `schema-name`, `table-name` and `table-state` filters and
@@ -300,11 +304,14 @@ For `postgres` and `aurora-postgresql` sources paired with a `redshift` target:
   using `TargetTablePrepMode`, streamed from PostgreSQL via `COPY ... TO STDOUT`, staged
   to S3 under `RedshiftSettings.BucketName` and `BucketFolder` split at `MaxFileSize`
   (gzipped when the `compressCsvFiles` extra connection attribute is enabled, the default),
+  encrypted under `ServerSideEncryptionKmsKeyId` when `EncryptionMode` is `SSE_KMS`, in the settings or
+  [the extra connection attributes](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.Redshift.html#CHAP_Target.Redshift.KMSKeys),
   loaded into Redshift via `COPY` with `EmptyAsNull`, `TruncateColumns`, `TrimBlanks`,
   `AcceptAnyDate`, `DateFormat`, and `TimeFormat`, and deleted from S3 once `COPY` finishes.
 - When IAM enforcement is enabled, `ServiceAccessRoleArn` must trust `dms.amazonaws.com`
   and allow `s3:ListBucket`, `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` on the
-  staging bucket and objects.
+  staging bucket and objects, and `kms:GenerateDataKey` and `kms:Decrypt` on the KMS key the
+  endpoint names or, without one, the bucket encrypts with by default, if any.
 
 ### PostgreSQL changes to Redshift
 
@@ -340,14 +347,16 @@ target replicates the changes made to the source, after the full load for `full-
 - A table without a primary key on the source is loaded but its changes are not replicated, which
   is logged: PostgreSQL refuses updates and deletes of a published table that has no key. A table
   whose key column a transformation rule removes is treated the same way.
-- `TRUNCATE` empties the target table. DDL changes are not replicated, so `Ddls` stays 0.
+- `TRUNCATE` empties the target table unless `HandleSourceTableTruncated` is `false`. DDL changes are not replicated,
+  so `Ddls` stays 0.
 - A table that failed its full load is skipped by the changes. A partitioned table is published through its root.
   Each task owns a publication named after the task, so tasks sharing a `SlotName` do not drop each other's tables.
 - A TOASTed value an update leaves unchanged is taken from the target row the update replaces, never from the
   source, so a stopped task holds no change committed after its stop position.
 - A NULL value is replicated as NULL whatever `EmptyAsNull` is set to.
 - The task records `RecoveryCheckpoint` as soon as it creates its slot. A restarted task without one creates the
-  slot; with one, a missing slot fails the task.
+  slot; with one, or with a `CdcStartPosition`, a missing slot fails the task. A restarted task that had not moved
+  its slot to its `CdcStartPosition` yet moves it there.
 - Each batch records, in the same Redshift transaction as its changes, the position its changes end at in an
   `awsdms_txn_state` control table. It lives in `ControlTablesSettings.ControlSchema`, which is created when missing,
   or in `public` when none is set. Its columns are Floci's own (`task_arn`, `checkpoint`), not those AWS DMS writes
@@ -426,6 +435,10 @@ load for `full-load-and-cdc`:
 - `RecoveryCheckpoint` is stored as `<file>:<position>`. When resuming a task or starting from a
   `CdcStartPosition` whose binary log file has been purged from the source, the task fails with
   `Stop Reason FATAL_ERROR`; start it again with `reload-target`.
+- After a restart of Floci, a `running` task resumes from its `RecoveryCheckpoint`, or from its
+  `CdcStartPosition` when it has no checkpoint yet. A `CdcStartPosition` that is a timestamp keeps
+  skipping the transactions committed before it. A task with neither replicates from the source's
+  current position on.
 - Invisible columns and columns removed by transformation rules are mapped by physical
   `ORDINAL_POSITION` so row events stay aligned. `ENUM` and `SET` values are decoded from
   `COLUMN_TYPE`.
@@ -440,9 +453,10 @@ load for `full-load-and-cdc`:
   written as its new type reads, so a `CHAR` column changed to an `ENUM` still replicates labels. A new
   source column is not added to the target. Set `binlog_row_metadata = FULL` so a column renamed
   without a type change is detected exactly.
-- `TRUNCATE TABLE` empties the target table. Other DDL statements are not replicated, so `Ddls`
-  stays 0. A table without a primary key on the source (or whose key column a transformation rule
-  removes) is loaded but its changes are skipped and logged.
+- `TRUNCATE TABLE` empties the target table unless `HandleSourceTableTruncated` is `false`. Other
+  DDL statements are not replicated, so `Ddls` stays 0. A table without a primary key on the
+  source (or whose key column a transformation rule removes) is loaded but its changes are skipped
+  and logged.
 
 ### Transformation rules
 
@@ -498,11 +512,13 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   A PostgreSQL source fails the task when it is given, while a MySQL or MariaDB source scans from
   its earliest retained binary log file and skips earlier commits. `CdcStartPosition` and
   `CdcStopPosition` are stored by create, modify and start, and a start overrides what the task was
-  created with.
+  created with: a start with `CdcStartTime` removes the stored `CdcStartPosition`. A task a restart of
+  Floci interrupts before its first `RecoveryCheckpoint` resumes without its `CdcStartTime`.
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
   `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.
-- **No `ModifyReplicationSubnetGroup`.** A subnet change has to be a delete and recreate.
+- **`ModifyReplicationSubnetGroup` never answers `SubnetAlreadyInUse`.** Floci places no instance in a
+  subnet, so any of them can be taken out of a group.
 - **Certificates are X.509 only.** AWS also accepts a PEM holding an encrypted private key
   (`-----BEGIN ENCRYPTED PRIVATE KEY-----`); Floci returns `InvalidCertificateFault` for it.
 - **An endpoint's `CertificateArn` is not checked.** AWS rejects a `CreateEndpoint` naming a
@@ -511,6 +527,25 @@ both the PostgreSQL and the MySQL and MariaDB sources:
   placeholder ARN keep working.
 
 See the [AWS DMS API Reference](https://docs.aws.amazon.com/dms/latest/APIReference/Welcome.html).
+
+## CloudFormation
+
+Stacks create `AWS::DMS::ReplicationSubnetGroup`, `AWS::DMS::ReplicationInstance`, `AWS::DMS::Endpoint`,
+`AWS::DMS::Certificate`, `AWS::DMS::ReplicationTask` and `AWS::DMS::ReplicationConfig`.
+
+- An identifier the template leaves out is generated. `Ref` is a subnet group's identifier and the ARN of every
+  other type.
+- A stack makes a task or a replication config without starting it. DMS refuses to change or delete one that runs,
+  so the update or the delete of its stack fails until it is stopped. An update that changes only its tags goes
+  through.
+- An update keeps what the template drops, except for an endpoint's `SslMode` and an instance's
+  `AutoMinorVersionUpgrade`, which take the default of AWS's template reference again. A settings structure of an
+  endpoint merges into the stored one, as `ModifyEndpoint` does without `ExactSettings`.
+- `ModifyReplicationInstance` takes no Availability Zone, so an update that changes `AvailabilityZone` leaves the
+  instance where it is.
+- The roles in an endpoint's settings need `iam:PassRole` of whoever runs the stack operation, as they do for
+  `CreateEndpoint`.
+- `CdcStartTime` and `AllowMajorVersionUpgrade` are accepted and ignored, and an endpoint has no `ExternalId`.
 
 ## Configuration
 

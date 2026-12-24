@@ -90,6 +90,7 @@ public class ElbV2QueryHandler {
                 case "ModifyLoadBalancerAttributes"  -> handleModifyLoadBalancerAttributes(params, region);
                 case "DescribeLoadBalancerAttributes"-> handleDescribeLoadBalancerAttributes(params, region);
                 case "DescribeCapacityReservation"   -> handleDescribeCapacityReservation(params, region);
+                case "DescribeProvisionedCapacity"   -> handleDescribeProvisionedCapacity(params, region);
                 case "SetSecurityGroups"             -> handleSetSecurityGroups(params, region);
                 case "SetSubnets"                    -> handleSetSubnets(params, region);
                 case "SetIpAddressType"              -> handleSetIpAddressType(params, region);
@@ -146,9 +147,13 @@ public class ElbV2QueryHandler {
         List<String> subnets = ElbV2Service.requestedSubnets(memberList(p, "Subnets"), subnetMappingSubnetIds(p));
         List<String> securityGroups = memberList(p, "SecurityGroups");
         Map<String, String> tags = parseTags(p);
+        String enablePrefix = p.getFirst("EnablePrefixForIpv6SourceNat");
 
-        LoadBalancer lb = service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
-                subnets, securityGroups, tags);
+        LoadBalancer lb = enablePrefix == null
+                ? service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
+                        subnets, securityGroups, tags)
+                : service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
+                        subnets, securityGroups, tags, enablePrefix);
 
         // return provisioning state in create response only
         LoadBalancer provisioning = shallowCopy(lb);
@@ -191,7 +196,7 @@ public class ElbV2QueryHandler {
 
     private Response handleDeleteLoadBalancer(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
-        service.deleteLoadBalancer(region, arn);
+        service.startLoadBalancerDeletion(region, arn);
         return voidResponse("DeleteLoadBalancerResponse");
     }
 
@@ -257,6 +262,31 @@ public class ElbV2QueryHandler {
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
     }
 
+    private Response handleDescribeProvisionedCapacity(MultivaluedMap<String, String> p, String region) {
+        List<String> versions = p.get("Version");
+        if (versions == null || versions.size() != 1 || !"2015-12-01".equals(versions.get(0))) {
+            throw new AwsException("ValidationError", "Version must be 2015-12-01.", 400);
+        }
+        List<String> arns = p.get("LoadBalancerArn");
+        if (arns == null || arns.size() != 1) {
+            throw new AwsException("ValidationError", "Exactly one LoadBalancerArn must be specified.", 400);
+        }
+        ElbV2Service.ProvisionedCapacity capacity = service.describeProvisionedCapacity(region, arns.get(0));
+        String xml = new XmlBuilder()
+                .start("DescribeProvisionedCapacityResponse", AwsNamespaces.ELB_V2)
+                .start("DescribeProvisionedCapacityResult")
+                  .start("ProvisionedCapacity")
+                    .elem("MinimumLBCapacityUnits", capacity.minimumLBCapacityUnits())
+                    .elem("Status", capacity.status())
+                    .elem("DecreasesRemaining", capacity.decreasesRemaining())
+                  .end("ProvisionedCapacity")
+                .end("DescribeProvisionedCapacityResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeProvisionedCapacityResponse")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
     private Response handleSetSecurityGroups(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
         List<String> sgs = memberList(p, "SecurityGroups");
@@ -286,12 +316,18 @@ public class ElbV2QueryHandler {
     private Response handleSetIpAddressType(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
         String ipAddressType = p.getFirst("IpAddressType");
-        service.setIpAddressType(region, arn, ipAddressType);
+        String enablePrefix = p.getFirst("EnablePrefixForIpv6SourceNat");
+        service.setIpAddressType(region, arn, ipAddressType, enablePrefix);
+        XmlBuilder result = new XmlBuilder().elem("IpAddressType", ipAddressType);
+        String storedPrefix = service.enablePrefixForIpv6SourceNat(region, arn);
+        if (storedPrefix != null) {
+            result.elem("EnablePrefixForIpv6SourceNat", storedPrefix);
+        }
 
         String xml = new XmlBuilder()
                 .start("SetIpAddressTypeResponse", AwsNamespaces.ELB_V2)
                 .start("SetIpAddressTypeResult")
-                  .elem("IpAddressType", ipAddressType)
+                  .raw(result.build())
                 .end("SetIpAddressTypeResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("SetIpAddressTypeResponse")
@@ -320,9 +356,17 @@ public class ElbV2QueryHandler {
         String ipAddressType = p.getFirst("IpAddressType");
         Map<String, String> tags = parseTags(p);
 
-        TargetGroup tg = service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
-                targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"), ipAddressType, tags);
+        Integer targetControlPort = parseIntOrNull(p.getFirst("TargetControlPort"));
+
+        TargetGroup tg = targetControlPort == null
+                ? service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
+                        targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
+                        healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"),
+                        ipAddressType, tags)
+                : service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
+                        targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
+                        healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"),
+                        ipAddressType, tags, targetControlPort);
 
         String xml = new XmlBuilder()
                 .start("CreateTargetGroupResponse", AwsNamespaces.ELB_V2)
@@ -497,7 +541,7 @@ public class ElbV2QueryHandler {
         String sslPolicy = p.getFirst("SslPolicy");
         List<String> certs = parseCertificateList(p, "Certificates");
         List<Action> defaultActions = parseActions(p, "DefaultActions", false);
-        applyExistingClientSecrets(defaultActions,
+        ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions,
                 service.describeListeners(region, null, List.of(listenerArn)).stream()
                         .findFirst().map(Listener::getDefaultActions).orElse(null));
         List<String> alpnPolicy = memberList(p, "AlpnPolicy");
@@ -615,7 +659,7 @@ public class ElbV2QueryHandler {
         String ruleArn = p.getFirst("RuleArn");
         List<RuleCondition> conditions = parseConditions(p);
         List<Action> actions = parseActions(p, "Actions", false);
-        applyExistingClientSecrets(actions,
+        ElbV2AuthenticateActions.keepExistingClientSecrets(actions,
                 service.describeRules(region, null, List.of(ruleArn)).stream()
                         .findFirst().map(Rule::getActions).orElse(null));
 
@@ -640,9 +684,14 @@ public class ElbV2QueryHandler {
         Map<String, Integer> arnToPriority = new LinkedHashMap<>();
         for (IndexedMember rule : AwsQueryLists.members(p, "RulePriorities", null)) {
             String arn = p.getFirst(rule.prefix() + ".RuleArn");
-            if (arn != null) {
-                arnToPriority.put(arn, Integer.parseInt(p.getFirst(rule.prefix() + ".Priority")));
+            if (arn == null) {
+                continue;
             }
+            String priority = p.getFirst(rule.prefix() + ".Priority");
+            if (priority == null) {
+                throw new AwsException("ValidationError", rule.prefix() + ".Priority is required.", 400);
+            }
+            arnToPriority.put(arn, parseInt(priority));
         }
         service.setRulePriorities(region, arnToPriority);
 
@@ -876,6 +925,9 @@ public class ElbV2QueryHandler {
         }
         xml.end("SecurityGroups");
         xml.elem("IpAddressType", safe(lb.getIpAddressType()));
+        if (lb.getEnablePrefixForIpv6SourceNat() != null) {
+            xml.elem("EnablePrefixForIpv6SourceNat", lb.getEnablePrefixForIpv6SourceNat());
+        }
         return xml.build();
     }
 
@@ -913,6 +965,9 @@ public class ElbV2QueryHandler {
         xml.end("LoadBalancerArns");
         xml.elem("TargetType", safe(tg.getTargetType()));
         xml.elem("IpAddressType", safe(tg.getIpAddressType()));
+        if (tg.getTargetControlPort() != null) {
+            xml.elem("TargetControlPort", String.valueOf(tg.getTargetControlPort()));
+        }
         return xml.build();
     }
 
@@ -1201,7 +1256,7 @@ public class ElbV2QueryHandler {
             Action a = new Action();
             a.setType(type);
             String orderStr = p.getFirst(action + ".Order");
-            if (orderStr != null) a.setOrder(Integer.parseInt(orderStr));
+            if (orderStr != null) a.setOrder(parseInt(orderStr));
 
             switch (type) {
                 case "forward" -> {
@@ -1219,7 +1274,7 @@ public class ElbV2QueryHandler {
                         t.setTargetGroupArn(weightedArn);
                         String weight = p.getFirst(group.prefix() + ".Weight");
                         if (weight != null) {
-                            t.setWeight(Integer.parseInt(weight));
+                            t.setWeight(parseInt(weight));
                         }
                         tuples.add(t);
                     }
@@ -1228,7 +1283,7 @@ public class ElbV2QueryHandler {
                     String stickyEnabled = p.getFirst(stickiness + ".Enabled");
                     if (stickyEnabled != null) a.setStickinessEnabled(Boolean.parseBoolean(stickyEnabled));
                     String stickyDuration = p.getFirst(stickiness + ".DurationSeconds");
-                    if (stickyDuration != null) a.setStickinessDurationSeconds(Integer.parseInt(stickyDuration));
+                    if (stickyDuration != null) a.setStickinessDurationSeconds(parseInt(stickyDuration));
                 }
                 case "redirect" -> {
                     a.setRedirectProtocol(p.getFirst(action + ".RedirectConfig.Protocol"));
@@ -1243,103 +1298,20 @@ public class ElbV2QueryHandler {
                     a.setFixedResponseContentType(p.getFirst(action + ".FixedResponseConfig.ContentType"));
                     a.setFixedResponseMessageBody(p.getFirst(action + ".FixedResponseConfig.MessageBody"));
                 }
-                case "authenticate-oidc" -> parseAuthenticateOidc(p,
-                        action + ".AuthenticateOidcConfig.", a, creating);
-                case "authenticate-cognito" -> parseAuthenticateCognito(p,
-                        action + ".AuthenticateCognitoConfig.", a);
+                case ElbV2AuthenticateActions.OIDC -> {
+                    String base = action + ".AuthenticateOidcConfig.";
+                    ElbV2AuthenticateActions.setOidc(a, name -> p.getFirst(base + name),
+                            parseAuthExtraParams(p, base), creating);
+                }
+                case ElbV2AuthenticateActions.COGNITO -> {
+                    String base = action + ".AuthenticateCognitoConfig.";
+                    ElbV2AuthenticateActions.setCognito(a, name -> p.getFirst(base + name),
+                            parseAuthExtraParams(p, base));
+                }
             }
             result.add(a);
         }
         return result;
-    }
-
-    // AuthenticateOidcActionConfig and AuthenticateCognitoActionConfig document these three
-    // defaults, and AWS reports the resolved values on Describe rather than the caller's gaps.
-    private static final String DEFAULT_AUTH_SESSION_COOKIE = "AWSELBAuthSessionCookie";
-    private static final String DEFAULT_AUTH_SCOPE = "openid";
-    private static final long DEFAULT_AUTH_SESSION_TIMEOUT = 604800L;
-
-    private void parseAuthenticateOidc(MultivaluedMap<String, String> p, String base, Action a,
-                                       boolean creating) {
-        a.setOidcIssuer(requiredAuthMember(p, base, "Issuer"));
-        a.setOidcAuthorizationEndpoint(requiredAuthMember(p, base, "AuthorizationEndpoint"));
-        a.setOidcTokenEndpoint(requiredAuthMember(p, base, "TokenEndpoint"));
-        a.setOidcUserInfoEndpoint(requiredAuthMember(p, base, "UserInfoEndpoint"));
-        a.setOidcClientId(requiredAuthMember(p, base, "ClientId"));
-        String clientSecret = p.getFirst(base + "ClientSecret");
-        boolean useExisting = Boolean.parseBoolean(p.getFirst(base + "UseExistingClientSecret"));
-        if (clientSecret == null || clientSecret.isBlank()) {
-            // Required on a create. On a modify it may be dropped only by asking for the stored
-            // one, and modifyExistingClientSecrets below is what puts that secret back.
-            if (creating || !useExisting) {
-                throw new AwsException("ValidationError", creating
-                        ? "ClientSecret is required."
-                        : "ClientSecret is required unless UseExistingClientSecret is true.", 400);
-            }
-        }
-        a.setOidcClientSecret(clientSecret);
-        a.setOidcUseExistingClientSecret(useExisting);
-        a.setOidcSessionCookieName(orDefault(p.getFirst(base + "SessionCookieName"),
-                DEFAULT_AUTH_SESSION_COOKIE));
-        a.setOidcScope(orDefault(p.getFirst(base + "Scope"), DEFAULT_AUTH_SCOPE));
-        a.setOidcSessionTimeout(parseSessionTimeout(p.getFirst(base + "SessionTimeout")));
-        a.setOidcOnUnauthenticatedRequest(p.getFirst(base + "OnUnauthenticatedRequest"));
-        a.setOidcAuthenticationRequestExtraParams(parseAuthExtraParams(p, base));
-    }
-
-    private void parseAuthenticateCognito(MultivaluedMap<String, String> p, String base, Action a) {
-        a.setCognitoUserPoolArn(requiredAuthMember(p, base, "UserPoolArn"));
-        a.setCognitoUserPoolClientId(requiredAuthMember(p, base, "UserPoolClientId"));
-        a.setCognitoUserPoolDomain(requiredAuthMember(p, base, "UserPoolDomain"));
-        a.setCognitoSessionCookieName(orDefault(p.getFirst(base + "SessionCookieName"),
-                DEFAULT_AUTH_SESSION_COOKIE));
-        a.setCognitoScope(orDefault(p.getFirst(base + "Scope"), DEFAULT_AUTH_SCOPE));
-        a.setCognitoSessionTimeout(parseSessionTimeout(p.getFirst(base + "SessionTimeout")));
-        a.setCognitoOnUnauthenticatedRequest(p.getFirst(base + "OnUnauthenticatedRequest"));
-        a.setCognitoAuthenticationRequestExtraParams(parseAuthExtraParams(p, base));
-    }
-
-    /**
-     * Puts the stored client secret back on any authenticate-oidc action that asked to keep it.
-     * Both modify operations replace the action list wholesale, so without this the documented
-     * UseExistingClientSecret flow would blank the secret it was written to preserve. A rule or a
-     * listener carries at most one authentication action, so the stored one is unambiguous.
-     */
-    private void applyExistingClientSecrets(List<Action> parsed, List<Action> existing) {
-        String stored = existing == null ? null : existing.stream()
-                .filter(a -> "authenticate-oidc".equals(a.getType()))
-                .map(Action::getOidcClientSecret)
-                .filter(Objects::nonNull)
-                .findFirst().orElse(null);
-        for (Action a : parsed) {
-            if ("authenticate-oidc".equals(a.getType()) && a.isOidcUseExistingClientSecret()
-                    && (a.getOidcClientSecret() == null || a.getOidcClientSecret().isBlank())) {
-                if (stored == null) {
-                    throw new AwsException("ValidationError",
-                            "UseExistingClientSecret is true but no client secret is stored.", 400);
-                }
-                a.setOidcClientSecret(stored);
-            }
-        }
-    }
-
-    private String requiredAuthMember(MultivaluedMap<String, String> p, String base, String name) {
-        String value = p.getFirst(base + name);
-        if (value == null || value.isBlank()) {
-            throw new AwsException("ValidationError", name + " is required.", 400);
-        }
-        return value;
-    }
-
-    private static String orDefault(String value, String fallback) {
-        return value != null && !value.isBlank() ? value : fallback;
-    }
-
-    private static Long parseSessionTimeout(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return DEFAULT_AUTH_SESSION_TIMEOUT;
-        }
-        return Long.parseLong(raw);
     }
 
     // AuthenticationRequestExtraParams is a map on the wire, so it arrives as
@@ -1363,19 +1335,15 @@ public class ElbV2QueryHandler {
         for (Map.Entry<String, List<String>> member : AwsQueryLists.keysByMember(p.keySet(), "Conditions").entrySet()) {
             String condition = member.getKey();
             List<String> keys = member.getValue();
-            String field = p.getFirst(condition + ".Field");
-            if (field == null) {
-                continue;
-            }
             RuleCondition c = new RuleCondition();
-            c.setField(field);
+            c.setField(p.getFirst(condition + ".Field"));
 
             // legacy flat values
             List<String> legacyValues = memberList(p, keys, condition + ".Values");
             c.setValues(legacyValues);
             c.setPathPatternRegexValues(memberList(p, keys, condition + ".PathPatternConfig.RegexValues"));
 
-            switch (field) {
+            switch (c.getField()) {
                 case "host-header" -> {
                     List<String> vals = memberList(p, keys, condition + ".HostHeaderConfig.Values");
                     c.setHostHeaderValues(vals.isEmpty() ? legacyValues : vals);
@@ -1407,11 +1375,21 @@ public class ElbV2QueryHandler {
                     }
                     c.setQueryStringValues(pairs);
                 }
+                // The service refuses the condition.
+                case null, default -> { }
             }
             result.add(c);
         }
         PathPatternRegexValues.validateConditions(result);
         return result;
+    }
+
+    /**
+     * A path-pattern condition carries either glob {@code Values} or {@code RegexValues}, never both.
+     * Each regular expression is at most 128 characters and must compile.
+     */
+    static void validatePathPatternRegexValues(List<String> regexValues, boolean hasGlobValues) {
+        PathPatternRegexValues.validate(regexValues, hasGlobValues);
     }
 
     private List<TargetDescription> parseTargets(MultivaluedMap<String, String> p) {
@@ -1422,7 +1400,7 @@ public class ElbV2QueryHandler {
             t.setId(p.getFirst(target.prefix() + ".Id"));
             String port = p.getFirst(target.prefix() + ".Port");
             if (port != null) {
-                t.setPort(Integer.parseInt(port));
+                t.setPort(parseInt(port));
             }
             t.setAvailabilityZone(p.getFirst(target.prefix() + ".AvailabilityZone"));
             result.add(t);
@@ -1463,7 +1441,15 @@ public class ElbV2QueryHandler {
 
     private static Integer parseIntOrNull(String s) {
         if (s == null || s.isEmpty()) return null;
-        return Integer.parseInt(s);
+        return parseInt(s);
+    }
+
+    private static int parseInt(String s) {
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", "'" + s + "' is not a valid integer.", 400);
+        }
     }
 
     private static Boolean parseBoolOrNull(String s) {
@@ -1485,6 +1471,7 @@ public class ElbV2QueryHandler {
         copy.setAvailabilityZones(new ArrayList<>(lb.getAvailabilityZones()));
         copy.setSecurityGroups(new ArrayList<>(lb.getSecurityGroups()));
         copy.setIpAddressType(lb.getIpAddressType());
+        copy.setEnablePrefixForIpv6SourceNat(lb.getEnablePrefixForIpv6SourceNat());
         copy.setRegion(lb.getRegion());
         return copy;
     }

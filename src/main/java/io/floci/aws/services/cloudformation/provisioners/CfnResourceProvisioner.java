@@ -1,16 +1,23 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -28,9 +35,30 @@ public interface CfnResourceProvisioner {
 
     Set<String> resourceTypes();
 
-    /** Opt in only when creation may overlap other independent resources in the same stack. */
-    default boolean createsInParallel(String resourceType) {
-        return false;
+    /** Only a real provider read can qualify drift; unimplemented readers must not report IN_SYNC. */
+    default CfnDriftProjection readDrift(CloudFormationDriftSnapshot.Resource resource, JsonNode properties,
+                                        String account, String region) {
+        throw new AwsException("ValidationError", "Drift detection is not implemented for " + resource.type(), 400);
+    }
+
+    /** Ref can expose one part of a resource's compound physical identity. */
+    default String referenceValue(String physicalId) {
+        return physicalId;
+    }
+
+    /**
+     * Replacement rules that the registry schema does not have, because they depend on the deployed and the desired
+     * properties, which may still contain unresolved expressions. This read-only preview cannot override unconditional
+     * create-only schema properties.
+     */
+    default Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                                JsonNode properties) {
+        return Map.of();
+    }
+
+    /** Public CFN responses can expose one part of an internally compound physical identity. */
+    default String publicPhysicalId(String physicalId) {
+        return physicalId;
     }
 
     /** GetAtt attributes the registry schema types as integers, by resource type. */
@@ -43,8 +71,26 @@ public interface CfnResourceProvisioner {
         return Map.of();
     }
 
+    /**
+     * GetAtt attributes the registry schema types as arrays of strings, by resource type, which this provisioner stores
+     * comma-joined. They reach a template as a list, as {@code Fn::GetAtt} gives them on CloudFormation, where a custom
+     * resource's property keeps them as a JSON array and a scalar context refuses them.
+     */
+    default Map<String, Set<String>> listAttributes() {
+        return Map.of();
+    }
+
     /** The JSON type of a stored GetAtt value; most resource attributes are strings. */
     default JsonNode attributeValue(String resourceType, String attributeName, String value) {
+        if (listAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
+            ArrayNode members = StoredJson.MAPPER.createArrayNode();
+            if (value != null && !value.isEmpty()) {
+                for (String member : value.split(",", -1)) {
+                    members.add(member);
+                }
+            }
+            return members;
+        }
         if (integerAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
             return LongNode.valueOf(Long.parseLong(value));
         }
@@ -69,6 +115,45 @@ public interface CfnResourceProvisioner {
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
 
     /**
+     * Whether the provisioner requires the right to every write for {@code resourceType} on its own, those of a delete
+     * and a rollback too ({@link CfnResourceAccess#require}). What the handler of the type needs is not asked for then,
+     * as only the provisioner knows when it writes nothing: to what is gone, or is another resource's by now.
+     */
+    default boolean requiresItsRequests(String resourceType) {
+        return false;
+    }
+
+    /**
+     * Whether a create of {@code resourceType} writes over an entity that already has the physical ID, so that a
+     * resource can take the entity another one of its stack leaves. The cleanup of the other one then keeps it.
+     * Only for a type whose physical ID names one entity on its own.
+     */
+    default boolean writesOverExisting(String resourceType) {
+        return false;
+    }
+
+    /**
+     * The properties {@code properties} sets that are applied for other values of the resource only, so they have no
+     * effect on this one: beside those that never have one, which {@link CfnIgnoredProperties} lists.
+     */
+    default List<String> ignoredProperties(String resourceType, JsonNode properties,
+                                           CloudFormationTemplateEngine engine) {
+        return List.of();
+    }
+
+    /** Read-only identifier properties accepted when importing an existing resource. */
+    default Set<String> importIdentifiers(String resourceType) {
+        return Set.of();
+    }
+
+    /** Reads an existing entity and sets its reference attributes without changing the entity. */
+    default void importResource(StackResource resource, JsonNode properties, Map<String, String> identifiers,
+                                ProvisionContext ctx) {
+        throw new AwsException("ValidationError",
+                "Resource import is not supported for " + resource.getResourceType(), 400);
+    }
+
+    /**
      * True when the service this provisioner wraps is turned off. {@link CloudFormationResourceRegistry}
      * then serves none of its types, so the dispatcher stubs them instead of provisioning them.
      */
@@ -78,6 +163,48 @@ public interface CfnResourceProvisioner {
 
     /** The config property that turns this provisioner's service on, named in messages about it being off. */
     default String serviceEnabledFlag() {
+        return null;
+    }
+
+    /** Reads missing output attributes without changing the physical entity or its lifecycle metadata. */
+    default Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        return Map.of();
+    }
+
+    /** Whether a stored resource lacks ownership metadata needed for its next lifecycle operation. */
+    default boolean requiresOwnershipRecovery(StackResource resource) {
+        return false;
+    }
+
+    /** Recovers metadata on a copy, using only the stack's previous template and resource identities. */
+    default void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
+        // Existing provisioners already retain their required ownership metadata.
+    }
+
+    /**
+     * Why the stack operation being run may not delete {@code resource}, for a type whose resource provider schema does
+     * not say what a delete needs; empty, the default, when it may.
+     */
+    default Optional<String> deleteRefusal(StackResource resource, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * The requests, besides the delete itself, that the delete of {@code resource} makes of other operations of the
+     * service: the snapshot a {@code DeletionPolicy: Snapshot} takes of what it deletes. Each is an operation, as
+     * {@link CfnResourceAccess#require} names it, with the body it is made with, or a list of the bodies of several; the
+     * caller asks for them before anything is deleted, where access is checked. Empty, the default, for a delete that
+     * makes none.
+     */
+    default Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        return Map.of();
+    }
+
+    /**
+     * The {@code DeletionPolicy} AWS gives a resource of {@code resourceType} with these template properties when its
+     * template sets none. Null, the default, for {@code Delete}, which is what almost every type gets.
+     */
+    default String defaultDeletionPolicy(String resourceType, JsonNode properties) {
         return null;
     }
 
@@ -93,6 +220,15 @@ public interface CfnResourceProvisioner {
      */
     default void delete(StackResource resource, String region) {
         delete(resource.getResourceType(), resource.getPhysicalId(), region);
+    }
+
+    /**
+     * Delete with the other resources of the stack in hand, for a type that leaves what another resource of the
+     * stack took over, as a policy resource does when an update has moved its target to a new resource (see
+     * {@link CfnWrittenPolicy}). The peers are those still in the stack; the default ignores them.
+     */
+    default void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        delete(resource, region);
     }
 
     /**
@@ -115,6 +251,26 @@ public interface CfnResourceProvisioner {
 
     default boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         return rollbackUpdate(resource);
+    }
+
+    /** As above, with the peers of {@link #delete(StackResource, String, Collection)} in hand. The default ignores them. */
+    default boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress, Collection<StackResource> peers) {
+        return rollbackUpdate(resource, progress);
+    }
+
+    /**
+     * Puts back what the create of {@code resource} found and changed, as that create is rolled back. False, the
+     * default, when the create found nothing there, so the resource is deleted.
+     */
+    default boolean undoTakeover(StackResource resource, String region) {
+        return false;
+    }
+
+    /**
+     * Removes what {@link #provision} created for {@code resource} before it failed with {@code failure}. The default
+     * does nothing, for a provisioner that does so itself, as with {@link CfnRollback#guarded}.
+     */
+    default void undoFailedCreate(StackResource resource, ProvisionContext ctx, RuntimeException failure) {
     }
 
     /**
@@ -150,6 +306,11 @@ public interface CfnResourceProvisioner {
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
+    /** As above, with the peers of {@link #delete(StackResource, String, Collection)} in hand. The default ignores them. */
+    default UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource);
+    }
+
     /**
      * Deletes entities displaced by an unfinished update before the stack itself is deleted.
      * The default uses normal replacement cleanup. A provisioner may distinguish this operation
@@ -157,6 +318,11 @@ public interface CfnResourceProvisioner {
      */
     default UpdateCleanupResult completeDeleteCleanup(StackResource resource) {
         return completeUpdate(resource);
+    }
+
+    /** As {@link #completeDeleteCleanup(StackResource)}, with the claiming peers of the resource. */
+    default UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeDeleteCleanup(resource);
     }
 
     /**

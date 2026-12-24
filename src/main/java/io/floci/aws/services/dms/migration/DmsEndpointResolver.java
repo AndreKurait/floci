@@ -321,8 +321,8 @@ public class DmsEndpointResolver {
     }
 
     /**
-     * Reads the secret as the access role. A secret of another account is refused: its owner's resource policy is
-     * not evaluated.
+     * Reads the secret as the access role. Only a secret of the task's own account is read; one of another account is
+     * refused, whatever its resource policy allows.
      */
     private RoleSecret readSecret(DmsMigrationRun run, JsonNode settings, String secretId, String settingsMember,
                                   String role) {

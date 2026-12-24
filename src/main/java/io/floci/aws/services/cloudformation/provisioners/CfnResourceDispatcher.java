@@ -4,7 +4,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ChosenResourceId;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -12,15 +17,20 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Routes each CloudFormation resource to the per-service provisioner that owns its type, through
@@ -47,14 +57,30 @@ public class CfnResourceDispatcher {
     private final CloudFormationResourceRegistry registry;
     private final CfnDynamicReferences dynamicReferences;
     private final EmulatorConfig config;
+    private final CfnChosenIds chosenIds;
+    private final CfnResourceAccess access;
+    private final CfnHandlerAccess handlers;
+    private final CfnEntityIdentities identities;
+
+    public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
+                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config,
+                                 CfnResourceAccess access) {
+        this(objectMapper, registry, dynamicReferences, config, access, CfnEntityIdentities.none());
+    }
 
     @Inject
     public CfnResourceDispatcher(ObjectMapper objectMapper, CloudFormationResourceRegistry registry,
-                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config) {
+                                 CfnDynamicReferences dynamicReferences, EmulatorConfig config,
+                                 CfnResourceAccess access, CfnEntityIdentities identities) {
         this.objectMapper = objectMapper;
         this.registry = registry;
         this.dynamicReferences = dynamicReferences;
         this.config = config;
+        this.chosenIds = new CfnChosenIds(config);
+        this.access = Objects.requireNonNull(access, "access");
+        this.handlers = new CfnHandlerAccess(access, resourceType -> registry.forType(resourceType)
+                .map(owner -> owner.requiresItsRequests(resourceType)).orElse(false));
+        this.identities = Objects.requireNonNull(identities, "identities");
     }
 
     /**
@@ -65,8 +91,22 @@ public class CfnResourceDispatcher {
         return registry.isCustomResourceType(resourceType);
     }
 
-    public boolean createsInParallel(String resourceType) {
-        return registry.forType(resourceType).map(owner -> owner.createsInParallel(resourceType)).orElse(false);
+    public Map<String, CfnReplacement> conditionalReplacements(String resourceType, JsonNode priorProperties,
+                                                               JsonNode properties) {
+        return registry.forType(resourceType)
+                .map(owner -> owner.conditionalReplacements(resourceType, priorProperties, properties)).orElse(Map.of());
+    }
+
+    public String referenceValue(String resourceType, String physicalId) {
+        return registry.forType(resourceType).map(owner -> owner.referenceValue(physicalId)).orElse(physicalId);
+    }
+
+    /** Projects response IDs without changing the identity used by lifecycle operations. */
+    public String publicPhysicalId(String resourceType, String physicalId) {
+        if (physicalId == null) {
+            return null;
+        }
+        return registry.forType(resourceType).map(owner -> owner.publicPhysicalId(physicalId)).orElse(physicalId);
     }
 
     /** Resolve an attribute using its resource owner's declared type. */
@@ -74,6 +114,37 @@ public class CfnResourceDispatcher {
         return registry.forType(resourceType)
                 .map(owner -> owner.attributeValue(resourceType, attributeName, value))
                 .orElseGet(() -> objectMapper.getNodeFactory().textNode(value));
+    }
+
+    public Set<String> importIdentifiers(String resourceType) {
+        return registry.forType(resourceType).map(owner -> owner.importIdentifiers(resourceType)).orElse(Set.of());
+    }
+
+    public void importResource(StackResource resource, JsonNode properties, Map<String, String> identifiers,
+                               ProvisionContext ctx) {
+        CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElseThrow(() ->
+                new AwsException("ValidationError",
+                        "Resource import is not supported for " + resource.getResourceType(), 400));
+        owner.importResource(resource, properties, identifiers, ctx);
+    }
+
+    public Map<String, String> recoverMissingAttributes(StackResource resource, String region, String accountId) {
+        if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            return Map.of();
+        }
+        return registry.forType(resource.getResourceType())
+                .map(owner -> owner.recoverMissingAttributes(resource, region, accountId)).orElse(Map.of());
+    }
+
+    public boolean requiresOwnershipRecovery(StackResource resource) {
+        return !isStub(resource.getPhysicalId(), resource.getAttributes())
+                && registry.forType(resource.getResourceType())
+                .map(owner -> owner.requiresOwnershipRecovery(resource)).orElse(false);
+    }
+
+    public void recoverOwnership(StackResource resource, JsonNode properties, ProvisionContext context) {
+        registry.forType(resource.getResourceType())
+                .ifPresent(owner -> owner.recoverOwnership(resource, properties, context));
     }
 
     /**
@@ -88,7 +159,7 @@ public class CfnResourceDispatcher {
      *
      * <p>A resource whose properties set one that Floci accepts and does not apply, as
      * {@link CfnIgnoredProperties} lists them, is provisioned without it, logged at warn and carrying
-     * a status reason that names it. With
+     * a status reason that names it, unless it gives a value of {@link CfnNoEffectValues}. With
      * {@code floci.services.cloudformation.allow-ignored-properties} off it comes back
      * {@code CREATE_FAILED} instead, before anything is provisioned.
      */
@@ -145,7 +216,43 @@ public class CfnResourceDispatcher {
                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, true);
+                delegatedRoleBoundaryArn, priorEngine, null, null);
+    }
+
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, null,
+                null, null, updatePolicy, priorUpdatePolicy);
+    }
+
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, null);
+    }
+
+    /** @param updateReplacePolicy the {@code UpdateReplacePolicy} the template gives the resource, or null */
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, updateReplacePolicy, true,
+                false);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
@@ -153,7 +260,7 @@ public class CfnResourceDispatcher {
             PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
         return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
                 stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, false);
+                delegatedRoleBoundaryArn, priorEngine, null, null, null, false, true);
     }
 
     /**
@@ -161,12 +268,25 @@ public class CfnResourceDispatcher {
      * name an ignored property in, so the properties Floci does not apply are neither named nor refused.
      */
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
-                                    CloudFormationTemplateEngine engine, String region, String accountId,
-                                    String stackName, String existingPhysicalId,
-                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
-                                    JsonNode priorProperties, PropertyChanges changes,
-                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
-                                    boolean inStack) {
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   boolean inStack) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, null, null, null, inStack, false);
+    }
+
+    private StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy,
+                                   boolean inStack, boolean restores) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -175,22 +295,54 @@ public class CfnResourceDispatcher {
             existingAttributes = Map.of();
         }
         resource.setAttributes(new HashMap<>(existingAttributes));
+        boolean unfinished = CfnHandlerWork.begin(resource);
 
         try {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
             if (owner != null) {
-                List<String> ignored = inStack ? CfnIgnoredProperties.setIn(resourceType, properties) : List.of();
+                List<String> ignored = inStack
+                        ? Stream.concat(withoutNoEffectValues(CfnIgnoredProperties.setIn(resourceType, properties),
+                                logicalId, resourceType, properties, engine).stream(),
+                                owner.ignoredProperties(resourceType, properties, engine).stream()).toList()
+                        : List.of();
                 if (!ignored.isEmpty() && !ignoredPropertiesAllowed()) {
                     // Before the provisioner runs, so nothing is created for a resource the stack
                     // then rolls back.
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
+                CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
-                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
+                        updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,
+                        updateReplacePolicy);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
-                owner.provision(resource, properties, ctx);
+                String chosenId = ctx.isUpdate() ? null
+                        : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
+                Runnable provision = () -> ChosenResourceId.during(chosenId,
+                        () -> provision(owner, resource, properties, ctx));
+                boolean asksForWork = handlerWork.asks(resourceType);
+                boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
+                boolean recovers = (asksForWork || asksItself) && owner.requiresUpdateRecovery(resource);
+                boolean passesRoles = ctx.checksPassedRoles() && CfnRoleRequests.types().contains(resourceType);
+                if (asksForWork || asksItself || passesRoles) {
+                    // What is checked is what the provisioner then gets, whatever changes meanwhile.
+                    engine.readingOnce(() -> {
+                        if (asksForWork && !handlerWork.require(resource, properties, ctx, unfinished, recovers)) {
+                            return;
+                        }
+                        if (asksItself && !handlerWork.changes(resource, properties, ctx, unfinished, recovers)) {
+                            return;
+                        }
+                        if (passesRoles) {
+                            ctx.passRoles(resource, properties, CfnRoleRequests.of(resourceType, properties, engine));
+                        }
+                        provision.run();
+                    });
+                } else {
+                    provision.run();
+                }
                 // A provisioner that migrated a stub without writing its own Arn would leave the
                 // stub's, and the real resource would read as a stub on its next update.
                 String arn = resource.getAttributes().get("Arn");
@@ -204,7 +356,9 @@ public class CfnResourceDispatcher {
                 // changed nothing but __Floci keys before its own snapshot; ReplacementCleanup restores
                 // none of those except __FlociUses* and *TagKeys.
                 if (engineRecords) {
-                    ReplacementCleanup.record(resource, ctx, existingAttributes);
+                    ReplacementCleanup.record(resource, ctx, existingAttributes,
+                            !existingPhysicalId.equals(resource.getPhysicalId()),
+                            !InPlaceCfnLifecycle.changedInPlace(resource));
                 }
                 if (!ignored.isEmpty()) {
                     // Warn and give a status reason, as for a stub: the resource reports success while
@@ -226,7 +380,7 @@ public class CfnResourceDispatcher {
                 throw new AwsException("ValidationError", "The service for " + resourceType
                         + " is disabled, so the existing resource " + existingPhysicalId
                         + " cannot be updated.", 400);
-            } else if (!stubUnsupportedResourceTypesAllowed()) {
+            } else if (!mayStub(resourceType)) {
                 // Before the physical id below is assigned, so the Cloud Control path sees a
                 // resource with none and reports this message rather than a success. On the stack
                 // path the catch below turns it into CREATE_FAILED with the same sentence, which
@@ -242,6 +396,11 @@ public class CfnResourceDispatcher {
                     LOG.warnv("Stubbing resource type {0} ({1}): its service is disabled, so nothing "
                                     + "is created for it. {2}",
                             resourceType, logicalId, enableServiceHint(resourceType));
+                } else if (!stubUnsupportedResourceTypesAllowed()) {
+                    LOG.infov("Stubbing unsupported resource type {0} ({1}): nothing is created "
+                                    + "for it, and floci.services.cloudformation."
+                                    + "stubbed-resource-types names it.",
+                            resourceType, logicalId);
                 } else {
                     LOG.warnv("Stubbing unsupported resource type {0} ({1}): nothing is created "
                                     + "for it. Set floci.services.cloudformation."
@@ -262,8 +421,26 @@ public class CfnResourceDispatcher {
             LOG.warnv("Failed to provision {0} ({1}): {2}", resourceType, logicalId, e.getMessage());
             resource.setStatus("CREATE_FAILED");
             resource.setStatusReason(e.getMessage());
+            resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
+            CfnHandlerWork.failed(resource, existingPhysicalId);
         }
         return resource;
+    }
+
+    private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
+                                  ProvisionContext ctx) {
+        ObjectNode told = CfnHandlerAccess.told(resource.getResourceType(), properties,
+                value -> ctx.engine().resolveNode(value));
+        try {
+            owner.provision(resource, properties, ctx);
+        } catch (RuntimeException e) {
+            if (!Objects.equals(resource.getPhysicalId(), ctx.priorPhysicalId())) {
+                CfnHandlerAccess.keep(resource, told);
+            }
+            owner.undoFailedCreate(resource, ctx, e);
+            throw e;
+        }
+        CfnHandlerAccess.keep(resource, told);
     }
 
     /**
@@ -294,7 +471,7 @@ public class CfnResourceDispatcher {
      * A real resource an older Floci migrated without dropping the stub's {@code Arn} fails the id
      * or attribute check, so it does not read as one.
      */
-    static boolean isStub(String physicalId, Map<String, String> attributes) {
+    public static boolean isStub(String physicalId, Map<String, String> attributes) {
         String logicalId = stubLogicalId(attributes.get("Arn"));
         if (logicalId == null) {
             return false;
@@ -311,7 +488,16 @@ public class CfnResourceDispatcher {
     }
 
     /**
-     * Whether a resource type with no provisioner may be stubbed. The dispatchers hand-built in
+     * Whether a resource of {@code resourceType}, which nothing serves, may be stubbed: any type may by default, and
+     * only the ones {@code floci.services.cloudformation.stubbed-resource-types} names once that is turned off.
+     */
+    private boolean mayStub(String resourceType) {
+        return stubUnsupportedResourceTypesAllowed() || config.services().cloudformation().stubbedResourceTypes()
+                .orElse(List.of()).contains(resourceType);
+    }
+
+    /**
+     * Whether every resource type with no provisioner may be stubbed. The dispatchers hand-built in
      * unit tests carry no config; absent configuration means the documented default, which here is
      * the lenient behaviour, so the test reads {@code config == null ||}.
      */
@@ -325,6 +511,12 @@ public class CfnResourceDispatcher {
      */
     private boolean ignoredPropertiesAllowed() {
         return config == null || config.services().cloudformation().allowIgnoredProperties();
+    }
+
+    private static List<String> withoutNoEffectValues(List<String> ignored, String logicalId, String resourceType,
+                                                      JsonNode properties, CloudFormationTemplateEngine engine) {
+        return ignored.stream().filter(property -> !CfnNoEffectValues.contains(resourceType, property, logicalId,
+                properties.get(property), engine)).toList();
     }
 
     /** What Floci says about the properties of a resource it accepts and does not apply. */
@@ -402,10 +594,58 @@ public class CfnResourceDispatcher {
      * beats the {@code Custom::} fallback the registry applies.
      */
     public void delete(StackResource resource, String region) {
+        delete(resource, region, null);
+    }
+
+    /**
+     * Keeps what tells the entity of a resource whose delete just failed from one made later under the same name, for
+     * {@link #replacedSinceDeleteFailed}; see {@link CfnEntityIdentities#record}.
+     */
+    public void recordIdentity(StackResource resource, String region, String accountId) {
+        if (!isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            identities.record(resource, region, accountId);
+        }
+    }
+
+    /**
+     * Why a delete retried after it failed leaves the entity alone, or empty when it goes ahead; see
+     * {@link CfnEntityIdentities#replacedSince}.
+     *
+     * @throws IllegalStateException when the entity cannot be read to tell
+     */
+    public Optional<String> replacedSinceDeleteFailed(StackResource resource, String region, String accountId) {
+        if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            return Optional.empty();
+        }
+        return identities.replacedSince(resource, region, accountId);
+    }
+
+    /**
+     * The resources of {@code stack} that {@code resource} has to ask before it takes a policy off a target:
+     * those still in the stack, other than itself, that kept a claim on what they wrote (see
+     * {@link CfnWrittenPolicy}). Empty for almost every resource.
+     */
+    public List<StackResource> claimingPeers(StackResource resource, Stack stack) {
+        return CfnWrittenPolicy.claimingPeers(resource, stack.resourcesSnapshot().values());
+    }
+
+    /**
+     * As {@link #delete(StackResource, String)}, with the claiming peers of the resource, for a provisioner that
+     * leaves what another of them took over (a policy resource whose target an update moved to a new one).
+     */
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        if (isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            return;
+        }
         String resourceType = resource.getResourceType();
         CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
         if (owner != null) {
-            owner.delete(resource, region);
+            requireDelete(deleteRefusal(resource, region));
+            if (peers == null) {
+                owner.delete(resource, region);
+            } else {
+                owner.delete(resource, region, peers);
+            }
             return;
         }
         if (registry.isServiceDisabled(resourceType)
@@ -415,6 +655,12 @@ public class CfnResourceDispatcher {
                     + " is disabled, so " + resource.getPhysicalId() + " cannot be deleted.", 400);
         }
         delete(resourceType, resource.getPhysicalId(), region);
+    }
+
+    /** Whether the create being rolled back took over what was there, which is as it was again now. */
+    public boolean undoTakeover(StackResource resource, String region) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> owner.undoTakeover(resource, region)).isPresent();
     }
 
     /** Whether another of {@code stackResources} still declares what {@code resource} made, so its delete keeps it. */
@@ -432,6 +678,7 @@ public class CfnResourceDispatcher {
     public void delete(String resourceType, String physicalId, String region) {
         CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
         if (owner != null) {
+            requireDelete(handlers.refusal(resourceType, Work.DELETE, physicalId, Map.of(), region));
             owner.delete(resourceType, physicalId, region);
             return;
         }
@@ -444,20 +691,131 @@ public class CfnResourceDispatcher {
     }
 
     /**
+     * Why the stack operation being run may not have the handler of {@code resource} delete it, or empty when it may:
+     * nothing is deleted for a stub. The requests the delete makes besides itself, a snapshot taken first, are asked
+     * for too ({@link CfnResourceProvisioner#deleteRequests}): the handler's own permissions are met by any one of
+     * the actions it lists, so one of them being allowed says nothing of the snapshot.
+     */
+    public Optional<String> deleteRefusal(StackResource resource, String region) {
+        return isStub(resource.getPhysicalId(), resource.getAttributes()) ? Optional.empty()
+                : handlers.refusal(resource.getResourceType(), Work.DELETE, resource.getPhysicalId(),
+                        resource.getAttributes(), region)
+                        .or(() -> registry.forType(resource.getResourceType())
+                                .flatMap(owner -> owner.deleteRefusal(resource, region)))
+                        .or(() -> deleteRequestRefusal(resource, region));
+    }
+
+    /**
+     * The {@code DeletionPolicy} a resource of {@code resourceType} has when its template sets none: the owner's
+     * default, or null for {@code Delete}.
+     */
+    public String defaultDeletionPolicy(String resourceType, JsonNode properties) {
+        return registry.forType(resourceType)
+                .map(owner -> owner.defaultDeletionPolicy(resourceType, properties)).orElse(null);
+    }
+
+    private Optional<String> deleteRequestRefusal(StackResource resource, String region) {
+        if (!access.enforces()) {
+            return Optional.empty();
+        }
+        CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElse(null);
+        if (owner == null) {
+            return Optional.empty();
+        }
+        for (Map.Entry<String, JsonNode> request : owner.deleteRequests(resource, region).entrySet()) {
+            JsonNode bodies = request.getValue();
+            try {
+                for (JsonNode body : bodies.isArray() ? bodies : List.of(bodies)) {
+                    access.require(request.getKey(), body, region);
+                }
+            } catch (AwsException refused) {
+                if (!"AccessDenied".equals(refused.getErrorCode())) {
+                    throw refused;
+                }
+                return Optional.of(refused.getMessage());
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static void requireDelete(Optional<String> refusal) {
+        refusal.ifPresent(reason -> {
+            throw new AwsException("AccessDenied", reason, 403);
+        });
+    }
+
+    /**
+     * Has the cleanup of {@code resource} keep what another resource of {@code stack} took over from it: two webhooks
+     * that change names in one update, where the old name of the first is the new one of the second.
+     */
+    public void releaseTakenOver(StackResource resource, Stack stack) {
+        if (ReplacementCleanup.hasReplacement(resource)) {
+            ReplacementCleanup.release(resource, takenOver(resource, stack).keySet());
+        }
+    }
+
+    /**
+     * The logical ID of the resource of {@code stack} that took over the entity {@code resource} is about to delete:
+     * one the update added under the name of a resource it removed. Empty when none did.
+     */
+    public Optional<String> takenOverBy(StackResource resource, Stack stack) {
+        return Optional.ofNullable(takenOver(resource, stack).get(resource.getPhysicalId()));
+    }
+
+    /** What other resources of the type hold, physical ID to logical ID, for a type that writes over what is there. */
+    private Map<String, String> takenOver(StackResource resource, Stack stack) {
+        String type = resource.getResourceType();
+        if (registry.forType(type).filter(owner -> owner.writesOverExisting(type)).isEmpty()) {
+            return Map.of();
+        }
+        return stack.resourcesSnapshot().values().stream()
+                .filter(peer -> peer != resource && type.equals(peer.getResourceType()) && peer.getPhysicalId() != null
+                        && !"DELETE_COMPLETE".equals(peer.getStatus())
+                        && !isStub(peer.getPhysicalId(), peer.getAttributes()))
+                .collect(Collectors.toMap(StackResource::getPhysicalId, StackResource::getLogicalId,
+                        (first, second) -> first));
+    }
+
+    /**
      * One attempt at deleting what this update's replacement displaced, delegated to the
      * provisioner that owns the type.
      */
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
+    public UpdateCleanupResult completeUpdate(StackResource resource, String region) {
+        return completeUpdate(resource, region, null);
+    }
+
+    /** As {@link #completeUpdate(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
+    public UpdateCleanupResult completeUpdate(StackResource resource, String region, Collection<StackResource> peers) {
+        refuseCleanup(resource, region);
         return registry.forType(resource.getResourceType())
-                .map(owner -> owner.completeUpdate(resource))
+                .map(owner -> peers == null ? owner.completeUpdate(resource) : owner.completeUpdate(resource, peers))
                 .filter(UpdateCleanupResult::applicable)
                 .orElseGet(UpdateCleanupResult::notApplicable);
     }
 
     /** Cleanup owed by an unfinished update while deleting the enclosing stack. */
-    public UpdateCleanupResult completeDeleteCleanup(StackResource resource) {
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region) {
+        refuseCleanup(resource, region);
         return registry.forType(resource.getResourceType())
                 .map(owner -> owner.completeDeleteCleanup(resource))
+                .filter(UpdateCleanupResult::applicable)
+                .orElseGet(UpdateCleanupResult::notApplicable);
+    }
+
+    private void refuseCleanup(StackResource resource, String region) {
+        if (handlers.enforces()) {
+            ReplacementCleanup.refuse(resource, (type, physicalId, attributes) ->
+                    handlers.refusal(type, Work.DELETE, physicalId, attributes, region));
+        }
+    }
+
+    /** As {@link #completeDeleteCleanup(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region,
+                                                     Collection<StackResource> peers) {
+        refuseCleanup(resource, region);
+        return registry.forType(resource.getResourceType())
+                .map(owner -> peers == null ? owner.completeDeleteCleanup(resource)
+                        : owner.completeDeleteCleanup(resource, peers))
                 .filter(UpdateCleanupResult::applicable)
                 .orElseGet(UpdateCleanupResult::notApplicable);
     }
@@ -524,13 +882,44 @@ public class CfnResourceDispatcher {
      * the stack update, delegated to the provisioner that owns the type.
      */
     public boolean rollbackUpdate(StackResource resource) {
-        return rollbackUpdate(resource, event -> {});
+        return rollbackUpdate(resource, null, event -> {});
     }
 
-    public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
-        return registry.forType(resource.getResourceType())
-                .map(owner -> owner.rollbackUpdate(resource, progress))
-                .orElse(false);
+    /**
+     * The same, for a stack operation in {@code region}: it needs what the update needed ({@link CfnHandlerWork}).
+     * Deleting the replacement the update made needs what a delete does. One that is refused leaves the replacement
+     * standing, reported {@code DELETE_FAILED} and owed to the next cleanup, with the resource put back: CloudFormation
+     * removes new resources once the rollback is complete, so that failing to does not fail it.
+     *
+     * @throws AwsException {@code AccessDenied} when undoing the update is not allowed
+     */
+    public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress) {
+        return rollbackUpdate(resource, region, progress, null);
+    }
+
+    /** As above, with the {@link #claimingPeers} of the resource. */
+    public boolean rollbackUpdate(StackResource resource, String region, Consumer<StackEvent> progress,
+                                  Collection<StackResource> peers) {
+        CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElse(null);
+        if (owner == null) {
+            return false;
+        }
+        if (!new CfnHandlerWork(access, handlers, owner, true).requireUndo(resource, region)) {
+            return true;
+        }
+        String replacement = handlers.enforces() ? ReplacementCleanup.rollbackDeletes(resource) : null;
+        Optional<String> refused = replacement == null ? Optional.empty()
+                : handlers.refusal(resource.getResourceType(), Work.DELETE, replacement,
+                        replacement.equals(resource.getPhysicalId()) ? resource.getAttributes() : Map.of(), region);
+        if (refused.isPresent()) {
+            ReplacementCleanup.keepReplacement(resource);
+        }
+        boolean rolledBack = peers == null ? owner.rollbackUpdate(resource, progress)
+                : owner.rollbackUpdate(resource, progress, peers);
+        if (refused.isPresent()) {
+            ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
+        }
+        return rolledBack;
     }
 
     public boolean rollsBackByPreviousProperties(StackResource previous) {
@@ -552,6 +941,7 @@ public class CfnResourceDispatcher {
         if (!Objects.equals(previous.getResourceType(), attempted.getResourceType())) {
             return;
         }
+        CfnHandlerWork.carry(previous, attempted);
         // Provisioners that track their own generated sub-resources (ApiGatewayV2's Api body
         // routes, integrations and authorizers) carry that tracking forward themselves.
         registry.forType(previous.getResourceType())

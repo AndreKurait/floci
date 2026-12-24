@@ -44,6 +44,21 @@ settings, and tagging. Resources are persisted and isolated by account and regio
 | `UntagResource` | - |
 <!-- floci:actions:end -->
 
+## CloudFormation
+
+A stack makes `AWS::RolesAnywhere::TrustAnchor`, `AWS::RolesAnywhere::Profile` and `AWS::RolesAnywhere::CRL`. `Ref`
+returns the ID. An update changes the resource in place, only another `RequireInstanceProperties` makes another profile,
+and a rollback puts back what the update found.
+
+- A setting that the template drops stays as it is. Mappings that it drops from `AttributeMappings` are deleted, and
+  settings that it drops from `NotificationSettings` are reset to the default.
+- `CrlData` is the CRL as PEM or in Base64. AWS does not say which of the two it takes.
+- The API has no request that gives a CRL another trust anchor, so an update with another `TrustAnchorArn` fails. AWS
+  documents such an update as one without interruption and does not say what it does.
+
+With IAM enforcement on, the stack's caller needs the action of each request on the ARN of the resource, and
+`iam:PassRole` for each role of a profile when it is created or changed.
+
 ## Limitations
 
 - `CreateSession` (the data plane call signed with an X.509 certificate by the credential helper)

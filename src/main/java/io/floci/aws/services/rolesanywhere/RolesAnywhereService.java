@@ -2,6 +2,7 @@ package io.floci.aws.services.rolesanywhere;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -143,7 +144,7 @@ public class RolesAnywhereService implements Resettable {
         }
 
         String id = UUID.randomUUID().toString();
-        String arn = regionResolver.buildArn(SERVICE, region, "trust-anchor/" + id);
+        String arn = regionResolver.buildArn(SERVICE, region, RolesAnywhereResourceType.TRUST_ANCHOR.resource(id));
         String now = Instant.now().toString();
 
         TrustAnchor anchor = new TrustAnchor();
@@ -198,6 +199,15 @@ public class RolesAnywhereService implements Resettable {
             anchor.setUpdatedAt(Instant.now().toString());
             trustAnchors.put(key(region, trustAnchorId), anchor);
             return withPreviousAlias(anchor, TrustAnchor.class, previousAliasName, TrustAnchor::setPreviousAliasName);
+        }
+    }
+
+    /** Gives a trust anchor what {@code earlier} has, the one read before an update, and leaves it its tags. */
+    public void restoreTrustAnchor(TrustAnchor earlier, String region) {
+        String id = earlier.getTrustAnchorId();
+        synchronized (resourceLock(region, "trust-anchor", id)) {
+            earlier.setTags(requireTrustAnchor(id, region).getTags());
+            trustAnchors.put(key(region, id), earlier);
         }
     }
 
@@ -304,7 +314,7 @@ public class RolesAnywhereService implements Resettable {
         Map<String, String> tags = parseAndValidateTags(request.get("tags"));
 
         String id = UUID.randomUUID().toString();
-        String arn = regionResolver.buildArn(SERVICE, region, "profile/" + id);
+        String arn = regionResolver.buildArn(SERVICE, region, RolesAnywhereResourceType.PROFILE.resource(id));
         String now = Instant.now().toString();
 
         Profile profile = new Profile();
@@ -313,7 +323,7 @@ public class RolesAnywhereService implements Resettable {
         profile.setName(name);
         profile.setRequireInstanceProperties(requireInstanceProperties);
         profile.setEnabled(enabled);
-        profile.setCreatedBy(regionResolver.buildGlobalArn("iam", "root"));
+        profile.setCreatedBy(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
         profile.setSessionPolicy(sessionPolicy);
         profile.setRoleArns(roleArns);
         profile.setManagedPolicyArns(managedPolicyArns);
@@ -392,6 +402,15 @@ public class RolesAnywhereService implements Resettable {
             profile.setUpdatedAt(Instant.now().toString());
             profiles.put(key(region, profileId), profile);
             return withPreviousAlias(profile, Profile.class, previousAliasName, Profile::setPreviousAliasName);
+        }
+    }
+
+    /** Gives a profile what {@code earlier} has, the one read before an update, and leaves it its tags. */
+    public void restoreProfile(Profile earlier, String region) {
+        String id = earlier.getProfileId();
+        synchronized (resourceLock(region, "profile", id)) {
+            earlier.setTags(requireProfile(id, region).getTags());
+            profiles.put(key(region, id), earlier);
         }
     }
 
@@ -506,7 +525,7 @@ public class RolesAnywhereService implements Resettable {
                 : null;
 
         String id = UUID.randomUUID().toString();
-        String arn = regionResolver.buildArn(SERVICE, region, "crl/" + id);
+        String arn = regionResolver.buildArn(SERVICE, region, RolesAnywhereResourceType.CRL.resource(id));
         String now = Instant.now().toString();
 
         Crl crl = new Crl();
@@ -556,6 +575,15 @@ public class RolesAnywhereService implements Resettable {
             crl.setUpdatedAt(Instant.now().toString());
             crls.put(key(region, crlId), crl);
             return withPreviousAlias(crl, Crl.class, previousAliasName, Crl::setPreviousAliasName);
+        }
+    }
+
+    /** Gives a CRL what {@code earlier} has, the one read before an update, and leaves it its tags. */
+    public void restoreCrl(Crl earlier, String region) {
+        String id = earlier.getCrlId();
+        synchronized (resourceLock(region, "crl", id)) {
+            earlier.setTags(requireCrl(id, region).getTags());
+            crls.put(key(region, id), earlier);
         }
     }
 
@@ -985,7 +1013,8 @@ public class RolesAnywhereService implements Resettable {
     private String aliasArn(String region, String resourceType, String aliasName) {
         return aliasName == null || aliasName.isEmpty()
                 ? null
-                : regionResolver.buildArn(SERVICE, region, "alias/" + resourceType + "/" + aliasName);
+                : regionResolver.buildArn(SERVICE, region,
+                        RolesAnywhereResourceType.ALIAS.resource(resourceType + "/" + aliasName));
     }
 
     /** The alias a resource had before this change, or null when an update leaves the alias as it was. */

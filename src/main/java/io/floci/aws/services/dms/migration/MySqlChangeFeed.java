@@ -218,7 +218,7 @@ final class MySqlChangeFeed implements ChangeFeed {
                 }
             }
             case RowEvent.Truncate ignored -> {
-                if (!alreadyApplied) {
+                if (!alreadyApplied && run.settings().handleSourceTableTruncated()) {
                     table.truncated = true;
                     table.upserts.clear();
                     table.priorKeys.clear();
