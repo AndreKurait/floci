@@ -113,9 +113,6 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                               FlinkContainerManager containerManager, ScheduledExecutorService poller) {
         this.storage = storageFactory.create("kinesisanalytics", "kinesisanalytics-applications.json",
                 new TypeReference<Map<String, FlinkApplication>>() {});
-        // Before the restore, which runs each application in the account it is stored in.
-        AccountAwareStorageBackend.registerLegacyOwner(storage, application ->
-                AwsArnUtils.accountOrDefault(application.getApplicationArn(), application.getAccountId()));
         this.config = config;
         this.regionResolver = regionResolver;
         this.containerManager = containerManager;
