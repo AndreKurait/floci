@@ -17,6 +17,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -279,13 +280,15 @@ public class TargetDispatcher implements Resettable, AccountPurgeable {
                 delivery.ruleArn(), target.getId(), errorCode,
                 e instanceof EventBridgeInvoker.EndpointAnswerException answer ? answer.withoutAnswer() : message);
         long backoffSeconds = Math.min(MAXIMUM_BACKOFF_SECONDS, 1L << Math.min(delivery.retryAttempts(), 9));
-        Instant backoff = now.plusSeconds(backoffSeconds);
+        Duration retryAfter = e instanceof EventBridgeInvoker.EndpointAnswerException answer
+                ? answer.retryAfter(now) : Duration.ZERO;
+        Instant backoff = now.plusSeconds(Math.max(backoffSeconds, retryAfter.toSeconds()));
         Instant expiresAt = expiresAt(delivery, target);
         String undelivered = e instanceof EventBridgeInvoker.InvalidInputException invalid
                 ? invalid.input() : delivery.eventJson();
         Delivery failed = delivery.failed(undelivered, errorCode, message,
                 backoff.isBefore(expiresAt) ? backoff : expiresAt);
-        if (!RETRYABLE_ERROR_CODES.contains(errorCode)) {
+        if (!RETRYABLE_ERROR_CODES.contains(errorCode) || retryAfter.isNegative()) {
             deadLetter(failed, target, null);
         } else if (failed.retryAttempts() >= maximumRetryAttempts(target)) {
             deadLetter(failed, target, EXHAUSTED_BY_ATTEMPTS);

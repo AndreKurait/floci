@@ -37,6 +37,7 @@ import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -877,5 +878,19 @@ class EventBridgeInvokerTest {
                 mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class), mock(ServiceRegistry.class),
                 regionResolver,
                 JacksonConfig.jsonMapper(), config, null, eventBridgeV2Service);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            120 | 120
+            -1 | -1
+            Thu, 01 Jan 2026 00:01:30 GMT | 90
+            Wed, 31 Dec 2025 23:59:00 GMT | 0
+            soon | 0
+            '' | 0
+            """)
+    void retryAfterIsANumberOfSecondsOrADate(String header, long seconds) {
+        assertEquals(Duration.ofSeconds(seconds), new EventBridgeInvoker.EndpointAnswerException(
+                "UNKNOWN", "failure", "answer", 502, header).retryAfter(Instant.parse("2026-01-01T00:00:00Z")));
     }
 }

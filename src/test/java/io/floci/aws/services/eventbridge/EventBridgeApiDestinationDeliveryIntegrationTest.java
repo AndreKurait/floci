@@ -19,9 +19,11 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -33,6 +35,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -237,6 +240,48 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
         }
     }
 
+    /** The retry policy alone would try again after one second. */
+    @Test
+    void theRetryWaitsAsLongAsTheEndpointAsks() throws Exception {
+        CountDownLatch delivered = new CountDownLatch(2);
+        List<Instant> requests = new CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/hook", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            requests.add(clock.instant());
+            exchange.getResponseHeaders().set("Retry-After", "60");
+            reply(exchange, requests.size() == 1 ? 503 : 200, "{}");
+            delivered.countDown();
+        });
+        server.start();
+
+        try {
+            String connectionArn = createConnection("retry-after-conn", """
+                    {"ApiKeyAuthParameters": {"ApiKeyName": "k", "ApiKeyValue": "v"}}
+                    """, "API_KEY");
+            String destinationArn = createDestination("retry-after-dest", connectionArn,
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/hook");
+            routeEventsTo("retry-after-rule", "retry-after.test", destinationArn);
+
+            putEvent("retry-after.test");
+
+            assertTrue(awaitAdvancingClock(delivered), "the failed delivery should be retried");
+            Duration waited = Duration.between(requests.get(0), requests.get(1));
+            assertTrue(waited.compareTo(Duration.ofSeconds(60)) >= 0, "retried after " + waited);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void aNegativeRetryAfterEndsTheRetries() throws Exception {
+        Map<String, String> attributes = deadLetterOf(503, "{}", "-1");
+
+        assertEquals("UNKNOWN", attributes.get("ERROR_CODE"));
+        assertNull(attributes.get("EXHAUSTED_RETRY_CONDITION"));
+        assertNull(attributes.get("RETRY_ATTEMPTS"));
+    }
+
     /** AWS's codes and message for an endpoint that refuses for good and for one whose only retry fails too. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
@@ -283,9 +328,14 @@ class EventBridgeApiDestinationDeliveryIntegrationTest {
 
     /** The attributes of the dead letter of one event to an endpoint that answers {@code status} with {@code body}. */
     private Map<String, String> deadLetterOf(int status, String body) throws IOException {
+        return deadLetterOf(status, body, "0");
+    }
+
+    private Map<String, String> deadLetterOf(int status, String body, String retryAfter) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/hook", exchange -> {
             exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Retry-After", retryAfter);
             reply(exchange, status, body);
         });
         server.start();

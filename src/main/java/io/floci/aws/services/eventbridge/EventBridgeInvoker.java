@@ -70,8 +70,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HashMap;
@@ -1062,22 +1064,40 @@ public class EventBridgeInvoker {
         }
         String failure = "ApiDestination returned HTTP status " + status;
         String answer = attributeText(response.body());
+        String retryAfter = response.headers().firstValue("Retry-After").orElse("");
         if (status == 429) {
-            throw new EndpointAnswerException("ThrottlingException", failure, answer, 429);
+            throw new EndpointAnswerException("ThrottlingException", failure, answer, 429, retryAfter);
         }
         if (status >= 500 || RETRIED_CLIENT_ERRORS.contains(status)) {
-            throw new EndpointAnswerException(UNKNOWN_ERROR, failure, answer, 502);
+            throw new EndpointAnswerException(UNKNOWN_ERROR, failure, answer, 502, retryAfter);
         }
-        throw new EndpointAnswerException("InvalidParameterException", failure, answer, 400);
+        throw new EndpointAnswerException("InvalidParameterException", failure, answer, 400, retryAfter);
     }
 
     /** An endpoint's answer is for the dead letter alone: it may repeat the connection's secret, so no log has it. */
     static final class EndpointAnswerException extends AwsException {
-        private final String failure;
+        private static final Pattern SECONDS = Pattern.compile("-?\\d{1,9}");
 
-        EndpointAnswerException(String errorCode, String failure, String answer, int httpStatus) {
+        private final String failure;
+        private final String retryAfter;
+
+        EndpointAnswerException(String errorCode, String failure, String answer, int httpStatus, String retryAfter) {
             super(errorCode, failure + " with payload: " + answer, httpStatus);
             this.failure = failure;
+            this.retryAfter = retryAfter.strip();
+        }
+
+        /** The wait that the Retry-After header asks for: negative to stop, zero when there is none to read. */
+        Duration retryAfter(Instant now) {
+            if (SECONDS.matcher(retryAfter).matches()) {
+                return Duration.ofSeconds(Long.parseLong(retryAfter));
+            }
+            try {
+                Instant date = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(retryAfter));
+                return date.isAfter(now) ? Duration.between(now, date) : Duration.ZERO;
+            } catch (DateTimeException e) {
+                return Duration.ZERO;
+            }
         }
 
         String withoutAnswer() {
