@@ -30863,6 +30863,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Deletes what a volume keeps beside its record: a root has no file. As its owner, under the volume's lock. */
     private void deleteVolumeStorage(Volume vol, boolean logicalRoot) {
+        if (!logicalRoot && vol.isGuestVmBacking() && !config.services().ec2().mock() && guestVmVolumes() != null) {
+            // A guest VM had it: its backing file, which the loop-device path may not know, goes through the store.
+            // First, as the store refuses a file still in use, and nothing of the volume may be gone then.
+            guestVmVolumes().deleteBackingFile(vol.getVolumeId());
+        }
         if (vol.getManagedFilesystem() != null) {
             if (volumeBlockDeviceManager == null) {
                 throw new AwsException("InternalError", "Managed volume storage is unavailable", 500);
@@ -30875,10 +30880,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         // The file of a snapshot it was still to get its data from: the managed volume's delete does not end that read.
         releaseSnapshotFileHold(vol.getVolumeId());
-        if (!logicalRoot && vol.isGuestVmBacking() && !config.services().ec2().mock() && guestVmVolumes() != null) {
-            // A guest VM had it: its backing file, which the loop-device path may not know, goes through the store.
-            guestVmVolumes().deleteBackingFile(vol.getVolumeId());
-        }
     }
 
     /**

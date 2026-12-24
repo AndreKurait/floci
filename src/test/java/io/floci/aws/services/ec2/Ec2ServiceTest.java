@@ -1481,6 +1481,40 @@ class Ec2ServiceTest {
         assertTrue(stored.isGuestVmBacking(), "its backing file is the store's, removed with the volume");
     }
 
+    /** The volume may have been a container's before: that file stays too while the guest's can't go. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aVolumeWhoseGuestFileIsInUseLosesNothingToARefusedDelete() {
+        EmulatorConfig config = mockConfig(true);
+        Ec2VolumeBlockDeviceManager devices = mock(Ec2VolumeBlockDeviceManager.class);
+        when(devices.isAvailable()).thenReturn(true);
+        when(devices.deleteVolume(anyString())).thenReturn(true);
+        Ec2Service service = new Ec2Service(config, mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null, devices);
+        Ec2GuestVmVolumes guestVolumes = mock(Ec2GuestVmVolumes.class);
+        jakarta.enterprise.inject.Instance<Ec2GuestVmVolumes> resolved = mock(jakarta.enterprise.inject.Instance.class);
+        when(resolved.isResolvable()).thenReturn(true);
+        when(resolved.get()).thenReturn(guestVolumes);
+        service.guestVmVolumesInstances = resolved;
+        Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 0, null, null, List.of());
+        volume.setGuestVmBacking(true);
+        when(config.services().ec2().mock()).thenReturn(false);
+        when(guestVolumes.deleteBackingFile(volume.getVolumeId()))
+                .thenThrow(new AwsException("VolumeInUse", "a container still holds it", 400)).thenReturn(true);
+
+        assertEquals("VolumeInUse", assertThrows(AwsException.class,
+                () -> service.deleteVolume("us-east-1", volume.getVolumeId())).getErrorCode());
+        verify(devices, never()).deleteVolume(anyString());
+        assertEquals("available", service.describeVolumes("us-east-1", List.of(volume.getVolumeId()), Map.of())
+                .getFirst().getState());
+
+        service.deleteVolume("us-east-1", volume.getVolumeId());
+
+        verify(devices).deleteVolume(volume.getVolumeId());
+        assertTrue(service.describeVolumes("us-east-1", List.of(), Map.of()).isEmpty());
+    }
+
     @Test
     void aLaunchRefusedWhenItTakesCapacityLeavesNoVolumeBehind() {
         Ec2Service service = spy(mockModeService());
