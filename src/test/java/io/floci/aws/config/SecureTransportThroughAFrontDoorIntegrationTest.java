@@ -3,6 +3,8 @@ package io.floci.aws.config;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testutil.ExecuteApiRequestSigner;
+import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -20,19 +22,26 @@ import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -70,6 +79,8 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
     }
 
     private enum Caller { ROOT, ROLE_SESSION }
+
+    private enum RestCaller { ANONYMOUS, ROOT, ROLE_SESSION }
 
     /** How a request arrives: over TLS or not, from which address, and the scheme its {@code Forwarded} names. */
     private enum Route {
@@ -159,6 +170,99 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
                     () -> sqs.sendMessage(request -> request.queueUrl(queue).messageBody("hello"))));
         }
         assertAll(checks);
+    }
+
+    /** Signed or not, a call to a REST API meets its resource policy with the transport a bucket policy would see. */
+    @ParameterizedTest
+    @EnumSource(RestCaller.class)
+    void aRestApisResourcePolicyDecidesOnTheTransportTheFrontDoorNames(RestCaller caller) throws Exception {
+        String path = "/execute-api/" + restApi(caller != RestCaller.ANONYMOUS) + "/prod/";
+        AwsCredentials credentials = switch (caller) {
+            case ANONYMOUS -> null;
+            case ROOT -> AwsBasicCredentials.create("test", "test");
+            case ROLE_SESSION -> credentials(Caller.ROLE_SESSION);
+        };
+
+        List<Executable> checks = new ArrayList<>();
+        for (Route route : Route.values()) {
+            // The error type tells the policy's refusal from that of a signature that doesn't match.
+            String expected = route.secure ? "200" : "403 AccessDeniedException";
+            checks.add(() -> assertEquals(expected, invoke(route, path, credentials), "Invoke by " + route));
+            for (String scheme : route.tls ? List.<String>of() : List.of("http", "https")) {
+                checks.add(() -> assertEquals(expected, invokeOverHttp2(route, scheme, path, credentials),
+                        "Invoke by " + route + " over HTTP/2 naming " + scheme));
+            }
+        }
+        assertAll(checks);
+    }
+
+    /** A deployed API of one method, whose policy lets everyone call it but refuses what came without TLS. */
+    private String restApi(boolean signed) throws Exception {
+        ApiGatewayClient api = client(ApiGatewayClient.builder(), credentials(Caller.ROOT), Route.HTTPS);
+        String id = api.createRestApi(request -> request.name(EnforcementFixtures.uniqueName("front-door")).policy("""
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Principal":"*","Action":"execute-api:Invoke","Resource":"execute-api:/*"},
+                {"Effect":"Deny","Principal":"*","Action":"execute-api:Invoke","Resource":"execute-api:/*",
+                "Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}""")).id();
+        cleanup.register(() -> api.deleteRestApi(request -> request.restApiId(id)));
+        String root = api.getResources(request -> request.restApiId(id)).items().getFirst().id();
+        api.putMethod(request -> request.restApiId(id).resourceId(root).httpMethod("GET")
+                .authorizationType(signed ? "AWS_IAM" : "NONE"));
+        api.putIntegration(request -> request.restApiId(id).resourceId(root).httpMethod("GET").type("MOCK")
+                .requestTemplates(Map.of("application/json", "{\"statusCode\":200}")));
+        api.putMethodResponse(request -> request.restApiId(id).resourceId(root).httpMethod("GET").statusCode("200"));
+        api.putIntegrationResponse(request -> request.restApiId(id).resourceId(root).httpMethod("GET")
+                .statusCode("200"));
+        api.createDeployment(request -> request.restApiId(id).stageName("prod"));
+        return id;
+    }
+
+    private String invoke(Route route, String path, AwsCredentials credentials) throws Exception {
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(null, trustManagers(), null);
+        String host = "localhost:" + (route.tls ? httpsPort : httpPort);
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create((route.tls ? "https://" : "http://") + host
+                + path));
+        invokeHeaders(route, path, host, credentials).forEach(request::header);
+        try (HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).sslContext(tls)
+                .localAddress(InetAddress.getByName(route.from)).build()) {
+            HttpResponse<Void> answer = client.send(request.build(), HttpResponse.BodyHandlers.discarding());
+            return outcome(answer.statusCode(), answer.headers().firstValue("x-amzn-ErrorType").orElse(null));
+        }
+    }
+
+    private String invokeOverHttp2(Route route, String scheme, String path, AwsCredentials credentials)
+            throws Exception {
+        String host = "localhost:" + httpPort;
+        Map<String, String> headers = new HashMap<>();
+        invokeHeaders(route, path, host, credentials)
+                .forEach((name, value) -> headers.put(name.toLowerCase(Locale.ROOT), value));
+        PlainHttp2.Answer answer = PlainHttp2.get(route.from, httpPort, PlainHttp2.Start.PRIOR_KNOWLEDGE, scheme, host,
+                path, headers);
+        return outcome(answer.status(), answer.headers().get("x-amzn-ErrorType"));
+    }
+
+    private static String outcome(int status, String errorType) {
+        return errorType == null ? String.valueOf(status) : status + " " + errorType;
+    }
+
+    /** The signature, when there are credentials, and what the route's front door adds. */
+    private static Map<String, String> invokeHeaders(Route route, String path, String host,
+                                                     AwsCredentials credentials) throws Exception {
+        Map<String, String> headers = new HashMap<>();
+        if (credentials != null) {
+            headers.putAll(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(), host, new byte[0],
+                    credentials.accessKeyId(), credentials.secretAccessKey(), "us-east-1", Instant.now()));
+            headers.keySet().removeIf("host"::equalsIgnoreCase);
+            if (credentials instanceof AwsSessionCredentials session) {
+                headers.put("X-Amz-Security-Token", session.sessionToken());
+            }
+        }
+        if (route.forwardedProto != null) {
+            // With the host too: a scheme alone takes the port off the Host header, which the caller signed with it.
+            headers.put("Forwarded", "for=192.0.2.10;proto=" + route.forwardedProto + ";host=\"" + host + "\"");
+        }
+        return headers;
     }
 
     private static void check(Route route, String operation, int refusal, Executable request) {
