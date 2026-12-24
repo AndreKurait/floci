@@ -4679,17 +4679,16 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
 
-                int limit = maxConcurrentResources();
-                ResourceCreation<StackResource> creation = !isCreate && limit == 1 ? null : new ResourceCreation<>(
-                        sortedLogicalIds, creationDependencies(resources, sortedLogicalIds, conditions), limit,
+                ResourceCreation<StackResource> creation = new ResourceCreation<>(sortedLogicalIds,
+                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
                         () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
                                 || waitConditionSignals.isCancelled(stack.getStackId())),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
                         worker -> Thread.ofVirtual().name("cloudformation-resource").start(worker),
                         work -> CloudFormationExecutionScope.call(identity,
                                 () -> RequestScopes.callAs(accountId, region, work)));
-                // Provisions one resource, and answers it when that failed. With a creation it does so for several at
-                // once, which share what is guarded by physicalIds.
+                // Provisions one resource, and answers it when that failed. It does so for several at once, which share
+                // what is guarded by physicalIds.
                 Function<String, StackResource> provision = logicalId -> {
                     JsonNode resDef = resources.get(logicalId);
                     String type = JsonNodes.asText(resDef.path("Type"));
@@ -4698,8 +4697,7 @@ public class CloudFormationService implements ResourceProvider {
                     CloudFormationTemplateEngine engine;
                     synchronized (physicalIds) {
                         // Everything this resource depends on is created, and is all its template values can name.
-                        engine = creation == null ? engineFor.apply(physicalIds, resourceAttrs)
-                                : engineFor.apply(new LinkedHashMap<>(physicalIds), new LinkedHashMap<>(resourceAttrs));
+                        engine = engineFor.apply(new LinkedHashMap<>(physicalIds), new LinkedHashMap<>(resourceAttrs));
                     }
                     // AWS::NoValue removes the property, wherever the template puts it, so no
                     // provisioner sees it: not a member, a list item or a whole property.
@@ -4846,7 +4844,7 @@ public class CloudFormationService implements ResourceProvider {
                         }
                     }
                     resourceSignals.finish(stack.getStackId(), logicalId, signals);
-                    if (creation != null && creation.anyFailed() && !stack.isDisableRollback()
+                    if (creation.anyFailed() && !stack.isDisableRollback()
                             && "CREATE_COMPLETE".equals(resource.getStatus())) {
                         // AWS cancels what it is still creating when another resource fails, and rolls it back too.
                         resource.setStatus("CREATE_FAILED");
@@ -4908,6 +4906,8 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     return null;
                 };
+                Predicate<String> custom = logicalId ->
+                        dispatcher.isCustomResourceType(JsonNodes.asText(resources.path(logicalId).path("Type")));
                 Object oneChange = new Object();
                 Function<String, StackResource> provisionChanged = logicalId -> {
                     boolean held;
@@ -4917,7 +4917,8 @@ public class CloudFormationService implements ResourceProvider {
                         }
                         held = stack.getResources().containsKey(logicalId);
                     }
-                    if (!held) {
+                    // What only waits holds up no change, as it may wait for one.
+                    if (!held || custom.test(logicalId) || isWaitCondition(resources, logicalId)) {
                         return provision.apply(logicalId);
                     }
                     // Changes to what the stack holds go one after another: a service may lose one of two at once.
@@ -4925,34 +4926,27 @@ public class CloudFormationService implements ResourceProvider {
                         return provision.apply(logicalId);
                     }
                 };
-                if (creation != null) {
-                    try {
-                        failedResources = creation.run(isCreate ? provision : provisionChanged);
-                    } finally {
-                        // The failure's own; a delete's lasts until this execution ends.
-                        if (creation.anyFailed() && !deferredDeletes.containsKey(stack.getStackId())) {
-                            waitConditionSignals.clearCancellation(stack.getStackId());
-                        }
+                Function<String, StackResource> started = isCreate ? provision : provisionChanged;
+                try {
+                    // A custom resource waits for its function, which may wait for a resource that has yet to start.
+                    failedResources = creation.run(logicalId -> !custom.test(logicalId) ? started.apply(logicalId)
+                            : waitConditionSignals.duringExternalWait(stack.getStackId(), () -> started.apply(logicalId)));
+                } finally {
+                    // The failure's own; a delete's lasts until this execution ends.
+                    if (creation.anyFailed() && !deferredDeletes.containsKey(stack.getStackId())) {
+                        waitConditionSignals.clearCancellation(stack.getStackId());
                     }
-                    if (failedResources.isEmpty() && !creation.startedEvery()) {
-                        LOG.infov("The {0} of stack {1} is cancelled, so it stops", isCreate ? "create" : "update",
-                                stack.getStackName());
-                        // A delete that waits for this create removes what it made. Nothing else does after a parent's
-                        // cancellation or a shutdown, which would leave the stack CREATE_IN_PROGRESS for good.
-                        if (stack.getParentId() != null || !deferredDeletes.containsKey(stack.getStackId())) {
-                            rollbackFailedExecution(stack, region, isCreate, CREATION_CANCELLED, previousState,
-                                    attemptedResourceIds, rollbackDeployment);
-                        }
-                        return;
+                }
+                if (failedResources.isEmpty() && !creation.startedEvery()) {
+                    LOG.infov("The {0} of stack {1} is cancelled, so it stops", isCreate ? "create" : "update",
+                            stack.getStackName());
+                    // A delete that waits for this create removes what it made. Nothing else does after a parent's
+                    // cancellation or a shutdown, which would leave the stack CREATE_IN_PROGRESS for good.
+                    if (stack.getParentId() != null || !deferredDeletes.containsKey(stack.getStackId())) {
+                        rollbackFailedExecution(stack, region, isCreate, CREATION_CANCELLED, previousState,
+                                attemptedResourceIds, rollbackDeployment);
                     }
-                } else {
-                    for (String logicalId : sortedLogicalIds) {
-                        StackResource failure = provisionChanged.apply(logicalId);
-                        if (failure != null) {
-                            failedResources = List.of(failure);
-                            break;
-                        }
-                    }
+                    return;
                 }
             }
 
@@ -8625,7 +8619,7 @@ public class CloudFormationService implements ResourceProvider {
             vpcs.removeIf(id -> !isType(resources, id, "AWS::EC2::VPC"));
             for (String attachment : attachments) {
                 if (!Collections.disjoint(vpcs, dependencies.get(attachment))
-                        && !dependencyClosure(attachment, dependencies, new HashMap<>()).contains(natGateway)) {
+                        && !dependencyClosure(attachment, dependencies).contains(natGateway)) {
                     entry.getValue().add(attachment);
                 }
             }
@@ -8761,11 +8755,8 @@ public class CloudFormationService implements ResourceProvider {
         }
 
         // A wait condition is placed only once nothing else is ready. AWS starts it alongside the
-        // resources that do not depend on it, so a resource that signals it, an instance whose
-        // UserData names the handle, is created while it waits. An update, and a create limited to
-        // one resource at a time, would otherwise wait out the Timeout before creating that resource.
-        // Of several ready wait conditions, one whose signaller is still to be placed goes last; see
-        // nextWaitCondition.
+        // resources that do not depend on it. Placed last, it has all of its Timeout for the
+        // resource that signals it, which is created after others here.
         Deque<String> queue = new ArrayDeque<>();
         Deque<String> waitConditions = new ArrayDeque<>();
         Consumer<String> ready = id -> (isWaitCondition(resources.get(id)) ? waitConditions : queue).add(id);
@@ -8778,8 +8769,7 @@ public class CloudFormationService implements ResourceProvider {
         List<String> sorted = new ArrayList<>();
         Set<String> placed = new HashSet<>();
         while (!queue.isEmpty() || !waitConditions.isEmpty()) {
-            String current = !queue.isEmpty() ? nextReadyResource(queue, resources)
-                    : nextWaitCondition(waitConditions, resources, activeIds, placed, dependencies);
+            String current = !queue.isEmpty() ? nextReadyResource(queue, resources) : waitConditions.remove();
             sorted.add(current);
             placed.add(current);
             for (Map.Entry<String, Set<String>> entry : dependencies.entrySet()) {
@@ -8848,57 +8838,8 @@ public class CloudFormationService implements ResourceProvider {
                 JsonNodes.asText(resourceDefinition.path("Type"), null));
     }
 
-    /**
-     * Takes the ready wait condition to place next out of {@code ready}: the first whose handle no
-     * resource still to be placed may signal, or the first when every one has such a resource. A
-     * resource may signal a handle when it refers to the handle, directly or through another
-     * resource, without depending on the wait condition. Such a resource is still to be placed only
-     * because it depends on another wait condition, so that one goes first: AWS waits on both at
-     * once, and the signaller of the first is created once the second completes.
-     */
-    private static String nextWaitCondition(Deque<String> ready, JsonNode resources, Set<String> activeIds,
-                                            Set<String> placed, Map<String, Set<String>> dependencies) {
-        if (ready.size() > 1) {
-            Map<String, Set<String>> closures = new HashMap<>();
-            for (String wait : ready) {
-                if (!hasSignallerToPlace(wait, resources, activeIds, placed, dependencies, closures)) {
-                    ready.remove(wait);
-                    return wait;
-                }
-            }
-        }
-        return ready.poll();
-    }
-
-    private static boolean hasSignallerToPlace(String wait, JsonNode resources, Set<String> activeIds,
-                                               Set<String> placed, Map<String, Set<String>> dependencies,
-                                               Map<String, Set<String>> closures) {
-        Set<String> handles = new HashSet<>();
-        for (String dependency : dependencies.getOrDefault(wait, Set.of())) {
-            if (WaitConditionCfnProvisioner.HANDLE_TYPE.equals(
-                    JsonNodes.asText(resources.path(dependency).path("Type"), null))) {
-                handles.add(dependency);
-            }
-        }
-        for (String id : activeIds) {
-            if (placed.contains(id) || id.equals(wait) || isWaitCondition(resources.get(id))) {
-                continue;
-            }
-            Set<String> reached = dependencyClosure(id, dependencies, closures);
-            if (!reached.contains(wait) && reached.stream().anyMatch(handles::contains)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // Every resource id depends on, directly or through others.
-    private static Set<String> dependencyClosure(String id, Map<String, Set<String>> dependencies,
-                                                 Map<String, Set<String>> closures) {
-        Set<String> known = closures.get(id);
-        if (known != null) {
-            return known;
-        }
+    private static Set<String> dependencyClosure(String id, Map<String, Set<String>> dependencies) {
         Set<String> reached = new HashSet<>();
         Deque<String> pending = new ArrayDeque<>(dependencies.getOrDefault(id, Set.of()));
         while (!pending.isEmpty()) {
@@ -8907,7 +8848,6 @@ public class CloudFormationService implements ResourceProvider {
                 pending.addAll(dependencies.getOrDefault(dependency, Set.of()));
             }
         }
-        closures.put(id, reached);
         return reached;
     }
 

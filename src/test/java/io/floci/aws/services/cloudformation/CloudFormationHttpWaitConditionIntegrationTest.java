@@ -23,7 +23,6 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -166,7 +165,7 @@ class CloudFormationHttpWaitConditionIntegrationTest {
     }
 
     @Test
-    void aWaitConditionWhoseSignallerWaitsOnAnotherOneWaitsAfterIt() {
+    void aWaitConditionWaitsBesideTheOneItsSignallerWaitsFor() {
         String stack = uniqueStackName();
         createStack(stack, """
                 {"Resources":{
@@ -181,12 +180,12 @@ class CloudFormationHttpWaitConditionIntegrationTest {
                 """.formatted("/" + stack + "/signal-url"));
         try {
             String second = awaitPhysicalId(stack, "SecondHandle");
+            awaitInProgress(stack, "First");
             awaitInProgress(stack, "Second");
-            assertNotEquals("CREATE_IN_PROGRESS", resource(stack, "First").get("ResourceStatus"));
 
             signal(second, "{\"Status\":\"SUCCESS\",\"UniqueId\":\"second\",\"Data\":\"b\"}");
-            awaitInProgress(stack, "First");
-            assertEquals("CREATE_COMPLETE", resource(stack, "Notifier").get("ResourceStatus"));
+            awaitPhysicalId(stack, "Notifier");
+            assertEquals("CREATE_IN_PROGRESS", resource(stack, "First").get("ResourceStatus"));
             signal(awaitPhysicalId(stack, "FirstHandle"),
                     "{\"Status\":\"SUCCESS\",\"UniqueId\":\"first\",\"Data\":\"a\"}");
 
