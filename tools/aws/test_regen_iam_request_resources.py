@@ -5239,12 +5239,22 @@ def test_eip_operations_read_scalar_targets_from_models(operation, members, kind
     ("<p>The resource to tag. This value is an Amazon Resource Name (ARN) or a name.</p>", False),
     ("<p>The resource to tag. This value can be an Amazon Resource Name (ARN).</p>", False),
     ("<p>The resource to tag. Its parent is an Amazon Resource Name (ARN).</p>", False),
+    ("<p>The identifier. For resource-type entities, this is the Amazon Resource Name (ARN) of the resource.</p>", True),
+    ("<p>The identifier. For linked entities, this is the Amazon Resource Name (ARN) of the link.</p>", False),
 ])
 def test_an_explicit_arn_value_sentence_identifies_the_request_resource(documentation, expected):
     modeled = model({"AddTagsToResource": {"ResourceName": "String"}}, protocol="query")
     modeled["shapes"]["AddTagsToResourceIn"]["members"]["ResourceName"]["documentation"] = documentation
     result = r.with_documented("svc:AddTagsToResource", ["thing", "pool"], FORMATS, {"svc": modeled}, [])
     assert result == ([{"types": ["thing", "pool"], "arn": "ResourceName"}] if expected else [])
+
+
+@pytest.mark.parametrize("phrase,expected", [
+    ("reputation management policy", True), ("reputation policy", True), ("management policy", False),
+    ("reputation policy document", False), ("policy of the reputation", False)])
+def test_a_phrase_with_every_word_of_a_type_in_order_is_worded_as_it(phrase, expected):
+    assert r.worded_as(phrase, "reputation-policy") is expected
+    assert not r.worded_as(phrase, "policy")
 
 
 def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type():

@@ -2661,6 +2661,14 @@ def doc_names(lead: str, kind: str, formats: dict[str, str]) -> bool:
     return False
 
 
+def worded_as(phrase: str, kind: str) -> bool:
+    """Whether a phrase has every word of a type of several, in order and ending with the last: "the reputation
+    management policy" a `reputation-policy`."""
+    words, wanted = re.findall(r"[a-z0-9]+", phrase.lower()), re.findall(r"[a-z0-9]+", kind.lower())
+    rest = iter(words)
+    return len(wanted) > 1 and words[-1:] == wanted[-1:] and all(word in rest for word in wanted)
+
+
 def names_another_type(lead: str, kind: str, kinds: list[str], formats: dict[str, str]) -> bool:
     """Whether a member's documentation names a type of `kinds` other than `kind`, and not `kind` (`doc_names`): "The ID
     of the placement group that the instance is in" names a `placement-group`, so not a `security-group`."""
@@ -2773,7 +2781,8 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
                                         "text": _lead_text(item.get("documentation")
                                                            or item_shape.get("documentation")),
                                         "arnValue": bool(re.search(
-                                            r"(?:^|\. )this value is an amazon resource name \(arn\)\.",
+                                            r"(?:^|\. )this value is an amazon resource name \(arn\)\."
+                                            r"|, this is the amazon resource name \(arn\) of the resource\.",
                                             _lead_text(item.get("documentation") or item_shape.get("documentation")))),
                                         "pattern": element.get("pattern") or "",
                                         "arnPaths": documented_arn_paths(item.get("documentation")
@@ -2950,6 +2959,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                 and not re.search(r"(?:\b(?:name|id|identifier)s?|\)) or\b", head) and (
                 (of is None and stem(path).startswith("resource"))
                 or (of is not None and any(doc_names("the name of the " + part.strip(), kind, formats)
+                                           or worded_as(part, kind)
                                            for part in re.split(r",| or ", of) for kind in kinds))):
             resources.insert(0, {"types": kinds, "arn": fact["path"]})
             if " identifying " in fact["lead"]:

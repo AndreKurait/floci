@@ -2,21 +2,27 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ses.SesService;
+import io.floci.aws.services.ses.SesTenantService;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 
-/** A stack makes the SES requests a tenant or a dedicated IP pool needs only for a caller who may make those. */
+/** A stack or a caller makes the SES requests on a tenant or a dedicated IP pool only as far as it may. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationSesIamIntegrationTest extends CloudFormationEnforcementFixture {
@@ -25,6 +31,8 @@ class CloudFormationSesIamIntegrationTest extends CloudFormationEnforcementFixtu
 
     @Inject
     SesService ses;
+    @Inject
+    SesTenantService tenants;
 
     @Test
     void aTenantGetsAndLosesItsPartsOnlyByWhoMayGiveAndTakeThem() {
@@ -52,6 +60,38 @@ class CloudFormationSesIamIntegrationTest extends CloudFormationEnforcementFixtu
     }
 
     @Test
+    void aTenantsReputationIsReadAndChangedOnlyByWhoMayDoItToThatOne() {
+        deploy("CreateStack", root, tenant(""), "CREATE_COMPLETE");
+        String arn = RequestScopes.callAs(account, REGION, () -> tenants.getTenant("tenant", REGION).tenantArn());
+        String policy = "arn:aws:ses:us-east-1:aws:reputation-policy/none";
+        String given = tenant("\"ReputationEntity\": {\"Policy\": {\"ReputationEntityPolicy\": \"" + policy + "\"}}");
+        String all = statement("Allow", "ses:*", "*");
+        String denied = statement("Deny", "ses:*ReputationEntity*", arn);
+        String entity = "/v2/email/reputation/entities/RESOURCE/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+
+        for (String statements : List.of(all + "," + denied, statement("Allow", "ses:*", arn + "0"))) {
+            assertUpdateRefused(caller(STACKS_ONLY, statements), given, "ses:UpdateReputationEntityPolicy");
+            String caller = sesCaller(statements);
+            ses(caller).get(entity).then().statusCode(403);
+            ses(caller).body("{\"SendingStatus\": \"DISABLED\"}").put(entity + "/customer-managed-status").then()
+                    .statusCode(403);
+            ses(caller).body("{\"ReputationEntityPolicy\": \"" + policy + "\"}").put(entity + "/policy").then()
+                    .statusCode(403);
+        }
+        // AWS lists the policy and the tenant as resources the action needs.
+        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", "ses:UpdateReputationEntityPolicy", arn)), given,
+                "ses:UpdateReputationEntityPolicy on resource: " + policy);
+
+        String own = statement("Allow", "ses:*ReputationEntity*", arn);
+        String reader = sesCaller(own);
+        ses(reader).get(entity).then().statusCode(200);
+        ses(reader).body("{\"SendingStatus\": \"DISABLED\"}").put(entity + "/customer-managed-status").then()
+                .statusCode(200);
+        deploy("UpdateStack", caller(STACKS_ONLY, own, statement("Allow", "ses:UpdateReputationEntityPolicy", policy)),
+                given, "UPDATE_COMPLETE");
+    }
+
+    @Test
     void aPoolIsTaggedOnlyByWhoMayTagThatOne() {
         deploy("CreateStack", caller(STACKS_ONLY, allow("ses:CreateDedicatedIpPool")), pool(""), "CREATE_COMPLETE");
         String tagged = ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]";
@@ -68,6 +108,17 @@ class CloudFormationSesIamIntegrationTest extends CloudFormationEnforcementFixtu
         deploy("UpdateStack", caller, template, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: " + action));
+    }
+
+    /** The Authorization header of a user of the account who may do what the statements say. */
+    private String sesCaller(String statements) {
+        return caller(statements).get("Authorization").replace("/cloudformation/", "/ses/");
+    }
+
+    /** Sends the reference percent-encoded, as the SDKs do. */
+    private static RequestSpecification ses(String authorization) {
+        return given().urlEncodingEnabled(false).contentType("application/json")
+                .header("Authorization", authorization);
     }
 
     private String arn(String resource) {
