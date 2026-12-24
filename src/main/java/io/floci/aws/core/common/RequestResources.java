@@ -2856,11 +2856,13 @@ public final class RequestResources {
 
     /**
      * The resource of the type a service resolves the ARN to; none when it resolves it to one of another type, which is
-     * not the one asked for: a KMS alias to the key it points at.
+     * not the one asked for: a KMS alias to the key it points at. A stored ARN whose leading word stays is of the type
+     * even where it does not fit the format: a CodeArtifact package with no namespace, {@code pypi//foo-bar}.
      */
     private static Optional<String> resolved(RequestResourceMembers.ArnFormat format, String arn,
                                              StoredResourceArns stored) {
-        return stored.resolveStoredArn(arn).filter(found -> format.pattern().matcher(found).matches());
+        return stored.resolveStoredArn(arn).filter(found -> format.pattern().matcher(found).matches()
+                || AwsArnUtils.parse(found).resourceType().equals(AwsArnUtils.parse(arn).resourceType()));
     }
 
     /**
