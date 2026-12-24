@@ -3122,7 +3122,8 @@ public class CloudFormationService implements ResourceProvider {
      *
      * @return a future that completes when the resources have been removed; already-gone stacks
      *         complete immediately. Callers that need synchronous deletion (e.g. StackSet instance
-     *         removal) can await it.
+     *         removal) can await it. It fails when the delete is canceled because another stack
+     *         imports an export of this one.
      */
     public Future<?> deleteStack(String stackName, List<String> retainResources, String region, String accountId) {
         return deleteStack(stackName, retainResources, region, accountId, null, null);
@@ -3193,8 +3194,10 @@ public class CloudFormationService implements ResourceProvider {
             }
             String exportInUse = exportInUseByDelete(existing);
             if (exportInUse != null) {
-                // AWS accepts the call, then cancels the delete without the stack leaving its status.
+                // AWS accepts the call, then cancels the delete without the stack leaving its status. A caller that
+                // waits for the deletion, such as a StackSet instance removal, is told it did not happen.
                 cancelDelete(existing, exportInUse);
+                submitted[0] = CompletableFuture.failedFuture(new IllegalStateException(exportInUse));
                 return existing;
             }
             String selectedRole = roleArn != null ? roleArn : existing.getRoleArn();

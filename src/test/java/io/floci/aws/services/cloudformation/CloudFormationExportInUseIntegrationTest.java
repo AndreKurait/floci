@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,9 +18,12 @@ import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -43,6 +47,9 @@ class CloudFormationExportInUseIntegrationTest {
     /** A stack and the client of the account and Region it lives in, deleted in reverse order of creation. */
     private record Deployed(CloudFormationClient client, String name) {
     }
+
+    @Inject
+    CloudFormationService service;
 
     private final List<Deployed> deployed = new ArrayList<>();
     private final List<CloudFormationClient> clients = new ArrayList<>();
@@ -131,6 +138,17 @@ class CloudFormationExportInUseIntegrationTest {
         delete(cfn, importer);
         delete(cfn, exporter);
         assertNull(exported(cfn, exportName));
+    }
+
+    @Test
+    void aCanceledDeleteFailsTheFutureOfACallerThatWaitsForTheDeletion() throws Exception {
+        exportedAndImported(false);
+
+        Future<?> deletion = service.deleteStack(exporter, "us-east-1", "000000000000");
+
+        ExecutionException failure = assertThrows(ExecutionException.class, deletion::get);
+        assertEquals(removalRefusal(importer), failure.getCause().getMessage());
+        assertEquals("CREATE_COMPLETE", describe(exporter).stackStatusAsString());
     }
 
     @Test
