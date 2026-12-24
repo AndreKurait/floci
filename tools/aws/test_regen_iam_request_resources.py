@@ -5182,6 +5182,36 @@ def test_a_resource_id_naming_whatever_the_action_acts_on_reaches_it_through_its
         {"types": ["cluster", "studio"], "through": "ResourceId"}]
 
 
+def test_a_required_resource_name_names_the_types_with_a_minted_id_no_other_member_names():
+    formats = {kind: "arn:${Partition}:svc:${Region}:${Account}:" + kind + "/${Id}" for kind in ("Box", "Disk")}
+    formats["Named"] = "arn:${Partition}:svc:${Region}:${Account}:Named/${NamedName}"
+    names = {"target": "ResourceName", "arn": "String", "boxName": "ResourceName"}
+    found = {"svc": model({"TagIt": names, "GetCost": names, "CreateBox": names, "CreateView": names})}
+    for shape in found["svc"]["shapes"].values():
+        if "members" in shape:
+            shape["required"] = ["target"]
+    found["svc"]["shapes"]["ResourceName"] = {"type": "string"}
+
+    def read(resources, types, operation="GetCost"):
+        return r.with_resource_names(resources, types, formats, found, operation)
+
+    assert read([], ["Disk"]) == [{"type": "Disk", "fill": {}, "find": ["target"]}]
+    assert read([], ["Disk", "Box"]) == [{"types": ["Box", "Disk"], "through": "target"}]
+    by_arn = {"types": ["Box", "Disk"], "arn": "arn"}
+    assert read([by_arn], ["Box", "Disk"], "TagIt") == [
+        by_arn, {"types": ["Box", "Disk"], "through": "target", "when": {"arn": [None]}}]
+    # The type another member names keeps it, and the name is the one left's.
+    box = {"type": "Box", "fill": {}, "find": ["boxName"]}
+    assert read([box], ["Box", "Disk"]) == [box, {"type": "Disk", "fill": {}, "find": ["target"]}]
+    assert read([box], ["Box"]) == [box]
+    # A member read already, a type whose ARN ends in a name, and the name of what a create makes name none so.
+    held = {"type": "Box", "fill": {}, "find": ["target"]}
+    assert read([held], ["Box", "Disk"]) == [held]
+    assert read([], ["Named"]) == []
+    assert read([], ["Box"], "CreateBox") == []
+    assert read([], ["Box"], "CreateView") == [held]
+
+
 def test_a_resource_id_variable_takes_a_member_named_so_and_a_bare_id_the_member_named_after_the_type():
     # CreateOpsMetadata names `opsmetadata/${ResourceId}` by its `ResourceId`.
     assert r._filling("ResourceId", "opsmetadata", 1, {"ResourceId": "ResourceId", "Tags": "Tags[]"}, set()) == \

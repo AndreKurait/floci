@@ -3076,7 +3076,10 @@ its tag operations name it by its ARN. A portfolio or product of Service Catalog
 is checked by the id a request gives, the portfolio never in the account it is shared with; a product also by the
 id of one of its provisioning artifacts or by the name given instead of an id, on `product/*` when not exactly one has
 that name; and a tag option's association on the portfolio or product its `ResourceId` names. What the reference gives no
-resource type, such as `AssociateProductWithPortfolio` or `DeleteConstraint`, is checked on `*`. A Redshift Data API request is checked on the cluster its
+resource type, such as `AssociateProductWithPortfolio` or `DeleteConstraint`, is checked on `*`. A Lightsail request
+whose one name says no type, the `resourceName` of a tag call or of `GetCostEstimate`, is checked on the ARN of each
+resource of that name whose type the action acts on, and on `*` when there is none. A Redshift Data API request is
+checked on the cluster its
 `ClusterIdentifier` names, or on the ARN of the Redshift Serverless workgroup its `WorkgroupName`
 names by name or by ARN, which ends in the id Redshift Serverless gives it, `workgroup/<id>`, and on
 `workgroup/*` when there is no such workgroup; one naming its session, by `SessionId`, on the

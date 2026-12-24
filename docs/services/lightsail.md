@@ -48,8 +48,11 @@ With IAM enforcement on, each action is checked on the resources the AWS Service
 Reference lists for it, read from the request: an instance, disk, static IP or key pair a request
 names by its name (`instanceName`, `diskName`, `staticIpName`, `keyPairName`) is checked on the ARN
 Lightsail stores for it, `arn:aws:lightsail:<region>:<account>:Instance/<id>`, and a tag call on its
-`resourceArn`. A tag call naming the resource by its `resourceName` alone, the reads (`GetInstance`,
-`GetDisk` and the like) and the creates are checked on `*`, as the generated table reads them. An
+`resourceArn`. A request that names a resource by its `resourceName`, such as a tag call with no
+`resourceArn`, `GetSetupHistory` or `GetCostEstimate`, is checked on the ARN of the resource of that
+name whose type the action acts on, and on both when an instance and a disk share the name. The reads
+(`GetInstance`, `GetDisk` and the like) and the creates are checked on `*`, as the generated table
+reads them. An
 `aws:ResourceTag` condition reads the tags Floci keeps on the instance, disk, static IP or key pair.
 
 ## Examples

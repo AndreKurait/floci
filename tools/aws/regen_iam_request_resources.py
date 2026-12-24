@@ -223,6 +223,9 @@ Beyond the members' names, botocore's shapes and documentation say what a member
 - the type a non-create is about, which its action does not act on, reaches the acted-on types through their
   service (`through`: a CodeBuild build id, its project), and so does a `ResourceId` naming whatever the action acts
   on (an EMR cluster or Studio its tag calls name);
+- a request's one required member of the shape `ResourceName` that names nothing else names the types with a minted id
+  no other member does, when the request leaves out their ARN: found by it (`find`) where one is left, reached through
+  it (`through`) where several are (Lightsail's `GetSetupHistory` and `TagResource`);
 - a member whose enum values the word that sets two types' formats apart abbreviates picks the type, its
   documented default picking one for a request leaving it out (Elastic Load Balancing v2's `Type`);
 - two types whose formats differ by one variable an optional member fills are marked so the one without it
@@ -9085,6 +9088,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
     resources = with_map_keys(resources, types, formats, models, name)
     resources = with_launch_specifications(resources, operation, types, formats, models)
+    resources = with_resource_names(resources, types, formats, models, name)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 
@@ -9304,6 +9308,44 @@ def with_minted_names(operation: str, resources: list[dict], formats: dict[str, 
             resource = dict(resource, fill={variables[0]: named[0]})
         found.append(resource)
     return found
+
+
+# The botocore shape of a request's name of any of its service's resources: Lightsail's `resourceName`.
+RESOURCE_NAME_SHAPE = "ResourceName"
+
+
+def with_resource_names(resources: list[dict], types: list[str], formats: dict[str, str], models: dict[str, dict],
+                        operation: str) -> list[dict]:
+    """The resources and the types the action acts on that the request names no other way, or only by optional members
+    holding their ARN, named by its one required string member of the shape `ResourceName` that no resource reads,
+    when it leaves each of these ARNs out: found by it where one type is left (Lightsail's `GetSetupHistory`, of an
+    instance), and reached through it where several are, whose service says which has the name (`ExportSnapshot`'s
+    `sourceSnapshotName`, of an instance's or a disk's, `TagResource`'s `resourceName`). Only where an id its service
+    mints ends each such type's format, which no name fills, and not the name a create gives what it makes."""
+    optional = optional_members(models, operation)
+    others = [resource for resource in resources if resource.get("arn") not in optional]
+    left = sorted(set(types) - {kind for resource in others for kind in _kinds(resource)})
+    subject = stem(SUBJECT_RE.sub("", operation))
+    if not left or any([kind_of(v) for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+                       != ["id"] for kind in left) \
+            or CREATING_RE.match(operation) and any(related(subject, stem(kind)) for kind in left):
+        return resources
+    read = {member for resource in resources
+            for member in [resource.get("through"), *resource.get("find", []), *(resource.get("fill") or {}).values()]}
+    given = set()
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        root = model["shapes"][spec["input"]["shape"]] if spec and "input" in spec else {}
+        given |= {member for member in root.get("required", [])
+                  if member not in read and root["members"][member]["shape"] == RESOURCE_NAME_SHAPE
+                  and model["shapes"][RESOURCE_NAME_SHAPE].get("type") == "string"}
+    if len(given) != 1:
+        return resources
+    member = given.pop()
+    named: dict = {"type": left[0], "fill": {}, "find": [member]} if len(left) == 1 \
+        else {"types": left, "through": member}
+    absent = {resource["arn"]: [None] for resource in resources if resource not in others}
+    return resources + [dict(named, when=absent) if absent else named]
 
 
 def with_enum_named(operation: str, resources: list[dict], formats: dict[str, str],
