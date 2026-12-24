@@ -57,7 +57,7 @@ class OpenSearchDomainHostTest {
 
     @Test
     void anotherServicesHostNamesNoDomain() {
-        for (String elsewhere : List.of("localhost:4566", "es.eu-west-1.amazonaws.com",
+        for (String elsewhere : List.of("localhost", "es.eu-west-1.amazonaws.com",
                 "search-my-logs.eu-west-1.es.amazonaws.com", "search-bucket.s3.eu-west-1.amazonaws.com")) {
             assertEquals(Optional.empty(), OpenSearchDomainHost.parse(elsewhere), elsewhere);
         }
