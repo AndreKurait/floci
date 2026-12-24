@@ -154,6 +154,26 @@ class OrganizationsResourceIamIntegrationTest {
     }
 
     @Test
+    void anAccountIsInvitedOnlyWhereTheCallerMayInviteThatOne() {
+        String invited = "868686860001";
+        allow(arn("account", invited));
+        for (String target : List.of("{\"Type\":\"ACCOUNT\",\"Id\":\"868686860002\"}", "{\"Id\":\"868686860002\"}")) {
+            refused("InviteAccountToOrganization", "868686860002", "{\"Target\":" + target + "}");
+        }
+        call(caller, "InviteAccountToOrganization", "{\"Target\":{\"Type\":\"ACCOUNT\",\"Id\":\"" + invited + "\"}}")
+                .statusCode(200).body("Handshake.Parties.Id", hasItem(invited));
+        // An email address says no account, so no statement on one account allows inviting it.
+        call(caller, "InviteAccountToOrganization", "{\"Target\":{\"Type\":\"EMAIL\",\"Id\":\"new@example.com\"}}")
+                .statusCode(400).body("__type", containsString("AccessDeniedException"));
+        policy(statement("Allow", "organizations:*", "*") + ","
+                + statement("Deny", "organizations:InviteAccountToOrganization", arn("account", "868686860002")));
+        refused("InviteAccountToOrganization", "868686860002",
+                "{\"Target\":{\"Type\":\"ACCOUNT\",\"Id\":\"868686860002\"}}");
+        call(caller, "InviteAccountToOrganization", "{\"Target\":{\"Type\":\"EMAIL\",\"Id\":\"new@example.com\"}}")
+                .statusCode(200);
+    }
+
+    @Test
     void aUnitIsCreatedOnlyInAParentTheCallerMayUse() {
         allow(arn("ou", "*"));
         refused("CreateOrganizationalUnit", root, naming("ParentId", root, ",\"Name\":\"new\""));

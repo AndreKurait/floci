@@ -202,7 +202,8 @@ names by its id alone is checked on the ARN its organization holds for it, such 
 `arn:aws:organizations::<management account>:account/o-<organization id>/<account id>`, which carries
 the organization's id beside the one the request gives: Floci finds it in the caller's organization,
 and a handshake where the caller sent it or receives it (the account it invites, any account for an
-invitation by email naming none, each member for one enabling all features). An organization's
+invitation by email naming none, each member for one enabling all features). `InviteAccountToOrganization`
+is checked on the account its `Target` names, and on `*` for an email address. An organization's
 resources belong to its management account, so a member's request on one is judged across accounts,
 the organization's resource policy (`PutResourcePolicy`) deciding beside the member's own policies.
 That policy gives only the actions the Organizations User Guide lists for a delegation policy, so a

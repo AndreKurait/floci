@@ -385,6 +385,23 @@ def test_an_operation_named_after_the_member_it_gets_a_resource_by_is_checked_on
     assert got("GetHostGroupByEndpoint", "Endpoint", resources=named) == named
 
 
+def test_a_structure_whose_type_says_what_its_id_names_names_it_unless_it_says_another():
+    # Organizations' InviteAccountToOrganization.
+    formats = {"account": "arn:${Partition}:svc::${Account}:account/o-${OrganizationId}/${AccountId}"}
+    def invited(*kinds: str, party: str = "Id", resources: list[dict] = []) -> list[dict]:
+        shapes = {"In": {"type": "structure", "members": {"Target": {"shape": "Party"}}},
+                  "Party": {"type": "structure", "members": {party: {"shape": "String"}, "Type": {"shape": "Kind"}}},
+                  "String": {"type": "string"}, "Kind": {"type": "string", "enum": list(kinds)}}
+        models = {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"}, "shapes": shapes,
+                          "operations": {"InviteAccount": {"input": {"shape": "In"}}}}}
+        return r.with_typed_structure(resources, "InviteAccount", ["account"], formats, models)
+    row = {"type": "account", "fill": {"AccountId": "Target.Id"}}
+    assert invited("ACCOUNT", "EMAIL", "ORGANIZATION") == [{**row, "unless": {"Target.Type": ["EMAIL", "ORGANIZATION"]}}]
+    assert invited("ACCOUNT") == [row]
+    assert invited("EMAIL") == invited("ACCOUNT", party="Name") == []
+    assert invited("ACCOUNT", resources=[{"type": "account", "fill": {}}]) == [{"type": "account", "fill": {}}]
+
+
 def test_a_member_in_a_header_is_located_by_the_headers_name():
     # SageMaker Runtime's InvokeEndpoint names the inference component it invokes in a header; a map of the headers a
     # prefix names (S3's x-amz-meta-) is no one member's value.

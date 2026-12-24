@@ -9517,6 +9517,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_patterned_identifiers(resources, types, formats, models, name)
     resources = with_answered_through(resources, types, formats, models, name)
     resources = with_got_by(resources, name, types, members)
+    resources = with_typed_structure(resources, name, types, formats, models)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
 
@@ -9635,6 +9636,34 @@ def with_got_by(resources: list[dict], operation: str, types: list[str], members
         return resources
     kinds = [kind for kind in types if _enum_key(kind) == named.group("kind").lower()]
     return [{"types": kinds, "through": named.group("member")}] if kinds else resources
+
+
+def with_typed_structure(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                         models: dict[str, dict]) -> list[dict]:
+    """The resources, or, for a request no other rule reads one from, each type a structure of the request names by its
+    `Id` where its `Type`, an enum, says that type: Organizations' `InviteAccountToOrganization` invites the account its
+    `Target.Id` names unless its `Target.Type` is `EMAIL` or `ORGANIZATION`, one that says nothing AWS knows included."""
+    if resources:
+        return resources
+    found = []
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            fields = model["shapes"][member["shape"]].get("members", {})
+            if member.get("location") not in BODY_LOCATIONS or not {"Id", "Type"} <= set(fields) \
+                    or model["shapes"][fields["Id"]["shape"]]["type"] != "string":
+                continue
+            values = model["shapes"][fields["Type"]["shape"]].get("enum", [])
+            for value in values:
+                others = sorted(set(values) - {value})
+                found += [{"type": kind, "fill": {variables[-1]: f"{name}.Id"},
+                           **({"unless": {f"{name}.Type": others}} if others else {})}
+                          for kind in types if _enum_key(kind) == _enum_key(value)
+                          and (variables := [v for v in VARIABLE_RE.findall(formats.get(kind, ""))
+                                             if v not in KNOWN_VARIABLES])]
+    return found
 
 
 def with_patterned_identifiers(resources: list[dict], types: list[str], formats: dict[str, str],
