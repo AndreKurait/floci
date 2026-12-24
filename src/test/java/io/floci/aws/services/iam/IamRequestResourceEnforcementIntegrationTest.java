@@ -6405,6 +6405,10 @@ class IamRequestResourceEnforcementIntegrationTest {
                     .formParam("ApplicationName", application).formParam("VersionLabel", label)
                     .post("/").then().statusCode(200);
         }
+        admin("elasticbeanstalk").formParam("Action", "CreateConfigurationTemplate").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).formParam("TemplateName", "mine")
+                .formParam("SolutionStackName", "64bit Amazon Linux 2023 v4.3.0 running Python 3.11")
+                .post("/").then().statusCode(200);
         String arn = "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":";
         User user = user("res-eb-app");
 
