@@ -17,8 +17,8 @@ an update snapshot so failed stack updates can restore the previous state.
 Cleanup follows the resource's recorded application, account and Region.
 
 The `Deployment` property requires starting and waiting for a revision during
-CloudFormation provisioning. This initial implementation explicitly rejects it,
-and also rejects `Ec2DeploymentOptions`, before creating or mutating a resource.
+CloudFormation provisioning. This initial implementation explicitly rejects it
+before creating or mutating a resource.
 Creating a deployment group establishes configuration only. Installing a
 revision requires `CreateDeployment` and a running
 [host agent](codedeploy-agent-runtime.md). Auto Scaling launch hooks still need

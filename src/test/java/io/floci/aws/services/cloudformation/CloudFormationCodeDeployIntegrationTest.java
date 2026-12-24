@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
+import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -228,9 +229,38 @@ class CloudFormationCodeDeployIntegrationTest {
         assertEquals("Server", group(deployments, before).computePlatformAsString());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"Deployment", "Ec2DeploymentOptions"})
-    void refusesUnimplementedDeploymentExecutionBeforeCreatingAGroup(String property) throws Exception {
+    @Test
+    void keepsTheProcessesThatADeploymentSuspends() throws Exception {
+        ObjectNode template = template();
+        ObjectNode properties = properties(template, "Group");
+        properties.set("AutoScalingGroups", MAPPER.readTree("[{\"Ref\":\"Fleet\"}]"));
+        properties.set("Ec2DeploymentOptions", MAPPER.readTree("""
+                {"AutoScalingGroupProcessesToSuspend":["InstanceRefresh","AZRebalance","Terminate"]}
+                """));
+        create(template);
+        assertEquals(List.of("InstanceRefresh", "AZRebalance", "Terminate"), processesToSuspend());
+
+        properties.remove("Ec2DeploymentOptions");
+        update(template, "UPDATE_COMPLETE");
+        assertEquals(List.of(), processesToSuspend());
+    }
+
+    /** Of the raw answer, as the SDK of these tests does not know the member yet. */
+    private List<String> processesToSuspend() {
+        Map<String, String> outputs = outputs(cfn);
+        List<String> processes = given().contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "CodeDeploy_20141006.GetDeploymentGroup")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account
+                        + "/20260101/us-east-1/codedeploy/aws4_request, SignedHeaders=host, Signature=test")
+                .body(Map.of("applicationName", outputs.get("Application"), "deploymentGroupName", outputs.get("Group")))
+                .when().post("/").then().statusCode(200).extract()
+                .path("deploymentGroupInfo.ec2DeploymentOptions.autoScalingGroupProcessesToSuspend");
+        return processes == null ? List.of() : processes;
+    }
+
+    @Test
+    void refusesUnimplementedDeploymentExecutionBeforeCreatingAGroup() throws Exception {
+        String property = "Deployment";
         ObjectNode template = template();
         properties(template, "Group").putObject(property);
         cfn.createStack(request -> request.stackName(stack).capabilitiesWithStrings("CAPABILITY_IAM")

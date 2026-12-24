@@ -37,6 +37,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Coordinates real host-agent commands; the agent owns bundle download, AppSpec and script execution. */
 @ApplicationScoped
@@ -263,13 +264,13 @@ public class CodeDeployAgentDeployment {
                 prepared.hosts().values(), specification, !"autoScaling".equals(deployment.getCreator()));
     }
 
-    public void run(Prepared prepared, CodeDeployAgentCommands.Session session, Deployment deployment,
-                    List<Map<String, Object>> targets, AtomicBoolean stop) {
-        run(prepared, session, deployment, targets, stop, outcome -> outcome.publish(deployment, clock));
-    }
-
-    public void run(Prepared prepared, CodeDeployAgentCommands.Session session, Deployment deployment,
-                    List<Map<String, Object>> targets, AtomicBoolean stop, Consumer<Outcome> completion) {
+    /**
+     * @param suspension suspends what must not run in the Auto Scaling groups meanwhile, before any instance is updated,
+     *                   and answers what resumes it. The deployment fails when either fails.
+     */
+    void run(Prepared prepared, CodeDeployAgentCommands.Session session, Deployment deployment,
+             List<Map<String, Object>> targets, AtomicBoolean stop, Supplier<Runnable> suspension,
+             Consumer<Outcome> completion) {
         List<CompletableFuture<Boolean>> workers = new ArrayList<>();
         AtomicBoolean terminating = new AtomicBoolean();
         BooleanSupplier cancelled = () -> stop.get() || terminating.get();
@@ -277,9 +278,11 @@ public class CodeDeployAgentDeployment {
         List<String> phases = launch ? LAUNCH_PHASES
                 : prepared.traffic() == null ? PHASES : TRAFFIC_PHASES;
         Outcome outcome;
+        Runnable resumption = () -> { };
         try {
             deployment.setStartTime(now());
             deployment.setStatus("InProgress");
+            resumption = suspension.get();
             int succeeded = 0;
             if (!launch && !ONE_AT_A_TIME.equals(prepared.config())) {
                 int unavailableLimit = HALF_AT_A_TIME.equals(prepared.config()) ? targets.size() / 2 : targets.size();
@@ -343,11 +346,8 @@ public class CodeDeployAgentDeployment {
         } catch (CancellationException failure) {
             outcome = new Outcome("Stopped", null, null);
         } catch (Exception failure) {
-            LOG.warnv("Agent deployment {0} failed: {1}", deployment.getDeploymentId(), failure.getMessage());
-            Throwable cause = failure instanceof ExecutionException ? failure.getCause() : failure;
-            String code = CodeDeployRoleErrors.failureCode(cause, "DeploymentFailed");
-            outcome = new Outcome(stop.get() ? "Stopped" : "Failed", stop.get() ? null : code,
-                    CodeDeployRoleErrors.isRoleCode(code) ? cause.getMessage() : null);
+            Outcome failed = failed(deployment, failure instanceof ExecutionException ? failure.getCause() : failure);
+            outcome = stop.get() ? new Outcome("Stopped", null, failed.message()) : failed;
         } finally {
             terminating.set(true);
             for (CompletableFuture<Boolean> worker : workers) {
@@ -357,7 +357,18 @@ public class CodeDeployAgentDeployment {
             targets.stream().filter(target -> Set.of("Pending", "InProgress").contains(target.get("status")))
                     .forEach(target -> update(target, "Skipped"));
         }
+        try {
+            resumption.run();
+        } catch (RuntimeException failure) {
+            outcome = failed(deployment, failure);
+        }
         completion.accept(outcome);
+    }
+
+    private static Outcome failed(Deployment deployment, Throwable cause) {
+        LOG.warnv("Agent deployment {0} failed: {1}", deployment.getDeploymentId(), cause.getMessage());
+        String code = CodeDeployRoleErrors.failureCode(cause, "DeploymentFailed");
+        return new Outcome("Failed", code, CodeDeployRoleErrors.isRoleCode(code) ? cause.getMessage() : null);
     }
 
     private boolean runHost(Prepared prepared, CodeDeployAgentCommands.Session session,
