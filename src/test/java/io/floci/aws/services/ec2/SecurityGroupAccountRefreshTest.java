@@ -83,7 +83,7 @@ class SecurityGroupAccountRefreshTest {
     }
 
     private static final class Fixture {
-        private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        private final DockerClient docker = ListedContainers.of(mock(DockerClient.class, RETURNS_DEEP_STUBS));
         private final SecurityGroupFirewallManager manager;
         private final Map<String, String> scripts = new HashMap<>();
         private final Map<String, List<String>> originalLists = Map.of("pl-shared", List.of("192.0.2.0/24"));

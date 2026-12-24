@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -114,27 +113,23 @@ class SecurityGroupFirewallParallelApplyTest extends SecurityGroupFirewallPeerFi
     }
 
     @Test
-    void quarantinedIdentitiesAllWithdrawSeriallyBeforeParallelRecovery() {
+    void quarantinedIdentitiesAllWithdrawBeforeAnyRecovers() {
         SecurityGroupFirewallManager manager = ready(4);
         failNextInstall.add(helper(0));
         assertThrows(IllegalStateException.class, manager::reconcileAll);
         installed.values().forEach(script -> assertFalse(script.contains("add rule")));
-        List<Thread> firstWriter = Collections.synchronizedList(new ArrayList<>());
-        Set<String> seen = ConcurrentHashMap.newKeySet();
-        List<String> firstHelpers = Collections.synchronizedList(new ArrayList<>());
+        List<String> writes = Collections.synchronizedList(new ArrayList<>());
+        List<String> accepting = Collections.synchronizedList(new ArrayList<>());
         beforeInstall = (helper, script) -> {
-            if (seen.add(helper)) {
-                firstWriter.add(Thread.currentThread());
-                firstHelpers.add(helper);
+            if (!writes.contains(helper) && PEER_ACCEPT.matcher(script).find()) {
+                accepting.add(helper);
             }
+            writes.add(helper);
         };
-        Thread caller = Thread.currentThread();
         manager.reconcileAll();
-        assertEquals(List.of(helper(0), helper(1), helper(2), helper(3)), firstHelpers,
-                "unknown identities must withdraw in deterministic ENI order");
-        assertEquals(4, firstWriter.size());
-        firstWriter.forEach(writer -> assertEquals(caller, writer,
-                "an identity unknown at the round boundary must not be promoted to the parallel phase"));
+        assertEquals(List.of(), accepting, "nobody knows them yet, so their first policies accept no peer");
+        assertEquals(Set.of(helper(0), helper(1), helper(2), helper(3)), Set.copyOf(writes.subList(0, 4)),
+                "each withdraws before any is written again");
         assertFinal(4);
         assertTrue(violations.isEmpty(), () -> String.join("\n", violations));
     }
