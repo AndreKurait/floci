@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEn
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AuthenticateCognitoActionConfig;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AuthenticateOidcActionConfig;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.FixedResponseActionConfig;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.JwtValidationActionConfig;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.RuleCondition;
 
 import java.io.IOException;
@@ -32,9 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
- * A rule with an authenticate-oidc or authenticate-cognito action does not run its forward, redirect or
- * fixed-response action for a request nobody signed in. These listeners are plain HTTP, where AWS would refuse
- * the action: whatever a listener holds, the protected content is never served without a session.
+ * A rule with an authenticate-oidc or authenticate-cognito action, or with an action of a type that is not carried
+ * out, does not run its forward, redirect or fixed-response action for a request nobody checked. These listeners are
+ * plain HTTP, where AWS would refuse the action: whatever a listener holds, the protected content is never served
+ * without a check.
  */
 @QuarkusTest
 @TestProfile(RealElbV2DataPlaneProfile.class)
@@ -112,6 +114,43 @@ class ElbV2AuthenticateRefusedIntegrationTest {
         assertFalse(response.body().contains(PROTECTED_BODY));
     }
 
+    @Test
+    void aRuleThatValidatesTokensAnswers401InsteadOfItsFixedResponse() throws Exception {
+        createListener(jwtValidationAction(1), protectedAnswer(2));
+
+        HttpResponse<String> response = get("/anything");
+
+        assertEquals(401, response.statusCode());
+        assertFalse(response.body().contains(PROTECTED_BODY));
+    }
+
+    @Test
+    void aRuleWhoseTokenValidationComesAfterItsFixedResponseIsRefusedAsWell() throws Exception {
+        createListener(protectedAnswer(1), jwtValidationAction(2));
+
+        HttpResponse<String> response = get("/anything");
+
+        assertEquals(401, response.statusCode());
+        assertFalse(response.body().contains(PROTECTED_BODY));
+    }
+
+    @Test
+    void aRuleWithAnActionOfAnUnknownTypeRefusesItsPathWhileTheOtherRulesStillAnswer() throws Exception {
+        String listener = createListener(openAnswer());
+        elb.createRule(r -> r.listenerArn(listener).priority(10)
+                .conditions(RuleCondition.builder().field("path-pattern").values("/private/*").build())
+                .actions(Action.builder().type("a-later-type").order(1).build(), protectedAnswer(2)));
+
+        HttpResponse<String> open = get("/public/page");
+        HttpResponse<String> refused = get("/private/page");
+
+        assertAll(
+                () -> assertEquals(200, open.statusCode()),
+                () -> assertEquals("open-content", open.body()),
+                () -> assertEquals(401, refused.statusCode()),
+                () -> assertFalse(refused.body().contains(PROTECTED_BODY)));
+    }
+
     private static Action openAnswer() {
         return Action.builder().type(ActionTypeEnum.FIXED_RESPONSE).order(1)
                 .fixedResponseConfig(FixedResponseActionConfig.builder().statusCode("200")
@@ -123,6 +162,14 @@ class ElbV2AuthenticateRefusedIntegrationTest {
         return Action.builder().type(ActionTypeEnum.FIXED_RESPONSE).order(order)
                 .fixedResponseConfig(FixedResponseActionConfig.builder().statusCode("200")
                         .contentType("text/plain").messageBody(PROTECTED_BODY).build())
+                .build();
+    }
+
+    private static Action jwtValidationAction(int order) {
+        return Action.builder().type(ActionTypeEnum.JWT_VALIDATION).order(order)
+                .jwtValidationConfig(JwtValidationActionConfig.builder()
+                        .issuer("https://idp.example.test")
+                        .jwksEndpoint("https://idp.example.test/jwks").build())
                 .build();
     }
 

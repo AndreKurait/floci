@@ -1790,6 +1790,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
      * route to a VPC address.
      */
     private void dispatchTcpConnection(NetSocket socket, RoutedListener listener, ListenerBinding binding) {
+        if (listener.chain().stream().anyMatch(CompiledRule::checksRequests)) {
+            socket.close();
+            return;
+        }
         Action action = listener.chain().stream().map(rule -> rule.action)
                 .filter(candidate -> candidate != null && "forward".equals(candidate.getType()))
                 .findFirst().orElse(null);
@@ -2454,6 +2458,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         for (CompiledRule compiled : listener.chain()) {
             if (compiled.matches(req, source)) {
                 accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
+                if (compiled.unsupported != null) {
+                    refuseUnauthenticated(req, compiled.unsupported, accessLog);
+                    return;
+                }
                 if (compiled.authentication != null) {
                     refuseUnauthenticated(req, compiled.authentication, accessLog);
                     return;
@@ -2720,7 +2728,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
 
     /**
      * A rule with an authenticate-oidc or authenticate-cognito action answers 401 until the sign-in flow is
-     * served: its forward, redirect or fixed-response action is never run for a request nobody signed in.
+     * served: its forward, redirect or fixed-response action is never run for a request nobody signed in. So does a
+     * rule with an action of a type that is not carried out here, such as jwt-validation.
      */
     private void refuseUnauthenticated(HttpServerRequest req, Action authentication, ElbV2AccessLogEntry accessLog) {
         accessLog.action(authentication.getType());
@@ -3517,12 +3526,34 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }
         Action last = null;
         for (Action a : actions) {
-            String type = a.getType();
-            if ("forward".equals(type) || "redirect".equals(type) || "fixed-response".equals(type)) {
+            if (isRouting(a)) {
                 last = a;
             }
         }
         return last;
+    }
+
+    private static boolean isRouting(Action action) {
+        String type = action.getType();
+        return "forward".equals(type) || "redirect".equals(type) || "fixed-response".equals(type);
+    }
+
+    private static boolean isAuthentication(Action action) {
+        return "authenticate-oidc".equals(action.getType()) || "authenticate-cognito".equals(action.getType());
+    }
+
+    /** The rule's first action of a type that is not carried out here, such as jwt-validation, wherever it stands. */
+    private static Action getUnsupportedAction(Rule rule) {
+        List<Action> actions = rule.getActions();
+        if (actions == null) {
+            return null;
+        }
+        for (Action a : actions) {
+            if (!isRouting(a) && !isAuthentication(a)) {
+                return a;
+            }
+        }
+        return null;
     }
 
     /** The rule's authenticate-oidc or authenticate-cognito action, which a request has to satisfy first. */
@@ -3532,7 +3563,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return null;
         }
         for (Action a : actions) {
-            if ("authenticate-oidc".equals(a.getType()) || "authenticate-cognito".equals(a.getType())) {
+            if (isAuthentication(a)) {
                 return a;
             }
         }
@@ -3576,6 +3607,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         final Rule rule;
         final Action action;
         final Action authentication;
+        final Action unsupported;
         final List<String> hostHeaderPatterns;
         private final Map<RuleCondition, List<Compiled>> pathRegexes =
                 Collections.synchronizedMap(new IdentityHashMap<>());
@@ -3584,7 +3616,13 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             this.rule = rule;
             this.action = getRoutingAction(rule);
             this.authentication = getAuthenticationAction(rule);
+            this.unsupported = getUnsupportedAction(rule);
             this.hostHeaderPatterns = hostHeaderPatterns(rule);
+        }
+
+        /** Whether the rule has an action a request has to pass before its forward, redirect or fixed-response runs. */
+        boolean checksRequests() {
+            return authentication != null || unsupported != null;
         }
 
         /**
