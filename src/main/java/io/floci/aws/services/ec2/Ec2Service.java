@@ -7659,10 +7659,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             int additionalVolumeIndex = 0;
                             Map<LaunchVolume, Volume> made = new LinkedHashMap<>();
                             for (LaunchVolume planned : launchVolumes) {
-                                Volume volume = withKeyArn(newVolume(region, az, planned.volumeType(), planned.size(),
-                                        planned.encrypted(), planned.keyId(ebsDefaults.encryptedByDefault()),
-                                        planned.iops(), planned.throughput(), planned.snapshotId(),
-                                        ebsDefaults.encryptedByDefault(), ebsDefaults::kmsKeyId), region);
+                                Volume volume = withKeyArn(withGp3Baseline(newVolume(region, az,
+                                        planned.volumeType(), planned.size(), planned.encrypted(),
+                                        planned.keyId(ebsDefaults.encryptedByDefault()), planned.iops(),
+                                        planned.throughput(), planned.snapshotId(), ebsDefaults.encryptedByDefault(),
+                                        ebsDefaults::kmsKeyId)), region);
                                 volume.setVolumeId(rootDeviceName.equals(planned.deviceName())
                                         ? allocation.rootVolumeId()
                                         : allocation.additionalVolumeIds().get(additionalVolumeIndex++));
@@ -27403,9 +27404,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
                 selections.pinnedEbsDefaults(callerAccountId(), region));
         boolean encryptedByDefault = pinned == null ? ebsEncryptionByDefault(region) : pinned.encryptedByDefault();
-        Volume vol = newVolume(region, zone, volumeType, checked.size(), checked.encrypted(),
+        Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, checked.size(), checked.encrypted(),
                 volumeKeyId(kmsKeyId, checked.snapshot(), encryptedByDefault), iops != null ? iops : 0, throughput,
-                snapshotId, encryptedByDefault, () -> pinned == null ? ebsDefaultKmsKeyId(region) : pinned.kmsKeyId());
+                snapshotId, encryptedByDefault, () -> pinned == null ? ebsDefaultKmsKeyId(region) : pinned.kmsKeyId()));
         // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
         withKeyArn(vol, region);
         if (volumeTags != null) {
@@ -27728,9 +27729,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vol;
     }
 
-    /** The IOPS and throughput (MiB/s) AWS gives a {@code gp3} volume that names none (measured). */
+    /**
+     * The IOPS and throughput (MiB/s) AWS gives a {@code gp3} or {@code gp3a} volume that names none, or less
+     * (measured).
+     */
     static final int GP3_BASELINE_IOPS = 3000;
     static final int GP3_BASELINE_THROUGHPUT = 125;
+
+    /**
+     * Gives {@code volume}, made to be stored, AWS's baseline of 3000 IOPS and 125 MiB/s when it is {@code gp3} or
+     * {@code gp3a} and names less or none, as ModifyVolume gives a volume changed to gp3. AWS raises rather than
+     * refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000, {@code Throughput} 124 or 0
+     * one with 125, {@code gp3a} included, from CreateVolume and from a launch's block device mapping alike), though
+     * the per-GiB limit still refuses more than the size takes. A {@code gp3} volume has its baseline already
+     * ({@link #newVolume}). The {@code gp3a} volumes an IAM check plans are left without it, so what a policy reads
+     * of them stays the request's.
+     */
+    private static Volume withGp3Baseline(Volume volume) {
+        if (THROUGHPUT_VOLUME_TYPES.contains(volume.getVolumeType())) {
+            volume.setIops(Math.max(volume.getIops(), GP3_BASELINE_IOPS));
+            int throughput = volume.getThroughput() != null ? volume.getThroughput() : 0;
+            volume.setThroughput(Math.max(throughput, GP3_BASELINE_THROUGHPUT));
+        }
+        return volume;
+    }
 
     private static int validatedVolumeIops(String type, int size, int iops, Integer throughput) {
         requireVolumeSizeInRange(type, size);
