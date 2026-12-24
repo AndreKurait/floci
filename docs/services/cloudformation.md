@@ -134,7 +134,8 @@ restores the port the target group had.
 drops is removed, so the listener goes back to the default that key gives (for a Network Load Balancer,
 `tcp.idle_timeout.seconds` is 350 seconds). A failed stack update puts back what it changed on a listener it did not
 replace: the attributes and tags, the port, protocol, SSL policy, certificates and ALPN policy, and the default actions
-with the client secret of an `authenticate-oidc` action.
+with the client secret of an `authenticate-oidc` action. It does the same for the priority, conditions, actions and
+tags of an `AWS::ElasticLoadBalancingV2::ListenerRule`.
 
 ## Native drift detection
 

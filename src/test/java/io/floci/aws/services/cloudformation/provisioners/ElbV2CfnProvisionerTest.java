@@ -214,6 +214,7 @@ class ElbV2CfnProvisionerTest {
         Rule rule = new Rule();
         rule.setRuleArn(listenerArn.equals(LISTENER_ARN) ? RULE_ARN : RULE_ARN.replace("/web/", "/other/"));
         rule.setListenerArn(listenerArn);
+        rule.setPriority("1");
         rule.setDefault(false);
         return rule;
     }
@@ -843,7 +844,7 @@ class ElbV2CfnProvisionerTest {
         props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
         provisioner.provision(r, props, ctx(RULE_ARN));
 
-        assertFalse(provisioner.rollbackUpdate(r), "a rule changed in place is still not reported as rolled back");
+        assertTrue(provisioner.rollbackUpdate(r));
 
         verify(elb).removeTags(List.of(RULE_ARN), List.of("new"));
         verify(elb).addTags(List.of(RULE_ARN), Map.of("old", "1"));
@@ -857,12 +858,7 @@ class ElbV2CfnProvisionerTest {
         Rule current = rule(LISTENER_ARN);
         current.setPriority("10");
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
-        // The service describes the rule it keeps, so setting the priority changes what the description says.
-        doAnswer(invocation -> {
-            Map<String, Integer> priorities = invocation.getArgument(1);
-            current.setPriority(String.valueOf(priorities.get(RULE_ARN)));
-            return null;
-        }).when(elb).setRulePriorities(eq(REGION), anyMap());
+        keepPriority(current);
         AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
         when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenThrow(refused);
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
@@ -876,6 +872,38 @@ class ElbV2CfnProvisionerTest {
         order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 20));
         order.verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList());
         order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
+    }
+
+    /** The service describes the rule it keeps, so setting the priority changes what the description says. */
+    private void keepPriority(Rule current) {
+        doAnswer(invocation -> {
+            Map<String, Integer> priorities = invocation.getArgument(1);
+            current.setPriority(String.valueOf(priorities.get(RULE_ARN)));
+            return null;
+        }).when(elb).setRulePriorities(eq(REGION), anyMap());
+    }
+
+    // Catches: a rule changed before its own tags were refused kept the change, in a stack that said it had rolled back.
+    @Test
+    void aRuleWhoseNewTagsAreRefusedGetsItsActionsBack() {
+        Rule current = rule(LISTENER_ARN);
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenAnswer(modify -> {
+            current.setActions(modify.getArgument(3));
+            return current;
+        });
+        when(elb.describeTags(List.of(RULE_ARN))).thenReturn(Map.of(RULE_ARN, Map.of()));
+        AwsException refused = new AwsException("TooManyTags", "too many", 400);
+        doThrow(refused).when(elb).addTags(List.of(RULE_ARN), Map.of("new", "2"));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN);
+        props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+
+        assertSame(refused, assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN))));
+
+        verify(elb, times(2)).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList());
+        assertEquals(List.of(), current.getActions());
     }
 
     @Test
@@ -900,6 +928,7 @@ class ElbV2CfnProvisionerTest {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
         AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
         when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenThrow(refused);
+        keepPriority(current);
         AwsException taken = new AwsException("PriorityInUse", "taken meanwhile", 400);
         doThrow(taken).when(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");

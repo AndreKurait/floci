@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** A failed update of a stack's listener that did not replace it leaves the listener as it was, its secret included. */
+/** A failed update of a stack's listener or rule that did not replace it leaves it as it was, its secret included. */
 @QuarkusTest
 class CloudFormationElbV2ListenerRollbackIntegrationTest {
 
@@ -89,7 +89,20 @@ class CloudFormationElbV2ListenerRollbackIntegrationTest {
         assertEquals(before, stored(listener));
     }
 
-    /** The listener, its default rule and its tags, as they are stored. */
+    // Catches: a template that only asks to keep the secret, written again, kept the secret of the failed update.
+    @Test
+    void aRuleGetsBackTheSecretItsTemplateOnlyAsksToKeep() {
+        String listener = output(stack.create(withRule(secret("rule-secret"), "openid email", false)), "Listener");
+        stack.update(withRule("\"UseExistingClientSecret\": true", "openid email", false), "UPDATE_COMPLETE");
+        Map<String, Object> before = stored(listener);
+        assertTrue(before.toString().contains("rule-secret"), "the comparison covers the stored secret");
+
+        stack.update(withRule(secret("other"), "openid", true), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, stored(listener));
+    }
+
+    /** The listener, its rules and its tags, as they are stored. */
     private Map<String, Object> stored(String listener) {
         return Map.of("listener", MAPPER.valueToTree(elb.describeListeners(REGION, null, List.of(listener))),
                 "rules", MAPPER.valueToTree(elb.describeRules(REGION, listener, null)),
@@ -109,15 +122,34 @@ class CloudFormationElbV2ListenerRollbackIntegrationTest {
         return """
                 "Protocol": "HTTPS", "Port": 443, "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
                 "Certificates": [{"CertificateArn": "%s"}],
-                "DefaultActions": [
-                  {"Type": "authenticate-oidc", "Order": 1, "AuthenticateOidcConfig": {
+                "DefaultActions": %s""".formatted(certificate, signInActions(secret(secret), scope));
+    }
+
+    private static String secret(String value) {
+        return "\"ClientSecret\": \"" + value + "\"";
+    }
+
+    private static String signInActions(String secret, String scope) {
+        return """
+                [{"Type": "authenticate-oidc", "Order": 1, "AuthenticateOidcConfig": {
                     "Issuer": "https://login.example.test",
                     "AuthorizationEndpoint": "https://login.example.test/authorize",
                     "TokenEndpoint": "https://login.example.test/token",
                     "UserInfoEndpoint": "https://login.example.test/userinfo",
-                    "ClientId": "client", "ClientSecret": "%s", "Scope": "%s"}},
+                    "ClientId": "client", %s, "Scope": "%s"}},
                   {"Type": "fixed-response", "Order": 2, "FixedResponseConfig": {"StatusCode": "200"}}]"""
-                .formatted(certificate, secret, scope);
+                .formatted(secret, scope);
+    }
+
+    /** The template of a listener that stays as it is, with a rule that sends its callers to sign in. */
+    private String withRule(String secret, String scope, boolean laterFails) {
+        String rule = """
+                "Rule": {"Type": "AWS::ElasticLoadBalancingV2::ListenerRule", "Properties": {
+                    "ListenerArn": {"Ref": "Listener"}, "Priority": 1,
+                    "Conditions": [{"Field": "path-pattern", "Values": ["/a"]}], "Actions": %s}}%s,
+                  "Extra":""".formatted(signInActions(secret, scope),
+                laterFails ? CfnStackWaits.failingResourceAfter("Rule") : "");
+        return template(signIn(certificate, SECRET, "openid"), "a", "120", false).replace("\"Extra\":", rule);
     }
 
     private static String plain() {

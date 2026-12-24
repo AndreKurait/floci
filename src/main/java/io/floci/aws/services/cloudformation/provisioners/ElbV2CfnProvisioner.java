@@ -284,9 +284,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * load balancer is moved back to the subnets an update took it off, and a target group gets back
      * the registrations and health settings the update changed. A listener certificate resource gets
      * back the certificates the update changed on its listener. A listener without a record was
-     * modified in place, and gets back its settings, attributes and tags. A rule without a record is
-     * reported as not rolled back, to have the engine write its previous priority, conditions and
-     * actions again, which an update sets in full, after its tags are back.
+     * modified in place, and gets back its settings, attributes and tags, and such a rule its
+     * priority, conditions, actions and tags.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -323,7 +322,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (LISTENER_RULE.equals(resource.getResourceType())) {
-            restorePriorTags(resource);
+            restorePriorRule(resource);
+            return true;
         }
         return false;
     }
@@ -365,8 +365,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restorePriorListener(StackResource resource) {
-        restoreEach(() -> listenerSettings.restore(resource), () -> listenerAttributes.restore(resource),
+        restoreEach(() -> listenerSettings.restoreListener(resource), () -> listenerAttributes.restore(resource),
                 () -> restorePriorTags(resource));
+    }
+
+    private void restorePriorRule(StackResource resource) {
+        restoreEach(() -> listenerSettings.restoreRule(resource), () -> restorePriorTags(resource));
     }
 
     /** Runs every restore, and throws the first failure once they all have run. */
@@ -929,33 +933,30 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         List<Action> actions = parseActions(props != null ? props.get("Actions") : null, ctx, !modifies);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
-        Rule rule;
-        if (modifies) {
-            requireChangedSignIn("elasticloadbalancing:ModifyRule", "Actions", r, props, ctx);
-            ElbV2AuthenticateActions.keepExistingClientSecrets(actions, prior.getActions());
-            String priorPriority = prior.getPriority();
-            boolean reprioritised = !String.valueOf(priority).equals(priorPriority);
-            if (reprioritised) {
-                elbV2Service.setRulePriorities(ctx.region(), Map.of(ctx.priorPhysicalId(), priority));
-            }
-            try {
-                rule = elbV2Service.modifyRule(ctx.region(), ctx.priorPhysicalId(), conditions, actions);
-            } catch (RuntimeException e) {
-                if (reprioritised) {
-                    giveRulePriorityBack(ctx, Integer.parseInt(priorPriority), e);
-                }
-                throw e;
-            }
-        } else {
+        if (!modifies) {
             ctx.requireCreate(r, props);
             requireSignIn("elasticloadbalancing:CreateRule", "Actions", props, ctx);
-            rule = elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, tags);
+            nameRule(r, elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, tags));
+            reconcileTags(r, tags, ctx);
+            return;
         }
+        requireChangedSignIn("elasticloadbalancing:ModifyRule", "Actions", r, props, ctx);
+        ElbV2AuthenticateActions.keepExistingClientSecrets(actions, prior.getActions());
+        nameRule(r, prior);
+        listenerSettings.record(r, prior);
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorRule(r), () -> {
+            if (!String.valueOf(priority).equals(prior.getPriority())) {
+                elbV2Service.setRulePriorities(ctx.region(), Map.of(prior.getRuleArn(), priority));
+            }
+            elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions);
+            reconcileTags(r, tags, ctx);
+        });
+    }
 
+    private static void nameRule(StackResource r, Rule rule) {
         r.setPhysicalId(rule.getRuleArn());
         r.getAttributes().put("RuleArn", rule.getRuleArn());
         r.getAttributes().put("IsDefault", String.valueOf(rule.isDefault()));
-        reconcileTags(r, tags, ctx);
     }
 
     /** As {@link #requireSignIn}, for an update that changes the actions; the rollback that undoes it is not asked. */
@@ -975,20 +976,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             ObjectNode request = MAPPER.createObjectNode();
             request.set(property, ctx.engine().resolveNode(props.get(property)));
             access.requireAction(READ_POOL_CLIENT, operation, request, ctx.region());
-        }
-    }
-
-    /**
-     * A rule whose new priority was taken but whose conditions or actions were refused goes back to
-     * the priority it had: the engine keeps a resource whose own update failed as it was, so nothing
-     * else would move it back, and the priority decides which rule answers a request first. The
-     * priority is read before the change, as the rule the service describes is the one it changes.
-     */
-    private void giveRulePriorityBack(ProvisionContext ctx, int priorPriority, RuntimeException failure) {
-        try {
-            elbV2Service.setRulePriorities(ctx.region(), Map.of(ctx.priorPhysicalId(), priorPriority));
-        } catch (RuntimeException e) {
-            failure.addSuppressed(e);
         }
     }
 
