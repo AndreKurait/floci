@@ -298,6 +298,15 @@ def test_tags_the_schema_does_not_name_need_what_its_handlers_list(properties, t
     assert needs(handlers, properties=properties, part="tags")[0] == (tags or {})
 
 
+def test_a_change_of_tags_names_the_thing_itself_beside_what_holds_it():
+    tag = {"types": ["owner", "thing"]}
+    needed, _ = needs({"update": ["test:UpdateThing", "test:TagThing"]}, identifier=("OwnerArn", "ThingArn"),
+                      operations={"test:TagThing": [{**tag, "arn": "OwnerArn"}, {**tag, "arn": "ResourceArn"}]},
+                      tagging={"property": "/properties/Tags", "permissions": ["test:TagThing"]})
+
+    assert needed["tag"][0]["members"] == {"OwnerArn": "OwnerArn", "ResourceArn": "ThingArn"}
+
+
 @pytest.mark.parametrize("entry, flags", [
     ({"tagging": ["test:TagThing"], "requestTags": True, "tags": [{"member": "Tags[]"}]}, {"requestTags": True}),
     ({"tagging": [], "requestTags": True, "tags": [{"member": "Tags[]"}]}, {"requestTags": True, "tagsIncluded": True}),

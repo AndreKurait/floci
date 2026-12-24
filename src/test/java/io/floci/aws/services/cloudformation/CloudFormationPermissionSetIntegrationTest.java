@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -146,6 +147,22 @@ class CloudFormationPermissionSetIntegrationTest extends CloudFormationEnforceme
 
         describe(permissionSet()).body("PermissionSet.Description", equalTo("one"));
         assertEquals(Map.of("stage", "old", "dropped", "x"), tags(permissionSet()));
+    }
+
+    @Test
+    void theRightToTagTheInstanceDoesNotTagItsPermissionSet() {
+        deploy("CreateStack", root, template(BEFORE), "CREATE_COMPLETE");
+        String tagged = template(BEFORE.replace("\"old\"", "\"new\""));
+        String instance = statement("Allow", "sso:TagResource", INSTANCE);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, instance), tagged, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: sso:TagResource"));
+        assertEquals(Map.of("stage", "old", "dropped", "x"), tags(permissionSet()));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, instance, statement("Allow", "sso:TagResource", permissionSet())),
+                tagged, "UPDATE_COMPLETE");
+        assertEquals(Map.of("stage", "new", "dropped", "x"), tags(permissionSet()));
     }
 
     /** The permission set's own template stays the same; a failed update in between leaves it at the earlier value. */

@@ -47,8 +47,12 @@ class CloudFormationSsoApplicationIamIntegrationTest extends CloudFormationEnfor
         String tagged = application(instance, "two", ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]");
         assertUpdateRefused(caller(STACKS_ONLY, allow("sso:UpdateApplication"),
                 statement("Allow", "sso:TagResource", other)), tagged, "sso:TagResource");
-        deploy("UpdateStack", caller(STACKS_ONLY, allow("sso:UpdateApplication", "sso:TagResource")), tagged,
-                "UPDATE_COMPLETE");
+        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", "sso:TagResource", instance)), tagged,
+                "sso:TagResource");
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "sso:TagResource", instance),
+                statement("Allow", "sso:TagResource", arn)), tagged, "UPDATE_COMPLETE");
+        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", "sso:UntagResource", instance)),
+                application(instance, "two", ""), "sso:UntagResource");
         deleteStack(caller(STACKS_ONLY, statement("Allow", "sso:DeleteApplication", arn)));
     }
 

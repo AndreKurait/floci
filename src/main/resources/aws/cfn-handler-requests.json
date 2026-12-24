@@ -7404,7 +7404,10 @@
         "tag": [
           {
             "action": "dms:AddTagsToResource",
-            "call": "dms:AddTagsToResource"
+            "call": "dms:AddTagsToResource",
+            "members": {
+              "ResourceArn": "EndpointArn"
+            }
           }
         ],
         "untag": [
@@ -7458,7 +7461,10 @@
         "tag": [
           {
             "action": "dms:AddTagsToResource",
-            "call": "dms:AddTagsToResource"
+            "call": "dms:AddTagsToResource",
+            "members": {
+              "ResourceArn": "ReplicationConfigArn"
+            }
           }
         ],
         "untag": [
@@ -7509,7 +7515,10 @@
         "tag": [
           {
             "action": "dms:AddTagsToResource",
-            "call": "dms:AddTagsToResource"
+            "call": "dms:AddTagsToResource",
+            "members": {
+              "ResourceArn": "ReplicationInstanceArn"
+            }
           }
         ],
         "untag": [
@@ -7612,7 +7621,10 @@
         "tag": [
           {
             "action": "dms:AddTagsToResource",
-            "call": "dms:AddTagsToResource"
+            "call": "dms:AddTagsToResource",
+            "members": {
+              "ResourceArn": "ReplicationTaskArn"
+            }
           }
         ],
         "untag": [
@@ -16248,13 +16260,19 @@
         "tag": [
           {
             "action": "events:TagResource",
-            "call": "events:TagResource"
+            "call": "events:TagResource",
+            "members": {
+              "ResourceArn": "SubscriberArn"
+            }
           }
         ],
         "untag": [
           {
             "action": "events:UntagResource",
-            "call": "events:UntagResource"
+            "call": "events:UntagResource",
+            "members": {
+              "ResourceArn": "SubscriberArn"
+            }
           }
         ]
       }
@@ -28735,7 +28753,8 @@
             "action": "sso:TagResource",
             "call": "sso:TagResource",
             "members": {
-              "InstanceArn": "InstanceArn"
+              "InstanceArn": "InstanceArn",
+              "ResourceArn": "ApplicationArn"
             }
           }
         ],
@@ -28744,7 +28763,8 @@
             "action": "sso:UntagResource",
             "call": "sso:UntagResource",
             "members": {
-              "InstanceArn": "InstanceArn"
+              "InstanceArn": "InstanceArn",
+              "ResourceArn": "ApplicationArn"
             }
           }
         ]
@@ -28849,7 +28869,8 @@
             "action": "sso:TagResource",
             "call": "sso:TagResource",
             "members": {
-              "InstanceArn": "InstanceArn"
+              "InstanceArn": "InstanceArn",
+              "ResourceArn": "InstanceArn"
             }
           }
         ],
@@ -28858,7 +28879,8 @@
             "action": "sso:UntagResource",
             "call": "sso:UntagResource",
             "members": {
-              "InstanceArn": "InstanceArn"
+              "InstanceArn": "InstanceArn",
+              "ResourceArn": "InstanceArn"
             }
           }
         ]
@@ -29011,7 +29033,8 @@
             "action": "sso:TagResource",
             "call": "sso:TagResource",
             "members": {
-              "InstanceArn": "InstanceArn"
+              "InstanceArn": "InstanceArn",
+              "ResourceArn": "PermissionSetArn"
             }
           }
         ],
@@ -29020,7 +29043,8 @@
             "action": "sso:UntagResource",
             "call": "sso:UntagResource",
             "members": {
-              "InstanceArn": "InstanceArn"
+              "InstanceArn": "InstanceArn",
+              "ResourceArn": "PermissionSetArn"
             }
           }
         ]

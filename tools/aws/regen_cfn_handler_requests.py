@@ -1337,6 +1337,12 @@ class Needs:
             known = {variable for each in naming for member, variable in each.items() if member in members}
             members |= {member: own[variable.lower()] for each in naming for member, variable in each.items()
                         if variable not in known and variable.lower() in own}
+        elif operation in ("tag", "untag"):
+            # Its own ARN beside what holds it: `ResourceArn` and `InstanceArn` of the TagResource of SSO.
+            arns = {noun + "arn" for noun in nouns(resource_type)}
+            own = next((name for name in identifier if name.lower() in arns), None)
+            if own and any("ResourceArn" in each for each in naming):
+                members.setdefault("ResourceArn", own)
         listed = self.requests[call].get("targets", {}).get("member")
         given = page.get("members", {}).get(listed) or next(
             (name for name in identifier if len(identifier) == 1 and name.endswith("Id")), None)
