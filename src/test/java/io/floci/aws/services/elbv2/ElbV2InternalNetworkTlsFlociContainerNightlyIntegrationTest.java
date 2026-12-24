@@ -124,7 +124,9 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         docker = TestDockerClients.local();
         cleanup.add(this::closeDocker);
         String network = "floci-nightly-" + namespace;
-        docker.createNetworkCmd().withName(network).withDriver("bridge").exec();
+        // With masquerading Docker would put the bridge's address in the place of an instance's public one.
+        docker.createNetworkCmd().withName(network).withDriver("bridge")
+                .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false")).exec();
         cleanup.add(this::removeLeftovers);
         int port = FreePorts.loopbackIpv4Port();
         ExposedPort flociPort = ExposedPort.tcp(FLOCI_PORT);
@@ -134,6 +136,7 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
                 .withEnv("FLOCI_DOCKER_RESOURCE_NAMESPACE=" + namespace, "FLOCI_DOCKER_NETWORK=" + network,
                         "FLOCI_TLS_ENABLED=true", "FLOCI_SERVICES_EC2_AWS_FAITHFUL_PRIVATE_IP=true",
                         "FLOCI_SERVICES_EC2_VPC_NETWORKS_ISOLATE_ADDRESS_SPACES=true",
+                        "FLOCI_SERVICES_EC2_CONTAINER_IPS_ROUTABLE=true",
                         "FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true",
                         "FLOCI_NETWORK_VPC_ROUTING_ENABLED=true")
                 .withExposedPorts(flociPort)
@@ -270,7 +273,7 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         String subnet = subnet(ec2, vpc);
         String group = group(ec2, vpc, "target");
         ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(fromVpc(8080)));
-        Server server = type == TargetTypeEnum.IP ? task(subnet, group) : instance(ec2, subnet, group);
+        Server server = type == TargetTypeEnum.IP ? task(subnet, group) : instance(PROVIDER, ec2, subnet, group);
         String address = server.address();
         String targets = targets(balancers, "callers-" + suffix, vpc, type, server.id());
         if (type == TargetTypeEnum.IP) {
@@ -301,6 +304,39 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
         ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(from(own + "/32")));
         assertEquals(own + " at " + node, answer(caller, url));
         awaitHealthy(balancers, targets);
+    }
+
+    /**
+     * A caller in the VPC of another account, which has the same addresses, reaches an internet-facing load balancer
+     * from its public address. So this is the one that the target sees, and that its security group decides on.
+     */
+    @Test
+    void aTargetSeesThePublicAddressOfACallerInAnotherVpc() throws Exception {
+        Ec2Client ec2 = client(Ec2Client.builder(), PROVIDER);
+        ElasticLoadBalancingV2Client balancers = client(ElasticLoadBalancingV2Client.builder(), PROVIDER);
+        String vpc = publicVpc(ec2);
+        String subnet = subnet(ec2, vpc);
+        String group = group(ec2, vpc, "target");
+        ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(fromVpc(8080)));
+        String targets = targets(balancers, "public-" + suffix, vpc, TargetTypeEnum.INSTANCE,
+                instance(PROVIDER, ec2, subnet, group).id());
+        LoadBalancer balancer = balancers.createLoadBalancer(r -> r.name("public-" + suffix)
+                .type(LoadBalancerTypeEnum.NETWORK).scheme(LoadBalancerSchemeEnum.INTERNET_FACING).subnets(subnet))
+                .loadBalancers().getFirst();
+        balancers.createListener(r -> r.loadBalancerArn(balancer.loadBalancerArn()).port(8080)
+                .protocol(ProtocolEnum.TCP)
+                .defaultActions(a -> a.type(ActionTypeEnum.FORWARD).targetGroupArn(targets)));
+        awaitHealthy(balancers, targets);
+        alias(PROVIDER, null, balancer.dnsName(), balancer.canonicalHostedZoneId());
+        Ec2Client other = client(Ec2Client.builder(), CONSUMER);
+        String otherVpc = publicVpc(other);
+        Server caller = instance(CONSUMER, other, subnet(other, otherVpc), group(other, otherVpc, "caller"));
+        String url = "http://" + host + ":8080" + CALLER;
+
+        assertNotEquals(0, get(caller.namespace(), url).exitCode(), "The target's group admits only its own VPC");
+        ec2.authorizeSecurityGroupIngress(r -> r.groupId(group)
+                .ipPermissions(from(caller.publicAddress() + "/32")));
+        assertEquals(caller.publicAddress(), answer(caller.namespace(), url).split(" at ")[0]);
     }
 
     /** An internal network load balancer in the provider's account whose TLS listener serves {@link #host}. */
@@ -338,7 +374,7 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
     }
 
     /** A target by the ID it is registered with, which names its caller at {@link #CALLER}. */
-    private record Server(String id, String address, String namespace) {
+    private record Server(String id, String address, String namespace, String publicAddress) {
     }
 
     private Server task(String subnet, String group) {
@@ -347,18 +383,19 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
                         + " printf '#!/bin/sh\nprintf \"Content-Type: text/plain\\r\\n\\r\\n$REMOTE_ADDR\"\n' > /www"
                         + CALLER + "; chmod 755 /www" + CALLER + "; httpd -p 0.0.0.0:8080 -h /www");
         String address = task.containers().getFirst().networkInterfaces().getFirst().privateIpv4Address();
-        return new Server(address, address, namespace(task));
+        return new Server(address, address, namespace(task), null);
     }
 
     /** An instance, whose server runs beside it in its network namespace, as its image has none. */
-    private Server instance(Ec2Client ec2, String subnet, String group) {
+    private Server instance(String account, Ec2Client ec2, String subnet, String group) {
         String id = ec2.runInstances(r -> r.imageId("ami-alpine").instanceType(InstanceType.T3_MICRO).minCount(1)
-                .maxCount(1).subnetId(subnet).securityGroupIds(group)).instances().getFirst().instanceId();
+                .maxCount(1).networkInterfaces(n -> n.deviceIndex(0).subnetId(subnet).groups(group)
+                        .associatePublicIpAddress(true))).instances().getFirst().instanceId();
         Instance instance = await("the instance").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(1))
                 .until(() -> ec2.describeInstances(r -> r.instanceIds(id)).reservations().getFirst().instances()
                         .getFirst(), found -> found.state().name() == InstanceStateName.RUNNING);
         Map<String, String> helper = new HashMap<>(
-                ContainerStorageHelper.resourceIdentityLabels("ec2", id, PROVIDER, REGION.id()));
+                ContainerStorageHelper.resourceIdentityLabels("ec2", id, account, REGION.id()));
         helper.put(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
         String namespace = docker.listContainersCmd().withLabelFilter(helper).exec().getFirst().getId();
         ContainerExec.Result started = ContainerExec.run(docker, namespace, new String[]{"sh", "-c", """
@@ -369,7 +406,7 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
                 setsid socat TCP4-LISTEN:8080,fork,reuseaddr EXEC:'sh /tmp/caller.sh' >/dev/null 2>&1 </dev/null &
                 """}, 20);
         assertEquals(0, started.exitCode(), started.summary());
-        return new Server(id, instance.privateIpAddress(), namespace);
+        return new Server(id, instance.privateIpAddress(), namespace, instance.publicIpAddress());
     }
 
     private static void preserve(ElasticLoadBalancingV2Client balancers, String targets, boolean preserved) {
@@ -392,12 +429,15 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
                         .getFirst().targetHealth().state() == TargetHealthStateEnum.HEALTHY);
     }
 
-    /** A private zone for {@link #host} in the VPC, whose apex is an alias of {@code target}. */
+    /** A zone for {@link #host}, private in the VPC or public without one, whose apex is an alias of {@code target}. */
     private void alias(String account, String vpc, String target, String targetZone) {
         Route53Client zones = client(Route53Client.builder(), account);
-        String zone = zones.createHostedZone(r -> r.name(host).callerReference(suffix)
-                .hostedZoneConfig(c -> c.privateZone(true))
-                .vpc(v -> v.vpcId(vpc).vpcRegion(REGION.id()))).hostedZone().id();
+        String zone = zones.createHostedZone(r -> {
+            r.name(host).callerReference(suffix);
+            if (vpc != null) {
+                r.hostedZoneConfig(c -> c.privateZone(true)).vpc(v -> v.vpcId(vpc).vpcRegion(REGION.id()));
+            }
+        }).hostedZone().id();
         zones.changeResourceRecordSets(r -> r.hostedZoneId(zone).changeBatch(b -> b.changes(c -> c
                 .action(ChangeAction.CREATE).resourceRecordSet(s -> s.name(host).type("A").aliasTarget(a -> a
                         .dnsName(target).hostedZoneId(targetZone).evaluateTargetHealth(false))))));
@@ -468,6 +508,17 @@ class ElbV2InternalNetworkTlsFlociContainerNightlyIntegrationTest {
 
     private static VpcEndpoint endpoint(Ec2Client ec2, String id) {
         return ec2.describeVpcEndpoints(r -> r.vpcEndpointIds(id)).vpcEndpoints().getFirst();
+    }
+
+    /** A VPC whose subnets route to an internet gateway. */
+    private static String publicVpc(Ec2Client ec2) {
+        String vpc = vpc(ec2);
+        String gateway = ec2.createInternetGateway().internetGateway().internetGatewayId();
+        ec2.attachInternetGateway(r -> r.internetGatewayId(gateway).vpcId(vpc));
+        String table = ec2.describeRouteTables(r -> r.filters(f -> f.name("vpc-id").values(vpc))).routeTables()
+                .getFirst().routeTableId();
+        ec2.createRoute(r -> r.routeTableId(table).destinationCidrBlock("0.0.0.0/0").gatewayId(gateway));
+        return vpc;
     }
 
     private static String vpc(Ec2Client ec2) {
