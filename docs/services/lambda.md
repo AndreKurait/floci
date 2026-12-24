@@ -1407,6 +1407,10 @@ docker run -d -p 4566:4566 -v /var/run/docker.sock:/var/run/docker.sock \
   that a named volume and a directory of the host both work. If the path is in Floci's container alone, functions get
   their code as without the setting.
 - Accounts do not share, as above. Purging an account removes its packages.
+- Several Flocis can have the volume at once. They take each other's packages as they are, without another look at the
+  digest, and purging an account in one of them removes its packages for all: a function of another one whose container
+  is made in that moment has no code. So share it only between Flocis that trust each other. What a crash left of a
+  package goes when a Floci starts an hour later or more.
 - Floci removes no other package from the path. Remove the volume yourself when no Floci uses it:
   `docker volume rm shared-packages`.
 

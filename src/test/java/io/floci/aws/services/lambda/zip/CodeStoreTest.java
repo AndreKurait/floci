@@ -18,6 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -620,6 +623,38 @@ class CodeStoreTest {
 
         next.purgeAccount(ACCOUNT_A);
         assertFalse(Files.exists(stays));
+    }
+
+    /** Two Flocis that run at once can have the packages' directory in common. */
+    @Test
+    void whatAnotherFlociIsUnpackingStaysAndWhatACrashLeftGoes(@TempDir Path directory) throws IOException {
+        Path account = directory.resolve("packages").resolve(ACCOUNT_A);
+        Path left = account.resolve(ZipExtractor.STAGING + "left");
+        writeHandler(left, "half");
+        Files.setLastModifiedTime(left, FileTime.from(Instant.now().minus(Duration.ofHours(2))));
+        Path busy = account.resolve(ZipExtractor.STAGING + "busy");
+        writeHandler(busy, "half");
+
+        new CodeStore(directory.resolve("run"), directory.resolve("packages"), null).deleteUnfinished(new StartupEvent());
+
+        assertFalse(Files.exists(left));
+        assertEquals("half", Files.readString(busy.resolve("index.js")));
+    }
+
+    /** As Docker makes for a function's container whose package another Floci has just removed. */
+    @Test
+    void anEmptyDirectoryIsNoPackage(@TempDir Path directory) throws IOException {
+        String sha256 = Base64.getEncoder().encodeToString(Digests.sha256("a package".getBytes(StandardCharsets.UTF_8)));
+        CodeStore store = new CodeStore(directory.resolve("run"), directory.resolve("packages"), null);
+        Path a = store.getCodePath(ACCOUNT_A, REGION, "a");
+        Files.createDirectories(directory.resolve("packages").resolve(ACCOUNT_A)
+                .resolve(HexFormat.of().formatHex(Base64.getDecoder().decode(sha256))));
+
+        assertNull(store.kept(a, sha256));
+        store.deploy(a, sha256, unpacked -> writeHandler(unpacked, "whole"));
+
+        assertEquals("whole", Files.readString(store.kept(a, sha256).resolve("index.js")));
+        assertEquals("whole", Files.readString(a.resolve("index.js")));
     }
 
     @Test
