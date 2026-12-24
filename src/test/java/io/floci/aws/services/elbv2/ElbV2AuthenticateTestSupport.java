@@ -25,6 +25,7 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -35,6 +36,7 @@ import static io.floci.aws.testing.AlbFixtures.createLoadBalancer;
 import static io.floci.aws.testing.AlbFixtures.createTargetGroup;
 import static io.floci.aws.testing.AlbFixtures.loadBalancerDnsName;
 import static io.floci.aws.testing.AlbFixtures.registerTarget;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * What the sign-in tests of the authenticate actions share: an ALB with an HTTPS listener on the
@@ -84,6 +86,17 @@ final class ElbV2AuthenticateTestSupport {
         }
     }
 
+    /** Gives the listener's only added rule another {@code authenticate} action; it keeps its ARN. */
+    static void changeRule(Gateway gateway, Action authenticate) {
+        try (ElasticLoadBalancingV2Client elb = elbClient()) {
+            String rule = elb.describeRules(request -> request.listenerArn(gateway.listenerArn())).rules().stream()
+                    .filter(item -> !item.isDefault()).findFirst().orElseThrow().ruleArn();
+            elb.modifyRule(request -> request.ruleArn(rule).actions(authenticate.toBuilder().order(1).build(),
+                    Action.builder().type(ActionTypeEnum.FORWARD).order(2)
+                            .targetGroupArn(gateway.targetGroupArn()).build()));
+        }
+    }
+
     static void delete(List<Gateway> gateways) {
         try (ElasticLoadBalancingV2Client elb = elbClient()) {
             for (Gateway gateway : gateways) {
@@ -102,12 +115,23 @@ final class ElbV2AuthenticateTestSupport {
         }
     }
 
-    /** The headers of each request, one per line in lower case, as the answer, so a test sees what a target got. */
+    /** The headers of each request, one per line in lower case, then its body, so a test sees what a target got. */
     static void echoHeaders(HttpExchange exchange) throws IOException {
         StringBuilder echo = new StringBuilder();
         exchange.getRequestHeaders().forEach((name, values) ->
                 echo.append(name.toLowerCase(Locale.ROOT)).append(": ").append(values.get(0)).append('\n'));
+        echo.append(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
         writeResponse(exchange, 200, echo.toString());
+    }
+
+    /** Ends the access token of the session {@code key} names, as time would. */
+    static void endAccessToken(ElbV2Authentication authentication, String key) {
+        ElbV2AuthSessions sessions = authentication.sessions();
+        ElbV2AuthSessions.Session session = sessions.findSession(key);
+        ElbV2AuthSessions.Identity identity = session.identity();
+        assertNotNull(sessions.renewSession(key, session, new ElbV2AuthSessions.Identity(identity.subject(),
+                identity.claimsJson(), identity.issuer(), identity.accessToken(), Instant.EPOCH,
+                identity.refreshToken())));
     }
 
     static Map<String, String> query(String location) {
@@ -123,8 +147,17 @@ final class ElbV2AuthenticateTestSupport {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
-    /** One HTTP/1.1 request to the AWS-HTTPS port with the load balancer's DNS name as SNI and Host. */
     static Reply send(int httpsPort, String dns, String path, String... headers) throws Exception {
+        return exchange(httpsPort, dns, "GET", path, "", headers);
+    }
+
+    static Reply post(int httpsPort, String dns, String path, String body, String... headers) throws Exception {
+        return exchange(httpsPort, dns, "POST", path, body, headers);
+    }
+
+    /** One HTTP/1.1 request to the AWS-HTTPS port with the load balancer's DNS name as SNI and Host. */
+    private static Reply exchange(int httpsPort, String dns, String method, String path, String body,
+                                  String... headers) throws Exception {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[]{new TrustEverything()}, null);
         try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket()) {
@@ -134,12 +167,15 @@ final class ElbV2AuthenticateTestSupport {
             socket.setSoTimeout(10000);
             socket.connect(new InetSocketAddress("127.0.0.1", httpsPort), 2000);
             socket.startHandshake();
-            StringBuilder request = new StringBuilder("GET " + path + " HTTP/1.1\r\nHost: " + dns
+            StringBuilder request = new StringBuilder(method + " " + path + " HTTP/1.1\r\nHost: " + dns
                     + "\r\nConnection: close\r\n");
+            if (!body.isEmpty()) {
+                request.append("Content-Length: ").append(body.length()).append("\r\n");
+            }
             for (String header : headers) {
                 request.append(header).append("\r\n");
             }
-            socket.getOutputStream().write(request.append("\r\n").toString().getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().write(request.append("\r\n").append(body).toString().getBytes(StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
             return Reply.parse(new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
         }

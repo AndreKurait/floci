@@ -759,6 +759,19 @@ public class CognitoOAuthController {
         return redeemAuthorizationCode(clientId, client.getClientSecret(), form, poolId);
     }
 
+    /** New tokens for a user {@link #redeemForLoadBalancer} signed in: the token endpoint's answer, or its error. */
+    public Response refreshForLoadBalancer(String poolId, String clientId, String refreshToken) {
+        UserPoolClient client = clientOfDomain(clientId, poolId);
+        if (client == null) {
+            return oauthError("invalid_client", "Client not found");
+        }
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.putSingle("client_id", clientId);
+        form.putSingle("client_secret", client.getClientSecret());
+        form.putSingle("refresh_token", refreshToken);
+        return refreshTokens(null, form, poolId);
+    }
+
     private Response redeemAuthorizationCode(String clientId, String clientSecret,
                                              MultivaluedMap<String, String> formParams, String domainPoolId) {
         String code = trimToNull(formParams.getFirst("code"));

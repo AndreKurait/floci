@@ -2480,7 +2480,12 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     refuseUnauthenticated(req, compiled.unsupported, accessLog);
                     return;
                 }
-                if (compiled.authentication != null && !admitted(req, listener, compiled, accessLog)) {
+                if (compiled.authentication != null) {
+                    // Run once the user is known to be signed in, which may be after this scope has ended.
+                    signIn(req, listener, compiled, accessLog, () -> RequestScopes.runAs(
+                            AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
+                            () -> executeAction(req, client, compiled.action, listener.region(), listener.arn(),
+                                    accessLog)));
                     return;
                 }
                 executeAction(req, client, compiled.action, listener.region(), listener.arn(), accessLog);
@@ -2744,19 +2749,18 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Whether a request that matched a rule with an authenticate-oidc or authenticate-cognito action may go on to the
-     * rule's own action, which only a user who is signed in, or one the rule lets through unauthenticated, may.
-     * Otherwise the answer has been written.
+     * Runs {@code next}, the own action of a rule with an authenticate-oidc or authenticate-cognito action, for a
+     * request of a user who is signed in, or one the rule lets through unauthenticated. Any other is answered here.
      */
-    private boolean admitted(HttpServerRequest req, RoutedListener listener, CompiledRule compiled,
-                             ElbV2AccessLogEntry accessLog) {
+    private void signIn(HttpServerRequest req, RoutedListener listener, CompiledRule compiled,
+                        ElbV2AccessLogEntry accessLog, Runnable next) {
         accessLog.action(compiled.authentication.getType());
         if (authentication == null) {
             refuseUnauthenticated(req, compiled.authentication, accessLog);
-            return false;
+            return;
         }
-        return authentication.admit(req, authenticationListener(listener), ruleKey(listener, compiled),
-                compiled.authentication);
+        authentication.admit(req, authenticationListener(listener), ruleKey(listener, compiled),
+                compiled.authentication, next);
     }
 
     private ElbV2Authentication.ListenerRef authenticationListener(RoutedListener listener) {

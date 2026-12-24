@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,9 +39,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -55,9 +59,14 @@ import java.util.regex.Pattern;
  * cookie. The provider comes back to {@code /oauth2/idpresponse}, where the {@code state} and the nonce cookie of
  * the same browser are both required before the authorization code is redeemed, with the user pool's own token and
  * user-info code for {@code authenticate-cognito} and with the provider's endpoints for {@code authenticate-oidc}.
- * Whatever goes wrong, the request is refused and never reaches the rule's action, with a session or without one:
- * 401 for a sign-in that is not valid or that the provider rejected, 500 for a provider or settings that cannot
- * be used. A header a client sends under an {@code x-amzn-oidc-} name is dropped, as the load balancer sets those itself.
+ *
+ * <p>A session lasts no longer than the user's own at the provider: once the access token has ended, the next request
+ * renews it and the user's claims with the refresh token. A provider that refuses, cannot be reached or gave no
+ * refresh token ends the session, and the request is handled as one without.
+ *
+ * <p>A sign-in that goes wrong gives no session: 401 for one that is not valid or that the user pool rejected, 500 for
+ * a provider that cannot be used. An action whose settings cannot be used answers 500 to every request. A header a
+ * client sends under an {@code x-amzn-oidc-} name is dropped, as the load balancer sets those itself.
  */
 @ApplicationScoped
 public class ElbV2Authentication {
@@ -78,6 +87,7 @@ public class ElbV2Authentication {
     private static final Set<String> RESERVED_PARAMETERS =
             Set.of("response_type", "client_id", "redirect_uri", "scope", "state");
     private static final Pattern COOKIE_NAME = Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}");
+    private static final Pattern SECONDS = Pattern.compile("[1-9][0-9]{0,17}");
     private static final Pattern HOST =
             Pattern.compile("[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?|\\[[0-9A-Fa-f:.]{2,45}](:[0-9]{1,5})?");
 
@@ -93,8 +103,6 @@ public class ElbV2Authentication {
             this.status = status;
         }
     }
-
-    private record SignedIn(String claimsJson, String accessToken, String issuer) {}
 
     /** What an authenticate action asks for, once checked; the settings that make two actions the same one. */
     private record Settings(boolean cognito, String binding, String clientId, String clientSecret,
@@ -112,6 +120,7 @@ public class ElbV2Authentication {
     private final ExecutorService signInWorkers = Executors.newVirtualThreadPerTaskExecutor();
     private final Clock clock = Clock.systemUTC();
     private final ElbV2AuthSessions sessions = new ElbV2AuthSessions(clock);
+    private final Map<String, CompletableFuture<ElbV2AuthSessions.Session>> renewals = new ConcurrentHashMap<>();
     private final ElbV2OidcDataSigner signer;
 
     @Inject
@@ -136,43 +145,133 @@ public class ElbV2Authentication {
         sessions.clear();
     }
 
+    /** The sessions, for a test that ends the access token of one. */
+    ElbV2AuthSessions sessions() {
+        return sessions;
+    }
+
     void removeListeners(Predicate<String> listenerArn) {
         sessions.removeListeners(listenerArn);
     }
 
     /**
-     * Decides a request that matched the rule {@code ruleArn}, which has the authenticate {@code action}. True lets
-     * it go on to the rule's own action; false means the answer has been written and nothing goes on.
+     * Decides a request that matched the rule {@code ruleArn}, which has the authenticate {@code action}. Runs
+     * {@code next}, the rule's own action, for a request that may go on to it, and otherwise writes the answer. A
+     * request of a user whose access token has ended is paused until the provider has renewed it or has not.
      */
-    boolean admit(HttpServerRequest req, ListenerRef listener, String ruleArn, Action action) {
+    void admit(HttpServerRequest req, ListenerRef listener, String ruleArn, Action action, Runnable next) {
         // The load balancer sets these itself; one a client sends is never passed on.
         IDENTITY_HEADERS.forEach(req.headers()::remove);
         if (listener.plainHttp()) {
             // AWS accepts an authenticate action on an HTTPS listener alone, so there is no session to trust here.
             respond(req, 401, "Unauthorized");
-            return false;
+            return;
         }
         Settings settings = settingsOf(listener, action);
         if (settings == null) {
             respond(req, 500, "Internal Server Error");
-            return false;
+            return;
         }
-        ElbV2AuthSessions.Session session = sessions.findSession(cookie(req, settings.cookieName() + "-0"));
-        if (session != null && session.listenerArn().equals(listener.arn()) && session.ruleArn().equals(ruleArn)
-                && session.binding().equals(settings.binding()) && setIdentity(req, listener, settings, session)) {
-            return true;
+        String key = cookie(req, settings.cookieName() + "-0");
+        ElbV2AuthSessions.Session session = sessions.findSession(key);
+        if (session == null || !session.listenerArn().equals(listener.arn()) || !session.ruleArn().equals(ruleArn)
+                || !session.binding().equals(settings.binding())) {
+            withoutSession(req, listener, ruleArn, settings, next);
+            return;
         }
-        return switch (settings.onUnauthenticated()) {
-            case "allow" -> true;
-            case "deny" -> {
-                respond(req, 401, "Unauthorized");
-                yield false;
+        if (accessLasts(session)) {
+            withSession(req, listener, ruleArn, settings, session, next);
+            return;
+        }
+        Context context = vertx.getOrCreateContext();
+        req.pause();
+        renew(key, settings).thenAccept(renewed -> context.runOnContext(ignored -> {
+            if (req.response().ended() || req.response().closed()) {
+                return;
             }
-            default -> {
-                redirectToProvider(req, listener, ruleArn, settings);
-                yield false;
+            // Resumed before the rule's action reads the request: what was held back is delivered on a later turn.
+            req.resume();
+            if (renewed == null) {
+                withoutSession(req, listener, ruleArn, settings, next);
+            } else {
+                withSession(req, listener, ruleArn, settings, renewed, next);
             }
-        };
+        }));
+    }
+
+    private void withSession(HttpServerRequest req, ListenerRef listener, String ruleArn, Settings settings,
+                             ElbV2AuthSessions.Session session, Runnable next) {
+        if (setIdentity(req, listener, settings, session.identity())) {
+            next.run();
+        } else {
+            withoutSession(req, listener, ruleArn, settings, next);
+        }
+    }
+
+    private void withoutSession(HttpServerRequest req, ListenerRef listener, String ruleArn, Settings settings,
+                                Runnable next) {
+        switch (settings.onUnauthenticated()) {
+            case "allow" -> next.run();
+            case "deny" -> respond(req, 401, "Unauthorized");
+            default -> redirectToProvider(req, listener, ruleArn, settings);
+        }
+    }
+
+    private boolean accessLasts(ElbV2AuthSessions.Session session) {
+        return clock.instant().isBefore(session.identity().accessEnds());
+    }
+
+    /**
+     * The session {@code key} names, with an access token that has not ended, or null when there is none any more: the
+     * provider gave no refresh token or did not take it. The requests that come in meanwhile share one renewal, as a
+     * provider may take a refresh token only once.
+     */
+    private CompletableFuture<ElbV2AuthSessions.Session> renew(String key, Settings settings) {
+        CompletableFuture<ElbV2AuthSessions.Session> started = new CompletableFuture<>();
+        CompletableFuture<ElbV2AuthSessions.Session> running = renewals.putIfAbsent(key, started);
+        if (running != null) {
+            return running;
+        }
+        signInWorkers.execute(() -> {
+            ElbV2AuthSessions.Session renewed = null;
+            try {
+                renewed = renewNow(key, settings);
+            } finally {
+                renewals.remove(key, started);
+                started.complete(renewed);
+            }
+        });
+        return started;
+    }
+
+    private ElbV2AuthSessions.Session renewNow(String key, Settings settings) {
+        ElbV2AuthSessions.Session session = sessions.findSession(key);
+        if (session == null || accessLasts(session)) {
+            return session;
+        }
+        ElbV2AuthSessions.Identity identity = null;
+        try {
+            identity = refreshed(settings, session.identity());
+        } catch (RuntimeException refused) {
+            LOG.debugv("A session of {0} was not renewed: {1}", session.listenerArn(), refused.getMessage());
+        }
+        if (identity == null || !identity.subject().equals(session.identity().subject())) {
+            sessions.endSession(key, session);
+            return null;
+        }
+        return sessions.renewSession(key, session, identity);
+    }
+
+    /** What the provider now says of the user, or null without a refresh token: nothing then tells who is signed in. */
+    private ElbV2AuthSessions.Identity refreshed(Settings settings, ElbV2AuthSessions.Identity held) {
+        String refreshToken = held.refreshToken();
+        if (refreshToken == null) {
+            return null;
+        }
+        return settings.cognito()
+                ? cognitoIdentity(settings, refreshToken, () -> oauthController.refreshForLoadBalancer(
+                        settings.poolId(), settings.clientId(), refreshToken))
+                : oidcIdentity(settings, refreshToken, provider -> oidcClient.refreshTokens(provider, refreshToken));
     }
 
     /**
@@ -203,9 +302,9 @@ public class ElbV2Authentication {
         // inherit the one of the callback request, which ends as soon as this handler returns.
         Context context = vertx.getOrCreateContext();
         CompletableFuture.supplyAsync(() -> signIn(settings, code, pending.redirectUri()), signInWorkers)
-                .whenComplete((signedIn, failure) -> context.runOnContext(ignored -> {
+                .whenComplete((identity, failure) -> context.runOnContext(ignored -> {
                     if (failure == null) {
-                        openSession(req, listener, pending, settings, signedIn);
+                        openSession(req, listener, pending, settings, identity);
                     } else {
                         refuse(req, listener, failure instanceof CompletionException && failure.getCause() != null
                                 ? failure.getCause() : failure);
@@ -275,38 +374,41 @@ public class ElbV2Authentication {
         return endpoint;
     }
 
-    /** Puts the user's identity on the request; false when the session's claims cannot be read. */
+    /** Puts the user's identity on the request; false, and nothing put on it, when a header cannot carry it. */
     private boolean setIdentity(HttpServerRequest req, ListenerRef listener, Settings settings,
-                                ElbV2AuthSessions.Session session) {
+                                ElbV2AuthSessions.Identity identity) {
         try {
-            JsonNode claims = objectMapper.readTree(session.claimsJson());
-            String subject = text(claims, "sub");
-            if (!(claims instanceof ObjectNode node) || subject == null) {
+            if (!(objectMapper.readTree(identity.claimsJson()) instanceof ObjectNode claims)) {
                 return false;
             }
-            String issuer = settings.cognito() ? cognitoService.getIssuer(settings.poolId()) : settings.issuer();
-            req.headers().set("x-amzn-oidc-identity", subject);
-            req.headers().set("x-amzn-oidc-accesstoken", session.accessToken());
-            req.headers().set("x-amzn-oidc-data",
-                    signer.sign(listener.loadBalancerArn(), settings.clientId(), issuer, node, clock.instant()));
+            req.headers().set("x-amzn-oidc-identity", identity.subject());
+            req.headers().set("x-amzn-oidc-accesstoken", identity.accessToken());
+            req.headers().set("x-amzn-oidc-data", signer.sign(listener.loadBalancerArn(), settings.clientId(),
+                    identity.issuer(), claims, clock.instant()));
             return true;
-        } catch (JacksonException unreadable) {
-            LOG.debugv("A session of {0} holds claims that cannot be read", listener.arn());
+        } catch (JacksonException | IllegalArgumentException unusable) {
+            // Claims that are not JSON, or a subject or token that no header can carry.
+            LOG.debugv("A session of {0} holds an identity that cannot be passed on", listener.arn());
+            IDENTITY_HEADERS.forEach(req.headers()::remove);
             return false;
         }
     }
 
-    private SignedIn signIn(Settings settings, String code, String redirectUri) {
-        return settings.cognito() ? signInWithCognito(settings, code, redirectUri)
-                : signInWithOidc(settings, code, redirectUri);
+    private ElbV2AuthSessions.Identity signIn(Settings settings, String code, String redirectUri) {
+        return settings.cognito()
+                ? cognitoIdentity(settings, null, () -> oauthController.redeemForLoadBalancer(
+                        settings.poolId(), settings.clientId(), code, redirectUri))
+                : oidcIdentity(settings, null, provider -> oidcClient.exchangeCode(provider, code, redirectUri));
     }
 
-    private SignedIn signInWithCognito(Settings settings, String code, String redirectUri) {
+    /** The user of the tokens {@code grant} gets from the user pool, who is refused once disabled. */
+    private ElbV2AuthSessions.Identity cognitoIdentity(Settings settings, String heldRefreshToken,
+                                                       Supplier<Response> grant) {
         return RequestScopes.callAs(settings.poolAccount(), settings.poolRegion(), () -> {
-            Response token = oauthController.redeemForLoadBalancer(settings.poolId(), settings.clientId(), code,
-                    redirectUri);
+            Instant asked = clock.instant();
+            Response token = grant.get();
             if (token.getStatus() != 200 || !(token.getEntity() instanceof ObjectNode tokens)) {
-                throw new SignInFailure(401, "The user pool did not accept the authorization code");
+                throw new SignInFailure(401, "The user pool did not accept the grant");
             }
             String accessToken = text(tokens, "access_token");
             if (accessToken == null) {
@@ -316,11 +418,19 @@ public class ElbV2Authentication {
             if (userInfo.getStatus() != 200 || !(userInfo.getEntity() instanceof ObjectNode claims)) {
                 throw new SignInFailure(500, "The user pool gave no user information");
             }
-            return signedIn(claims, accessToken, cognitoService.getIssuer(settings.poolId()));
+            String username = text(claims, "username");
+            if (username == null || !cognitoService.adminGetUser(settings.poolId(), username).isEnabled()) {
+                // The token endpoint still answers a user who was disabled after signing in.
+                throw new SignInFailure(401, "The user is disabled");
+            }
+            return identity(claims, tokens, accessToken, asked, heldRefreshToken,
+                    cognitoService.getIssuer(settings.poolId()));
         });
     }
 
-    private SignedIn signInWithOidc(Settings settings, String code, String redirectUri) {
+    /** The user of the tokens {@code grant} gets from the identity provider. */
+    private ElbV2AuthSessions.Identity oidcIdentity(Settings settings, String heldRefreshToken,
+                                                    Function<IdentityProvider, JsonNode> grant) {
         Map<String, String> details = new HashMap<>();
         details.put("client_id", settings.clientId());
         if (settings.clientSecret() != null) {
@@ -331,7 +441,8 @@ public class ElbV2Authentication {
         IdentityProvider provider = new IdentityProvider();
         provider.setProviderName("authenticate-oidc");
         provider.setProviderDetails(details);
-        JsonNode tokens = oidcClient.exchangeCode(provider, code, redirectUri);
+        Instant asked = clock.instant();
+        JsonNode tokens = grant.apply(provider);
         String accessToken = text(tokens, "access_token");
         if (accessToken == null) {
             throw new SignInFailure(500, "The identity provider gave no access token");
@@ -339,27 +450,37 @@ public class ElbV2Authentication {
         if (!(oidcClient.fetchClaims(provider, accessToken) instanceof ObjectNode claims)) {
             throw new SignInFailure(500, "The identity provider gave no user claims");
         }
-        return signedIn(claims, accessToken, settings.issuer());
+        return identity(claims, tokens, accessToken, asked, heldRefreshToken, settings.issuer());
     }
 
-    private SignedIn signedIn(ObjectNode claims, String accessToken, String issuer) {
-        if (text(claims, "sub") == null) {
+    private ElbV2AuthSessions.Identity identity(ObjectNode claims, JsonNode tokens, String accessToken, Instant asked,
+                                                String heldRefreshToken, String issuer) {
+        String subject = text(claims, "sub");
+        if (subject == null) {
             throw new SignInFailure(500, "The identity provider gave no subject");
         }
         String json = objectMapper.writeValueAsString(claims);
         if (json.getBytes(StandardCharsets.UTF_8).length > MAX_CLAIMS_BYTES) {
             throw new SignInFailure(500, "The user claims are too large");
         }
-        return new SignedIn(json, accessToken, issuer);
+        String lifetime = text(tokens, "expires_in");
+        if (lifetime == null || !SECONDS.matcher(lifetime).matches()) {
+            // Without it nothing says when to ask the provider again, so the session could outlive the user's.
+            throw new SignInFailure(500, "The identity provider did not say when the access token ends");
+        }
+        Instant accessEnds = asked.plusSeconds(Math.min(Long.parseLong(lifetime), MAX_SESSION_SECONDS));
+        String refreshToken = text(tokens, "refresh_token");
+        return new ElbV2AuthSessions.Identity(subject, json, issuer, accessToken, accessEnds,
+                refreshToken == null ? heldRefreshToken : refreshToken);
     }
 
     private void openSession(HttpServerRequest req, ListenerRef listener, ElbV2AuthSessions.Pending pending,
-                             Settings settings, SignedIn signedIn) {
+                             Settings settings, ElbV2AuthSessions.Identity identity) {
         if (req.response().ended() || req.response().closed()) {
             return;
         }
         String key = sessions.addSession(pending.listenerArn(), pending.ruleArn(), pending.binding(),
-                signedIn.claimsJson(), signedIn.accessToken(), Duration.ofSeconds(settings.lifetimeSeconds()));
+                identity, Duration.ofSeconds(settings.lifetimeSeconds()));
         ElbV2TraceHeader.update(req.headers());
         req.response().setStatusCode(302)
                 .putHeader("Location", "https://" + pending.host() + pending.originalUri())

@@ -33,9 +33,15 @@ final class ElbV2AuthSessions {
     record Pending(String listenerArn, String ruleArn, String binding, String nonce, String redirectUri,
                    String originalUri, String host, Instant expires) {}
 
-    /** A signed-in user: the claims the identity provider gave, the access token, and when the session ends. */
-    record Session(String listenerArn, String ruleArn, String binding, String claimsJson, String accessToken,
-                   Instant expires) {}
+    /**
+     * Who the identity provider says a user is, and for how long: the claims and their subject, the access token and
+     * when it ends, and the refresh token that gets another, or null when the provider gave none.
+     */
+    record Identity(String subject, String claimsJson, String issuer, String accessToken, Instant accessEnds,
+                    String refreshToken) {}
+
+    /** A signed-in user, and when the session ends whatever the identity provider says. */
+    record Session(String listenerArn, String ruleArn, String binding, Identity identity, Instant expires) {}
 
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
@@ -78,11 +84,9 @@ final class ElbV2AuthSessions {
     }
 
     /** Opens a session lasting {@code lifetime} and returns the key its cookie carries. */
-    String addSession(String listenerArn, String ruleArn, String binding, String claimsJson, String accessToken,
-                      Duration lifetime) {
+    String addSession(String listenerArn, String ruleArn, String binding, Identity identity, Duration lifetime) {
         String key = newKey();
-        Session entry = new Session(listenerArn, ruleArn, binding, claimsJson, accessToken,
-                clock.instant().plus(lifetime));
+        Session entry = new Session(listenerArn, ruleArn, binding, identity, clock.instant().plus(lifetime));
         synchronized (sessions) {
             sessions.put(key, entry);
         }
@@ -103,6 +107,25 @@ final class ElbV2AuthSessions {
             }
         }
         return entry;
+    }
+
+    /**
+     * Gives the session {@code key} names the {@code identity} its provider renewed, ending when it would have. Null
+     * when the session is no longer {@code current}, such as one that was removed in the meantime.
+     */
+    Session renewSession(String key, Session current, Identity identity) {
+        Session renewed = new Session(current.listenerArn(), current.ruleArn(), current.binding(), identity,
+                current.expires());
+        synchronized (sessions) {
+            return sessions.replace(key, current, renewed) ? renewed : null;
+        }
+    }
+
+    /** Ends the session {@code key} names, unless it is no longer {@code current}. */
+    void endSession(String key, Session current) {
+        synchronized (sessions) {
+            sessions.remove(key, current);
+        }
     }
 
     /** Forgets everything. */

@@ -16,6 +16,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AuthenticateOidcActionConfig;
@@ -25,10 +27,16 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.encode;
@@ -53,8 +61,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ElbV2AuthenticateSignInIntegrationTest {
     private static final String CODE = "good-code";
     private static final String ACCESS_TOKEN = "access-token-1";
+    private static final String RENEWED_TOKEN = "access-token-2";
+    private static final AtomicInteger REFRESHES = new AtomicInteger();
+    private static final Set<String> USED_REFRESH_TOKENS = ConcurrentHashMap.newKeySet();
     private static final String CALLBACK = "/oauth2/idpresponse";
     private static final String SESSION_COOKIE = "AWSELBAuthSessionCookie-0";
+    private static final AtomicInteger SERIAL = new AtomicInteger();
     private static final AtomicInteger TARGET_HITS = new AtomicInteger();
     private static final List<Gateway> CREATED = new CopyOnWriteArrayList<>();
     private static HttpServer target;
@@ -62,6 +74,9 @@ class ElbV2AuthenticateSignInIntegrationTest {
 
     @Inject
     AcmService acmService;
+
+    @Inject
+    ElbV2Authentication authentication;
 
     @ConfigProperty(name = "floci.tls.https-port")
     int port;
@@ -78,20 +93,54 @@ class ElbV2AuthenticateSignInIntegrationTest {
         provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         provider.createContext("/token", exchange -> {
             String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            if (form.contains("code=" + CODE)) {
-                writeResponse(exchange, 200, "{\"access_token\":\"" + ACCESS_TOKEN + "\",\"token_type\":\"Bearer\"}");
-            } else {
-                writeResponse(exchange, 400, "{\"error\":\"invalid_grant\"}");
-            }
+            String tokens = tokens(query("http://form/?" + form));
+            writeResponse(exchange, tokens == null ? 400 : 200,
+                    tokens == null ? "{\"error\":\"invalid_grant\"}" : tokens);
         });
         provider.createContext("/userinfo", exchange -> {
-            if (("Bearer " + ACCESS_TOKEN).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
-                writeResponse(exchange, 200, "{\"sub\":\"user-1\",\"email\":\"user@example.test\"}");
-            } else {
-                writeResponse(exchange, 401, "{}");
-            }
+            String subject = switch (exchange.getRequestHeaders().getFirst("Authorization")) {
+                case "Bearer " + ACCESS_TOKEN, "Bearer " + RENEWED_TOKEN -> "user-1";
+                case "Bearer other-users-token" -> "user-2";
+                default -> null;
+            };
+            writeResponse(exchange, subject == null ? 401 : 200, subject == null ? "{}"
+                    : "{\"sub\":\"" + subject + "\",\"email\":\"user@example.test\"}");
         });
         provider.start();
+    }
+
+    /**
+     * The token endpoint's answer, or null for a grant it refuses. A code names what its refresh token is good for;
+     * a refresh token is taken once, as a provider that rotates them does.
+     */
+    private static String tokens(Map<String, String> form) {
+        if ("refresh_token".equals(form.get("grant_type"))) {
+            REFRESHES.incrementAndGet();
+            String refreshToken = form.get("refresh_token");
+            if (!USED_REFRESH_TOKENS.add(refreshToken)) {
+                return null;
+            }
+            return switch (refreshToken.replaceAll("-[0-9]+$", "")) {
+                case "refresh" -> tokens(RENEWED_TOKEN, "3600", null);
+                case "refresh-other-user" -> tokens("other-users-token", "3600", null);
+                default -> null;
+            };
+        }
+        String serial = "-" + SERIAL.incrementAndGet();
+        return switch (form.getOrDefault("code", "")) {
+            case CODE -> tokens(ACCESS_TOKEN, "3600", "refresh" + serial);
+            case "refused-later" -> tokens(ACCESS_TOKEN, "3600", "refresh-refused" + serial);
+            case "other-user-later" -> tokens(ACCESS_TOKEN, "3600", "refresh-other-user" + serial);
+            case "no-refresh" -> tokens(ACCESS_TOKEN, "3600", null);
+            case "no-lifetime" -> tokens(ACCESS_TOKEN, null, "refresh" + serial);
+            default -> null;
+        };
+    }
+
+    private static String tokens(String accessToken, String lifetime, String refreshToken) {
+        return "{\"access_token\":\"" + accessToken + "\",\"token_type\":\"Bearer\""
+                + (lifetime == null ? "" : ",\"expires_in\":" + lifetime)
+                + (refreshToken == null ? "" : ",\"refresh_token\":\"" + refreshToken + "\"") + "}";
     }
 
     @AfterAll
@@ -240,11 +289,88 @@ class ElbV2AuthenticateSignInIntegrationTest {
         assertEquals(hits, TARGET_HITS.get());
     }
 
+    @Test
+    void anEndedAccessTokenIsRenewedOnceAndTheWaitingRequestsGoOnWithTheirBodies() throws Exception {
+        Gateway gateway = gateway("signin-renew");
+        addRule(gateway, 10, "/app*", oidc("client-a", "authenticate", providerUrl("/token")));
+        String session = signIn(gateway, "/app").cookie(SESSION_COOKIE);
+        ElbV2AuthenticateTestSupport.endAccessToken(authentication, session);
+        int refreshes = REFRESHES.get();
+
+        List<Future<Reply>> waiting = new ArrayList<>();
+        try (ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < 4; i++) {
+                String body = "body-of-" + i;
+                waiting.add(callers.submit(() -> ElbV2AuthenticateTestSupport.post(port, gateway.dns(), "/app", body,
+                        "Cookie: " + SESSION_COOKIE + "=" + session)));
+            }
+        }
+
+        for (int i = 0; i < waiting.size(); i++) {
+            Reply reply = waiting.get(i).get();
+            assertEquals(200, reply.status());
+            assertTrue(reply.body().contains("x-amzn-oidc-identity: user-1\n"), reply.body());
+            assertTrue(reply.body().contains("x-amzn-oidc-accesstoken: " + RENEWED_TOKEN + "\n"), reply.body());
+            assertTrue(reply.body().endsWith("body-of-" + i), reply.body());
+        }
+        assertEquals(refreshes + 1, REFRESHES.get(), "a refresh token is good for one use at some providers");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"refused-later", "other-user-later", "no-refresh"})
+    void aSessionThatCannotBeRenewedIsNoSession(String code) throws Exception {
+        Gateway gateway = gateway("signin-ended");
+        AuthenticateOidcActionConfig config = oidc("client-a", "authenticate", providerUrl("/token"));
+        addRule(gateway, 10, "/app*", config);
+        String cookie = SESSION_COOKIE + "=";
+        for (String onUnauthenticated : List.of("authenticate", "deny", "allow")) {
+            changeRule(gateway, config);
+            String session = signIn(gateway, "/app", code).cookie(SESSION_COOKIE);
+            assertEquals(200, send(gateway.dns(), "/app", "Cookie: " + cookie + session).status());
+            changeRule(gateway, config.toBuilder().onUnauthenticatedRequest(onUnauthenticated).build());
+            ElbV2AuthenticateTestSupport.endAccessToken(authentication, session);
+            int hits = TARGET_HITS.get();
+
+            Reply ended = send(gateway.dns(), "/app", "Cookie: " + cookie + session);
+
+            switch (onUnauthenticated) {
+                case "authenticate" -> assertEquals(302, ended.status());
+                case "deny" -> assertEquals(401, ended.status());
+                default -> {
+                    assertEquals(200, ended.status());
+                    assertFalse(ended.body().contains("x-amzn-oidc-"), ended.body());
+                }
+            }
+            assertEquals("allow".equals(onUnauthenticated) ? hits + 1 : hits, TARGET_HITS.get(), onUnauthenticated);
+            assertNull(authentication.sessions().findSession(session), onUnauthenticated);
+        }
+    }
+
+    @Test
+    void aProviderThatDoesNotSayWhenTheAccessTokenEndsGivesNoSession() throws Exception {
+        Gateway gateway = gateway("signin-endless");
+        addRule(gateway, 10, "/app*", oidc("client-a", "authenticate", providerUrl("/token")));
+
+        Reply back = signIn(gateway, "/app", "no-lifetime");
+
+        assertEquals(500, back.status());
+        assertNull(back.cookie(SESSION_COOKIE));
+    }
+
+    private static void changeRule(Gateway gateway, AuthenticateOidcActionConfig config) {
+        ElbV2AuthenticateTestSupport.changeRule(gateway, Action.builder()
+                .type(ActionTypeEnum.AUTHENTICATE_OIDC).authenticateOidcConfig(config).build());
+    }
+
     private Reply signIn(Gateway gateway, String path) throws Exception {
+        return signIn(gateway, path, CODE);
+    }
+
+    private Reply signIn(Gateway gateway, String path, String code) throws Exception {
         Reply redirect = send(gateway.dns(), path);
         assertEquals(302, redirect.status());
         String state = query(redirect.header("location")).get("state");
-        return send(gateway.dns(), CALLBACK + "?code=" + CODE + "&state=" + encode(state),
+        return send(gateway.dns(), CALLBACK + "?code=" + code + "&state=" + encode(state),
                 "Cookie: AWSALBAuthNonce=" + redirect.cookie("AWSALBAuthNonce"));
     }
 

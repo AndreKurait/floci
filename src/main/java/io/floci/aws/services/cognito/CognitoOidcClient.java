@@ -237,16 +237,28 @@ public class CognitoOidcClient implements AutoCloseable {
     }
 
     public JsonNode exchangeCode(IdentityProvider provider, String code, String redirectUri) {
+        Map<String, String> grant = new LinkedHashMap<>();
+        grant.put("code", code);
+        grant.put("redirect_uri", redirectUri);
+        return requestTokens(provider, "authorization_code", grant, "token exchange");
+    }
+
+    /** New tokens for the ones {@code refreshToken} came with, or an exception when the provider gives none. */
+    public JsonNode refreshTokens(IdentityProvider provider, String refreshToken) {
+        return requestTokens(provider, "refresh_token", Map.of("refresh_token", refreshToken), "token refresh");
+    }
+
+    private JsonNode requestTokens(IdentityProvider provider, String grantType, Map<String, String> grant,
+                                   String operation) {
         String tokenEndpoint = requiredEndpoint(provider, "token_url", "token");
         Map<String, String> form = new LinkedHashMap<>();
-        form.put("grant_type", "authorization_code");
+        form.put("grant_type", grantType);
         form.put("client_id", requiredProviderDetail(provider, "client_id"));
         String clientSecret = provider.getProviderDetails().get("client_secret");
         if (clientSecret != null && !clientSecret.isBlank()) {
             form.put("client_secret", clientSecret);
         }
-        form.put("code", code);
-        form.put("redirect_uri", redirectUri);
+        form.putAll(grant);
 
         HttpUriRequestBase request = buildRequest(tokenEndpoint, provider.getProviderName(), "token", uri -> {
             HttpPost post = new HttpPost(uri);
@@ -254,7 +266,7 @@ public class CognitoOidcClient implements AutoCloseable {
             post.setEntity(new StringEntity(formEncode(form), ContentType.create("application/x-www-form-urlencoded")));
             return post;
         });
-        return send(request, provider.getProviderName(), "token", "token exchange");
+        return send(request, provider.getProviderName(), "token", operation);
     }
 
     public JsonNode fetchClaims(IdentityProvider provider, String accessToken) {

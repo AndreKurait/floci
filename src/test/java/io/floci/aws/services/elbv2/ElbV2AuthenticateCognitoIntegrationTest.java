@@ -19,6 +19,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ActionTypeEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AuthenticateCognitoActionConfig;
@@ -41,6 +43,7 @@ import static io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.encode;
 import static io.floci.aws.services.elbv2.ElbV2AuthenticateTestSupport.query;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -67,6 +70,9 @@ class ElbV2AuthenticateCognitoIntegrationTest {
 
     @Inject
     AcmService acmService;
+
+    @Inject
+    ElbV2Authentication authentication;
 
     @ConfigProperty(name = "floci.tls.https-port")
     int port;
@@ -127,6 +133,49 @@ class ElbV2AuthenticateCognitoIntegrationTest {
 
         assertEquals(401, back.status());
         assertNull(back.cookie(SESSION_COOKIE));
+    }
+
+    @Test
+    void anActiveUsersSessionIsRenewedWithItsRefreshToken() throws Exception {
+        Gateway gateway = newGateway("cognito-renew");
+        Pool pool = pool(OWNER, "cognito-renew", gateway.dns());
+        String session = signedIn(gateway, pool);
+        String before = accessToken(send(gateway, "/app", "Cookie: " + SESSION_COOKIE + "=" + session));
+        ElbV2AuthenticateTestSupport.endAccessToken(authentication, session);
+
+        Reply renewed = send(gateway, "/app", "Cookie: " + SESSION_COOKIE + "=" + session);
+
+        assertEquals(200, renewed.status());
+        assertNotEquals(before, accessToken(renewed));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AdminDisableUser", "AdminUserGlobalSignOut", "AdminDeleteUser"})
+    void aUserWhoMayNoLongerSignInIsSentToSignInOnceTheAccessTokenEnds(String action) throws Exception {
+        Gateway gateway = newGateway("cognito-ended");
+        Pool pool = pool(OWNER, "cognito-ended", gateway.dns());
+        String session = signedIn(gateway, pool);
+        cognito(OWNER, action, "{\"UserPoolId\":\"%s\",\"Username\":\"alice\"}".formatted(pool.id()));
+        ElbV2AuthenticateTestSupport.endAccessToken(authentication, session);
+
+        Reply ended = send(gateway, "/app", "Cookie: " + SESSION_COOKIE + "=" + session);
+
+        assertEquals(302, ended.status());
+        assertNull(authentication.sessions().findSession(session));
+    }
+
+    private String signedIn(Gateway gateway, Pool pool) throws Exception {
+        ElbV2AuthenticateTestSupport.addRule(gateway, 10, "/app*", signInAt(pool.arn(), pool.clientId(), "authenticate"));
+        Reply redirect = send(gateway, "/app");
+        String session = send(gateway, signInAtTheHostedForm(redirect),
+                "Cookie: AWSALBAuthNonce=" + redirect.cookie("AWSALBAuthNonce")).cookie(SESSION_COOKIE);
+        assertNotNull(session);
+        return session;
+    }
+
+    private static String accessToken(Reply reply) {
+        return reply.body().lines().filter(line -> line.startsWith("x-amzn-oidc-accesstoken: "))
+                .findFirst().orElseThrow();
     }
 
     @Test
@@ -209,11 +258,12 @@ class ElbV2AuthenticateCognitoIntegrationTest {
     }
 
     private static JsonNode cognito(String account, String action, String body) {
-        return JSON.readTree(given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account
+        String answer = given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account
                         + "/20261224/us-east-1/cognito-idp/aws4_request")
                 .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + action)
                 .contentType("application/x-amz-json-1.1").body(body)
-                .when().post("/").then().statusCode(200).extract().asString());
+                .when().post("/").then().statusCode(200).extract().asString();
+        return JSON.readTree(answer.isEmpty() ? "{}" : answer);
     }
 
     private static Action signInAt(String poolArn, String clientId, String onUnauthenticated) {

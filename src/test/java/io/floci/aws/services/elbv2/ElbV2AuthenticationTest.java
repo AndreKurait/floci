@@ -8,7 +8,7 @@ import io.vertx.core.http.HttpServerResponse;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
@@ -35,8 +35,8 @@ class ElbV2AuthenticationTest {
         when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap());
         when(request.response()).thenReturn(response);
 
-        assertFalse(authentication.admit(request, new ElbV2Authentication.ListenerRef(LISTENER, null, false), "rule",
-                action(type, onUnauthenticated)));
+        authentication.admit(request, new ElbV2Authentication.ListenerRef(LISTENER, null, false), "rule",
+                action(type, onUnauthenticated), () -> fail("The rule's own action ran"));
 
         verify(response).setStatusCode(500);
     }

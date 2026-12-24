@@ -34,6 +34,8 @@ class ElbV2AuthSessionsTest {
         }
     };
     private final ElbV2AuthSessions sessions = new ElbV2AuthSessions(clock);
+    private static final ElbV2AuthSessions.Identity IDENTITY = new ElbV2AuthSessions.Identity(
+            "user", "{}", "issuer", "token", Instant.parse("2026-01-01T00:00:30Z"), "refresh");
 
     @Test
     void aStateIsGoodForOneTakeAndNamesTheRuleThatStartedTheSignIn() {
@@ -59,7 +61,7 @@ class ElbV2AuthSessionsTest {
 
     @Test
     void aSessionEndsWhenItsTimeoutPasses() {
-        String key = sessions.addSession("listener", "rule", "binding", "{}", "token", Duration.ofSeconds(60));
+        String key = sessions.addSession("listener", "rule", "binding", IDENTITY, Duration.ofSeconds(60));
 
         assertNotNull(sessions.findSession(key));
         now.set(now.get().plusSeconds(61));
@@ -68,9 +70,29 @@ class ElbV2AuthSessionsTest {
     }
 
     @Test
+    void aRenewedSessionEndsWhenItWouldHaveAndOneThatWasRemovedStaysGone() {
+        String key = sessions.addSession("listener", "rule", "binding", IDENTITY, Duration.ofSeconds(60));
+        ElbV2AuthSessions.Session first = sessions.findSession(key);
+        ElbV2AuthSessions.Identity next = new ElbV2AuthSessions.Identity(
+                "user", "{}", "issuer", "token-2", Instant.parse("2026-01-01T09:00:00Z"), "refresh-2");
+        now.set(now.get().plusSeconds(40));
+
+        ElbV2AuthSessions.Session renewed = sessions.renewSession(key, first, next);
+
+        assertEquals(first.expires(), renewed.expires());
+        assertEquals("token-2", sessions.findSession(key).identity().accessToken());
+        assertNull(sessions.renewSession(key, first, next));
+        sessions.endSession(key, first);
+        assertNotNull(sessions.findSession(key));
+        sessions.endSession(key, renewed);
+        assertNull(sessions.findSession(key));
+        assertNull(sessions.renewSession(key, renewed, next));
+    }
+
+    @Test
     void keysAreUniqueAndTheSessionsOfADeletedListenerAreRemoved() {
-        String kept = sessions.addSession("kept", "rule", "binding", "{}", "token", Duration.ofHours(1));
-        String removed = sessions.addSession("gone", "rule", "binding", "{}", "token", Duration.ofHours(1));
+        String kept = sessions.addSession("kept", "rule", "binding", IDENTITY, Duration.ofHours(1));
+        String removed = sessions.addSession("gone", "rule", "binding", IDENTITY, Duration.ofHours(1));
 
         sessions.removeListeners(Set.of("gone")::contains);
 
