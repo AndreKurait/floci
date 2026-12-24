@@ -17,7 +17,6 @@ import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
@@ -590,7 +589,8 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      * The check an EventBridge target of the Data API gets, on what the request names: its cluster, its workgroup
      * or its session's target. An operation on no resource, as statement operations are in the service reference,
      * is checked on {@code *}. A request that names nothing it needs, or an operation the Data API does not
-     * have, is answered by the service.
+     * have, is answered by the service. A secret the request names is checked too; the temporary credentials the Data
+     * API signs in with where it names none are checked by the service, as for any caller.
      */
     private static TaskPermissions redshiftData(String operation, JsonNode input, StateMachine machine,
                                                 StoredResourceArns stored) {
@@ -606,8 +606,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         List<Permission> permissions = new ArrayList<>();
         for (String target : RequestResources.ofBody(namedAs, input, owner.partition(), owner.region(),
                 owner.accountId(), stored)) {
-            RedshiftDataTargetSubmitter.permissions(action, target, input, owner.accountId(), owner.region())
-                    .forEach(required -> permissions.add(new Permission(required.action(), required.resourceArn())));
+            permissions.add(new Permission(action, target));
+            // A secret named without its ARN has no resource to authorize against, and the Data API refuses it.
+            String secret = text(input.path("SecretArn"));
+            if (AwsArnUtils.isArn(secret)) {
+                permissions.add(new Permission("secretsmanager:GetSecretValue", secret));
+            }
         }
         return accessDenied(REDSHIFT_DATA_PREFIX, permissions);
     }

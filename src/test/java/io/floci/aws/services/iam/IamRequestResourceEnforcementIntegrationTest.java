@@ -4272,7 +4272,8 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         User user = user("res-data");
         user.policy(allowOn("redshift-data:ListDatabases", arn) + ","
-                + allowOn("redshift-data:ListDatabases", REDSHIFT + "cluster:res-cluster"));
+                + allowOn("redshift-data:ListDatabases", REDSHIFT + "cluster:res-cluster") + ","
+                + allowOn("redshift:GetClusterCredentials", REDSHIFT + "db*:res-cluster/*"));
         // Authorized, a database the workgroup does not have, or a cluster Floci does not have, is refused by the
         // Data API, not by IAM.
         for (String named : List.of(name, arn)) {

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
@@ -43,6 +44,8 @@ class RedshiftDataResourceResolverIdentityTest {
     private RedshiftIamDbUserResolver iamDbUserResolver;
     private RequestContext requestContext;
     private RedshiftDataResourceResolver resolver;
+    /** One that lets every caller sign in. */
+    private final ForwardedRequestAuthorizer credentials = mock(ForwardedRequestAuthorizer.class);
 
     @BeforeEach
     void setUp() {
@@ -59,7 +62,7 @@ class RedshiftDataResourceResolverIdentityTest {
         resolver = new RedshiftDataResourceResolver(
                 redshiftService, secretsManagerService, MAPPER,
                 credentialBroker, regionResolver, serverlessService,
-                iamDbUserResolver, requestContext, SecretKeyAuthorizers.unchecked(secretsManagerService));
+                iamDbUserResolver, requestContext, SecretKeyAuthorizers.unchecked(secretsManagerService), credentials);
     }
 
     @Test
@@ -199,7 +202,7 @@ class RedshiftDataResourceResolverIdentityTest {
         return new RedshiftDataResourceResolver(redshiftService, secretsManagerService, MAPPER, credentialBroker,
                 regionResolver, serverlessService,
                 new RedshiftIamDbUserResolver(iamService, mock(AccountResolver.class)), requestContext,
-                SecretKeyAuthorizers.unchecked(secretsManagerService));
+                SecretKeyAuthorizers.unchecked(secretsManagerService), credentials);
     }
 
     private static RedshiftServerlessService.WorkgroupTarget workgroup() {

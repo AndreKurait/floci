@@ -221,7 +221,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify data-exports-tables-fetch data-exports-tables-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify data-exports-tables-fetch data-exports-tables-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -468,6 +468,12 @@ data-exports-tables-fetch: ## Read the names of the tables a Data Exports query 
 
 data-exports-tables-verify: ## Fail when the pages src/main/resources/aws/data-exports-tables.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_data_exports_tables.py --verify
+
+redshift-data-credentials-fetch: ## Read the permission the Redshift Data API needs to sign in to a database, as its API reference gives it, into src/main/resources/aws/redshift-data-credentials.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_redshift_data_credentials.py
+
+redshift-data-credentials-verify: ## Fail when the pages src/main/resources/aws/redshift-data-credentials.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_redshift_data_credentials.py --verify
 
 iam-quotas-fetch: ## Read IAM's quotas and character limits, as the IAM user guide and the General Reference give them, into src/main/resources/aws/iam-quotas.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_iam_quotas.py
@@ -1538,6 +1544,9 @@ IAM_ACCESS_DENIED_MESSAGES_PATHS := src/main/resources/aws/iam-access-denied-mes
 DATA_EXPORTS_TABLES_PATHS := src/main/resources/aws/data-exports-tables.json \
 	tools/aws/fetch_data_exports_tables.py tools/aws/test_fetch_data_exports_tables.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py tools/aws/fetch_required_together_permissions.py
+REDSHIFT_DATA_CREDENTIALS_PATHS := src/main/resources/aws/redshift-data-credentials.json \
+	tools/aws/fetch_redshift_data_credentials.py tools/aws/test_fetch_redshift_data_credentials.py \
+	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py tools/aws/fetch_required_together_permissions.py
 IAM_QUOTAS_PATHS := src/main/resources/aws/iam-quotas.json tools/aws/fetch_iam_quotas.py \
 	tools/aws/test_fetch_iam_quotas.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/fetch_glue_catalog_arns.py tools/aws/fetch_iam_identifiers.py
@@ -1630,6 +1639,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
 	check data-exports-tables-verify "$(DATA_EXPORTS_TABLES_PATHS)" "the tables a Data Exports query can select from"; \
+	check redshift-data-credentials-verify "$(REDSHIFT_DATA_CREDENTIALS_PATHS)" "the permission the Redshift Data API needs to sign in"; \
 	check iam-quotas-verify "$(IAM_QUOTAS_PATHS)" "IAM's quotas and character limits"; \
 	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \
 	check iam-access-denied-forms-verify "$(IAM_ACCESS_DENIED_FORMS_PATHS)" "the access denied messages AWS's evaluation suite records"; \

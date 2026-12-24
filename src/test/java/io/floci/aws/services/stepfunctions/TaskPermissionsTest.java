@@ -592,14 +592,13 @@ class TaskPermissionsTest {
                 redshiftPermissions(api, "{\"ClusterIdentifier\":\"orders\",\"SecretArn\":\"" + secret + "\"}", null));
     }
 
-    @Test
-    void aRedshiftDataCallAsADatabaseUserNeedsItsClusterCredentials() throws Exception {
-        String prefix = "arn:aws:redshift:eu-west-1:" + ACCOUNT;
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin"),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev")),
+    /** What signs in to the database without a secret is the service's to check, as for any caller. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ",\"DbUser\":\"admin\"", ",\"DbUser\":\"admin\",\"WorkgroupName\":\" \"", ",\"SecretArn\":\"db\""})
+    void aRedshiftDataCallWithoutASecretNeedsItsActionHere(String members) throws Exception {
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER)),
                 redshiftPermissions("executeStatement",
-                        "{\"ClusterIdentifier\":\"orders\",\"DbUser\":\"admin\",\"Database\":\"dev\"}", null));
+                        "{\"ClusterIdentifier\":\"orders\",\"Database\":\"dev\"" + members + "}", null));
     }
 
     @Test
@@ -610,22 +609,8 @@ class TaskPermissionsTest {
         when(stored.findByMembers(any(), any(), any(), any(), any(), anyBoolean())).thenCallRealMethod();
         when(stored.findByMembers(any(), any(), any(), any())).thenCallRealMethod();
         when(stored.findByMembers(eq("workgroup"), eq(List.of("analytics")), eq("eu-west-1"))).thenReturn(Optional.of(workgroup));
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", workgroup),
-                new Permission("redshift-serverless:GetCredentials", workgroup)),
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", workgroup)),
                 redshiftPermissions("executeStatement", "{\"WorkgroupName\":\"analytics\"}", stored));
-    }
-
-    /** The Data API ignores a blank value, so a blank workgroup beside a cluster is a call on the cluster. */
-    @Test
-    void aRedshiftDataCallWithABlankWorkgroupNeedsTheClustersCredentials() throws Exception {
-        String request = "{\"ClusterIdentifier\":\"c\",\"Database\":\"d\",\"DbUser\":\"u\"%s}";
-
-        List<Permission> permissions = redshiftPermissions("executeStatement",
-                request.formatted(",\"WorkgroupName\":\" \""), null);
-
-        assertEquals(redshiftPermissions("executeStatement", request.formatted(""), null), permissions);
-        assertTrue(permissions.stream().anyMatch(needed -> "redshift:GetClusterCredentials".equals(needed.action())),
-                permissions::toString);
     }
 
     @Test

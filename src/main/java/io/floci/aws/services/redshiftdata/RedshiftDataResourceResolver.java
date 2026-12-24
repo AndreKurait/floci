@@ -2,10 +2,12 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.RedshiftIamDbUserResolver;
@@ -36,7 +38,7 @@ import java.util.Optional;
 class RedshiftDataResourceResolver {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataResourceResolver.class);
-    /** The error Secrets Manager answers a caller that may not read a secret, or use its key, with. */
+    /** The error a caller that may not read a secret, use its key or get temporary credentials is answered with. */
     private static final String ACCESS_DENIED = "AccessDeniedException";
 
     private final RedshiftService redshiftService;
@@ -48,6 +50,7 @@ class RedshiftDataResourceResolver {
     private final RedshiftIamDbUserResolver iamDbUserResolver;
     private final RequestContext requestContext;
     private final SecretKeyAuthorizer secretKeys;
+    private final ForwardedRequestAuthorizer credentials;
 
     RedshiftDataResourceResolver(RedshiftService redshiftService,
                                  SecretsManagerService secretsManagerService,
@@ -55,9 +58,9 @@ class RedshiftDataResourceResolver {
                                  RedshiftCredentialBroker credentialBroker,
                                  RegionResolver regionResolver,
                                  RedshiftServerlessService serverlessService,
-                                 SecretKeyAuthorizer secretKeys) {
+                                 SecretKeyAuthorizer secretKeys, ForwardedRequestAuthorizer credentials) {
         this(redshiftService, secretsManagerService, objectMapper, credentialBroker,
-                regionResolver, serverlessService, null, null, secretKeys);
+                regionResolver, serverlessService, null, null, secretKeys, credentials);
     }
 
     @Inject
@@ -68,7 +71,8 @@ class RedshiftDataResourceResolver {
                                  RegionResolver regionResolver,
                                  RedshiftServerlessService serverlessService,
                                  RedshiftIamDbUserResolver iamDbUserResolver,
-                                 RequestContext requestContext, SecretKeyAuthorizer secretKeys) {
+                                 RequestContext requestContext, SecretKeyAuthorizer secretKeys,
+                                 ForwardedRequestAuthorizer credentials) {
         this.redshiftService = redshiftService;
         this.secretsManagerService = secretsManagerService;
         this.objectMapper = objectMapper;
@@ -78,6 +82,7 @@ class RedshiftDataResourceResolver {
         this.iamDbUserResolver = iamDbUserResolver;
         this.requestContext = requestContext;
         this.secretKeys = secretKeys;
+        this.credentials = credentials;
     }
 
     /** The ARN of the serverless workgroup a request names by its name or ARN, as {@link #resolve} reads it. */
@@ -93,7 +98,9 @@ class RedshiftDataResourceResolver {
      * service runs the request as, the role of an EventBridge, Pipes or Scheduler target, and {@code null} for
      * a request the caller signed, which runs as the signing identity. Where AWS derives the database user from
      * the IAM identity, that is the identity it is derived from. A secret the request names is read as
-     * {@code caller}, the signer or the role ({@link #secretCredentials}).
+     * {@code caller}, the signer or the role ({@link #secretCredentials}), and without one the temporary credentials
+     * the database is signed in to with are {@code caller}'s to get ({@link #requireCredentials}). Every request that
+     * connects to a database comes here, whichever service makes it.
      */
     DatabaseTarget resolve(JsonNode request, String region, String principal, Caller caller) {
         String database = requiredText(request, "Database");
@@ -105,7 +112,7 @@ class RedshiftDataResourceResolver {
         if (hasText(request, "SecretArn")) {
             return resolveViaSecret(request, region, database, needsProxy, caller);
         }
-        return resolveCluster(request, region, database, needsProxy, principal);
+        return resolveCluster(request, region, database, needsProxy, principal, caller);
     }
 
     /**
@@ -134,6 +141,8 @@ class RedshiftDataResourceResolver {
         String host = hasProxy ? "127.0.0.1" : workgroup.host();
         int port = hasProxy ? proxyPort : workgroup.port();
         if (!hasText(request, "SecretArn")) {
+            requireCredentials(caller, RedshiftDataCredentials.ofWorkgroup(workgroup.workgroupName(), database),
+                    region, accountId);
             String iamUser = resolveIamDbUser(principal);
             DbIdentity identity = new DbIdentity(iamUser, true, List.of());
             return new DatabaseTarget(workgroup.arn(), host, port, database,
@@ -148,6 +157,17 @@ class RedshiftDataResourceResolver {
         }
         return new DatabaseTarget(workgroup.arn(), host, port, database,
                 user, creds.password(), spectrum, null, user, workgroup.workgroupName(), null, backendKey);
+    }
+
+    /**
+     * Checks {@code caller} for the request that gets it the temporary credentials the Data API signs in with, as the
+     * same request made directly is checked. A refusal is an {@code AccessDeniedException}.
+     */
+    private void requireCredentials(Caller caller, RedshiftDataCredentials needed, String region, String accountId) {
+        credentials.requestRefusal(caller, needed.operation(), needed.request(), AwsRegions.partitionFor(region), region,
+                accountId).ifPresent(refusal -> {
+                    throw new AwsException(ACCESS_DENIED, refusal, 400);
+                });
     }
 
     private String resolveIamDbUser(String principal) {
@@ -219,8 +239,11 @@ class RedshiftDataResourceResolver {
      * does: {@code IAM:<user>} or {@code IAMR:<role>}, created on first use.
      */
     private DatabaseTarget resolveCluster(JsonNode request, String region, String database, boolean needsProxy,
-                                          String principal) {
+                                          String principal, Caller caller) {
         String clusterId = requiredText(request, "ClusterIdentifier");
+        requireCredentials(caller, hasText(request, "DbUser")
+                ? RedshiftDataCredentials.ofClusterUser(clusterId, database, text(request, "DbUser"))
+                : RedshiftDataCredentials.ofCluster(clusterId, database), region, regionResolver.getAccountId());
         Cluster cluster = cluster(clusterId);
         if (!hasText(request, "DbUser")) {
             String iamUser = resolveIamDbUser(principal);

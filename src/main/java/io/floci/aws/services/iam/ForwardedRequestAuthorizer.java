@@ -3,7 +3,9 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -190,6 +192,36 @@ public class ForwardedRequestAuthorizer {
             }
         }
         return ALLOWED;
+    }
+
+    /**
+     * Why {@code caller} may not make the request for {@code operation}, as {@code <namespace>:<Operation>}, which a
+     * service makes as it in the partition, Region and account given, or nothing when it may or IAM enforcement is
+     * off: decided for every check the same request made directly needs, with the condition keys the request and its
+     * resource give it ({@link RoleResourceAccessAuthorizer#requestRefusalAs}).
+     */
+    public Optional<String> requestRefusal(Caller caller, String operation, SentRequest request, String partition,
+                                           String region, String accountId) {
+        return !iamEnforcementFilter.enforces() ? Optional.empty()
+                : roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
+                        refusal(caller, check.action(), check.resource(), region, context, request.body()));
+    }
+
+    /** Why the policies refuse {@code caller} the {@code request}'s {@code action} on {@code resource}, or nothing. */
+    private Optional<String> refusal(Caller caller, String action, String resource, String region,
+                                     Map<String, List<String>> context, JsonNode request) {
+        return switch (caller) {
+            case null -> Optional.of("The request names no caller.");
+            case Caller.Signer signer -> iamEnforcementFilter.entryRefusal(signer.authorization(), action, resource,
+                    context).map(CallerRefusal::message);
+            case Caller.Role role -> roleAccess.refusal(role.roleArn(), action, resource, region, context, request);
+            case Caller.Session session -> roleAccess.sessionRefusal(session.policies(), session.session(), action,
+                    resource, region, context, request);
+            case Caller.Service own -> serviceCalls.authorize(own.principal(), action, resource, own.sourceArn(),
+                    own.sourceAccount(), context) == IamPolicyEvaluator.Decision.ALLOW ? Optional.empty()
+                    : Optional.of("No resource policy allows " + own.principal() + " to perform " + action + " on "
+                            + resource);
+        };
     }
 
     /** The ARN an access denied message names {@code caller} by, or a service's principal. */

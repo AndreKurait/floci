@@ -1072,10 +1072,9 @@ The `aws-sdk:redshiftdata` form's statement operations (`describeStatement`, `ca
 `getStatementResult`, `getStatementResultV2`, `listStatements`, `listSessions`) act on no resource in
 the service reference, so they are checked on `*`. The others are checked on the cluster
 `ClusterIdentifier` names, the workgroup `WorkgroupName` names, or the target of the session
-`SessionId` names, with what an [EventBridge target](eventbridge.md) needs to authenticate:
-`secretsmanager:GetSecretValue` on `SecretArn`, `redshift-serverless:GetCredentials` on the workgroup,
-or `redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`. A workgroup Floci does
-not hold is evaluated on `workgroup/*`.
+`SessionId` names, with `secretsmanager:GetSecretValue` on `SecretArn` or, without one, the action that
+issues the [temporary credentials](redshift-data.md#authentication-modes) the request connects with, as for any
+other caller of the Data API. A workgroup Floci does not hold is evaluated on `workgroup/*`.
 
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its
 caller: "Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the secret." It

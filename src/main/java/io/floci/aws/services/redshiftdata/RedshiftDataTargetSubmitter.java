@@ -10,12 +10,10 @@ import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
@@ -31,7 +29,6 @@ import java.util.function.UnaryOperator;
 public class RedshiftDataTargetSubmitter {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataTargetSubmitter.class);
-    private static final String GET_SECRET_VALUE = "secretsmanager:GetSecretValue";
 
     /** The Data API fields of a target, as the service stored them, before any dynamic path is resolved. */
     public record Statement(String database, String dbUser, String secretArn, String sql, List<String> sqls,
@@ -104,11 +101,9 @@ public class RedshiftDataTargetSubmitter {
     }
 
     /**
-     * The service assumes the target's role to call the Data API, so the role has to be allowed the Data
-     * API action and whatever authenticates it: a secret, temporary credentials for the database user,
-     * or the Serverless workgroup's credentials. A refusal is an {@code AccessDeniedException}. The secret is
-     * decided where the Data API reads it as the role, on the secret found, with its tags and its resource policy
-     * ({@code SecretKeyAuthorizer.getSecretValue}).
+     * The service assumes the target's role to call the Data API, so the role has to be allowed the Data API action. A
+     * refusal is an {@code AccessDeniedException}. What signs in to the database, a secret or temporary credentials, is
+     * decided where the Data API gets it as the role ({@code RedshiftDataResourceResolver}), as for any other caller.
      */
     private void authorize(String targetArn, ObjectNode request, boolean batch, String account, String region,
                            RoleCheck roleCheck) {
@@ -118,51 +113,11 @@ public class RedshiftDataTargetSubmitter {
                 ? AwsArnUtils.Arn.of("redshift", region, account,
                         RedshiftResourceType.CLUSTER.prefix() + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
                 : targetArn;
-        List<Permission> permissions = permissions(
-                batch ? "redshift-data:BatchExecuteStatement" : "redshift-data:ExecuteStatement",
-                statementTarget, request, account, region).stream()
-                .filter(permission -> !GET_SECRET_VALUE.equals(permission.action()))
-                .toList();
-        Optional<String> refusal = roleCheck.refusal(permissions);
+        Optional<String> refusal = roleCheck.refusal(List.of(new Permission(
+                batch ? "redshift-data:BatchExecuteStatement" : "redshift-data:ExecuteStatement", statementTarget)));
         if (refusal.isPresent()) {
             throw new AwsException("AccessDeniedException", refusal.get(), 403);
         }
-    }
-
-    /**
-     * What a Data API call on {@code target} needs: its action there and whatever authenticates it, read from the
-     * request. A call on a session's target, which names neither a cluster nor a workgroup, has a session's own
-     * credentials, so it needs only the action.
-     */
-    public static List<Permission> permissions(String action, String target, JsonNode request, String account,
-                                               String region) {
-        List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission(action, target));
-        // The Data API ignores a blank value, so it picks the credentials the same way.
-        String secret = JsonNodes.asText(request.path("SecretArn"), "");
-        if (!secret.isBlank()) {
-            // A secret named without its ARN has no resource to authorize against, and the Data API
-            // rejects it as an invalid SecretArn before reading it, so no permission is checked for it.
-            if (AwsArnUtils.isArn(secret)) {
-                permissions.add(new Permission(GET_SECRET_VALUE, secret));
-            }
-        } else if (hasText(request, "WorkgroupName")) {
-            permissions.add(new Permission("redshift-serverless:GetCredentials", target));
-        } else if (hasText(request, "ClusterIdentifier") && hasText(request, "DbUser")) {
-            String cluster = JsonNodes.asText(request.path("ClusterIdentifier"));
-            permissions.add(new Permission("redshift:GetClusterCredentials",
-                    AwsArnUtils.Arn.of("redshift", region, account,
-                            RedshiftResourceType.DB_USER.prefix() + cluster + "/" + JsonNodes.asText(request.path("DbUser")))
-                            .toString()));
-            permissions.add(new Permission("redshift:GetClusterCredentials",
-                    AwsArnUtils.Arn.of("redshift", region, account,
-                            RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + JsonNodes.asText(request.path("Database"))).toString()));
-        }
-        return permissions;
-    }
-
-    private static boolean hasText(JsonNode request, String field) {
-        return !JsonNodes.asText(request.path(field), "").isBlank();
     }
 
     private static void putIfPresent(ObjectNode request, String field, String value) {

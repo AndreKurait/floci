@@ -47,7 +47,17 @@ A statement that an EventBridge rule, a pipe or a schedule submits for its targe
 
 A statement run against a workgroup reports `WorkgroupName` and omits `ClusterIdentifier`, and the reverse holds for a cluster statement. `ListDatabases`, `ListSchemas`, `ListTables` and `DescribeTable` accept `WorkgroupName` the same way.
 
-Under IAM enforcement, `ExecuteStatement`, `BatchExecuteStatement`, `ListDatabases`, `ListSchemas`, `ListTables` and `DescribeTable` are checked on the cluster's ARN, or on the ARN of the workgroup `WorkgroupName` names, `workgroup/<id>`, whichever form it takes; a workgroup that does not exist is checked on `workgroup/*`. `ExecuteStatement` and `BatchExecuteStatement` naming a `SessionId` are checked on the cluster or workgroup the caller's session runs on, so a grant or a deny on that target covers every statement in the session, and on `*` when the caller has no such session. AWS does not document which resource such a request is authorized on, so the session's target is Floci's inference: a session runs on the cluster or workgroup named by the statement that opened it. For temporary credentials AWS also requires the action that issues them, `redshift:GetClusterCredentialsWithIAM`, `redshift:GetClusterCredentials` or `redshift-serverless:GetCredentials` for the mode the request uses; Floci does not check that action for a request the caller signs.
+Under IAM enforcement, `ExecuteStatement`, `BatchExecuteStatement`, `ListDatabases`, `ListSchemas`, `ListTables` and `DescribeTable` are checked on the cluster's ARN, or on the ARN of the workgroup `WorkgroupName` names, `workgroup/<id>`, whichever form it takes; a workgroup that does not exist is checked on `workgroup/*`. `ExecuteStatement` and `BatchExecuteStatement` naming a `SessionId` are checked on the cluster or workgroup the caller's session runs on, so a grant or a deny on that target covers every statement in the session, and on `*` when the caller has no such session. AWS does not document which resource such a request is authorized on, so the session's target is Floci's inference: a session runs on the cluster or workgroup named by the statement that opened it.
+
+A request that names no secret connects with temporary credentials, and whoever makes it needs the action that issues them, [as the API reference gives it for each of those operations](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_ExecuteStatement.html). It is checked as the same request for the credentials made directly:
+
+| Request | Action | Resource |
+|---|---|---|
+| `ClusterIdentifier`, no `DbUser` | `redshift:GetClusterCredentialsWithIAM` | `dbname:<cluster>/<database>` |
+| `ClusterIdentifier` and `DbUser` | `redshift:GetClusterCredentials` | `dbname:<cluster>/<database>` and `dbuser:<cluster>/<user>` |
+| `WorkgroupName` | `redshift-serverless:GetCredentials` | `workgroup/<id>` |
+
+The signer of a direct request needs it, and so does the role of a Step Functions task and of an EventBridge, Pipes or Scheduler target. A refusal is answered as `AccessDeniedException`, before the cluster is looked up; the error AWS gives was not measured. A statement that names a `SessionId` uses the credentials its session was opened with, so it needs none.
 
 ## Session reuse
 

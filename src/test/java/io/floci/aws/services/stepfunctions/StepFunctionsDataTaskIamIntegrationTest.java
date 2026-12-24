@@ -861,25 +861,6 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
     }
 
-    /** The credentials a cluster call authenticates with are the role's to get, as an EventBridge target's are. */
-    @Test
-    void aRedshiftDataCallAsADatabaseUserNeedsItsClusterCredentials() throws Exception {
-        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:redshiftdata:executeStatement",
-                "Parameters", Map.of("ClusterIdentifier", "orders", "Database", "dev", "DbUser", "admin", "Sql", "select 1"),
-                "End", true);
-
-        Response refused = terminal(start(machine(task, role(STATES_TRUST,
-                allow(REDSHIFT_CLUSTER, "redshift-data:ExecuteStatement"))), "{}"));
-
-        assertFailed(refused, "RedshiftData.AccessDeniedException");
-        assertTrue(refused.jsonPath().getString("cause").contains("redshift:GetClusterCredentials"), refused.asString());
-        verify(redshiftDataService, never()).executeStatement(any(JsonNode.class), anyString(), any(Caller.class));
-
-        Response allowed = terminal(start(machine(task, role(STATES_TRUST, allowEachAction(Map.of(
-                "redshift-data:ExecuteStatement", REDSHIFT_CLUSTER, "redshift:GetClusterCredentials", "*")))), "{}"));
-        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
-    }
-
     @Test
     void aRedshiftDataRequestNamingNoTargetIsAnsweredByTheService() throws Exception {
         Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::aws-sdk:redshiftdata:executeStatement",

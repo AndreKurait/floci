@@ -29,8 +29,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * With IAM enforcement on, an EventBridge Redshift target runs only when its role trusts
- * events.amazonaws.com and may call the Data API and authenticate to the cluster.
+ * With IAM enforcement on, an EventBridge Redshift target runs only when its role trusts events.amazonaws.com and may
+ * call the Data API. Whether it may also sign in to the cluster is the Data API's to check
+ * ({@code RedshiftDataCredentialsIamIntegrationTest}).
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -43,10 +44,9 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
     private static final String LAMBDA_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
             "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
-    private static final String DATA_API_AND_CREDENTIALS = """
+    private static final String DATA_API = """
             {"Version":"2012-10-17","Statement":[
-              {"Effect":"Allow","Action":"redshift-data:ExecuteStatement","Resource":"%s"},
-              {"Effect":"Allow","Action":"redshift:GetClusterCredentials","Resource":"*"}]}""".formatted(CLUSTER_ARN);
+              {"Effect":"Allow","Action":"redshift-data:ExecuteStatement","Resource":"%s"}]}""".formatted(CLUSTER_ARN);
 
     @Inject
     EventBridgeInvoker invoker;
@@ -69,7 +69,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
 
     @Test
     void roleThatTrustsEventBridgeAndHoldsThePermissionsRunsTheStatement() {
-        String roleArn = role("events-redshift-allowed", EVENTS_TRUST, DATA_API_AND_CREDENTIALS);
+        String roleArn = role("events-redshift-allowed", EVENTS_TRUST, DATA_API);
 
         invoker.invokeTarget(target(roleArn), "{\"id\":\"event-1\"}", "us-east-1");
 
@@ -78,7 +78,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
 
     @Test
     void roleThatDoesNotTrustEventBridgeIsRefused() {
-        String roleArn = role("events-redshift-untrusted", LAMBDA_TRUST, DATA_API_AND_CREDENTIALS);
+        String roleArn = role("events-redshift-untrusted", LAMBDA_TRUST, DATA_API);
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target(roleArn), "{\"id\":\"event-1\"}", "us-east-1"));
@@ -89,16 +89,16 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
     }
 
     @Test
-    void roleWithoutTheCredentialsPermissionIsRefused() {
-        String roleArn = role("events-redshift-no-credentials", EVENTS_TRUST, """
+    void roleWithoutTheDataApiPermissionIsRefused() {
+        String roleArn = role("events-redshift-no-data-api", EVENTS_TRUST, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                "Action":"redshift-data:ExecuteStatement","Resource":"*"}]}""");
+                "Action":"redshift:GetClusterCredentials","Resource":"*"}]}""");
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target(roleArn), "{\"id\":\"event-1\"}", "us-east-1"));
 
         assertEquals(403, failure.getHttpStatus());
-        assertTrue(failure.getMessage().contains("redshift:GetClusterCredentials"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("redshift-data:ExecuteStatement"), failure.getMessage());
         verify(redshiftDataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
@@ -109,7 +109,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                 "Principal":{"Service":"events.amazonaws.com"},"Action":"sts:AssumeRole",
                 "Condition":{"ArnEquals":{"aws:SourceArn":"%s"}}}]}""".formatted(ruleArn),
-                DATA_API_AND_CREDENTIALS);
+                DATA_API);
         Target target = target(roleArn);
 
         dispatcher.dispatch(ruleArn, target, "{\"id\":\"event-1\"}", "us-east-1", () -> List.of(target));

@@ -441,21 +441,19 @@ of the target can do what EventBridge does with it:
 - it is allowed `redshift-data:ExecuteStatement`, or `redshift-data:BatchExecuteStatement` with `Sqls`,
   on the cluster or workgroup ARN of the target;
 - it is allowed the action that authenticates the statement: `secretsmanager:GetSecretValue` on the
-  secret for `SecretManagerArn`, `redshift-serverless:GetCredentials` on the workgroup for a Serverless
-  target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
+  secret for `SecretManagerArn`, or the one that issues the
+  [temporary credentials](redshift-data.md#authentication-modes) the statement connects with otherwise.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply. A
 secret is checked when the Data API reads it as the role, so its tags, its own resource policy and the policy of its
-KMS key apply too.
+KMS key apply too, and temporary credentials when it gets them as the role, so a workgroup's tags apply.
 A delivery the role does not allow fails with `AccessDeniedException`, which the dispatcher records as
 `NO_PERMISSIONS`; one whose role is missing or cannot be assumed is recorded as `FAILED_TO_ASSUME_ROLE`.
 Both go to the dead-letter queue without retrying. The role is
-checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
-`Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
+checked for the Data API action before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but
+after the paths in `Database`, `DbUser` and `SecretManagerArn` are resolved. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
-`SecretArn`. The check
-does not cover `redshift:GetClusterCredentialsWithIAM`, which AWS also requires of a cluster target with
-neither `DbUser` nor `SecretManagerArn`. With enforcement off the role is not checked.
+`SecretArn`. With enforcement off the role is not checked.
 
 String parameters, including entries in `Sqls`, can be complete JSONPath references such as
 `$.detail.database`, `$.detail.query` or `$.detail.queries[0]`. Paths resolve against the original event, before

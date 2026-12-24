@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -139,7 +140,7 @@ class RedshiftDataServerlessAuditTest {
                         "admin", "admin-pw", "admin", List.of(), null, null));
         RedshiftDataResourceResolver realResolver = new RedshiftDataResourceResolver(
                 null, secrets, mapper, null, new RegionResolver("us-east-1", ACCOUNT_ID), serverless,
-                SecretKeyAuthorizers.unchecked(secrets));
+                SecretKeyAuthorizers.unchecked(secrets), mock(ForwardedRequestAuthorizer.class));
 
         ObjectNode request = mapper.createObjectNode()
                 .put("WorkgroupName", "wg")

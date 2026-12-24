@@ -167,6 +167,8 @@ class SchedulerUniversalExecutionRoleIntegrationTest {
             String roleArn = createRole(otherIam, cleanup, roleName, trust(SCHEDULER, null),
                     "{\"Effect\":\"Allow\",\"Action\":\"redshift-data:ExecuteStatement\",\"Resource\":\""
                             + workgroupArn + "\"},"
+                            + "{\"Effect\":\"Allow\",\"Action\":\"redshift-serverless:GetCredentials\",\"Resource\":\""
+                            + workgroupArn + "\"},"
                             + "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}");
 
             String dlqName = uniqueName("sched-uni-dlq");

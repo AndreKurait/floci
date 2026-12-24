@@ -3,6 +3,8 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -12,10 +14,16 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Optional;
+import java.util.TreeMap;
 
 import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RedshiftDataResourceResolverTest {
@@ -43,13 +52,15 @@ class RedshiftDataResourceResolverTest {
     }
 
     private final RedshiftServerlessService serverless = mock(RedshiftServerlessService.class);
+    /** One that lets every caller sign in. */
+    private final ForwardedRequestAuthorizer credentials = mock(ForwardedRequestAuthorizer.class);
 
     private RedshiftDataResourceResolver resolver(RedshiftService redshift, SecretsManagerService secrets) {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
         when(regionResolver.getDefaultRegion()).thenReturn(REGION);
         return new RedshiftDataResourceResolver(redshift, secrets, mapper, broker, regionResolver, serverless,
-                SecretKeyAuthorizers.unchecked(secrets));
+                SecretKeyAuthorizers.unchecked(secrets), credentials);
     }
 
     @Test
@@ -440,5 +451,54 @@ class RedshiftDataResourceResolverTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(req, REGION, null, SIGNER));
         assertEquals("ValidationException", e.getErrorCode());
+    }
+
+    /** The Data API ignores a blank member, so it picks what it signs in with, and what its caller needs, that way. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"ClusterIdentifier\":\"wh\"}|redshift:GetClusterCredentialsWithIAM|{ClusterIdentifier=wh, DbName=dev}",
+            "{\"ClusterIdentifier\":\"wh\",\"DbUser\":\" \",\"SecretArn\":\"\"}|redshift:GetClusterCredentialsWithIAM|{ClusterIdentifier=wh, DbName=dev}",
+            "{\"ClusterIdentifier\":\"wh\",\"DbUser\":\"admin\"}|redshift:GetClusterCredentials|{ClusterIdentifier=wh, DbName=dev, DbUser=admin}",
+            "{\"ClusterIdentifier\":\"wh\",\"DbUser\":\"admin\",\"WorkgroupName\":\" \"}|redshift:GetClusterCredentials|{ClusterIdentifier=wh, DbName=dev, DbUser=admin}",
+            "{\"WorkgroupName\":\"wg\"}|redshift-serverless:GetCredentials|{\"workgroupName\":\"analytics\",\"dbName\":\"dev\"}",
+            "{\"WorkgroupName\":\"wg\",\"DbUser\":\"admin\",\"SecretArn\":\" \"}|redshift-serverless:GetCredentials|{\"workgroupName\":\"analytics\",\"dbName\":\"dev\"}"})
+    void aRequestWithoutASecretNeedsTheCredentialsItSignsInWith(String members, String operation, String sent) {
+        String workgroup = "arn:aws:redshift-serverless:" + REGION + ":" + ACCOUNT + ":workgroup/1234";
+        when(serverless.getWorkgroupTarget("wg", REGION)).thenReturn(new RedshiftServerlessService.WorkgroupTarget(
+                workgroup, "analytics", "127.0.0.1", 5439, "dev", "admin", "pw", null, List.of(), null));
+        RedshiftService redshift = mock(RedshiftService.class);
+        ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
+        when(credentials.requestRefusal(eq(SIGNER), eq(operation), request.capture(), eq("aws"), eq(REGION), eq(ACCOUNT)))
+                .thenReturn(Optional.of("refused"));
+        ObjectNode asked = ((ObjectNode) mapper.readTree(members)).put("Database", "dev");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> resolver(redshift, mock(SecretsManagerService.class)).resolve(asked, REGION, null, SIGNER));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals("refused", refused.getMessage());
+        assertEquals(sent, request.getValue().body() == null
+                ? new TreeMap<>(request.getValue().form()).toString() : request.getValue().body().toString());
+        verifyNoInteractions(redshift);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ClusterIdentifier", "WorkgroupName"})
+    void aRequestWithASecretNeedsNoOtherCredentials(String member) {
+        when(serverless.getWorkgroupTarget("wh", REGION)).thenReturn(new RedshiftServerlessService.WorkgroupTarget(
+                "arn:aws:redshift-serverless:" + REGION + ":" + ACCOUNT + ":workgroup/1234", "wh", "127.0.0.1", 5439,
+                "dev", "admin", "pw", null, List.of(), null));
+        RedshiftService redshift = mock(RedshiftService.class);
+        when(redshift.describeClusters("wh")).thenReturn(List.of(cluster()));
+        SecretsManagerService secrets = SecretKeyAuthorizers.describedSecrets();
+        SecretVersion version = new SecretVersion();
+        version.setSecretString("{\"username\":\"app\",\"password\":\"pw\"}");
+        when(secrets.getSecretValue(any(), any(), any(), any())).thenReturn(version);
+
+        resolver(redshift, secrets).resolve(mapper.createObjectNode().put(member, "wh").put("Database", "dev")
+                .put("DbUser", "admin").put("SecretArn", "arn:aws:secretsmanager:" + REGION + ":" + ACCOUNT
+                        + ":secret:wh-AbCdEf"), REGION, null, SIGNER);
+
+        verifyNoInteractions(credentials);
     }
 }

@@ -3,17 +3,13 @@ package io.floci.aws.services.secretsmanager;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
-import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SentRequest;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService.ReplicaRegion;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -24,7 +20,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -60,19 +55,14 @@ public class SecretKeyAuthorizer {
     private final ForwardedRequestAuthorizer forwarded;
     private final SecretsManagerService service;
     private final IamEnforcementFilter iamEnforcementFilter;
-    private final RoleResourceAccessAuthorizer roleAccess;
-    private final ServiceCallAuthorizer serviceCalls;
     private final RegionResolver regionResolver;
 
     @Inject
     public SecretKeyAuthorizer(ForwardedRequestAuthorizer forwarded, SecretsManagerService service,
-                               IamEnforcementFilter iamEnforcementFilter, RoleResourceAccessAuthorizer roleAccess,
-                               ServiceCallAuthorizer serviceCalls, RegionResolver regionResolver) {
+                               IamEnforcementFilter iamEnforcementFilter, RegionResolver regionResolver) {
         this.forwarded = forwarded;
         this.service = service;
         this.iamEnforcementFilter = iamEnforcementFilter;
-        this.roleAccess = roleAccess;
-        this.serviceCalls = serviceCalls;
         this.regionResolver = regionResolver;
     }
 
@@ -184,30 +174,12 @@ public class SecretKeyAuthorizer {
                                   String region) {
         AwsArnUtils.Arn named = AwsArnUtils.isArn(secretId) ? AwsArnUtils.parse(secretId) : null;
         ObjectNode request = readRequest(secretId, versionId, versionStage);
-        roleAccess.requestRefusalAs(GET_SECRET_VALUE, SentRequest.json(request),
+        forwarded.requestRefusal(caller, GET_SECRET_VALUE, SentRequest.json(request),
                 named == null ? regionResolver.partitionForRegion(region) : named.partition(), region,
-                named == null ? regionResolver.getAccountId() : named.accountId(),
-                (check, conditions) -> refusal(caller, check.action(), check.resource(), region, conditions, request))
+                named == null ? regionResolver.getAccountId() : named.accountId())
                 .ifPresent(refusal -> {
                     throw new AwsException(ACCESS_DENIED, refusal, 400);
                 });
-    }
-
-    /** Why the policies refuse {@code caller} the {@code request}'s {@code action} on {@code resource}, or nothing. */
-    private Optional<String> refusal(Caller caller, String action, String resource, String region,
-                                     Map<String, List<String>> conditions, ObjectNode request) {
-        return switch (caller) {
-            case null -> Optional.of("The request names no caller.");
-            case Caller.Signer signer -> iamEnforcementFilter.entryRefusal(signer.authorization(), action, resource,
-                    conditions).map(CallerRefusal::message);
-            case Caller.Role role -> roleAccess.refusal(role.roleArn(), action, resource, region, conditions, request);
-            case Caller.Session session -> roleAccess.sessionRefusal(session.policies(), session.session(), action,
-                    resource, region, conditions, request);
-            case Caller.Service own -> serviceCalls.authorize(own.principal(), action, resource, own.sourceArn(),
-                    own.sourceAccount(), conditions) == IamPolicyEvaluator.Decision.ALLOW ? Optional.empty()
-                    : Optional.of("No resource policy allows " + own.principal() + " to perform " + action + " on "
-                            + resource);
-        };
     }
 
     /** The GetSecretValue request for a version of the secret {@code secretId}. */
