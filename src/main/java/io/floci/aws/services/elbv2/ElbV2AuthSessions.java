@@ -5,33 +5,33 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * What a load balancer remembers about the users it signs in, in memory only: the sign-ins it has sent to an
- * identity provider and not yet seen come back, and the sessions it opened for the ones that did. Both are
- * found by an opaque random key, so a cookie or a {@code state} value carries nothing a client could edit, and
- * both name the listener, the rule and the action settings they were made for, so one is never honoured by
- * another listener, rule or identity provider. A sign-in comes back once: taking it removes it. The tables are
- * bounded, so a client that only asks to sign in cannot grow them without limit; the oldest entry goes first.
+ * The users a load balancer signs in. A sign-in it has sent to an identity provider is carried by the client in its
+ * {@code state}, sealed, so the client can neither read nor change it, and however many are started, none takes the
+ * place of another. The sessions it opened for the ones that came back are held in memory only, each found by an opaque
+ * random key; their table is bounded, and the oldest entry goes first. Both name the listener, the rule and the action
+ * settings they were made for, so one is never honoured by another listener, rule or identity provider.
  */
 final class ElbV2AuthSessions {
 
     /** How long a user has to sign in at the identity provider before the load balancer forgets the attempt. */
     static final Duration PENDING_LIFETIME = Duration.ofMinutes(15);
 
-    private static final int MAX_PENDING = 10_000;
+    private static final int MAX_USED = 10_000;
     private static final int MAX_SESSIONS = 10_000;
     private static final int KEY_BYTES = 32;
 
     /**
-     * A sign-in sent to an identity provider: the listener, rule and action settings it was made for, the nonce
-     * the same browser has to present, the callback address sent along, and where the user was heading.
+     * A sign-in sent to an identity provider: the rule and action settings it was made for, the nonce the same browser
+     * has to present, and the host and address the user was heading for.
      */
-    record Pending(String listenerArn, String ruleArn, String binding, String nonce, String redirectUri,
-                   String originalUri, String host, Instant expires) {}
+    record Pending(String ruleArn, String binding, String nonce, String host, String originalUri) {}
 
     /**
      * Who the identity provider says a user is, and for how long: the claims and their subject, the access token and
@@ -45,42 +45,47 @@ final class ElbV2AuthSessions {
 
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
-    private final Map<String, Pending> pending = bounded(MAX_PENDING);
+    private final ElbV2ClientSeal seal = new ElbV2ClientSeal();
+    private final Set<String> used = Collections.newSetFromMap(bounded(MAX_USED));
     private final Map<String, Session> sessions = bounded(MAX_SESSIONS);
 
     ElbV2AuthSessions(Clock clock) {
         this.clock = clock;
     }
 
-    /** A fresh random value for a cookie, a nonce or a state: 256 bits, URL-safe. */
+    /** A fresh random value for a cookie or a nonce: 256 bits, URL-safe. */
     String newKey() {
         byte[] bytes = new byte[KEY_BYTES];
         random.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    /** Records a sign-in sent to an identity provider and returns the {@code state} that names it. */
-    String addPending(String listenerArn, String ruleArn, String binding, String nonce, String redirectUri,
-                      String originalUri, String host) {
-        String state = newKey();
-        Pending entry = new Pending(listenerArn, ruleArn, binding, nonce, redirectUri, originalUri, host,
-                clock.instant().plus(PENDING_LIFETIME));
-        synchronized (pending) {
-            pending.put(state, entry);
-        }
-        return state;
+    /** The {@code state} that carries a sign-in the listener sends to an identity provider. */
+    String sealPending(String listenerArn, Pending pending) {
+        return seal.seal(listenerArn, String.join("\n",
+                Long.toString(clock.instant().plus(PENDING_LIFETIME).getEpochSecond()), pending.ruleArn(),
+                pending.binding(), pending.nonce(), pending.host(), pending.originalUri()));
     }
 
-    /** The sign-in {@code state} names, removed so that it comes back once; null for a state not issued or expired. */
-    Pending takePending(String state) {
-        if (state == null) {
+    /** The sign-in {@code state} carries; null for one the listener did not issue, or whose time is over. */
+    Pending openPending(String listenerArn, String state) {
+        String opened = state == null ? null : seal.open(listenerArn, state);
+        if (opened == null) {
             return null;
         }
-        Pending entry;
-        synchronized (pending) {
-            entry = pending.remove(state);
+        String[] fields = opened.split("\n", 6);
+        return clock.instant().getEpochSecond() < Long.parseLong(fields[0])
+                ? new Pending(fields[1], fields[2], fields[3], fields[4], fields[5]) : null;
+    }
+
+    /**
+     * Takes a sign-in that came back: false for one that already did. Only the latest are remembered, so this keeps
+     * nobody from signing in; an older one still needs the browser's nonce and a code the provider has not seen.
+     */
+    boolean takePending(Pending pending) {
+        synchronized (used) {
+            return used.add(pending.nonce());
         }
-        return entry == null || !clock.instant().isBefore(entry.expires()) ? null : entry;
     }
 
     /** Opens a session lasting {@code lifetime} and returns the key its cookie carries. */
@@ -128,21 +133,15 @@ final class ElbV2AuthSessions {
         }
     }
 
-    /** Forgets everything. */
+    /** Ends every session. */
     void clear() {
-        synchronized (pending) {
-            pending.clear();
-        }
         synchronized (sessions) {
             sessions.clear();
         }
     }
 
-    /** Forgets the sign-ins and sessions of the listeners {@code listenerArn} selects. */
+    /** Ends the sessions of the listeners {@code listenerArn} selects. */
     void removeListeners(Predicate<String> listenerArn) {
-        synchronized (pending) {
-            pending.values().removeIf(entry -> listenerArn.test(entry.listenerArn()));
-        }
         synchronized (sessions) {
             sessions.values().removeIf(entry -> listenerArn.test(entry.listenerArn()));
         }

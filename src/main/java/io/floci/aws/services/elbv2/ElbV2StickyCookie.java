@@ -3,17 +3,9 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -24,9 +16,7 @@ import java.util.Map;
 final class ElbV2StickyCookie {
 
     private static final long COOKIE_LIFETIME_SECONDS = 604800;
-    private static final int NONCE_BYTES = 12;
-    private final SecureRandom random = new SecureRandom();
-    private final SecretKeySpec key;
+    private final ElbV2ClientSeal seal = new ElbV2ClientSeal();
     private final Clock clock;
 
     ElbV2StickyCookie() {
@@ -35,9 +25,6 @@ final class ElbV2StickyCookie {
 
     ElbV2StickyCookie(Clock clock) {
         this.clock = clock;
-        byte[] secret = new byte[32];
-        random.nextBytes(secret);
-        key = new SecretKeySpec(secret, "AES");
     }
 
     static long durationSeconds(TargetGroup group) {
@@ -72,16 +59,13 @@ final class ElbV2StickyCookie {
         if (value == null || value.length() > 2048) {
             return null;
         }
+        String opened = seal.open(scope, value);
+        if (opened == null) {
+            // A stale, malformed or modified client cookie selects a new target instead.
+            return null;
+        }
         try {
-            byte[] encoded = Base64.getUrlDecoder().decode(value);
-            if (encoded.length < NONCE_BYTES + 16) {
-                return null;
-            }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, encoded, 0, NONCE_BYTES));
-            cipher.updateAAD(scope.getBytes(StandardCharsets.UTF_8));
-            String[] binding = new String(cipher.doFinal(encoded, NONCE_BYTES, encoded.length - NONCE_BYTES),
-                    StandardCharsets.UTF_8).split("\n", 3);
+            String[] binding = opened.split("\n", 3);
             if (binding.length != 3) {
                 return null;
             }
@@ -92,31 +76,18 @@ final class ElbV2StickyCookie {
             }
             return candidates.stream().filter(target -> binding[2].equals(target.getId())
                     && port == ElbV2HealthChecker.effectivePort(target, group)).findFirst().orElse(null);
-        } catch (GeneralSecurityException | IllegalArgumentException ignored) {
-            // A stale, malformed or modified client cookie selects a new target instead.
+        } catch (NumberFormatException ignored) {
             return null;
         }
     }
 
     List<String> headers(String scope, TargetGroup group, TargetDescription target) {
-        byte[] nonce = new byte[NONCE_BYTES];
-        random.nextBytes(nonce);
-        String binding = clock.instant().getEpochSecond() + "\n"
-                + ElbV2HealthChecker.effectivePort(target, group) + "\n" + target.getId();
-        try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, nonce));
-            cipher.updateAAD(scope.getBytes(StandardCharsets.UTF_8));
-            byte[] encrypted = cipher.doFinal(binding.getBytes(StandardCharsets.UTF_8));
-            String value = Base64.getUrlEncoder().withoutPadding().encodeToString(
-                    ByteBuffer.allocate(nonce.length + encrypted.length).put(nonce).put(encrypted).array());
-            String attributes = "; Expires=" + DateTimeFormatter.RFC_1123_DATE_TIME.format(
-                    clock.instant().plusSeconds(COOKIE_LIFETIME_SECONDS).atZone(ZoneOffset.UTC)) + "; Path=/";
-            return List.of("AWSALB=" + value + attributes,
-                    "AWSALBCORS=" + value + attributes + "; SameSite=None; Secure");
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot generate ALB stickiness cookie", e);
-        }
+        String value = seal.seal(scope, clock.instant().getEpochSecond() + "\n"
+                + ElbV2HealthChecker.effectivePort(target, group) + "\n" + target.getId());
+        String attributes = "; Expires=" + DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                clock.instant().plusSeconds(COOKIE_LIFETIME_SECONDS).atZone(ZoneOffset.UTC)) + "; Path=/";
+        return List.of("AWSALB=" + value + attributes,
+                "AWSALBCORS=" + value + attributes + "; SameSite=None; Secure");
     }
 
     private static String cookie(List<String> headers, String name) {

@@ -292,6 +292,21 @@ class ElbV2AuthenticateSignInIntegrationTest {
     }
 
     @Test
+    void aLongAddressSurvivesTheSignInAndOneTooLongForTheCallbackIsRefused() throws Exception {
+        Gateway gateway = gateway("signin-long");
+        addRule(gateway, 10, "/app*", oidc("client-a", "authenticate", providerUrl("/token")));
+        String address = "/app?x=" + "a".repeat(8000);
+
+        Reply back = signIn(gateway, address);
+        Reply tooLong = send(gateway.dns(), "/app?x=" + "a".repeat(12000));
+
+        assertEquals("https://" + gateway.dns() + address, back.header("location"));
+        assertEquals(507, tooLong.status());
+        assertNull(tooLong.header("location"));
+        assertNull(tooLong.cookie("AWSALBAuthNonce"));
+    }
+
+    @Test
     void aProviderThatCannotBeReachedAtTheCallbackRefusesAndForwardsNothing() throws Exception {
         Gateway gateway = gateway("signin-unreachable");
         int closed;

@@ -80,8 +80,9 @@ public class ElbV2Authentication {
     private static final String DEFAULT_SCOPE = "openid";
     private static final long MAX_SESSION_SECONDS = 604800;
     private static final int MAX_CLAIMS_BYTES = 11 * 1024;
-    private static final int MAX_ORIGINAL_URI = 8192;
     private static final int MAX_CODE = 4096;
+    /** The longest {@code state} that still leaves the callback's request line room for the code and the rest. */
+    private static final int MAX_STATE = ElbV2DataPlane.MAX_REQUEST_LINE_LENGTH - MAX_CODE - 512;
     private static final List<String> IDENTITY_HEADERS =
             List.of("x-amzn-oidc-identity", "x-amzn-oidc-accesstoken", "x-amzn-oidc-data");
     private static final Set<String> RESERVED_PARAMETERS =
@@ -284,16 +285,16 @@ public class ElbV2Authentication {
             respond(req, 401, "Unauthorized");
             return;
         }
-        // Taken whatever comes next: a sign-in is answered once.
-        ElbV2AuthSessions.Pending pending = sessions.takePending(req.getParam("state"));
+        ElbV2AuthSessions.Pending pending = sessions.openPending(listener.arn(), req.getParam("state"));
         Action action = pending == null ? null : authenticating.get(pending.ruleArn());
         Settings settings = action == null ? null : settingsOf(listener, action);
         String code = req.getParam("code");
         String host = hostOf(req);
-        if (pending == null || settings == null || !pending.listenerArn().equals(listener.arn())
-                || !pending.binding().equals(settings.binding()) || host == null
+        // Taken last, once the browser has shown it is the one the sign-in was started for: it is answered once.
+        if (pending == null || settings == null || !pending.binding().equals(settings.binding()) || host == null
                 || !pending.host().equalsIgnoreCase(host) || !sameNonce(pending.nonce(), cookie(req, NONCE_COOKIE))
-                || req.getParam("error") != null || code == null || code.isBlank() || code.length() > MAX_CODE) {
+                || req.getParam("error") != null || code == null || code.isBlank() || code.length() > MAX_CODE
+                || !sessions.takePending(pending)) {
             LOG.debugv("Sign-in at {0} was not valid", listener.arn());
             respond(req, 401, "Unauthorized");
             return;
@@ -301,7 +302,7 @@ public class ElbV2Authentication {
         // A thread of its own, so that the sign-in sets up and ends its own request scope and does not
         // inherit the one of the callback request, which ends as soon as this handler returns.
         Context context = vertx.getOrCreateContext();
-        CompletableFuture.supplyAsync(() -> signIn(settings, code, pending.redirectUri()), signInWorkers)
+        CompletableFuture.supplyAsync(() -> signIn(settings, code, callbackOf(pending.host())), signInWorkers)
                 .whenComplete((identity, failure) -> context.runOnContext(ignored -> {
                     if (failure == null) {
                         openSession(req, listener, pending, settings, identity);
@@ -319,8 +320,12 @@ public class ElbV2Authentication {
             respond(req, 400, "Bad Request");
             return;
         }
-        if (original.length() > MAX_ORIGINAL_URI) {
-            respond(req, 414, "URI Too Long");
+        String nonce = sessions.newKey();
+        String state = sessions.sealPending(listener.arn(),
+                new ElbV2AuthSessions.Pending(ruleArn, settings.binding(), nonce, host, original));
+        if (state.length() > MAX_STATE) {
+            // AWS's answer when "The redirect URL is too long."
+            respond(req, 507, "Insufficient Storage");
             return;
         }
         String endpoint;
@@ -332,14 +337,10 @@ public class ElbV2Authentication {
             respond(req, 500, "Internal Server Error");
             return;
         }
-        String redirectUri = "https://" + host + CALLBACK_PATH;
-        String nonce = sessions.newKey();
-        String state = sessions.addPending(listener.arn(), ruleArn, settings.binding(), nonce, redirectUri, original,
-                host);
         Map<String, String> query = new LinkedHashMap<>();
         query.put("response_type", "code");
         query.put("client_id", settings.clientId());
-        query.put("redirect_uri", redirectUri);
+        query.put("redirect_uri", callbackOf(host));
         query.put("scope", settings.scope());
         query.put("state", state);
         settings.extraParameters().forEach((name, value) -> {
@@ -355,6 +356,11 @@ public class ElbV2Authentication {
                 .headers().add("Set-Cookie", NONCE_COOKIE + "=" + nonce + "; Path=/; Max-Age="
                         + ElbV2AuthSessions.PENDING_LIFETIME.toSeconds() + "; Secure; HttpOnly; SameSite=Lax");
         req.response().end();
+    }
+
+    /** The address the identity provider sends a user back to, who came to {@code host}. */
+    private static String callbackOf(String host) {
+        return "https://" + host + CALLBACK_PATH;
     }
 
     private String authorizationEndpoint(Settings settings) {
@@ -479,7 +485,7 @@ public class ElbV2Authentication {
         if (req.response().ended() || req.response().closed()) {
             return;
         }
-        String key = sessions.addSession(pending.listenerArn(), pending.ruleArn(), pending.binding(),
+        String key = sessions.addSession(listener.arn(), pending.ruleArn(), pending.binding(),
                 identity, Duration.ofSeconds(settings.lifetimeSeconds()));
         ElbV2TraceHeader.update(req.headers());
         req.response().setStatusCode(302)
