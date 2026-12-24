@@ -515,7 +515,7 @@ says the role needs `logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutL
 `AWSLambdaBasicExecutionRole` gives it. `logs:CreateLogGroup` is asked only where the log group does not exist. What the
 role may not create or write is left out of CloudWatch Logs; the function runs all the same, and its output is still in
 Floci's own log. A role is asked for each line, so a change of its policies applies to an environment that is already
-running.
+running, and an environment that started before its log group existed gets its log stream with the first line after it.
 
 ### Asynchronous Invocation Destinations
 
