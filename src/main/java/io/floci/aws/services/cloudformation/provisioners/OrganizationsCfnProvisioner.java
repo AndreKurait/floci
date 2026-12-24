@@ -166,16 +166,17 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
         ReplacementCleanup.endRollbackRetry(r);
         OrganizationalUnit unit;
-        boolean replaces = r.getPhysicalId() != null
-                && ctx.changes(ORGANIZATIONAL_UNIT, props).requiresReplacement();
+        PropertyChanges changes = ctx.changes(ORGANIZATIONAL_UNIT, props);
+        boolean replaces = r.getPhysicalId() != null && changes.requiresReplacement();
         if (r.getPhysicalId() != null && !replaces) {
             String caller = ctx.accountId();
             String id = r.getPhysicalId();
+            Map<String, String> wantedTags = wantedTags(tags, changes);
             unit = organizationsService.describeOrganizationalUnit(caller, id);
-            ObjectNode snapshot = snapshot(caller, replaced(caller, id, tags)).put("name", unit.getName());
+            ObjectNode snapshot = snapshot(caller, replaced(caller, id, wantedTags)).put("name", unit.getName());
             updateInPlace(r, ctx, snapshot, () -> {
                 organizationsService.updateOrganizationalUnit(caller, id, name);
-                replaceTags(caller, id, tags);
+                replaceTags(caller, id, wantedTags);
             });
         } else {
             // No call moves a unit, so another ParentId makes a new one. The unit it replaces is deleted when the
@@ -211,11 +212,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             PropertyChanges changes = ctx.changes(ACCOUNT, props);
             refuseFixedAccountSettings(changes, ctx.priorProperties() != null);
             account = organizationsService.describeAccount(ctx.accountId(), r.getPhysicalId());
-            // A property the template no longer declares is not left as it was: the tags are driven to
-            // the template's, so none are left, and the account goes to the root, the parent a
-            // template without ParentIds gets. One the template never declared is not touched.
-            Map<String, String> wantedTags = tags != null ? tags
-                    : changes.dropped().contains("Tags") ? Map.of() : null;
+            // ParentIds the template no longer declares are not left as they were: the account goes to the
+            // root, the parent a template without them gets. Never declared, they are not touched.
+            Map<String, String> wantedTags = wantedTags(tags, changes);
             String wantedParent = desiredParent != null ? desiredParent
                     : changed(changes, "ParentIds")
                     ? organizationsService.describeOrganization(ctx.accountId()).getRoot().getId() : null;
@@ -470,7 +469,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
 
         ReplacementCleanup.endRollbackRetry(r);
         OrganizationPolicy policy;
-        boolean replaces = r.getPhysicalId() != null && ctx.changes(POLICY, props).requiresReplacement();
+        PropertyChanges changes = ctx.changes(POLICY, props);
+        boolean replaces = r.getPhysicalId() != null && changes.requiresReplacement();
         boolean made = r.getPhysicalId() == null || replaces;
         if (!made) {
             String caller = ctx.accountId();
@@ -478,7 +478,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             policy = organizationsService.describePolicy(caller, id);
             List<String> targets = List.copyOf(policy.getTargets());
             requireTargets(r, targets, desiredTargets, ctx);
-            ObjectNode snapshot = snapshot(caller, replaced(caller, id, tags)).put("name", policy.getName())
+            Map<String, String> wantedTags = wantedTags(tags, changes);
+            ObjectNode snapshot = snapshot(caller, replaced(caller, id, wantedTags)).put("name", policy.getName())
                     .put("content", policy.getContent());
             if (description != null) {
                 snapshot.put("description", Objects.requireNonNullElse(policy.getDescription(), ""));
@@ -486,7 +487,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             targets.forEach(snapshot.putArray("targets")::add);
             updateInPlace(r, ctx, snapshot, () -> {
                 organizationsService.updatePolicy(caller, id, name, description, content);
-                replaceTags(caller, id, tags);
+                replaceTags(caller, id, wantedTags);
                 reconcileTargets(caller, id, targets, desiredTargets);
             });
         } else {
@@ -617,11 +618,12 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             String caller = ctx.accountId();
             policy = organizationsService.describeResourcePolicy(caller);
             String id = policy.id();
-            ObjectNode snapshot = snapshot(caller, replaced(caller, id, tags)).put("content", policy.content());
+            Map<String, String> wantedTags = wantedTags(tags, ctx.changes(RESOURCE_POLICY, props));
+            ObjectNode snapshot = snapshot(caller, replaced(caller, id, wantedTags)).put("content", policy.content());
             updateInPlace(r, ctx, snapshot, () -> {
                 // PutResourcePolicy applies Tags only when it creates the policy.
                 organizationsService.putResourcePolicy(caller, content, null);
-                replaceTags(caller, id, tags);
+                replaceTags(caller, id, wantedTags);
             });
         } else {
             policy = organizationsService.putResourcePolicy(ctx.accountId(), content, tags);
@@ -660,6 +662,14 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return tags;
+    }
+
+    /**
+     * The tags an update gives the resource: those of the template, none when it no longer declares {@code Tags}, or
+     * null, which leaves them, when it never did.
+     */
+    private static Map<String, String> wantedTags(Map<String, String> tags, PropertyChanges changes) {
+        return tags != null ? tags : changes.dropped().contains("Tags") ? Map.of() : null;
     }
 
     /**

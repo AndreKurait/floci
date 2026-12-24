@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
 import java.util.List;
@@ -191,6 +193,39 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         assertReason("CREATE_FAILED", "sns:CreateTopic");
         assertEquals(before, describeResourcePolicy());
         assertEquals(List.of("kept"), tags(physicalId("Delegation")));
+    }
+
+    /** An update that drops {@code Tags} takes them away, and one that fails gives them back. */
+    @Test
+    void droppedTagsGoAndComeBackWhenALaterResourceFails() {
+        grant("organizations:*");
+        assertDroppedTags(unit("same", "kept"), "Unit");
+        assertDroppedTags(tagged(policy("ec2:*", first)), "Policy");
+        assertDroppedTags(delegation("Describe*", "kept"), "Delegation");
+        assertDroppedTags(tagged(member(first)), "Member");
+    }
+
+    private void assertDroppedTags(String template, String logicalId) {
+        ObjectNode parsed = (ObjectNode) JacksonConfig.jsonMapper().readTree(template);
+        ((ObjectNode) parsed.at("/Resources/" + logicalId + "/Properties")).remove("Tags");
+        String untagged = parsed.toString().replaceFirst("\"Resources\":", "\"Resources\": ");
+        CfnStackWaits.createStack(deployer, stack, template, "CREATE_COMPLETE");
+        String id = physicalId(logicalId);
+        assertEquals(List.of("kept"), tags(id), logicalId);
+
+        CfnStackWaits.updateStack(deployer, stack, failing(untagged, logicalId), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertEquals(List.of("kept"), tags(id), logicalId);
+
+        CfnStackWaits.updateStack(deployer, stack, untagged, "UPDATE_COMPLETE");
+        assertEquals(List.of(), tags(id), logicalId);
+        assertEquals(id, physicalId(logicalId));
+        CfnStackWaits.deleteStack(root, stack);
+    }
+
+    private static String tagged(String template) {
+        return template.replace("\"Properties\": {",
+                "\"Properties\": {\"Tags\": [{\"Key\": \"kept\", \"Value\": \"v\"}],");
     }
 
     private static String delegation(String action, String tag) {

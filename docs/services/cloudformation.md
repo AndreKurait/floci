@@ -1378,6 +1378,9 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
   `UntagResource` on the policy's `rp-` id. A stack update that fails puts the content and the tags
   of a policy it changed back.
 
+An update that drops the `Tags` of an OU, a policy or a resource policy removes every tag it has, as
+for an account, and a stack update that fails puts them back.
+
 `Fn::GetAtt OrganizationalUnit.Path` and `Fn::GetAtt Account.Paths` return the organization path —
 `o-<org>/r-<root>/[ou-<ou>/…]<id>/`. An account has one parent and therefore one path, so the
 list-typed `Paths` holds a single entry; read it with `Fn::Select` as you would on AWS.

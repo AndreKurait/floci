@@ -339,6 +339,17 @@ AWS::Organizations::Account	Email	keep:a drop fails the update, as a change does
 AWS::Organizations::Account	ParentIds	default:the root	the CloudFormation page says the account goes to the root when ParentIds is not specified, so a drop moves it there
 AWS::Organizations::Account	RoleName	keep:a drop fails the update, as a change does; AWS's handler cannot change the access role
 AWS::Organizations::Account	Tags	clear	every update drives the account's tags to the template, so a dropped property removes them all
+AWS::Organizations::OrganizationalUnit	Name	keep:required by AWS
+AWS::Organizations::OrganizationalUnit	ParentId	create-only	a drop fails: a unit needs a parent
+AWS::Organizations::OrganizationalUnit	Tags	clear	every update drives the tags to the template, so a dropped property removes them all
+AWS::Organizations::Policy	Content	keep:required by AWS
+AWS::Organizations::Policy	Description	keep:the update skips a null, so the stored value stays
+AWS::Organizations::Policy	Name	keep:required by AWS
+AWS::Organizations::Policy	Tags	clear	every update drives the tags to the template, so a dropped property removes them all
+AWS::Organizations::Policy	TargetIds	clear	the policy is taken off every target
+AWS::Organizations::Policy	Type	create-only	a drop fails: the type is required
+AWS::Organizations::ResourcePolicy	Content	keep:required by AWS
+AWS::Organizations::ResourcePolicy	Tags	clear	every update drives the tags to the template, so a dropped property removes them all
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
 AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays
 AWS::SES::ConfigurationSet	Name	create-only
