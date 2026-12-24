@@ -214,7 +214,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify lambda-source-refusals-fetch lambda-source-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -455,6 +455,12 @@ iam-access-denied-messages-fetch: ## Read the policy types an access denied mess
 
 iam-access-denied-messages-verify: ## Fail when the page src/main/resources/aws/iam-access-denied-messages.json vendors no longer says what the file does (network)
 	$(PYTHON) tools/aws/fetch_iam_access_denied_messages.py --verify
+
+iam-quotas-fetch: ## Read IAM's quotas and character limits, as the IAM user guide and the General Reference give them, into src/main/resources/aws/iam-quotas.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_iam_quotas.py
+
+iam-quotas-verify: ## Fail when the pages src/main/resources/aws/iam-quotas.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_iam_quotas.py --verify
 
 stepfunctions-sdk-integrations-fetch: ## Read the AWS SDK services and operations Step Functions integrates with, as its guide says, into tools/aws/sources/stepfunctions-sdk-integrations.json (network; commit the result, then make aws-data-sync-botocore)
 	$(PYTHON) tools/aws/fetch_stepfunctions_sdk_integrations.py
@@ -1491,6 +1497,9 @@ RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-req
 IAM_ACCESS_DENIED_MESSAGES_PATHS := src/main/resources/aws/iam-access-denied-messages.json \
 	tools/aws/fetch_iam_access_denied_messages.py tools/aws/test_fetch_iam_access_denied_messages.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+IAM_QUOTAS_PATHS := src/main/resources/aws/iam-quotas.json tools/aws/fetch_iam_quotas.py \
+	tools/aws/test_fetch_iam_quotas.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/fetch_glue_catalog_arns.py tools/aws/fetch_iam_identifiers.py
 IAM_PRINCIPAL_TYPES_PATHS := src/main/resources/aws/iam-principal-types.json \
 	tools/aws/sources/iam-principal-types.json tools/aws/fetch_iam_principal_types.py \
 	tools/aws/test_fetch_iam_principal_types.py tools/aws/regen_iam_principal_types.py \
@@ -1579,6 +1588,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check lambda-source-refusals-verify "$(LAMBDA_SOURCE_REFUSALS_PATHS)" "the refusals of a Lambda event source AWS's evaluation suite records"; \
 	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
+	check iam-quotas-verify "$(IAM_QUOTAS_PATHS)" "IAM's quotas and character limits"; \
 	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \
 	check iam-access-denied-forms-verify "$(IAM_ACCESS_DENIED_FORMS_PATHS)" "the access denied messages AWS's evaluation suite records"; \
 	check stepfunctions-sdk-integrations-verify "$(STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS)" "the AWS SDK services and operations Step Functions integrates with"; \
