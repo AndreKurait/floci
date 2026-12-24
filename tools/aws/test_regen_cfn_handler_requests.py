@@ -283,6 +283,21 @@ def test_a_change_of_tags_needs_an_action_that_tags():
     assert actions(needed) == {"update": ["test:UpdateThing"], "tag": ["test:TagThing"], "untag": ["test:UntagThing"]}
 
 
+@pytest.mark.parametrize("properties, tags", [
+    (("Tags",), "/properties/Tags"),
+    (("TagSpecifications",), "/properties/TagSpecifications/*/Tags"),
+    (("Size",), None),
+])
+def test_tags_the_schema_does_not_name_need_what_its_handlers_list(properties, tags):
+    handlers = {"create": ["test:CreateThing", "test:TagThing"], "update": ["test:TagThing", "test:UntagThing"]}
+
+    needed, _ = needs(handlers, properties=properties)
+
+    assert actions(needed) == {"create": ["test:CreateThing"], **(
+        {"tag": ["test:TagThing"], "untag": ["test:UntagThing"]} if tags else {})}
+    assert needs(handlers, properties=properties, part="tags")[0] == (tags or {})
+
+
 @pytest.mark.parametrize("entry, flags", [
     ({"tagging": ["test:TagThing"], "requestTags": True, "tags": [{"member": "Tags[]"}]}, {"requestTags": True}),
     ({"tagging": [], "requestTags": True, "tags": [{"member": "Tags[]"}]}, {"requestTags": True, "tagsIncluded": True}),

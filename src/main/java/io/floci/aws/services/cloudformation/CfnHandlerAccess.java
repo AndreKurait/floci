@@ -137,7 +137,8 @@ public final class CfnHandlerAccess {
                         need.action(), null, List.of(), Map.of(), ANY_TAGS), bodies(create, given), region)));
             }
         });
-        if (known.isEmpty() || needs.stream().anyMatch(Need::tagsIncluded)) {
+        // Tags that cannot be read, as two of one key, are tags too.
+        if (tags.isPresent() && known.isEmpty() || needs.stream().anyMatch(Need::tagsIncluded)) {
             return;
         }
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(

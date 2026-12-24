@@ -1537,8 +1537,16 @@
               "vpcLinkId": "VpcLinkId"
             }
           }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
         ]
-      }
+      },
+      "tags": "/properties/Tags"
     },
     "AWS::ApiGatewayV2::Api": {
       "identifier": [
@@ -10429,8 +10437,27 @@
               "LaunchTemplateName": "LaunchTemplateName"
             }
           }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "LaunchTemplateId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "LaunchTemplateId"
+            }
+          }
         ]
-      }
+      },
+      "tags": "/properties/TagSpecifications/*/Tags"
     },
     "AWS::EC2::NatGateway": {
       "identifier": [
@@ -16604,8 +16631,18 @@
             "action": "glue:DeleteCustomEntityType",
             "call": "glue:DeleteCustomEntityType"
           }
+        ],
+        "tag": [
+          {
+            "action": "glue:TagResource",
+            "call": "glue:TagResource",
+            "members": {
+              "ResourceArn": "Name"
+            }
+          }
         ]
-      }
+      },
+      "tags": "/properties/Tags"
     },
     "AWS::Glue::DataCatalogEncryptionSettings": {
       "identifier": [
@@ -17203,8 +17240,27 @@
               "DetectorId": "Id"
             }
           }
+        ],
+        "tag": [
+          {
+            "action": "guardduty:TagResource",
+            "call": "guardduty:TagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "guardduty:UntagResource",
+            "call": "guardduty:UntagResource",
+            "members": {
+              "ResourceArn": "Id"
+            }
+          }
         ]
-      }
+      },
+      "tags": "/properties/Tags"
     },
     "AWS::GuardDuty::MalwareProtectionPlan": {
       "identifier": [

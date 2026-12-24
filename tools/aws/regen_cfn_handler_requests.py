@@ -33,6 +33,7 @@ The table answers two questions, each from what its sources can say:
                                                             "with": ["<property>", ...],
                                                             "without": ["<property>", ...],
                                                             "on": "<property>"}, ...]},
+      "tags": "<pointer>",
       "writes": {"<service>:<Action>": ["<property>", ...]},
       "missing": {"<property>": <what a template without it says>},
       "granting": {"<property>": {"<create, give or take>": [<a need>, ...]}}
@@ -70,7 +71,9 @@ beside its own, on another resource where it is `apart`, and an update that adds
 (https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract.html). `untag` are those
 that take one away; an update that only does that needs any one of both, as some services put the tags as a whole. The
 request of a create with `requestTags` has the condition keys `aws:RequestTag/<key>`, and one with `tagsIncluded` takes
-the tags with no action of their own that the Service Reference names, so none is asked for them.
+the tags with no action of their own that the Service Reference names, so none is asked for them. `tags` is where the
+tags are of a type whose schema doesn't say it, as a schema would; what gives them is then among what its create and
+update handlers list.
 
 `writes` are the properties each of an update's actions writes, where the handler lists several and AWS says which: an
 update of the property then needs one of those, and any other of the handler's is no good for it. An action writes a
@@ -185,6 +188,8 @@ MAKERS = {
 # What the name of an action starts with, or has after the type, that makes the thing out of another one instead.
 FROM_ANOTHER = ("Restore", "Import", "Copy"), ("From", "ReadReplica")
 # What the name of a tagging action starts with that takes tags away.
+# The properties a template gives a type its tags in, with where the tags are, as a schema's `tagProperty` says it.
+TAGS = {"Tags": "/properties/Tags", "TagSpecifications": "/properties/TagSpecifications/*/Tags"}
 UNTAGGING = ("Untag", "Remove", "Delete")
 # What the name of an action starts with that manages permissions, before what it says them with: giving and taking.
 GIVING, TAKING = ("Put", "Set", "Update", "Modify", "Configure", "Apply"), ("Delete", "Remove", "Stop")
@@ -1351,6 +1356,8 @@ class Needs:
         entry = self.permissions[resource_type]
         tagging = entry.get("tagging", {})
         listed = tagging.get("permissions", []) if "property" in tagging else []
+        if self.unnamed_tags(resource_type):
+            listed = [each for operation in (CREATE, UPDATE) for each in entry["handlers"].get(operation, [])]
         api = self.api(resource_type)
         if api and listed:
             return {kind: [{**self.request(resource_type, kind, action, call), "apart": True}
@@ -1363,6 +1370,12 @@ class Needs:
             kind = "untag" if action.split(":")[1].startswith(UNTAGGING) else "tag"
             found.setdefault(kind, []).append(self.request(resource_type, kind, action))
         return found
+
+    def unnamed_tags(self, resource_type: str) -> str | None:
+        """The pointer of the tags of a type whose schema has a property for them and says nothing of its tagging."""
+        if "tagging" in self.permissions[resource_type]:
+            return None
+        return next((pointer for name, pointer in TAGS.items() if name in self.properties[resource_type]), None)
 
     def tagging_methods(self, action: str, kind: str, listed: list[str], update: list[str]) -> list[str]:
         """The method of the tagging call; where the schema gives the type's tagging others instead, any one of all."""
@@ -1511,6 +1524,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         if found:
             entry = types.setdefault(resource_type, {"identifier": permissions["types"][resource_type]["identifier"]})
             entry["needs"] = found
+            if "tag" in found and needs.unnamed_tags(resource_type):
+                entry["tags"] = needs.unnamed_tags(resource_type)
             granting = needs.granting(resource_type)
             written = needs.written(resource_type, granting)
             entry |= written

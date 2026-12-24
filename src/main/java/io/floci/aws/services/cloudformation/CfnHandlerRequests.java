@@ -99,7 +99,7 @@ public final class CfnHandlerRequests {
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
                                 Map<String, Map<Grant, List<Need>>> granting, Map<String, Set<String>> parts,
-                                JsonNode missing) {
+                                JsonNode missing, String tags) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -253,9 +253,13 @@ public final class CfnHandlerRequests {
         return true;
     }
 
-    /** The JSON pointer of the property a schema holds the type's tags in, below its properties, or null for none. */
+    /**
+     * The JSON pointer of the property that holds the type's tags, below its properties, or null for none: the one its
+     * schema names, or the one the table has where the schema names none.
+     */
     public static String tagPointer(String resourceType) {
         return CfnHandlerPermissions.tagging(resourceType).map(CfnHandlerPermissions.Tagging::property)
+                .or(() -> Optional.ofNullable(Holder.TYPES.get(resourceType)).map(ResourceType::tags))
                 .map(property -> property.substring(SCHEMA_PROPERTIES.length())).orElse(null);
     }
 
@@ -391,7 +395,8 @@ public final class CfnHandlerRequests {
                     .flatMap(Set::stream).filter(name -> name.contains("/"))
                     .collect(Collectors.groupingBy(CfnPropertyValues::property, Collectors.toCollection(TreeSet::new)));
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
-                    granting, parts, entry.path("missing")));
+                    granting, parts, entry.path("missing"),
+                    entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null));
         }
         return Map.copyOf(found);
     }

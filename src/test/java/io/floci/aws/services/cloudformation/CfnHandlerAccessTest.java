@@ -530,6 +530,37 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(creates, type, "{}", Set.of()));
     }
 
+    /** The schemas of these types say nothing of their tags. */
+    @ParameterizedTest
+    @CsvSource({"EC2::LaunchTemplate, ec2:CreateLaunchTemplate, ec2:CreateTags",
+            "GuardDuty::Detector, guardduty:CreateDetector, guardduty:TagResource",
+            "ApiGateway::VpcLink, apigateway:POST, apigateway:PUT",
+            "Glue::CustomEntityType, glue:CreateCustomEntityType, glue:TagResource"})
+    void tagsTheSchemaDoesNotNameNeedTheRightToTagToo(String name, String creates, String tags) {
+        String type = "AWS::" + name;
+        String tagged = "{\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]}";
+        String properties = name.startsWith("EC2") ? "{\"TagSpecifications\": [" + tagged.replaceFirst("\\{",
+                "{\"ResourceType\": \"launch-template\", ") + "]}" : tagged;
+        String conditioned = statement("Allow", creates) + "," + """
+                {"Effect": "Allow", "Action": "%s", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:RequestTag/team": "%s"}}}""";
+
+        AwsException refused = assertRefused(() -> create(statement("Allow", creates), type, properties, Set.of()));
+        assertTrue(refused.getMessage().contains("is not authorized to perform: " + tags), refused.getMessage());
+        assertRefused(() -> create(conditioned.formatted(tags, "blue"), type, properties, Set.of()));
+        assertDoesNotThrow(() -> create(conditioned.formatted(tags, "red"), type, properties, Set.of()));
+        assertDoesNotThrow(() -> create(statement("Allow", creates), type, "{}", Set.of()));
+    }
+
+    @Test
+    void twoTagsOfOneKeyNeedTheRightToTagToo() {
+        String twice = ipSet("red").replace("[{", "[{\"Key\": \"team\", \"Value\": \"blue\"}, {");
+
+        assertRefused(() -> create(statement("Allow", "wafv2:CreateIPSet"), IP_SET, twice, Set.of()));
+        assertDoesNotThrow(() -> create(statement("Allow", "wafv2:CreateIPSet") + ","
+                + statement("Allow", "wafv2:TagResource"), IP_SET, twice, Set.of()));
+    }
+
     @Test
     void aDenyOnWhatIsNotKnownDoesNotRefuseAndOneOnWhatIsDoes() {
         String all = statement("Allow", "*");
