@@ -70,7 +70,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -985,25 +984,36 @@ class Ec2VolumeBlockDeviceManagerTest {
         verify(containerBuilder, recreated ? times(1) : never()).newContainer(HELPER_IMAGE);
     }
 
-    /**
-     * Docker names an image by its id when the container was created from that, so the image does not show that the helper
-     * is Floci's own. Removing it would end the commands that the first volumes run in it.
-     */
     @Test
-    void aHelperThatThisProcessHasMadeIsKept(@TempDir Path directory) {
-        helperToBeCreatedOn(directory, HELPER_IMAGE);
-        manager.prepareHelper();
-        InspectContainerResponse made = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
-        when(made.getId()).thenReturn(CREATED_HELPER_ID);
-        when(made.getState().getRunning()).thenReturn(true);
-        when(made.getConfig().getImage()).thenReturn("sha256:" + "a".repeat(64));
-        InspectContainerCmd inspect = dockerClient.inspectContainerCmd("helper");
-        doReturn(made).when(inspect).exec();
-
+    void reusesTheNewVolumeHelperWhenDockerReportsAnImageId(@TempDir Path directory) {
+        helperToBeCreatedOn(directory);
         manager.prepareHelper();
 
-        verify(lifecycleManager, never()).stopAndRemove(any(), any(), anyInt());
-        verify(containerBuilder, times(1)).newContainer(HELPER_IMAGE);
+        inspectRunningHelper(CREATED_HELPER_ID, "sha256:" + "a".repeat(64));
+        manager.prepareHelper();
+
+        verify(lifecycleManager, never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
+        verify(containerBuilder).newContainer(HELPER_IMAGE);
+    }
+
+    @Test
+    void replacesASameNameHelperRunningTheWrongImage(@TempDir Path directory) {
+        helperToBeCreatedOn(directory);
+        manager.prepareHelper();
+
+        inspectRunningHelper(HELPER_ID, "floci/ec2-volume-helper:old");
+        manager.prepareHelper();
+
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
+        verify(containerBuilder, times(2)).newContainer(HELPER_IMAGE);
+    }
+
+    private void inspectRunningHelper(String id, String image) {
+        when(helper.getId()).thenReturn(id);
+        when(helper.getConfig().getImage()).thenReturn(image);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(helper);
+        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspect);
     }
 
     @Test
@@ -1020,6 +1030,10 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         assertEquals(Optional.of("/dev/xvdf"), manager.attachVolume(volume(), runningInstance(), "/dev/xvdf"));
 
+        inspectRunningHelper(CREATED_HELPER_ID, Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
+        manager.prepareHelper();
+
+        verify(lifecycleManager, never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
         verify(containerBuilder).newContainer(Ec2VolumeBlockDeviceManager.HELPER_BASE_IMAGE);
     }
 
