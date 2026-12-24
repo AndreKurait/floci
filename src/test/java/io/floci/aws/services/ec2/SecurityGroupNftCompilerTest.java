@@ -923,6 +923,33 @@ class SecurityGroupNftCompilerTest {
         return permission;
     }
 
+    // Catches: a rule for a public instance's address matched its private address alone, so it stayed out of another VPC.
+    @Test
+    void ruleForThePublicAddressOfAnotherVpcsInstanceLetsItIn() {
+        SecurityGroup group = new SecurityGroup();
+        group.getIpPermissions().add(tcpEgress("172.17.0.4/32", 443));
+        SecurityGroupNftCompiler.Endpoint target = endpoint("eni-a", "10.0.0.2", "172.17.0.2", group);
+        SecurityGroupNftCompiler.Endpoint peer = new SecurityGroupNftCompiler.Endpoint(
+                "000000000000", "us-east-1", "vpc-2", "eni-c", "10.1.0.3", "172.17.0.4",
+                Set.of("sg-2"), List.of(), Set.of("10.1.0.3"));
+        String accept = "ingress ip saddr 172.17.0.4 tcp dport 443 accept";
+        String drop = "ingress ip saddr 172.17.0.4 drop";
+
+        String published = isolatedRules(target, peer, Set.of("172.17.0.4"));
+
+        assertTrue(published.contains(accept), published);
+        assertTrue(published.indexOf(accept) < published.indexOf(drop), "Everything else from the instance stays out");
+        String unpublished = isolatedRules(target, peer, Set.of());
+        assertFalse(unpublished.contains(accept), "A Docker address that is no public one names no rule");
+        assertTrue(unpublished.contains(drop));
+    }
+
+    private static String isolatedRules(SecurityGroupNftCompiler.Endpoint target, SecurityGroupNftCompiler.Endpoint peer,
+                                        Set<String> publicAddresses) {
+        return SecurityGroupNftCompiler.compile(target, List.of(peer), Map.of(), List.of(), true, any -> true,
+                List.of(), List.of(), publicAddresses);
+    }
+
     @Test
     void everyAttachedAddressUsesTheManagedPeersVpcBoundary() {
         SecurityGroup group = new SecurityGroup();

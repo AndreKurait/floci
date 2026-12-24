@@ -26,7 +26,10 @@ frontends discard the transport interface's default route.
 Protected namespaces admit local routes, explicit platform control connections
 and routes to managed public destinations. A private workload needs an active
 route to an available public NAT gateway in its own VPC. The NAT's subnet needs
-an active route to an internet gateway attached to that VPC. A public frontend
+an active route to an internet gateway attached to that VPC. An instance with a
+native public IPv4 address needs only its own internet-gateway route: it reaches
+other public instances and public frontends from that address, and a rule of the
+destination's security group can name it. A public frontend
 needs its own internet-gateway route. Route selection uses the subnet's explicit
 association or the VPC's main table, then longest prefix match. Unsupported
 targets and absent routes drop traffic instead of falling back to Docker's
