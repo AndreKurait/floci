@@ -3498,11 +3498,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         String clusterArn = cluster.getClusterArn();
         // A serviceName filter selects the service's own tasks, so it resolves through the
-        // reconciler-stamped ownership rather than the caller-supplied group. It may be the
-        // service's name or its ARN; as on AWS, only the last path segment names the service.
-        EcsServiceModel svc = serviceName != null
-                ? services.get(serviceKey(region, cluster.getClusterName(), extractServiceName(serviceName)))
-                : null;
+        // reconciler-stamped ownership rather than the caller-supplied group.
+        EcsServiceModel svc = serviceName != null ? resolveServiceFilter(cluster, serviceName, region) : null;
         String family = request.getFamily();
         LaunchType launchType = request.getLaunchType();
         String containerInstance = request.getContainerInstance();
@@ -3935,7 +3932,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                                                  Map<String, Object> deploymentConfiguration,
                                                                  String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
-        String name = extractServiceName(serviceName);
+        String name = resolveServiceOrThrow(cluster.getClusterName(), serviceName, region).getServiceName();
         String key = serviceKey(region, cluster.getClusterName(), name);
         synchronized (serviceLock(key)) {
             EcsServiceModel svc = services.get(key);
@@ -3957,7 +3954,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public EcsServiceModel updateService(UpdateServiceRequest request, String region) {
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
 
-        String serviceName = extractServiceName(request.getService());
+        String serviceName = resolveServiceOrThrow(cluster.getClusterName(), request.getService(), region)
+                .getServiceName();
         boolean forceNewDeployment = request.isForceNewDeployment();
 
         String key = serviceKey(region, cluster.getClusterName(), serviceName);
@@ -4270,17 +4268,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return serviceLocks.lockFor(key);
     }
 
-    public EcsServiceModel deleteService(String clusterRef, String serviceName, boolean force, String region) {
+    public EcsServiceModel deleteService(String clusterRef, String serviceRef, boolean force, String region) {
         EcsCluster cluster = resolveClusterOrDefault(clusterRef, region);
-
-        serviceName = extractServiceName(serviceName);
-
+        EcsServiceModel named = resolveService(cluster.getClusterName(), serviceRef, region);
+        if (named == null) {
+            throw noServiceToDelete();
+        }
+        String serviceName = named.getServiceName();
         String key = serviceKey(region, cluster.getClusterName(), serviceName);
         synchronized (serviceLock(key)) {
             EcsServiceModel svc = services.get(key);
             if (svc == null) {
-                // AWS answers DeleteService on a missing service with an empty message
-                throw new AwsException("ServiceNotFoundException", "", 400);
+                throw noServiceToDelete();
             }
             if ("INACTIVE".equals(svc.getStatus())) {
                 return svc;
@@ -8117,6 +8116,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return new AwsException("ServiceNotFoundException", "Service not found.", 400);
     }
 
+    /** DeleteService's refusal of a service that does not exist, which AWS gives an empty message. */
+    private static AwsException noServiceToDelete() {
+        return new AwsException("ServiceNotFoundException", "", 400);
+    }
+
     private static AwsException taskDefinitionNotFound() {
         return taskDefinitionMiss("Unable to describe task definition.");
     }
@@ -8406,9 +8410,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (AwsArnUtils.looksLikeArn(ref)) {
             return ref;
         }
+        return arnBeside(cluster, EcsResourceType.TASK.prefix() + cluster.getClusterName() + "/" + ref);
+    }
+
+    /** The ARN {@code resource} has in the partition, Region and account of {@code cluster}. */
+    private static String arnBeside(EcsCluster cluster, String resource) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getClusterArn());
-        return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                EcsResourceType.TASK.prefix() + cluster.getClusterName() + "/" + ref).toString();
+        return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(), resource).toString();
     }
 
     private EcsTask resolveTaskOrThrow(EcsCluster cluster, String ref) {
@@ -8429,10 +8437,26 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             return null;
         }
         if (AwsArnUtils.looksLikeArn(serviceId)) {
-            EcsServiceModel svc = services.get(serviceKey(region, clusterName, extractServiceName(serviceId)));
+            String name = serviceId.substring(serviceId.lastIndexOf('/') + 1);
+            EcsServiceModel svc = services.get(serviceKey(region, clusterName, name));
             return svc != null && serviceId.equals(svc.getServiceArn()) ? svc : null;
         }
         return services.get(serviceKey(region, clusterName, serviceId));
+    }
+
+    /**
+     * The service ListTasks lists the tasks of: beside its name and its ARN, ECS's older ARN format without the
+     * cluster's name selects it, read in the request's cluster.
+     */
+    private EcsServiceModel resolveServiceFilter(EcsCluster cluster, String serviceId, String region) {
+        EcsServiceModel svc = resolveService(cluster.getClusterName(), serviceId, region);
+        if (svc != null) {
+            return svc;
+        }
+        String unnamedCluster = arnBeside(cluster, EcsResourceType.SERVICE.prefix());
+        return serviceId.startsWith(unnamedCluster)
+                ? services.get(serviceKey(region, cluster.getClusterName(), serviceId.substring(unnamedCluster.length())))
+                : null;
     }
 
     private EcsServiceModel resolveServiceOrThrow(String clusterName, String serviceId, String region) {
@@ -8514,12 +8538,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return key.substring(0, key.indexOf("::"));
     }
 
-    private static String extractServiceName(String serviceName) {
-        if (serviceName != null && serviceName.contains("/")) {
-            return serviceName.substring(serviceName.lastIndexOf("/") + 1);
-        }
-        return serviceName;
-    }
 
     private static String extractClusterNameFromServiceKey(String key) {
         String after = key.substring(key.indexOf("::") + 2);

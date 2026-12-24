@@ -295,6 +295,32 @@ class EcsIamIntegrationTest {
     }
 
 
+    /** A deny on a service holds for its name and its ARN, and nothing else reaches the service. */
+    @Test
+    void aDenyOnAServiceHoldsForEverySpellingThatReachesIt() {
+        String cluster = cluster();
+        String name = "svc-" + UUID.randomUUID().toString().substring(0, 8);
+        String service = service(cluster, name, family());
+        String user = user(denyOne(service, "ecs:UpdateService", "ecs:DeleteService"));
+
+        for (String reference : List.of(name, service)) {
+            denied(call(user, "UpdateService", Map.of("cluster", cluster, "service", reference, "desiredCount", 3)),
+                    "ecs:UpdateService");
+            denied(call(user, "DeleteService", Map.of("cluster", cluster, "service", reference, "force", true)),
+                    "ecs:DeleteService");
+        }
+        for (String reference : List.of("other/" + name, cluster + "/" + name, "service/" + cluster + "/" + name,
+                arn("task/" + cluster + "/" + name))) {
+            call(user, "UpdateService", Map.of("cluster", cluster, "service", reference, "desiredCount", 3))
+                    .statusCode(400).body("__type", containsString("ServiceNotFoundException"));
+            call(user, "DeleteService", Map.of("cluster", cluster, "service", reference, "force", true))
+                    .statusCode(400).body("__type", containsString("ServiceNotFoundException"));
+        }
+
+        call(ACCOUNT, "DescribeServices", Map.of("cluster", cluster, "services", List.of(name))).statusCode(200)
+                .body("services[0].status", equalTo("ACTIVE")).body("services[0].desiredCount", equalTo(0));
+    }
+
     @Test
     void aCapacityProviderIsCheckedOnTheArnEcsMintsForIt() {
         String mine = capacityProvider();

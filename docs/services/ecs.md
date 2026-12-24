@@ -1020,7 +1020,11 @@ nothing manages:
 
 #### Unknown services
 
-A service reference that does not resolve is returned in `failures` with
+A request names a service by its name or its full ARN, in the `cluster` it gives or in the `default` cluster when it
+gives none, except for the task set operations, which require one. `UpdateService`, `DeleteService` and the task set
+operations answer `ServiceNotFoundException` when no service of that cluster has exactly that name or ARN.
+
+A service reference `DescribeServices` does not resolve is returned in `failures` with
 `reason: MISSING` and the ARN the service would have had, rather than being dropped from
 the response. `DescribeServices` therefore returns partial results instead of erroring, as
 AWS does, and `aws ecs wait services-stable` on a nonexistent service fails immediately
