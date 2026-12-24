@@ -651,6 +651,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     } catch (RuntimeException failure) {
                         balancer.setState("failed");
                         persistRegion(loadBalancers, region);
+                        if (existed.get()) {
+                            throw failure;
+                        }
                         try {
                             deleteLoadBalancer(region, balancer.getLoadBalancerArn());
                         } catch (RuntimeException cleanupFailure) {

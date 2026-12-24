@@ -109,6 +109,29 @@ class ElbV2VpcLifecycleTest {
     }
 
     @Test
+    void aRepeatedRequestThatCannotMakeTheInterfacesKeepsTheFailedLoadBalancerItFound() {
+        AtomicReference<Consumer<RuntimeException>> ended = startsInTheBackground();
+        LoadBalancer balancer = request();
+        ended.get().accept(new IllegalStateException("Docker unavailable"));
+        doThrow(new IllegalStateException("no free address")).when(networks).start(any(), any(), any(), any());
+
+        assertEquals("no free address", assertThrows(IllegalStateException.class, this::request).getMessage());
+
+        assertSame(balancer, service.getLoadBalancer(REGION, balancer.getLoadBalancerArn()));
+        assertEquals("failed", balancer.getState());
+        verify(networks, never()).release(any(), any());
+    }
+
+    @Test
+    void aRequestThatCannotMakeTheInterfacesLeavesNoLoadBalancer() {
+        doThrow(new IllegalStateException("no free address")).when(networks).start(any(), any(), any(), any());
+
+        assertThrows(IllegalStateException.class, this::request);
+
+        assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
+    }
+
+    @Test
     void aLoadBalancerDeletedBeforeItsNodesRunLeavesNone() {
         AtomicReference<Consumer<RuntimeException>> ended = startsInTheBackground();
         LoadBalancer balancer = request();
