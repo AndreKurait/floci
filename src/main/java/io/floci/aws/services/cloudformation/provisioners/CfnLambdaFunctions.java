@@ -88,9 +88,19 @@ public class CfnLambdaFunctions {
      */
     void require(String operation, String region, String function, Map<String, Object> members) {
         if (isAnotherAccounts(function)) {
-            ObjectNode body = MAPPER.valueToTree(members);
-            access.require("lambda:" + operation, body.put("FunctionName", function), region);
+            requireOnAnyFunction(operation, region, function, members);
         }
+    }
+
+    /**
+     * {@link #require} for a request that changes who may call the function, whichever account has it: the stack's
+     * own function is asked for too, as a caller with the right to run the stack alone may not open it to others.
+     *
+     * @throws io.floci.aws.core.common.AwsException {@code AccessDenied} when it may not be made
+     */
+    void requireOnAnyFunction(String operation, String region, String function, Map<String, Object> members) {
+        ObjectNode body = MAPPER.valueToTree(members);
+        access.require("lambda:" + operation, body.put("FunctionName", function), region);
     }
 
     /** Runs {@code call} in the account {@code function} names, which is the stack's own when it names none. */

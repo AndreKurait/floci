@@ -24,7 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * An {@code AWS::Lambda::Permission} whose {@code FunctionName} gives another account's function: that function's own
  * policy decides beside the caller's what the stack does to its policy when it adds the statement, takes it off a
  * function the template no longer names, deletes it and undoes a failed update, and the function of its name in the
- * stack's account never takes the statement.
+ * stack's account never takes the statement. A function of the stack's own account is asked for the same actions: a
+ * caller with the right to run the stack alone may not open it to anyone.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -125,6 +126,35 @@ class CloudFormationPermissionOfAnotherAccountIntegrationTest extends AnotherAcc
         grant(null, REMOVE);
         deleteStack(caller);
         assertEquals(List.of("AddPermission", "RemovePermission"), statements(theirs));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void withoutTheRightToAddAStatementTheStacksOwnFunctionTakesNone(boolean byArn) {
+        String reference = byArn ? "arn:aws:lambda:us-east-1:" + account + ":function:" + name : name;
+
+        assertCreateRefused(caller(STACKS_ONLY), template(reference, "s3.amazonaws.com"), ADD, name);
+
+        assertEquals(List.of(), statements(own));
+        assertEquals(List.of(), statements(theirs));
+    }
+
+    @Test
+    void aStatementOnTheStacksOwnFunctionNeedsTheRightToRemoveItToBeReplacedOrDeleted() {
+        Map<String, String> adder = caller(STACKS_ONLY, allow(ADD));
+        deploy("CreateStack", adder, template(name, "s3.amazonaws.com"), "CREATE_COMPLETE");
+        assertEquals(List.of(STATEMENT), statements(own));
+
+        deploy("UpdateStack", adder, template(name, "events.amazonaws.com"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(failure(), containsString("is not authorized to perform: " + REMOVE));
+        assertThat(principal(own), containsString("s3.amazonaws.com"));
+        cfn("DeleteStack", adder).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + REMOVE));
+        assertEquals(List.of(STATEMENT), statements(own));
+        deleteStack(caller(EVERYTHING));
+        assertEquals(List.of(), statements(own));
     }
 
     /** The ids of the statements on the function of the account, or none when it has no policy. */

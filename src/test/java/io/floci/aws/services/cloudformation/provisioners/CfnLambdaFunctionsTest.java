@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -61,6 +62,16 @@ class CfnLambdaFunctionsTest {
         order.verify(access).require("lambda:GetAlias",
                 json("{\"Name\":\"live\",\"FunctionName\":\"" + function + "\"}"), REGION);
         order.verify(lambda).inNamedAccount(eq(REGION), eq(function), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"shared", OWN, THEIRS})
+    void aRequestOnAnyFunctionIsAskedForWhoseverFunctionItIs(String function) {
+        functions.requireOnAnyFunction("AddPermission", REGION, function, Map.of("StatementId", "Sid"));
+
+        verify(access).require("lambda:AddPermission",
+                json("{\"StatementId\":\"Sid\",\"FunctionName\":\"" + function + "\"}"), REGION);
+        verifyNoInteractions(lambda);
     }
 
     @Test

@@ -397,12 +397,12 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires, before anything is read or removed, the right to add the statement to the function the template
-     * names now and to remove the one the previous version of the resource added, which can be on a function of
-     * another account.
+     * names now and to remove the one the previous version of the resource added, each on a function of the stack's
+     * own account as on another's: a statement decides who may call the function.
      */
     private void requirePermissionWrites(String functionName, Map<String, Object> request, String priorPhysicalId,
                                          String region) {
-        functions.require("AddPermission", region, functionName, request);
+        functions.requireOnAnyFunction("AddPermission", region, functionName, request);
         int sep = priorPhysicalId == null ? -1 : priorPhysicalId.lastIndexOf('|');
         if (sep > 0) {
             requirePermissionRemoval(priorPhysicalId.substring(0, sep), priorPhysicalId.substring(sep + 1), region);
@@ -410,15 +410,15 @@ public class LambdaAddressingCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void requirePermissionRemoval(String functionName, String statementId, String region) {
-        functions.require("RemovePermission", region, functionName, Map.of("StatementId", statementId));
+        functions.requireOnAnyFunction("RemovePermission", region, functionName, Map.of("StatementId", statementId));
     }
 
     /**
-     * Puts a statement taken off a function back, when the function's own policy lets the stack's service role, or
-     * the caller of the operation, add it: the function can be another account's.
+     * Puts a statement taken off a function back, when the stack's service role, or the caller of the operation, may
+     * add it: the function can be another account's, which its own policy decides beside them.
      */
     private void restoreStatement(String region, String functionName, Map<String, Object> statement) {
-        functions.require("AddPermission", region, functionName, restoredRequest(statement));
+        functions.requireOnAnyFunction("AddPermission", region, functionName, restoredRequest(statement));
         functions.actingIn(region, functionName, () -> {
             lambdaService.restorePermissionStatement(region, functionName, statement);
             return null;
