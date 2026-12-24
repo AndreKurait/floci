@@ -662,7 +662,8 @@ documents, KMS session encryption, and S3 or CloudWatch session logging are outs
 different keys must all match. Unknown or foreign managed-node IDs fail with
 `InvalidInstanceId`. Known EC2 nodes that are stopped, shutting down or terminated
 are omitted. A registered external agent does not require a Floci EC2 record.
-Discovery does not infer lost contact from heartbeat age.
+A node whose agent has not pinged for ten minutes, twice its five-minute interval, has the
+`PingStatus` `ConnectionLost` until it pings again. `SendCommand` still accepts it, and the command waits for delivery.
 
 Listings default to 10 items and accept `MaxResults` from 5 to 50. Follow
 `NextToken` for more results; tokens are scoped to the account, region and filters.

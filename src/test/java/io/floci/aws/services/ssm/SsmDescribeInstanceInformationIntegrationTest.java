@@ -1,8 +1,10 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -15,6 +17,8 @@ import software.amazon.awssdk.services.ssm.model.InstanceInformationFilterKey;
 import software.amazon.awssdk.services.ssm.model.InstanceInformationStringFilter;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -32,6 +36,9 @@ class SsmDescribeInstanceInformationIntegrationTest {
 
     private static final String SSM_CT = "application/x-amz-json-1.1";
     private static final String ACCOUNT = "000000000000";
+
+    @Inject
+    SsmCommandService commands;
 
     @BeforeAll
     static void setup() {
@@ -94,6 +101,40 @@ class SsmDescribeInstanceInformationIntegrationTest {
             assertEquals(List.of(), ids(ssm.describeInstanceInformation(r -> r
                     .filters(filter("InstanceIds", linux), filter("PingStatus", "ConnectionLost")))));
         }
+    }
+
+    @Test
+    void aNodeWhoseAgentIsSilentHasLostItsConnectionUntilItPingsAgain() {
+        String node = instanceId('s', UUID.randomUUID().toString().substring(0, 7));
+        register(node, "Linux");
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            assertEquals("Online", pingStatus(ssm, node));
+
+            lastPing(node, Duration.ofMinutes(9));
+            assertEquals("Online", pingStatus(ssm, node));
+
+            lastPing(node, Duration.ofMinutes(11));
+            assertEquals("ConnectionLost", pingStatus(ssm, node));
+            assertEquals(List.of(node), ids(ssm.describeInstanceInformation(r -> r
+                    .filters(filter("InstanceIds", node), filter("PingStatus", "ConnectionLost")))));
+
+            register(node, "Linux");
+            assertEquals("Online", pingStatus(ssm, node));
+        }
+    }
+
+    private static String pingStatus(SsmClient ssm, String node) {
+        return ssm.describeInstanceInformation(r -> r.filters(filter("InstanceIds", node)))
+                .instanceInformationList().getFirst().pingStatusAsString();
+    }
+
+    private void lastPing(String node, Duration ago) {
+        RequestScopes.runAs(ACCOUNT, "us-east-1", () -> {
+            io.floci.aws.services.ssm.model.InstanceInformation info = commands.describeInstanceInformation("us-east-1")
+                    .stream().filter(held -> held.getInstanceId().equals(node)).findFirst().orElseThrow();
+            info.setLastPingDateTime(Instant.now().minus(ago));
+            commands.saveInstanceInformation(info, "us-east-1");
+        });
     }
 
     @Test
