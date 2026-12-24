@@ -107,6 +107,36 @@ class ContainerLogWriterRoleIntegrationTest {
         assertEquals(List.of(), logs.describeLogStreams(group, null, REGION));
     }
 
+    /** A function's environment that starts while its stack still makes the log group, or gives the role its policy. */
+    @Test
+    void aStreamIsOpenedByTheFirstLineThatFindsItsGroupAndItsRight() {
+        allow("logs:PutLogEvents");
+        ContainerLogStreamer writer = streamer.writingAs(writer(PRINCIPAL));
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "no group");
+        assertFalse(logs.logGroupExists(group, REGION));
+
+        logs.createLogGroup(group, null, null, REGION);
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "no right");
+        assertEquals(List.of(), logs.describeLogStreams(group, null, REGION));
+
+        allow("logs:CreateLogStream", "logs:PutLogEvents");
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "first");
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "second");
+        assertEquals(List.of("first", "second"), messages());
+    }
+
+    @Test
+    void aStreamThatWasOpenedAndIsDeletedStaysDeleted() {
+        allow("logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents");
+        ContainerLogStreamer writer = streamer.writingAs(writer(PRINCIPAL));
+        writer.ensureLogGroupAndStreamForAccount(ACCOUNT, group, STREAM, REGION);
+        logs.deleteLogStream(group, STREAM, REGION);
+
+        writer.streamToCloudWatchLogsForAccount(ACCOUNT, group, STREAM, REGION, "late");
+        assertEquals(List.of(), logs.describeLogStreams(group, null, REGION));
+    }
+
     /** As CloudWatch Logs needs of whoever writes to a stream another has created. */
     @Test
     void aRoleThatMayOnlyWriteWritesToTheStreamItFinds() {
