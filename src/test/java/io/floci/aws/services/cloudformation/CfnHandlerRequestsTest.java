@@ -31,8 +31,8 @@ class CfnHandlerRequestsTest {
 
     @Test
     void aHandlerHasTheCallItMakesAndThePropertiesNamingItsResource() {
-        assertEquals(Optional.of(new HandlerRequest("s3:CreateBucket", Map.of("Bucket", "BucketName"), Map.of(),
-                List.of("BucketName"), List.of("BucketName"), null)),
+        assertEquals(Optional.of(new HandlerRequest("s3:CreateBucket", Map.of("Bucket", "BucketName"),
+                Map.of("BucketNamespace", "BucketNamespace"), List.of("BucketName"), List.of("BucketName"), null)),
                 CfnHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
         assertEquals(Optional.of(new HandlerRequest("sqs:DeleteQueue", Map.of("QueueUrl", "QueueUrl"), Map.of(),
                 List.of(), List.of("QueueUrl"), "Sqs")),
@@ -41,7 +41,7 @@ class CfnHandlerRequestsTest {
 
     @Test
     void aCreateHasTheMembersItsConditionKeysReadAndTheNameARequestMaySet() {
-        assertEquals(Map.of("AlarmActions", "AlarmActions"),
+        assertEquals(Map.of("AlarmActions[]", "AlarmActions"),
                 CfnHandlerRequests.of("AWS::CloudWatch::Alarm", Handler.CREATE).orElseThrow().conditions());
         assertEquals(Map.of("name", "StateMachineName"), CfnHandlerRequests
                 .of("AWS::StepFunctions::StateMachine", Handler.CREATE).orElseThrow().members());

@@ -55,6 +55,28 @@ class CfnPropertyValuesTest {
                 CfnPropertyValues.change(read(prior), read(current)));
     }
 
+    /** The values a list property gives, as {@link CloudFormationTemplateEngine#resolveStringList} gives a resource. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            '["a", "b"]'            | '["a", "b"]'
+            '["a", ["b", "c"]]'     | '["a", "b", "c"]'
+            '["a", "", " ", null]'  | '["a"]'
+            '"a,b"'                 | '["a", "b"]'
+            '"a"'                   | '["a"]'
+            '""'                    | '[]'
+            '["a,b"]'               | '["a,b"]'
+            '7'                     | '[7]'
+            """)
+    void aListHasTheEntriesTheResourceIsMadeWith(String value, String entries) {
+        assertEquals(read(entries), CfnPropertyValues.entries(read(value)));
+    }
+
+    @Test
+    void aPropertyWithNoValueListsNothing() {
+        assertNull(CfnPropertyValues.entries(null));
+        assertNull(CfnPropertyValues.entries(read("null")));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"[1]", "{\"Interval\": 30}", "{\"TopicArn\": \"a\", \"Enabled\": true}",
             "\"{\\\"Statement\\\": []}\""})

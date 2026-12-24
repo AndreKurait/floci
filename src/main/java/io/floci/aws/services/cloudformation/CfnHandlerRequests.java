@@ -66,7 +66,8 @@ public final class CfnHandlerRequests {
      * @param call       the operation called, as {@code <namespace>:<Operation>}
      * @param members    the property giving each request member that names the resource; empty for a call that acts on
      *                   no resource
-     * @param conditions the property giving each other request member a condition key of the call reads
+     * @param conditions the property, or the part of one, giving each other request member a condition key of the call
+     *                   reads
      * @param generated  the properties naming what a create makes that a request may leave out, for a generated name
      * @param identifier the properties of the type's primary identifier, in its order
      * @param client     the SDK client whose account of a refused call the handler relays, or null when it relays none
@@ -82,7 +83,8 @@ public final class CfnHandlerRequests {
      * @param call         the operation it authorizes, as {@code <namespace>:<Operation>}, or null when no table reads
      *                     one
      * @param members      the property giving each request member that names the resource, as far as one does
-     * @param conditions   the property giving each other request member a condition key of the call reads
+     * @param conditions   the property, or the part of one, giving each other request member a condition key of the
+     *                     call reads
      * @param requestTags  whether the tags of the request, a create, are {@code aws:RequestTag} keys of it
      * @param tagsIncluded whether AWS names no other action for a create with tags
      * @param on           the property giving the ARN the action is needed on, for one of another service than the
@@ -336,24 +338,38 @@ public final class CfnHandlerRequests {
      */
     public static ObjectNode body(Map<String, String> members, Function<String, JsonNode> value) {
         ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();
-        members.forEach((member, property) -> {
-            JsonNode given = value.apply(property);
-            if (given == null || given.isMissingNode() || given.isNull()) {
-                return;
-            }
-            ObjectNode holder = body;
-            String[] steps = member.split("\\.");
-            for (int i = 0; i < steps.length - 1; i++) {
-                holder = structure(holder, steps[i]);
-            }
-            String last = steps[steps.length - 1];
-            if (last.endsWith(LIST_MEMBER)) {
-                String list = last.substring(0, last.length() - LIST_MEMBER.length());
-                holder.set(list, given.isArray() ? given : holder.arrayNode().add(given));
-            } else {
-                holder.set(last, given);
-            }
-        });
+        members.forEach((member, property) -> add(body, member, value.apply(property)));
+        return body;
+    }
+
+    private static void add(ObjectNode body, String member, JsonNode given) {
+        if (given == null || given.isMissingNode() || given.isNull()) {
+            return;
+        }
+        ObjectNode holder = body;
+        String[] steps = member.split("\\.");
+        for (int i = 0; i < steps.length - 1; i++) {
+            holder = structure(holder, steps[i]);
+        }
+        String last = steps[steps.length - 1];
+        if (last.endsWith(LIST_MEMBER)) {
+            String list = last.substring(0, last.length() - LIST_MEMBER.length());
+            holder.set(list, given.isArray() ? given : holder.arrayNode().add(given));
+        } else {
+            holder.set(last, given);
+        }
+    }
+
+    /**
+     * As {@link #body(Map, Function)}, with each of {@code conditions}, the members condition keys read, that
+     * {@code given} gives its property. A list among them has each entry its property gives
+     * ({@link CfnPropertyValues#entries}), so a key is checked on every one the resource is made with.
+     */
+    public static ObjectNode body(Map<String, String> members, Map<String, String> conditions,
+                                  Function<String, JsonNode> value, Function<String, JsonNode> given) {
+        ObjectNode body = body(members, value);
+        conditions.forEach((member, property) -> add(body, member, member.endsWith(LIST_MEMBER)
+                ? CfnPropertyValues.entries(given.apply(property)) : given.apply(property)));
         return body;
     }
 

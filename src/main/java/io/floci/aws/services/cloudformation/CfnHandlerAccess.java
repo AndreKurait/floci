@@ -106,7 +106,7 @@ public final class CfnHandlerAccess {
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return;
         }
-        Function<String, JsonNode> given = given(properties, resolve);
+        Function<String, JsonNode> given = CfnPropertyValues.given(properties, resolve);
         needs = making(needs, given);
         Optional<Map<String, String>> tags = CfnHandlerRequests.tags(resourceType, given);
         Map<String, List<String>> known = new HashMap<>(IamConditionContextResolver.requestTagKeys(
@@ -182,7 +182,7 @@ public final class CfnHandlerAccess {
                               String region) {
         for (Work work : works) {
             refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
-                    given(properties, resolve), region));
+                    CfnPropertyValues.given(properties, resolve), region));
         }
     }
 
@@ -198,7 +198,7 @@ public final class CfnHandlerAccess {
         written.entrySet().stream().flatMap(property -> property.getValue().stream()
                         .map(grant -> CfnHandlerRequests.writing(resourceType, property.getKey(), grant))).distinct()
                 .forEach(needs -> refuse(refusal(resourceType, new ArrayList<>(needs), physicalId, attributes,
-                        given(properties, resolve), region)));
+                        CfnPropertyValues.given(properties, resolve), region)));
     }
 
     /**
@@ -217,7 +217,8 @@ public final class CfnHandlerAccess {
             if (grant == Grant.TAKE) {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
-            refuse(refusal(resourceType, needs, physicalId, attributes, given(properties, resolve), region));
+            refuse(refusal(resourceType, needs, physicalId, attributes,
+                    CfnPropertyValues.given(properties, resolve), region));
         }));
     }
 
@@ -366,7 +367,7 @@ public final class CfnHandlerAccess {
         }
         ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
         for (String property : named) {
-            JsonNode value = given(properties, resolve).apply(property);
+            JsonNode value = CfnPropertyValues.given(properties, resolve).apply(property);
             if (value != null && value.isString()) {
                 told.set(property, value);
             }
@@ -414,17 +415,15 @@ public final class CfnHandlerAccess {
      * that lists what a request names one of, as the queues of a policy.
      */
     private static List<ObjectNode> bodies(Need need, Function<String, JsonNode> properties) {
-        Map<String, String> members = new HashMap<>(need.members());
-        members.putAll(need.conditions());
         Optional<String> listed = need.members().values().stream().filter(property -> lists(properties.apply(property)))
                 .findFirst();
         List<ObjectNode> bodies = new ArrayList<>();
         if (listed.isEmpty()) {
-            bodies.add(CfnHandlerRequests.body(members, properties));
+            bodies.add(CfnHandlerRequests.body(need.members(), need.conditions(), properties, properties));
         } else {
             for (JsonNode value : properties.apply(listed.get())) {
-                bodies.add(CfnHandlerRequests.body(members, property -> property.equals(listed.get()) ? value
-                        : properties.apply(property)));
+                bodies.add(CfnHandlerRequests.body(need.members(), need.conditions(),
+                        property -> property.equals(listed.get()) ? value : properties.apply(property), properties));
             }
         }
         bodies.forEach(body -> need.fixed().forEach(body::put));
@@ -448,18 +447,6 @@ public final class CfnHandlerAccess {
         List<String> actions = needs.stream().map(Need::action).distinct().toList();
         return actions.size() == 1 ? refused : refused.map(reason -> reason + " At least one of these is needed: "
                 + String.join(", ", actions) + ".");
-    }
-
-    /** What {@code properties} give a property, or the part of one ({@code Export/DataQuery/QueryStatement}). */
-    private static Function<String, JsonNode> given(JsonNode properties, UnaryOperator<JsonNode> resolve) {
-        return name -> {
-            String property = CfnPropertyValues.property(name);
-            if (properties == null || !properties.hasNonNull(property)) {
-                return null;
-            }
-            JsonNode value = resolve.apply(properties.get(property));
-            return name.equals(property) ? value : CfnPropertyValues.part(name, value).get("");
-        };
     }
 
     private static void refuse(Optional<String> refusal) {

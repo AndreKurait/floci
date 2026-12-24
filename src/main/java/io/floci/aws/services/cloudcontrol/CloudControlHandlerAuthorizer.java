@@ -10,6 +10,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.HandlerRequest;
+import io.floci.aws.services.cloudformation.CfnPropertyValues;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -24,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.UnaryOperator;
 
 /**
  * Decides the call a resource handler makes to the service behind its resource. Cloud Control makes it with the
@@ -186,15 +188,10 @@ class CloudControlHandlerAuthorizer {
             return Optional.empty();
         }
         Map<String, String> given = values.of(request);
-        ObjectNode body = CfnHandlerRequests.body(request.members(), property -> given.get(property) == null ? null
-                : JsonNodeFactory.instance.stringNode(given.get(property)));
-        if (desiredState != null) {
-            request.conditions().forEach((member, property) -> {
-                if (desiredState.hasNonNull(property)) {
-                    body.set(member, desiredState.get(property));
-                }
-            });
-        }
+        ObjectNode body = CfnHandlerRequests.body(request.members(), request.conditions(),
+                property -> given.get(property) == null ? null
+                        : JsonNodeFactory.instance.stringNode(given.get(property)),
+                CfnPropertyValues.given(desiredState, UnaryOperator.identity()));
         SentRequest sent = SentRequest.json(body);
         Map<String, List<String>> tagKeys = desiredState == null
                 || IamConditionContextResolver.taggingActions(request.call()).isEmpty() ? Map.of()

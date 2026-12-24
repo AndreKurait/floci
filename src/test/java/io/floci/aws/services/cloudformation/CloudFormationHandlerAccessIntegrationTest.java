@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
@@ -187,6 +188,55 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.deleteStack(root, stack);
         grantStatements(create + untagged + "," + statement("Allow", "wafv2:TagResource", "*"));
         CfnStackWaits.createStack(deployer, stack, tagged, "CREATE_COMPLETE");
+    }
+
+    /** However the template lists its subnets, a load balancer is made only on those its caller may use. */
+    @Test
+    void aLoadBalancerIsMadeOnlyOnTheSubnetsAndGroupsItsCallerMayUse() {
+        String open = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String second = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
+        String closed = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
+        String all = statement("Allow", "cloudformation:*", "*") + ","
+                + statement("Allow", "elasticloadbalancing:*", "*");
+        grantStatements(all + """
+                ,{"Effect": "Deny", "Action": "elasticloadbalancing:CreateLoadBalancer", "Resource": "*",
+                  "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:Subnet": "%s"}}}"""
+                .formatted(closed));
+        for (String refused : List.of(
+                application("\"Subnets\": [\"%s\", \"%s\"]".formatted(open, closed)),
+                application("\"Subnets\": {\"Fn::Split\": [\",\", \"%s,%s\"]}".formatted(open, closed)),
+                application("\"Subnets\": [{\"Fn::Split\": [\",\", \"%s,%s\"]}]".formatted(open, closed)),
+                application("\"SubnetMappings\": [{\"SubnetId\": \"%s\"}, {\"SubnetId\": \"%s\"}]".formatted(open,
+                        closed)),
+                classic("\"Subnets\": [\"%s\"]".formatted(closed)))) {
+            CfnStackWaits.createStack(deployer, stack, refused, "ROLLBACK_COMPLETE");
+            assertReason("CREATE_FAILED", "elasticloadbalancing:CreateLoadBalancer");
+            CfnStackWaits.deleteStack(root, stack);
+        }
+        for (String made : List.of(application("\"Subnets\": [\"%s\", \"%s\"]".formatted(open, second)),
+                classic("\"Subnets\": [\"%s\"]".formatted(open)))) {
+            CfnStackWaits.createStack(deployer, stack, made, "CREATE_COMPLETE");
+            CfnStackWaits.deleteStack(root, stack);
+        }
+
+        grantStatements(all + """
+                ,{"Effect": "Deny", "Action": "elasticloadbalancing:CreateLoadBalancer", "Resource": "*",
+                  "Condition": {"Null": {"elasticloadbalancing:SecurityGroup": "true"}}}""");
+        CfnStackWaits.createStack(deployer, stack, classic("\"Subnets\": [\"%s\"], \"SecurityGroups\": [\"%s\"]"
+                .formatted(open, Ec2Service.defaultSecurityGroupId("us-east-1", ACCOUNT))), "CREATE_COMPLETE");
+    }
+
+    private String application(String more) {
+        return """
+                {"Resources": {"Set": {"Type": "AWS::ElasticLoadBalancingV2::LoadBalancer", "Properties": {
+                  "Name": "%s", %s}}}}""".formatted(stack, more);
+    }
+
+    private String classic(String more) {
+        return """
+                {"Resources": {"Set": {"Type": "AWS::ElasticLoadBalancing::LoadBalancer", "Properties": {
+                  "LoadBalancerName": "%s", "Listeners": [{"Protocol": "HTTP", "LoadBalancerPort": "80",
+                  "InstancePort": "8080"}], %s}}}}""".formatted(stack, more);
     }
 
     private static String noted(String template, int note) {

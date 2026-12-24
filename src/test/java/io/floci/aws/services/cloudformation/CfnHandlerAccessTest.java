@@ -718,6 +718,38 @@ class CfnHandlerAccessTest {
     }
 
     /** A schema does not say which of the actions a change makes, so a role that may make one is let through. */
+    /** Whichever way the template lists them, a key is checked on each value the resource is made with. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:Subnet | {"Subnets": ["other", "%s"]}
+            AWS::ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:Subnet | {"Subnets": ["other", ["third", "%s"]]}
+            AWS::ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:Subnet | {"Subnets": "other,%s"}
+            AWS::ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:Subnet | {"SubnetMappings": [{"SubnetId": "other"}, {"SubnetId": "%s", "AllocationId": "a"}]}
+            AWS::ElasticLoadBalancingV2::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:SecurityGroup | {"SecurityGroups": ["other", "%s"]}
+            AWS::ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:Subnet | {"Subnets": ["other", "%s"]}
+            AWS::ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:SecurityGroup | {"SecurityGroups": ["%s"]}
+            AWS::Lambda::Function | lambda:CreateFunction | lambda:SubnetIds | {"VpcConfig": {"SubnetIds": ["other", "%s"]}}
+            AWS::Lambda::Function | lambda:CreateFunction | lambda:SubnetIds | {"VpcConfig": {"SubnetIds": "other,%s"}}
+            AWS::Lambda::Function | lambda:CreateFunction | lambda:SecurityGroupIds | {"VpcConfig": {"SecurityGroupIds": ["%s"]}}
+            AWS::CloudWatch::Alarm | cloudwatch:PutMetricAlarm | cloudwatch:AlarmActions | {"AlarmActions": ["other", ["third", "%s"]]}
+            AWS::CloudWatch::Alarm | cloudwatch:PutMetricAlarm | cloudwatch:AlarmActions | {"AlarmActions": "other,%s"}
+            AWS::OpenSearchService::Domain | es:CreateDomain | es:SubnetIds | {"VPCOptions": {"SubnetIds": ["%s"]}}
+            AWS::OpenSearchService::Domain | es:CreateDomain | es:SecurityGroupIds | {"VPCOptions": {"SecurityGroupIds": ["%s"]}}
+            """)
+    void aKeyOfWhatACreateListsIsCheckedOnEachValue(String type, String action, String key, String properties) {
+        String deny = statement("Allow", action) + """
+                ,{"Effect":"Deny","Action":"%s","Resource":"*",
+                 "Condition":{"ForAnyValue:StringEquals":{"%s":"denied"}}}""".formatted(action, key);
+        assertRefused(() -> create(deny, type, properties.formatted("denied")));
+        assertDoesNotThrow(() -> create(deny, type, properties.formatted("allowed")));
+
+        String allow = """
+                {"Effect":"Allow","Action":"%s","Resource":"*",
+                 "Condition":{"ForAllValues:StringEquals":{"%s":["other","third","allowed"]}}}""".formatted(action, key);
+        assertRefused(() -> create(allow, type, properties.formatted("denied")));
+        assertDoesNotThrow(() -> create(allow, type, properties.formatted("allowed")));
+    }
+
     @Test
     void anUpdateNeedsOneOfTheActionsItsHandlerMayNeed() {
         assertDoesNotThrow(() -> change(statement("Allow", "s3tables:DeleteTableBucketReplication"), Work.UPDATE));

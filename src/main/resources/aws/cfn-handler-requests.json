@@ -4301,6 +4301,9 @@
             "members": {
               "ReportPlanName": "ReportPlanName"
             },
+            "conditions": {
+              "ReportSetting.FrameworkArns[]": "ReportSetting/FrameworkArns"
+            },
             "requestTags": true
           }
         ],
@@ -6474,7 +6477,7 @@
             "AlarmName": "AlarmName"
           },
           "conditions": {
-            "AlarmActions": "AlarmActions"
+            "AlarmActions[]": "AlarmActions"
           },
           "generated": [
             "AlarmName"
@@ -6502,7 +6505,7 @@
               "AlarmName": "AlarmName"
             },
             "conditions": {
-              "AlarmActions": "AlarmActions"
+              "AlarmActions[]": "AlarmActions"
             },
             "requestTags": true
           }
@@ -6583,7 +6586,7 @@
               "AlarmName": "AlarmName"
             },
             "conditions": {
-              "AlarmActions": "AlarmActions"
+              "AlarmActions[]": "AlarmActions"
             },
             "requestTags": true
           }
@@ -15375,7 +15378,7 @@
               "clusterName": "ClusterName"
             },
             "conditions": {
-              "kubernetesGroups": "KubernetesGroups",
+              "kubernetesGroups[]": "KubernetesGroups",
               "principalArn": "PrincipalArn",
               "type": "Type",
               "username": "Username"
@@ -17162,7 +17165,9 @@
               "Name": "LoadBalancerName"
             },
             "conditions": {
-              "Scheme": "Scheme"
+              "Scheme": "Scheme",
+              "SecurityGroups[]": "SecurityGroups",
+              "Subnets[]": "Subnets"
             },
             "requestTags": true
           }
@@ -17693,7 +17698,10 @@
               "Name": "Name"
             },
             "conditions": {
-              "Scheme": "Scheme"
+              "Scheme": "Scheme",
+              "SecurityGroups[]": "SecurityGroups",
+              "SubnetMappings": "SubnetMappings",
+              "Subnets[]": "Subnets"
             },
             "requestTags": true
           }
@@ -18316,6 +18324,9 @@
             "members": {
               "EventBusName": "EventBusName",
               "Rule": "Name"
+            },
+            "conditions": {
+              "Targets": "Targets"
             }
           }
         ]
@@ -18715,6 +18726,9 @@
           {
             "action": "glue:CreateConnection",
             "call": "glue:CreateConnection",
+            "conditions": {
+              "ConnectionInput.ConnectionType": "ConnectionInput/ConnectionType"
+            },
             "requestTags": true
           }
         ],
@@ -21591,6 +21605,9 @@
             "call": "iot:AttachThingPrincipal",
             "members": {
               "principal": "Principal"
+            },
+            "conditions": {
+              "thingName": "ThingName"
             }
           }
         ],
@@ -22822,7 +22839,9 @@
               "Layers[]": "Layers"
             },
             "conditions": {
-              "Layers": "Layers"
+              "Layers[]": "Layers",
+              "VpcConfig.SecurityGroupIds[]": "VpcConfig/SecurityGroupIds",
+              "VpcConfig.SubnetIds[]": "VpcConfig/SubnetIds"
             },
             "requestTags": true
           }
@@ -25905,7 +25924,7 @@
               "SinkIdentifier": "SinkIdentifier"
             },
             "conditions": {
-              "ResourceTypes": "ResourceTypes"
+              "ResourceTypes[]": "ResourceTypes"
             },
             "requestTags": true
           }
@@ -26042,6 +26061,10 @@
             "call": "es:CreateDomain",
             "members": {
               "DomainName": "DomainName"
+            },
+            "conditions": {
+              "VPCOptions.SecurityGroupIds[]": "VPCOptions/SecurityGroupIds",
+              "VPCOptions.SubnetIds[]": "VPCOptions/SubnetIds"
             },
             "requestTags": true
           }
@@ -26476,7 +26499,10 @@
             "action": "payment-cryptography:CreateKey",
             "call": "payment-cryptography:CreateKey",
             "conditions": {
-              "DeriveKeyUsage": "DeriveKeyUsage"
+              "DeriveKeyUsage": "DeriveKeyUsage",
+              "KeyAttributes.KeyAlgorithm": "KeyAttributes/KeyAlgorithm",
+              "KeyAttributes.KeyClass": "KeyAttributes/KeyClass",
+              "KeyAttributes.KeyUsage": "KeyAttributes/KeyUsage"
             },
             "requestTags": true
           }
@@ -26712,9 +26738,9 @@
             },
             "conditions": {
               "allowExternalPrincipals": "AllowExternalPrincipals",
-              "permissionArns": "PermissionArns",
-              "principals": "Principals",
-              "resourceArns": "ResourceArns"
+              "permissionArns[]": "PermissionArns",
+              "principals[]": "Principals",
+              "resourceArns[]": "ResourceArns"
             },
             "requestTags": true
           }
@@ -30683,6 +30709,9 @@
           "members": {
             "Bucket": "BucketName"
           },
+          "conditions": {
+            "BucketNamespace": "BucketNamespace"
+          },
           "generated": [
             "BucketName"
           ]
@@ -30701,6 +30730,9 @@
             "call": "s3:CreateBucket",
             "members": {
               "Bucket": "BucketName"
+            },
+            "conditions": {
+              "BucketNamespace": "BucketNamespace"
             },
             "requestTags": true
           }
@@ -31276,6 +31308,9 @@
             "call": "s3tables:CreateTable",
             "members": {
               "tableBucketARN": "TableBucketARN"
+            },
+            "conditions": {
+              "namespace": "Namespace"
             },
             "requestTags": true
           }

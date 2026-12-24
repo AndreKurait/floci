@@ -86,7 +86,39 @@ def test_a_condition_key_is_given_by_the_property_named_as_the_member_it_reads()
             "test:Inner": ["Settings.Size"], "test:Force": ["Force"]}
 
     assert r.conditions(keys, {"Name": "Name"}, ["Name", "Size", "Targets", "Settings"]) == {
-        "Size": "Size", "Targets": "Targets"}
+        "Size": "Size", "Targets[]": "Targets"}
+
+
+def test_a_condition_key_of_a_list_in_a_query_request_is_given_by_the_property_of_the_sdks_input():
+    keys = {"test:Subnet": ["Subnets.member.*"], "test:Thing": ["/thingName"], "test:Acl": ["^x-acl"]}
+    inputs = {"Subnets.member.*": "Subnets.*", "/thingName": "thingName"}
+
+    assert r.conditions(keys, {}, ["Subnets", "ThingName", "Acl"], inputs) == {
+        "Subnets[]": "Subnets", "thingName": "ThingName"}
+
+
+def test_a_condition_key_inside_a_structure_is_given_where_the_property_has_it_by_its_own_name():
+    shapes = {
+        THING: {"members": {"Vpc": f"{THING}/Vpc", "Mappings": f"{THING}.Mappings", "Mode": "String"}},
+        f"{THING}/Vpc": {"type": "structure", "members": {"SubnetIds": f"{THING}.SubnetIds", "Kind": "String"}},
+        f"{THING}.SubnetIds": {"type": "list", "member": "String"},
+        f"{THING}.Mappings": {"type": "list", "member": f"{THING}/Mapping"},
+        f"{THING}/Mapping": {"type": "structure", "members": {"SubnetId": "String"}}}
+    keys = {"test:Subnets": ["Vpc.SubnetIds.*"], "test:Kind": ["Vpc.Kind"], "test:Subnet": ["Mappings.*.SubnetId"],
+            "test:Other": ["Vpc.kind", "Mode.Kind", "Mappings.SubnetId", "Mappings.*.subnetId"]}
+
+    assert r.conditions(keys, {}, ["Vpc", "Mappings", "Mode"], None, r.holding(shapes, THING)) == {
+        "Mappings": "Mappings", "Vpc.Kind": "Vpc/Kind", "Vpc.SubnetIds[]": "Vpc/SubnetIds"}
+    assert r.conditions(keys, {"Vpc.Kind": "Kind"}, ["Vpc"], None, r.holding(shapes, THING)) == {
+        "Vpc.SubnetIds[]": "Vpc/SubnetIds"}
+
+
+def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups():
+    types = json.loads(r.OUTPUT.read_text())["types"]
+    network = {"Scheme": "Scheme", "SecurityGroups[]": "SecurityGroups", "Subnets[]": "Subnets"}
+    assert types["AWS::ElasticLoadBalancing::LoadBalancer"]["needs"]["create"][0]["conditions"] == network
+    assert types["AWS::ElasticLoadBalancingV2::LoadBalancer"]["needs"]["create"][0]["conditions"] == {
+        **network, "SubnetMappings": "SubnetMappings"}
 
 
 def test_an_update_gives_the_member_associating_its_resource_with_another_and_no_other():

@@ -4,7 +4,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -12,8 +14,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * What a value given to a property that has an action of its own ({@link CfnHandlerRequests#writing}) asks of its
@@ -35,6 +40,18 @@ public final class CfnPropertyValues {
         return name.split("[/\\[]", 2)[0];
     }
 
+    /** What {@code properties} give a property, or the part of one ({@code Export/DataQuery/QueryStatement}). */
+    public static Function<String, JsonNode> given(JsonNode properties, UnaryOperator<JsonNode> resolve) {
+        return name -> {
+            String property = property(name);
+            if (properties == null || !properties.hasNonNull(property)) {
+                return null;
+            }
+            JsonNode value = resolve.apply(properties.get(property));
+            return name.equals(property) ? value : part(name, value).get("");
+        };
+    }
+
     /**
      * What {@code value} of a property has at the part {@code name}, by the entries of lists it is in: null where the
      * structure or the entry that may have the part does not.
@@ -47,6 +64,31 @@ public final class CfnPropertyValues {
             found.put(entry, part == null || part.isNull() ? null : part);
         });
         return found;
+    }
+
+    /**
+     * The entries {@code value}, resolved, gives a property that lists values, as the template engine reads one for the
+     * resource: those of a list inside it are its own, as an {@code Fn::Split} among its entries gives one, and text is
+     * each of its comma-separated values. A blank entry is none. Null where the property has no value.
+     */
+    static ArrayNode entries(JsonNode value) {
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        ArrayNode entries = JacksonConfig.jsonMapper().createArrayNode();
+        addEntries(value.isString() ? Stream.of(value.stringValue().split(",")).<JsonNode>map(StringNode::valueOf)
+                : value.isArray() ? value.valueStream() : Stream.of(value), entries);
+        return entries;
+    }
+
+    private static void addEntries(Stream<JsonNode> values, ArrayNode entries) {
+        values.forEach(value -> {
+            if (value.isArray()) {
+                addEntries(value.valueStream(), entries);
+            } else if (!value.isNull() && !(value.isString() && value.stringValue().isBlank())) {
+                entries.add(value);
+            }
+        });
     }
 
     /** What {@code value} of a property has beside each of {@code parts}. */

@@ -129,9 +129,11 @@ out a member no property gives, and an update's reads the type's other propertie
 member (`BackupPlanId`, of a BackupSelection), which a stack may hold of the resource. An identifier that is an ID also
 gives the IDs a request lists whatever they are of (`Resources`, of `CreateTags`).
 
-`conditions` are the other members of a create that condition keys read (`AlarmActions`, by `cloudwatch:AlarmActions`),
-each a top-level member of the request's body given by the property of its own name. A key read from a header, from
-inside a structure or from a member no property is named as is not given, since no source says what the handler sends.
+`conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
+each a member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
+structure is given where the property's schema has it by its own name at its own place: `VpcConfig.SubnetIds[]`, by
+`VpcConfig/SubnetIds`, and a list of structures as a whole, as `SubnetMappings`, each with its `SubnetId`. Any other key
+is not given, since no source says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
 another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`.
 
@@ -174,6 +176,7 @@ ROUTES = AWS / "rest-routes.json"
 SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE, AUTHORIZED, ROUTES)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
+LISTED = "[]"
 ASSUMES = "sts:AssumeRole"
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
@@ -994,12 +997,42 @@ def given(members: dict[str, str], properties: list[str], single: bool) -> dict[
     return found if len(found) == len(members) else None
 
 
-def conditions(keys: dict[str, list[str]], named: Collection[str], properties: list[str]) -> dict[str, str]:
-    """The property giving each member the condition keys read, besides those naming the resource."""
+def conditions(keys: dict[str, list[str]], named: Collection[str], properties: list[str],
+               inputs: dict[str, str] | None = None,
+               held: Callable[[str, list[str]], bool] = lambda name, steps: False) -> dict[str, str]:
+    """The property giving each member the condition keys read, besides those naming the resource: a member of the
+    SDK's input, as `inputs` names the one at a path of the wire, a list as `Layers[]`. One inside a structure is given
+    where the structure's property has it, by its own name and at its own place (`held`)."""
     by_name = {name.lower(): name for name in properties}
-    members = {path.removesuffix(".*") for paths in keys.values() for path in paths}
-    return {member: by_name[member.lower()] for member in sorted(members)
-            if member.lower() in by_name and member not in named}
+    found = {}
+    for path in sorted({(inputs or {}).get(path, path) for paths in keys.values() for path in paths}):
+        listed = path.endswith(".*")
+        member = path.removesuffix(".*")
+        name, *steps = member.split(".")
+        given = by_name.get(name.lower())
+        if given is None or member in named:
+            continue
+        if not steps:
+            found[member + LISTED * listed] = given
+        elif held(given, steps):
+            # A list of structures is given whole, as each of its entries has a value.
+            if "*" in steps:
+                found.setdefault(name, given)
+            else:
+                found[member + LISTED * listed] = "/".join((given, *steps))
+    return dict(sorted(found.items()))
+
+
+def holding(shapes: dict[str, dict], resource_type: str) -> Callable[[str, list[str]], bool]:
+    """Whether a property of the type has a member at the steps below it, `*` for each entry of a list."""
+    def held(name: str, steps: list[str]) -> bool:
+        shape = shapes.get(resource_type, {}).get("members", {}).get(name)
+        for step in steps:
+            shape = shapes.get(shape, {})
+            shape = shape.get("member") if step == "*" and shape.get("type") == "list" \
+                else shape.get("members", {}).get(step)
+        return shape is not None
+    return held
 
 
 def request(operation: str, entry: dict, permissions: list[str], operations: dict) -> dict | str:
@@ -1115,6 +1148,7 @@ class Needs:
         self.unknown = {f"{namespace}:{name}" for namespace, names in levels["unknown"].items() for name in names}
         self.requests = requests["operations"]
         self.condition_keys = condition_keys["members"]
+        self.inputs = condition_keys.get("inputMembers", {})
         self.associated = condition_keys.get("associatedKeys", {})
         self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
         self.properties = properties
@@ -1494,7 +1528,7 @@ class Needs:
         named = {step for member in members for step in (member, member.split(".")[0])}
         read = conditions({key: paths for key, paths in self.condition_keys.get(call, {}).items()
                            if operation == CREATE or operation == UPDATE and key in self.associated.get(call, {})},
-                          named, properties)
+                          named, properties, self.inputs.get(call), holding(self.shapes, resource_type))
         tagged = self.tagged_creates.get(call, {}) if operation == CREATE else {}
         through = [each for each in tagged.get("taggedThrough", ()) if api is None or api.version in each["apis"]]
         return {"action": action, "call": call, **({"members": members} if members else {}),
@@ -1662,8 +1696,9 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             if isinstance(made, str):
                 left_out[f"{resource_type} {operation}"] = made
                 continue
-            read = conditions(condition_keys["members"].get(made["call"], {}), made["members"],
-                              entry["properties"]) if operation == CREATE else {}
+            read = conditions(condition_keys["members"].get(made["call"], {}), made["members"], entry["properties"],
+                              condition_keys.get("inputMembers", {}).get(made["call"]),
+                              holding(shapes or {}, resource_type)) if operation == CREATE else {}
             optional = set(made["members"].values()) - set(entry["required"]) if operation == CREATE else set()
             found[operation] = {**made, **({"conditions": read} if read else {}),
                                 **({"generated": sorted(optional)} if optional else {})}
