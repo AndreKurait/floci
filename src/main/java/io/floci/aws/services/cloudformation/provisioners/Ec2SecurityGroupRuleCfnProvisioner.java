@@ -37,7 +37,7 @@ import java.util.stream.Stream;
  * {@code AWS::EC2::SecurityGroupIngress} and {@code AWS::EC2::SecurityGroupEgress} (issue #1992).
  *
  * <p>The rule-object to {@link IpPermission} mapping lives here as
- * {@link #toIpPermission(JsonNode, CloudFormationTemplateEngine)} because the inline
+ * {@link #toIpPermission(JsonNode, ProvisionContext)} because the inline
  * {@code SecurityGroupIngress}/{@code SecurityGroupEgress} properties of
  * {@code AWS::EC2::SecurityGroup} take the same shape. {@link Ec2SecurityGroupCfnProvisioner}
  * provisions the group and calls this method, so there is one mapping rather than two.
@@ -92,7 +92,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
                 || (!properties.hasNonNull("GroupId") && (egress || !properties.hasNonNull("GroupName")))) {
             throw new AwsException("ValidationError", "A security group rule requires IpProtocol and a group", 400);
         }
-        toIpPermission(properties, ctx.engine());
+        toIpPermission(properties, ctx);
         String id = identifiers.get("Id");
         SecurityGroupRule rule = ec2Service.describeSecurityGroupRules(ctx.region(), List.of(), List.of(id)).stream()
                 .filter(candidate -> candidate.isEgress() == egress).findFirst().orElseThrow(() ->
@@ -130,7 +130,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         };
 
         String groupId = resolveGroupId(props, ctx);
-        IpPermission perm = toIpPermission(props, ctx.engine());
+        IpPermission perm = toIpPermission(props, ctx);
 
         // The rule this one replaces: the prior physical id an update names, else the one the resource records, as
         // upstream reads it, so a description-only change finds the previous rule in either case.
@@ -364,16 +364,13 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
      * SecurityGroupIngress/Egress resource, or one entry of a security group's inline
      * {@code SecurityGroupIngress}/{@code SecurityGroupEgress} list — onto the EC2 model.
      */
-    public static IpPermission toIpPermission(JsonNode rule, CloudFormationTemplateEngine engine) {
+    public static IpPermission toIpPermission(JsonNode rule, ProvisionContext ctx) {
+        CloudFormationTemplateEngine engine = ctx.engine();
         IpPermission perm = new IpPermission();
         String protocol = resolve(rule, "IpProtocol", engine);
         perm.setIpProtocol(protocol != null ? protocol : "-1");
-        if (rule != null && rule.hasNonNull("FromPort")) {
-            perm.setFromPort(JsonNodes.asInt(rule.get("FromPort"), 0));
-        }
-        if (rule != null && rule.hasNonNull("ToPort")) {
-            perm.setToPort(JsonNodes.asInt(rule.get("ToPort"), 0));
-        }
+        perm.setFromPort(ctx.resolveOptionalInt(rule, "FromPort"));
+        perm.setToPort(ctx.resolveOptionalInt(rule, "ToPort"));
         // One Description property covers whichever peer the rule names, matching CloudFormation.
         String description = resolve(rule, "Description", engine);
         String cidr = resolve(rule, "CidrIp", engine);
