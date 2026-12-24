@@ -108,6 +108,8 @@ class ElbV2ZoneBatchTest {
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
         when(config.tls().enabled()).thenReturn(true);
         when(config.tls().httpsPort()).thenReturn(443);
+        // A start asks this from its threads only, and a deep stub cannot make up an answer in two threads at once.
+        when(config.services().elbv2().mock()).thenReturn(false);
         when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
                 .thenAnswer(call -> eni(call.<String>getArgument(1).substring("subnet-".length())));
         SecurityGroup group = new SecurityGroup();

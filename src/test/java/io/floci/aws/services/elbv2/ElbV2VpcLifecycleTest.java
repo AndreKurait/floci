@@ -124,6 +124,7 @@ class ElbV2VpcLifecycleTest {
 
     @Test
     void aRequestThatCannotMakeTheInterfacesLeavesNoLoadBalancer() {
+        when(networks.needsNetwork(any())).thenReturn(true);
         doThrow(new IllegalStateException("no free address")).when(networks).start(any(), any(), any(), any());
 
         assertThrows(IllegalStateException.class, this::request);
