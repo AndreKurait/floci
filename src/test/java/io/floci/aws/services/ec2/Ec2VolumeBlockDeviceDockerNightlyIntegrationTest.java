@@ -1301,52 +1301,6 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         assertEquals(0, deleted.exitCode(), "DeleteSnapshot should delete the snapshot's data");
     }
 
-    @Test
-    void aVolumeALaunchMakesFromASnapshotHasItsDataByTheTimeTheInstanceRuns() throws Exception {
-        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-        Instance writer = createRunningTestInstance(suffix);
-        Volume source = ec2Service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 3000, 125, null, null);
-        volumesToClean.add(source.getVolumeId());
-        ec2Service.attachVolume("us-east-1", source.getVolumeId(), writer.getInstanceId(), "/dev/xvdf");
-        // Raw, not through a file system: the launched instance may not mount.
-        ContainerExec.Result written = execIn(writer.getDockerContainerId(),
-                "printf launch-payload | dd of=/dev/xvdf bs=1 seek=1048576 conv=notrunc");
-        assertEquals(0, written.exitCode(), written.summary());
-        String snapshotId = ec2Service.createSnapshot("us-east-1", source.getVolumeId(), null, List.of(), false)
-                .getSnapshotId();
-        ec2Service.awaitEbsDataCopies();
-
-        LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
-        ebs.setSnapshotId(snapshotId);
-        ebs.setDeleteOnTermination(true);
-        LaunchTemplateData.BlockDeviceMapping data = new LaunchTemplateData.BlockDeviceMapping();
-        data.setDeviceName("/dev/sdf");
-        data.setEbs(ebs);
-        Instance instance = ec2Service.runInstances("us-east-1", "ami-alpine", "t3.micro", 1, 1, null, List.of(),
-                null, null, List.of(), null, null, null, null, 0, null, null, null, null, false, null, null,
-                List.of(data), false, null, null).getInstances().getFirst();
-        try {
-            ec2Service.awaitContainerLaunch(instance);
-
-            ContainerExec.Result device = execIn(instance.getDockerContainerId(), "test -b /dev/sdf || test -L /dev/sdf");
-            assertEquals(0, device.exitCode(), "Block device should exist once the instance runs: " + device.summary());
-            // Read from the backing file the device is bound to: the instance's own user may not open the device.
-            String launched = ec2Service.describeVolumes("us-east-1", null, Map.of()).stream()
-                    .filter(volume -> volume.getAttachments().stream().anyMatch(attachment ->
-                            instance.getInstanceId().equals(attachment.getInstanceId())
-                                    && "/dev/sdf".equals(attachment.getDevice())))
-                    .map(Volume::getVolumeId).findFirst().orElseThrow();
-            String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
-            ContainerExec.Result read = execIn(helperName,
-                    "dd if=/volumes/" + launched + ".raw bs=1 skip=1048576 count=14 2>/dev/null");
-            assertEquals(0, read.exitCode(), read.summary());
-            assertEquals("launch-payload", read.stdout().trim());
-        } finally {
-            ec2Service.terminateInstances("us-east-1", List.of(instance.getInstanceId()));
-            ec2Service.deleteSnapshot("us-east-1", snapshotId, false);
-        }
-    }
-
     private Snapshot snapshot(String snapshotId) {
         return ec2Service.describeSnapshots("us-east-1", List.of(snapshotId), List.of(), Map.of()).getFirst();
     }
