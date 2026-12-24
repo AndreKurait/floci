@@ -1,5 +1,6 @@
 AWS::ACMPCA::CertificateAuthority	Arn,CertificateSigningRequest	CsrExtensions,KeyAlgorithm,KeyStorageSecurityStandard,RevocationConfiguration,ServiceAffiliation,SigningAlgorithm,Subject,Tags,Type,UsageMode
 AWS::ACMPCA::Permission		Actions,CertificateAuthorityArn,Principal,SourceAccount
+AWS::AccessAnalyzer::Analyzer	Arn	AnalyzerConfiguration,AnalyzerName,ArchiveRules,Tags,Type
 AWS::AmazonMQ::Broker	AmqpEndpoints,Arn,ConfigurationId,ConfigurationRevision,ConsoleURLs,EngineVersionCurrent,Id,IpAddresses,MqttEndpoints,OpenWireEndpoints,StompEndpoints,WssEndpoints	AuthenticationStrategy,AutoMinorVersionUpgrade,BrokerName,Configuration,DataReplicationMode,DataReplicationPrimaryBrokerArn,DeploymentMode,EncryptionOptions,EngineType,EngineVersion,HostInstanceType,LdapServerMetadata,Logs,MaintenanceWindowStartTime,PubliclyAccessible,ResourceShareArns,SecurityGroups,StorageSize,StorageType,SubnetIds,Tags,Users
 AWS::AmazonMQ::Configuration	Arn,Id,Revision	AuthenticationStrategy,Data,Description,EngineType,EngineVersion,Name,Tags
 AWS::ApiGateway::Account	Id	CloudWatchRoleArn	iam:PassRole
@@ -120,6 +121,7 @@ AWS::Config::ConfigurationAggregator	ConfigurationAggregatorArn	AccountAggregati
 AWS::Config::ConfigurationRecorder	ResourceARN	Name,RecordingGroup,RecordingMode,RoleARN,StartedOnCreate	iam:PassRole
 AWS::Config::ConformancePack	ConformancePackArn,Type	ConformancePackInputParameters,ConformancePackName,DeliveryS3Bucket,DeliveryS3KeyPrefix,Scope,Source,Tags,TemplateBody,TemplateS3Uri,TemplateSSMDocumentDetails	iam:PassRole
 AWS::Config::DeliveryChannel		ConfigSnapshotDeliveryProperties,Name,S3BucketName,S3KeyPrefix,S3KmsKeyArn,SnsTopicARN
+AWS::DLM::LifecyclePolicy	Arn,PolicyId	CopyTags,CreateInterval,CrossRegionCopyConfiguration,CrossRegionCopyTargets,DefaultPolicy,Description,Exclusions,ExecutionRoleArn,ExtendDeletion,PolicyClass,PolicyDetails,RetainInterval,State,Tags	iam:PassRole
 AWS::DSQL::Cluster	CreationTime,EncryptionDetails,Endpoint,Identifier,PolicyVersion,ResourceArn,Status,VpcEndpoint,VpcEndpointServiceName	DeletionProtectionEnabled,KmsEncryptionKey,MetricGroups,MultiRegionProperties,PolicyDocument,RecoveryPeriodInDays,Source,Tags
 AWS::DocDB::DBCluster	ClusterResourceId,Endpoint,PortAsString,ReadEndpoint,ServerlessV2PlatformVersion	AvailabilityZones,BackupRetentionPeriod,CopyTagsToSnapshot,DBClusterIdentifier,DBClusterParameterGroupName,DBSubnetGroupName,DeletionProtection,EnableCloudwatchLogsExports,EngineVersion,GlobalClusterIdentifier,KmsKeyId,ManageMasterUserPassword,MasterUserPassword,MasterUserSecretKmsKeyId,MasterUsername,NetworkType,Port,PreferredBackupWindow,PreferredMaintenanceWindow,RestoreToTime,RestoreType,RotateMasterUserPassword,ServerlessV2ScalingConfiguration,SnapshotIdentifier,SourceDBClusterIdentifier,StorageEncrypted,StorageType,Tags,UseLatestRestorableTime,VpcSecurityGroupIds
 AWS::DocDB::DBClusterParameterGroup		Description,Family,Name,Parameters,Tags
@@ -401,3 +403,4 @@ AWS::WAFv2::RegexPatternSet	Arn,Id	Description,Name,RegularExpressionList,Scope,
 AWS::WAFv2::RuleGroup	Arn,Id,LabelNamespace	AvailableLabels,Capacity,ConsumedLabels,CustomResponseBodies,Description,MonetizationConfig,Name,Rules,Scope,Tags,VisibilityConfig
 AWS::WAFv2::WebACL	Arn,Capacity,Id,LabelNamespace	AnalyticsConfig,ApplicationConfig,AssociationConfig,CaptchaConfig,ChallengeConfig,CustomResponseBodies,DataProtectionConfig,DefaultAction,Description,MonetizationConfig,Name,OnSourceDDoSProtectionConfig,Rules,Scope,Tags,TokenDomains,VisibilityConfig
 AWS::WAFv2::WebACLAssociation		ResourceArn,WebACLArn
+AWS::XRay::SamplingRule	RuleARN	SamplingRule,Tags

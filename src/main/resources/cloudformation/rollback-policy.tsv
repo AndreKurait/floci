@@ -1,5 +1,6 @@
 AWS::ACMPCA::CertificateAuthority	own
 AWS::ACMPCA::Permission	own
+AWS::AccessAnalyzer::Analyzer	own
 AWS::AmazonMQ::Broker	own
 AWS::AmazonMQ::Configuration	own
 AWS::ApiGateway::Account	none:the update keeps a property the template drops
@@ -121,6 +122,7 @@ AWS::Config::ConfigurationAggregator	own
 AWS::Config::ConfigurationRecorder	own
 AWS::Config::ConformancePack	own
 AWS::Config::DeliveryChannel	own
+AWS::DLM::LifecyclePolicy	own
 AWS::DSQL::Cluster	none:the update cannot clear every property
 AWS::DocDB::DBCluster	own
 AWS::DocDB::DBClusterParameterGroup	own
@@ -402,4 +404,5 @@ AWS::WAFv2::RegexPatternSet	replay
 AWS::WAFv2::RuleGroup	replay
 AWS::WAFv2::WebACL	replay
 AWS::WAFv2::WebACLAssociation	own
+AWS::XRay::SamplingRule	own
 Custom::DynamoDBReplica	none:no property is updated in place

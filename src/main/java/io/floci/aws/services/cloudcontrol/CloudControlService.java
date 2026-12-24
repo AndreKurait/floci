@@ -713,6 +713,9 @@ public class CloudControlService {
             case "AWS::CodeArtifact::Domain", "AWS::CodeArtifact::PackageGroup", "AWS::CodeArtifact::Repository" -> "Arn";
             case "AWS::MSK::Cluster", "AWS::MSK::Configuration", "AWS::MSK::ServerlessCluster" -> "Arn";
             case "AWS::MSK::BatchScramSecret" -> "ClusterArn";
+            case "AWS::AccessAnalyzer::Analyzer" -> "Arn";
+            case "AWS::DLM::LifecyclePolicy" -> "PolicyId";
+            case "AWS::XRay::SamplingRule" -> "RuleARN";
             default -> "Id";
         };
     }

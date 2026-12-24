@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.accessanalyzer.AccessAnalyzerService;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
@@ -27,6 +28,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryServi
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePolicyService;
 import io.floci.aws.services.budgets.BudgetsJsonHandler;
 import io.floci.aws.services.budgets.BudgetsService;
+import io.floci.aws.services.cloudformation.provisioners.AccessAnalyzerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
@@ -90,6 +92,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserToGr
 import io.floci.aws.services.cloudformation.provisioners.ConfigCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ConfigServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CustomResourceCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.DlmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DocDbCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DsqlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.DynamoDbCfnProvisioner;
@@ -244,6 +247,7 @@ import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WafV2RuleGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionHandleCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.XrayCfnProvisioner;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
@@ -267,6 +271,7 @@ import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
+import io.floci.aws.services.dlm.DlmService;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -365,6 +370,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.wafv2.WafV2Service;
+import io.floci.aws.services.xray.XrayService;
 import io.floci.aws.testing.AllowingAuthorizers;
 import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
@@ -683,6 +689,9 @@ final class CfnProvisionerFixture {
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class)));
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
                     mock(CfnResourceAccess.class)));
+            discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
+            discovered.add(new XrayCfnProvisioner(mock(XrayService.class)));
+            discovered.add(new AccessAnalyzerCfnProvisioner(mock(AccessAnalyzerService.class)));
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),
                     mock(AmazonMqConfigurationService.class)));
             discovered.add(new CodeArtifactCfnProvisioner(mock(CodeArtifactService.class),

@@ -21,6 +21,16 @@ public class Analyzer {
     public Analyzer() {
     }
 
+    public Analyzer(Analyzer other) {
+        this.arn = other.arn;
+        this.name = other.name;
+        this.type = other.type;
+        this.status = other.status;
+        this.createdAt = other.createdAt;
+        this.tags = new LinkedHashMap<>(other.tags);
+        this.configuration = other.configuration;
+    }
+
     public String getArn() {
         return arn;
     }

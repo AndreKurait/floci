@@ -32,6 +32,14 @@ tagging actions, which take a policy's ARN at the path the model's `/tags/{resou
 gives it, URL-encoded as the SDKs send it; an ARN whose `/` is not encoded is refused
 with `BadRequestException` ("Invalid resource ARN").
 
+## CloudFormation
+
+A stack makes [`AWS::DLM::LifecyclePolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-dlm-lifecyclepolicy.html) through the same checks as the
+API, so `Description`, `State` and `ExecutionRoleArn` are needed, and passing the role needs `iam:PassRole`. An update
+changes the policy where it is and leaves a setting that the template drops; a failed update puts back the settings and
+tags it had. `DefaultPolicy` counts only when the policy is made, as `UpdateLifecyclePolicy` has no such member.
+`PolicyClass` and `CrossRegionCopyConfiguration` are ignored: Floci has no MultiAvailabilityZone policies.
+
 ## Not emulated
 
 Floci stores DLM policy configuration but does not execute schedules. It does not

@@ -95,6 +95,7 @@ final class CfnRoleRequests {
             entry("AWS::Config::ConfigurationAggregator",
                     same("config:PutConfigurationAggregator", "OrganizationAggregationSource")),
             entry("AWS::Config::ConfigurationRecorder", new Roles(List.of("RoleARN"), CfnRoleRequests::recorder)),
+            entry("AWS::DLM::LifecyclePolicy", same("dlm:CreateLifecyclePolicy", "ExecutionRoleArn")),
             entry("AWS::EC2::FlowLog", same("ec2:CreateFlowLogs", "DeliverLogsPermissionArn")),
             entry("AWS::EC2::LaunchTemplate", same("ec2:CreateLaunchTemplate", "LaunchTemplateData")),
             entry("AWS::ECR::PullThroughCacheRule",

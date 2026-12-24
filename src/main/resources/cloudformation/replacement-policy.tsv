@@ -1,5 +1,6 @@
 AWS::ACMPCA::CertificateAuthority	provisioner
 AWS::ACMPCA::Permission	engine
+AWS::AccessAnalyzer::Analyzer	engine
 AWS::AmazonMQ::Broker	engine
 AWS::AmazonMQ::Configuration	engine
 AWS::ApiGateway::Account	unchecked:not read yet
@@ -121,6 +122,7 @@ AWS::Config::ConfigurationAggregator	engine
 AWS::Config::ConfigurationRecorder	engine
 AWS::Config::ConformancePack	engine
 AWS::Config::DeliveryChannel	engine
+AWS::DLM::LifecyclePolicy	engine
 AWS::DSQL::Cluster	unchecked:not read yet
 AWS::DocDB::DBCluster	engine
 AWS::DocDB::DBClusterParameterGroup	engine
@@ -402,4 +404,5 @@ AWS::WAFv2::RegexPatternSet	engine
 AWS::WAFv2::RuleGroup	engine
 AWS::WAFv2::WebACL	engine
 AWS::WAFv2::WebACLAssociation	provisioner
+AWS::XRay::SamplingRule	engine
 Custom::DynamoDBReplica	unchecked:not read yet

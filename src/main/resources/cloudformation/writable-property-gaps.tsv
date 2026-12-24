@@ -1,3 +1,4 @@
+AWS::AccessAnalyzer::Analyzer	ArchiveRules	accepted and ignored: Floci makes no findings
 AWS::AmazonMQ::Broker	DataReplicationMode	accepted and ignored: data replication is for ActiveMQ brokers, which Floci does not have
 AWS::AmazonMQ::Broker	DataReplicationPrimaryBrokerArn	accepted and ignored: data replication is for ActiveMQ brokers, which Floci does not have
 AWS::AmazonMQ::Broker	LdapServerMetadata	accepted and ignored: an LDAP server is for ActiveMQ brokers, which Floci does not have
@@ -34,6 +35,8 @@ AWS::Config::ConfigRule	Compliance	accepted and ignored
 AWS::Config::ConformancePack	Scope	accepted and ignored
 AWS::Config::ConformancePack	Source	accepted and ignored: Floci has no managed conformance packs
 AWS::Config::ConformancePack	TemplateSSMDocumentDetails	accepted and ignored
+AWS::DLM::LifecyclePolicy	CrossRegionCopyConfiguration	accepted and ignored: Floci has no MultiAvailabilityZone policies
+AWS::DLM::LifecyclePolicy	PolicyClass	accepted and ignored: Floci has no MultiAvailabilityZone policies
 AWS::DSQL::Cluster	Source	accepted and ignored
 AWS::DocDB::DBCluster	CopyTagsToSnapshot	accepted and ignored
 AWS::DocDB::DBCluster	EnableCloudwatchLogsExports	accepted and ignored: Floci exports no DocumentDB logs

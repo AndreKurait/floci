@@ -115,6 +115,13 @@ Not recorded: subsegments (`Initialization`, `Invocation`, `Overhead`, integrati
 calls made by the function), HTTP and WebSocket APIs, and asynchronous `Event` invocations. Setting
 `floci.services.xray.enabled=false` turns recording off with the service.
 
+## CloudFormation
+
+A stack makes [`AWS::XRay::SamplingRule`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-xray-samplingrule.html) from its `SamplingRule` and `Tags`.
+An update changes the rule where it is and leaves `Attributes` that the template drops; another `RuleName` makes another
+rule and removes the former one, as the name is part of the ARN. A failed update puts back what was there.
+`SamplingRateBoost` is ignored. `AWS::XRay::Group` and `AWS::XRay::ResourcePolicy` stay stubs.
+
 ## Not emulated
 
 Floci stores, serves and aggregates traces; it does not analyse them. Insights, trace retrieval

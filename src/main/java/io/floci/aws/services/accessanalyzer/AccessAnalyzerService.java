@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.accessanalyzer.model.Analyzer;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -91,6 +92,27 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
         analyzers.delete(storageKey(region, analyzerName));
     }
 
+    /** Gives the analyzer {@code name} the configuration {@code configuration}, or none for null. */
+    public synchronized void configureAnalyzer(String region, String name, JsonNode configuration) {
+        Analyzer analyzer = new Analyzer(getAnalyzer(region, name));
+        analyzer.setConfiguration(configuration);
+        analyzers.put(storageKey(region, name), analyzer);
+    }
+
+    public synchronized void tagAnalyzer(String region, String name, Map<String, String> tags) {
+        setTags(region, name, TagCommits.with(getAnalyzer(region, name).getTags(), tags));
+    }
+
+    public synchronized void untagAnalyzer(String region, String name, List<String> keys) {
+        setTags(region, name, TagCommits.without(getAnalyzer(region, name).getTags(), keys));
+    }
+
+    private void setTags(String region, String name, Map<String, String> tags) {
+        Analyzer analyzer = new Analyzer(getAnalyzer(region, name));
+        analyzer.setTags(tags);
+        analyzers.put(storageKey(region, name), analyzer);
+    }
+
     @Override
     public String namespace() {
         return "access-analyzer";
@@ -105,8 +127,8 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
     /**
      * The tags of the analyzer whose ARN is {@code arn}, in the request's account, where the handlers read: an ARN of
      * another account names none. Read in place under the Region the ARN names and the analyzer's name, an analyzer
-     * stored before storage was account-aware included, and matched on the whole ARN. An analyzer's tags are set
-     * when it is created, before it is stored, and never change.
+     * stored before storage was account-aware included, and matched on the whole ARN. A change of an analyzer's tags
+     * stores another analyzer, so the tags of one that is read never change.
      */
     @Override
     public Map<String, String> storedTags(String arn) {

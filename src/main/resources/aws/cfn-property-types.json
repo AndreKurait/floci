@@ -6,6 +6,7 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::AccessAnalyzer::Analyzer": "AWS::AccessAnalyzer::Analyzer",
     "AWS::AmazonMQ::Broker": "AWS::AmazonMQ::Broker",
     "AWS::AmazonMQ::Configuration": "AWS::AmazonMQ::Configuration",
     "AWS::Athena::DataCatalog": "AWS::Athena::DataCatalog",
@@ -30,6 +31,7 @@
     "AWS::Config::ConfigurationRecorder": "AWS::Config::ConfigurationRecorder",
     "AWS::Config::ConformancePack": "AWS::Config::ConformancePack",
     "AWS::Config::DeliveryChannel": "AWS::Config::DeliveryChannel",
+    "AWS::DLM::LifecyclePolicy": "AWS::DLM::LifecyclePolicy",
     "AWS::DSQL::Cluster": "AWS::DSQL::Cluster",
     "AWS::DocDB::DBCluster": "AWS::DocDB::DBCluster",
     "AWS::DocDB::DBClusterParameterGroup": "AWS::DocDB::DBClusterParameterGroup",
@@ -103,9 +105,191 @@
     "AWS::SES::ConfigurationSetEventDestination": "AWS::SES::ConfigurationSetEventDestination",
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
-    "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync"
+    "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
+    "AWS::XRay::SamplingRule": "AWS::XRay::SamplingRule"
   },
   "shapes": {
+    "AWS::AccessAnalyzer::Analyzer": {
+      "type": "structure",
+      "members": {
+        "AnalyzerName": "AWS::AccessAnalyzer::Analyzer.AnalyzerName",
+        "ArchiveRules": "AWS::AccessAnalyzer::Analyzer.ArchiveRules",
+        "Arn": "AWS::AccessAnalyzer::Analyzer.Arn",
+        "Tags": "AWS::AccessAnalyzer::Analyzer.Tags",
+        "Type": "AWS::AccessAnalyzer::Analyzer.Type",
+        "AnalyzerConfiguration": "AWS::AccessAnalyzer::Analyzer.AnalyzerConfiguration"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::AccessAnalyzer::Analyzer.AnalyzerConfiguration": {
+      "type": "structure",
+      "members": {
+        "UnusedAccessConfiguration": "AWS::AccessAnalyzer::Analyzer/UnusedAccessConfiguration",
+        "InternalAccessConfiguration": "AWS::AccessAnalyzer::Analyzer/InternalAccessConfiguration"
+      }
+    },
+    "AWS::AccessAnalyzer::Analyzer.AnalyzerName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::AccessAnalyzer::Analyzer.ArchiveRules": {
+      "type": "list",
+      "member": "AWS::AccessAnalyzer::Analyzer/ArchiveRule"
+    },
+    "AWS::AccessAnalyzer::Analyzer.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1600,
+      "pattern": "^arn:[^:]+:access-analyzer(-beta|-gamma)?:[^:]*:[^:]*:analyzer/.+$"
+    },
+    "AWS::AccessAnalyzer::Analyzer.Tags": {
+      "type": "list",
+      "member": "AWS::AccessAnalyzer::Analyzer/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::AccessAnalyzer::Analyzer.Type": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::AccessAnalyzer::Analyzer/AnalysisRuleCriteria": {
+      "type": "structure",
+      "members": {
+        "AccountIds": "AWS::AccessAnalyzer::Analyzer/AnalysisRuleCriteria.AccountIds",
+        "ResourceTags": "AWS::AccessAnalyzer::Analyzer/AnalysisRuleCriteria.ResourceTags"
+      }
+    },
+    "AWS::AccessAnalyzer::Analyzer/AnalysisRuleCriteria.AccountIds": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AccessAnalyzer::Analyzer/AnalysisRuleCriteria.ResourceTags": {
+      "type": "list",
+      "member": "AWS::AccessAnalyzer::Analyzer/Tags"
+    },
+    "AWS::AccessAnalyzer::Analyzer/ArchiveRule": {
+      "type": "structure",
+      "members": {
+        "Filter": "AWS::AccessAnalyzer::Analyzer/ArchiveRule.Filter",
+        "RuleName": "String"
+      },
+      "required": [
+        "Filter",
+        "RuleName"
+      ]
+    },
+    "AWS::AccessAnalyzer::Analyzer/ArchiveRule.Filter": {
+      "type": "list",
+      "member": "AWS::AccessAnalyzer::Analyzer/Filter",
+      "minItems": 1
+    },
+    "AWS::AccessAnalyzer::Analyzer/Filter": {
+      "type": "structure",
+      "members": {
+        "Contains": "AWS::AccessAnalyzer::Analyzer/Filter.Contains",
+        "Eq": "AWS::AccessAnalyzer::Analyzer/Filter.Eq",
+        "Exists": "Boolean",
+        "Property": "String",
+        "Neq": "AWS::AccessAnalyzer::Analyzer/Filter.Neq"
+      },
+      "required": [
+        "Property"
+      ]
+    },
+    "AWS::AccessAnalyzer::Analyzer/Filter.Contains": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AccessAnalyzer::Analyzer/Filter.Eq": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AccessAnalyzer::Analyzer/Filter.Neq": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria": {
+      "type": "structure",
+      "members": {
+        "AccountIds": "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria.AccountIds",
+        "ResourceArns": "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria.ResourceArns",
+        "ResourceTypes": "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria.ResourceTypes"
+      }
+    },
+    "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria.AccountIds": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria.ResourceArns": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria.ResourceTypes": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AccessAnalyzer::Analyzer/InternalAccessConfiguration": {
+      "type": "structure",
+      "members": {
+        "InternalAccessAnalysisRule": "AWS::AccessAnalyzer::Analyzer/InternalAccessConfiguration.InternalAccessAnalysisRule"
+      }
+    },
+    "AWS::AccessAnalyzer::Analyzer/InternalAccessConfiguration.InternalAccessAnalysisRule": {
+      "type": "structure",
+      "members": {
+        "Inclusions": "AWS::AccessAnalyzer::Analyzer/InternalAccessConfiguration.InternalAccessAnalysisRule.Inclusions"
+      }
+    },
+    "AWS::AccessAnalyzer::Analyzer/InternalAccessConfiguration.InternalAccessAnalysisRule.Inclusions": {
+      "type": "list",
+      "member": "AWS::AccessAnalyzer::Analyzer/InternalAccessAnalysisRuleCriteria"
+    },
+    "AWS::AccessAnalyzer::Analyzer/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AccessAnalyzer::Analyzer/Tag.Key",
+        "Value": "AWS::AccessAnalyzer::Analyzer/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::AccessAnalyzer::Analyzer/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 127
+    },
+    "AWS::AccessAnalyzer::Analyzer/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 255
+    },
+    "AWS::AccessAnalyzer::Analyzer/Tags": {
+      "type": "list",
+      "member": "AWS::AccessAnalyzer::Analyzer/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AccessAnalyzer::Analyzer/UnusedAccessConfiguration": {
+      "type": "structure",
+      "members": {
+        "UnusedAccessAge": "Integer",
+        "AnalysisRule": "AWS::AccessAnalyzer::Analyzer/UnusedAccessConfiguration.AnalysisRule"
+      }
+    },
+    "AWS::AccessAnalyzer::Analyzer/UnusedAccessConfiguration.AnalysisRule": {
+      "type": "structure",
+      "members": {
+        "Exclusions": "AWS::AccessAnalyzer::Analyzer/UnusedAccessConfiguration.AnalysisRule.Exclusions"
+      }
+    },
+    "AWS::AccessAnalyzer::Analyzer/UnusedAccessConfiguration.AnalysisRule.Exclusions": {
+      "type": "list",
+      "member": "AWS::AccessAnalyzer::Analyzer/AnalysisRuleCriteria"
+    },
     "AWS::AmazonMQ::Broker": {
       "type": "structure",
       "members": {
@@ -2506,6 +2690,411 @@
       "members": {
         "DeliveryFrequency": "String"
       }
+    },
+    "AWS::DLM::LifecyclePolicy": {
+      "type": "structure",
+      "members": {
+        "CreateInterval": "Integer",
+        "Description": "String",
+        "ExtendDeletion": "Boolean",
+        "Exclusions": "AWS::DLM::LifecyclePolicy/Exclusions",
+        "RetainInterval": "Integer",
+        "ExecutionRoleArn": "String",
+        "DefaultPolicy": "String",
+        "PolicyClass": "String",
+        "CrossRegionCopyConfiguration": "AWS::DLM::LifecyclePolicy/CrossRegionCopyConfiguration",
+        "State": "String",
+        "CrossRegionCopyTargets": "AWS::DLM::LifecyclePolicy/CrossRegionCopyTargets",
+        "PolicyDetails": "AWS::DLM::LifecyclePolicy/PolicyDetails",
+        "PolicyId": "String",
+        "Arn": "AWS::DLM::LifecyclePolicy.Arn",
+        "Tags": "AWS::DLM::LifecyclePolicy.Tags",
+        "CopyTags": "Boolean"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy.Arn": {
+      "type": "string",
+      "pattern": "^arn:.*"
+    },
+    "AWS::DLM::LifecyclePolicy.Tags": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Action": {
+      "type": "structure",
+      "members": {
+        "CrossRegionCopy": "AWS::DLM::LifecyclePolicy/Action.CrossRegionCopy",
+        "Name": "String"
+      },
+      "required": [
+        "CrossRegionCopy",
+        "Name"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/Action.CrossRegionCopy": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/CrossRegionCopyAction",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/ArchiveRetainRule": {
+      "type": "structure",
+      "members": {
+        "RetentionArchiveTier": "AWS::DLM::LifecyclePolicy/RetentionArchiveTier"
+      },
+      "required": [
+        "RetentionArchiveTier"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/ArchiveRule": {
+      "type": "structure",
+      "members": {
+        "RetainRule": "AWS::DLM::LifecyclePolicy/ArchiveRetainRule"
+      },
+      "required": [
+        "RetainRule"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/CopyInterval": {
+      "type": "structure",
+      "members": {
+        "Interval": "Integer",
+        "IntervalUnit": "String"
+      },
+      "required": [
+        "Interval",
+        "IntervalUnit"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/CreateRule": {
+      "type": "structure",
+      "members": {
+        "IntervalUnit": "String",
+        "Scripts": "AWS::DLM::LifecyclePolicy/CreateRule.Scripts",
+        "Times": "AWS::DLM::LifecyclePolicy/CreateRule.Times",
+        "CronExpression": "String",
+        "Interval": "Integer",
+        "Location": "String"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/CreateRule.Scripts": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Script",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/CreateRule.Times": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyAction": {
+      "type": "structure",
+      "members": {
+        "Target": "String",
+        "EncryptionConfiguration": "AWS::DLM::LifecyclePolicy/EncryptionConfiguration",
+        "RetainRule": "AWS::DLM::LifecyclePolicy/CrossRegionCopyRetainRule"
+      },
+      "required": [
+        "Target",
+        "EncryptionConfiguration"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyConfiguration": {
+      "type": "structure",
+      "members": {
+        "CopyInterval": "AWS::DLM::LifecyclePolicy/CopyInterval",
+        "Destinations": "AWS::DLM::LifecyclePolicy/CrossRegionCopyConfiguration.Destinations"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyConfiguration.Destinations": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/CrossRegionCopyTarget",
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyDeprecateRule": {
+      "type": "structure",
+      "members": {
+        "IntervalUnit": "String",
+        "Interval": "Integer"
+      },
+      "required": [
+        "IntervalUnit",
+        "Interval"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyRetainRule": {
+      "type": "structure",
+      "members": {
+        "IntervalUnit": "String",
+        "Interval": "Integer"
+      },
+      "required": [
+        "IntervalUnit",
+        "Interval"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyRule": {
+      "type": "structure",
+      "members": {
+        "TargetRegion": "String",
+        "Target": "String",
+        "DeprecateRule": "AWS::DLM::LifecyclePolicy/CrossRegionCopyDeprecateRule",
+        "Encrypted": "Boolean",
+        "CmkArn": "String",
+        "RetainRule": "AWS::DLM::LifecyclePolicy/CrossRegionCopyRetainRule",
+        "CopyTags": "Boolean"
+      },
+      "required": [
+        "Encrypted"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyTarget": {
+      "type": "structure",
+      "members": {
+        "TargetRegion": "String"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/CrossRegionCopyTargets": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/CrossRegionCopyTarget",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/DeprecateRule": {
+      "type": "structure",
+      "members": {
+        "IntervalUnit": "String",
+        "Count": "Integer",
+        "Interval": "Integer"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "Encrypted": "Boolean",
+        "CmkArn": "String"
+      },
+      "required": [
+        "Encrypted"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/EventParameters": {
+      "type": "structure",
+      "members": {
+        "DescriptionRegex": "String",
+        "EventType": "String",
+        "SnapshotOwner": "AWS::DLM::LifecyclePolicy/EventParameters.SnapshotOwner"
+      },
+      "required": [
+        "EventType",
+        "SnapshotOwner"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/EventParameters.SnapshotOwner": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/EventSource": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Parameters": "AWS::DLM::LifecyclePolicy/EventParameters"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::DLM::LifecyclePolicy/ExcludeVolumeTypesList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Exclusions": {
+      "type": "structure",
+      "members": {
+        "ExcludeTags": "AWS::DLM::LifecyclePolicy/Exclusions.ExcludeTags",
+        "ExcludeVolumeTypes": "AWS::DLM::LifecyclePolicy/ExcludeVolumeTypesList",
+        "ExcludeBootVolumes": "Boolean"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/Exclusions.ExcludeTags": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/FastRestoreRule": {
+      "type": "structure",
+      "members": {
+        "IntervalUnit": "String",
+        "Count": "Integer",
+        "AvailabilityZones": "AWS::DLM::LifecyclePolicy/FastRestoreRule.AvailabilityZones",
+        "AvailabilityZoneIds": "AWS::DLM::LifecyclePolicy/FastRestoreRule.AvailabilityZoneIds",
+        "Interval": "Integer"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/FastRestoreRule.AvailabilityZoneIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/FastRestoreRule.AvailabilityZones": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Parameters": {
+      "type": "structure",
+      "members": {
+        "ExcludeBootVolume": "Boolean",
+        "NoReboot": "Boolean",
+        "ExcludeDataVolumeTags": "AWS::DLM::LifecyclePolicy/Parameters.ExcludeDataVolumeTags"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/Parameters.ExcludeDataVolumeTags": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/PolicyDetails": {
+      "type": "structure",
+      "members": {
+        "PolicyLanguage": "String",
+        "ResourceTypes": "AWS::DLM::LifecyclePolicy/PolicyDetails.ResourceTypes",
+        "Schedules": "AWS::DLM::LifecyclePolicy/PolicyDetails.Schedules",
+        "PolicyType": "String",
+        "CreateInterval": "Integer",
+        "Parameters": "AWS::DLM::LifecyclePolicy/Parameters",
+        "ExtendDeletion": "Boolean",
+        "Exclusions": "AWS::DLM::LifecyclePolicy/Exclusions",
+        "Actions": "AWS::DLM::LifecyclePolicy/PolicyDetails.Actions",
+        "ResourceType": "String",
+        "RetainInterval": "Integer",
+        "EventSource": "AWS::DLM::LifecyclePolicy/EventSource",
+        "CrossRegionCopyTargets": "AWS::DLM::LifecyclePolicy/CrossRegionCopyTargets",
+        "CrossRegionCopyConfiguration": "AWS::DLM::LifecyclePolicy/CrossRegionCopyConfiguration",
+        "TargetTags": "AWS::DLM::LifecyclePolicy/PolicyDetails.TargetTags",
+        "ResourceLocations": "AWS::DLM::LifecyclePolicy/PolicyDetails.ResourceLocations",
+        "CopyTags": "Boolean"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/PolicyDetails.Actions": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Action",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/PolicyDetails.ResourceLocations": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/PolicyDetails.ResourceTypes": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/PolicyDetails.Schedules": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Schedule",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/PolicyDetails.TargetTags": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/RetainRule": {
+      "type": "structure",
+      "members": {
+        "IntervalUnit": "String",
+        "Count": "Integer",
+        "Interval": "Integer"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/RetentionArchiveTier": {
+      "type": "structure",
+      "members": {
+        "IntervalUnit": "String",
+        "Count": "Integer",
+        "Interval": "Integer"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/Schedule": {
+      "type": "structure",
+      "members": {
+        "ShareRules": "AWS::DLM::LifecyclePolicy/Schedule.ShareRules",
+        "DeprecateRule": "AWS::DLM::LifecyclePolicy/DeprecateRule",
+        "TagsToAdd": "AWS::DLM::LifecyclePolicy/Schedule.TagsToAdd",
+        "CreateRule": "AWS::DLM::LifecyclePolicy/CreateRule",
+        "VariableTags": "AWS::DLM::LifecyclePolicy/Schedule.VariableTags",
+        "FastRestoreRule": "AWS::DLM::LifecyclePolicy/FastRestoreRule",
+        "ArchiveRule": "AWS::DLM::LifecyclePolicy/ArchiveRule",
+        "RetainRule": "AWS::DLM::LifecyclePolicy/RetainRule",
+        "CrossRegionCopyRules": "AWS::DLM::LifecyclePolicy/Schedule.CrossRegionCopyRules",
+        "Name": "String",
+        "CopyTags": "Boolean"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/Schedule.CrossRegionCopyRules": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/CrossRegionCopyRule",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Schedule.ShareRules": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/ShareRule",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Schedule.TagsToAdd": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Schedule.VariableTags": {
+      "type": "list",
+      "member": "AWS::DLM::LifecyclePolicy/Tag",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Script": {
+      "type": "structure",
+      "members": {
+        "ExecutionHandlerService": "String",
+        "ExecutionTimeout": "Integer",
+        "Stages": "AWS::DLM::LifecyclePolicy/Script.Stages",
+        "ExecutionHandler": "String",
+        "MaximumRetryCount": "Integer",
+        "ExecuteOperationOnScriptFailure": "Boolean"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/Script.Stages": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/ShareRule": {
+      "type": "structure",
+      "members": {
+        "TargetAccounts": "AWS::DLM::LifecyclePolicy/ShareRule.TargetAccounts",
+        "UnshareIntervalUnit": "String",
+        "UnshareInterval": "Integer"
+      }
+    },
+    "AWS::DLM::LifecyclePolicy/ShareRule.TargetAccounts": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": false
+    },
+    "AWS::DLM::LifecyclePolicy/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
     },
     "AWS::DSQL::Cluster": {
       "type": "structure",
@@ -12056,6 +12645,163 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64
+    },
+    "AWS::XRay::SamplingRule": {
+      "type": "structure",
+      "members": {
+        "SamplingRule": "AWS::XRay::SamplingRule/SamplingRule",
+        "SamplingRuleRecord": "AWS::XRay::SamplingRule/SamplingRuleRecord",
+        "SamplingRuleUpdate": "AWS::XRay::SamplingRule/SamplingRuleUpdate",
+        "RuleARN": "AWS::XRay::SamplingRule/RuleARN",
+        "RuleName": "AWS::XRay::SamplingRule/RuleName",
+        "Tags": "AWS::XRay::SamplingRule/Tags"
+      }
+    },
+    "AWS::XRay::SamplingRule/RuleARN": {
+      "type": "string"
+    },
+    "AWS::XRay::SamplingRule/RuleName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "AWS::XRay::SamplingRule/SamplingRateBoost": {
+      "type": "structure",
+      "members": {
+        "MaxRate": "Double",
+        "CooldownWindowMinutes": "Integer"
+      },
+      "required": [
+        "MaxRate",
+        "CooldownWindowMinutes"
+      ]
+    },
+    "AWS::XRay::SamplingRule/SamplingRule": {
+      "type": "structure",
+      "members": {
+        "Attributes": "AWS::XRay::SamplingRule/SamplingRule.Attributes",
+        "FixedRate": "Double",
+        "Host": "AWS::XRay::SamplingRule/SamplingRule.Host",
+        "HTTPMethod": "AWS::XRay::SamplingRule/SamplingRule.HTTPMethod",
+        "Priority": "Integer",
+        "ReservoirSize": "Integer",
+        "ResourceARN": "AWS::XRay::SamplingRule/SamplingRule.ResourceARN",
+        "RuleARN": "AWS::XRay::SamplingRule/RuleARN",
+        "RuleName": "AWS::XRay::SamplingRule/RuleName",
+        "ServiceName": "AWS::XRay::SamplingRule/SamplingRule.ServiceName",
+        "ServiceType": "AWS::XRay::SamplingRule/SamplingRule.ServiceType",
+        "URLPath": "AWS::XRay::SamplingRule/SamplingRule.URLPath",
+        "Version": "Integer",
+        "SamplingRateBoost": "AWS::XRay::SamplingRule/SamplingRateBoost"
+      },
+      "required": [
+        "FixedRate",
+        "Host",
+        "HTTPMethod",
+        "Priority",
+        "ReservoirSize",
+        "ResourceARN",
+        "ServiceName",
+        "ServiceType",
+        "URLPath"
+      ]
+    },
+    "AWS::XRay::SamplingRule/SamplingRule.Attributes": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::XRay::SamplingRule/SamplingRule.HTTPMethod": {
+      "type": "string",
+      "maxLength": 10
+    },
+    "AWS::XRay::SamplingRule/SamplingRule.Host": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::XRay::SamplingRule/SamplingRule.ResourceARN": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "AWS::XRay::SamplingRule/SamplingRule.ServiceName": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::XRay::SamplingRule/SamplingRule.ServiceType": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::XRay::SamplingRule/SamplingRule.URLPath": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleRecord": {
+      "type": "structure",
+      "members": {
+        "CreatedAt": "String",
+        "ModifiedAt": "String",
+        "SamplingRule": "AWS::XRay::SamplingRule/SamplingRule"
+      }
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate": {
+      "type": "structure",
+      "members": {
+        "Attributes": "AWS::XRay::SamplingRule/SamplingRuleUpdate.Attributes",
+        "FixedRate": "Double",
+        "Host": "AWS::XRay::SamplingRule/SamplingRuleUpdate.Host",
+        "HTTPMethod": "AWS::XRay::SamplingRule/SamplingRuleUpdate.HTTPMethod",
+        "Priority": "Integer",
+        "ReservoirSize": "Integer",
+        "ResourceARN": "AWS::XRay::SamplingRule/SamplingRuleUpdate.ResourceARN",
+        "RuleARN": "AWS::XRay::SamplingRule/RuleARN",
+        "RuleName": "AWS::XRay::SamplingRule/RuleName",
+        "ServiceName": "AWS::XRay::SamplingRule/SamplingRuleUpdate.ServiceName",
+        "ServiceType": "AWS::XRay::SamplingRule/SamplingRuleUpdate.ServiceType",
+        "URLPath": "AWS::XRay::SamplingRule/SamplingRuleUpdate.URLPath",
+        "SamplingRateBoost": "AWS::XRay::SamplingRule/SamplingRateBoost"
+      }
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate.Attributes": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate.HTTPMethod": {
+      "type": "string",
+      "maxLength": 10
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate.Host": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate.ResourceARN": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate.ServiceName": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate.ServiceType": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::XRay::SamplingRule/SamplingRuleUpdate.URLPath": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::XRay::SamplingRule/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::XRay::SamplingRule/Tags": {
+      "type": "list",
+      "member": "AWS::XRay::SamplingRule/Tag"
     },
     "Boolean": {
       "type": "boolean"

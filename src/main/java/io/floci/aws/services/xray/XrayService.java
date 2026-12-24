@@ -461,6 +461,7 @@ public class XrayService implements Resettable {
         Integer priority = update.has("Priority") ? requiredInt(update, "Priority") : null;
         Double fixedRate = update.has("FixedRate") ? requiredRate(update, "FixedRate") : null;
         Integer reservoirSize = update.has("ReservoirSize") ? requiredInt(update, "ReservoirSize") : null;
+        String resourceArn = update.has("ResourceARN") ? requiredText(update, "ResourceARN") : null;
         Map<String, String> attributes =
                 update.has("Attributes") ? optionalStringMap(update, "Attributes") : null;
         Map<String, String> matchers = new LinkedHashMap<>();
@@ -480,6 +481,9 @@ public class XrayService implements Resettable {
         if (reservoirSize != null) {
             updated.setReservoirSize(reservoirSize);
         }
+        if (resourceArn != null) {
+            updated.setResourceArn(resourceArn);
+        }
         matchers.forEach((member, value) -> setMatcher(updated, member, value));
         if (attributes != null) {
             updated.setAttributes(attributes);
@@ -487,6 +491,15 @@ public class XrayService implements Resettable {
         updated.setModifiedAt(Instant.now().getEpochSecond());
         rules.put(storageKey(region, updated.getRuleName()), updated);
         return updated;
+    }
+
+    /** Puts back {@code former}, the rule as it was before an update, with the tags it has now. */
+    public void restoreSamplingRule(SamplingRule former, String region) {
+        synchronized (lockFor(region)) {
+            String key = storageKey(region, former.getRuleName());
+            rules.get(key).ifPresent(current -> former.setTags(current.copy().getTags()));
+            rules.put(key, former);
+        }
     }
 
     /** The stored rule an update names, refusing the synthesised Default one it cannot change. */
@@ -610,7 +623,7 @@ public class XrayService implements Resettable {
     }
 
     /** The tags IAM reads for the sampling rule an ARN names, in the ARN's own account and Region. */
-    Map<String, String> storedTags(String arn) {
+    public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
             return Map.of();
         }

@@ -15,6 +15,10 @@
     "Principal",
     "SourceAccount"
   ],
+  "AWS::AccessAnalyzer::Analyzer": [
+    "AnalyzerName",
+    "Type"
+  ],
   "AWS::AmazonMQ::Broker": [
     "AuthenticationStrategy",
     "BrokerName",
@@ -473,6 +477,9 @@
   ],
   "AWS::Config::DeliveryChannel": [
     "Name"
+  ],
+  "AWS::DLM::LifecyclePolicy": [
+    "PolicyClass"
   ],
   "AWS::DSQL::Cluster": [
     "Source"
@@ -1859,5 +1866,8 @@
   "AWS::WAFv2::WebACLAssociation": [
     "ResourceArn",
     "WebACLArn"
+  ],
+  "AWS::XRay::SamplingRule": [
+    "SamplingRule/Version"
   ]
 }

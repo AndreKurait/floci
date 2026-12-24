@@ -97,6 +97,7 @@ class CfnRoleRequestsTest {
             AWS::Cognito::UserPoolGroup | {"RoleArn":"@a"} | a
             AWS::Config::ConfigurationAggregator | {"OrganizationAggregationSource":{"RoleArn":"@a"}} | a>config
             AWS::Config::ConfigurationRecorder | {"RoleARN":"@a"} | a>config
+            AWS::DLM::LifecyclePolicy | {"ExecutionRoleArn":"@a"} | a>dlm
             AWS::EC2::FlowLog | {"DeliverLogsPermissionArn":"@a"} | a>vpc-flow-logs
             AWS::EC2::LaunchTemplate | {"LaunchTemplateData":{"IamInstanceProfile":{"Arn":"%1$s"}}} | launched>ec2
             AWS::ECR::PullThroughCacheRule | {"CustomRoleArn":"@a","UpstreamRoleArn":"@b"} | a>ecr b>ecr

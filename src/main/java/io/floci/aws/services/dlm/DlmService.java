@@ -196,6 +196,12 @@ public class DlmService implements Resettable, TagHandler {
         return changed ? policy : current;
     }
 
+    /** Puts back {@code former}, the policy as it was before an update, with the tags it has now. */
+    public synchronized void restoreLifecyclePolicy(LifecyclePolicy former, String region) {
+        former.setTags(getLifecyclePolicy(former.getPolicyId(), region).getTags());
+        policies.put(storageKey(region, former.getPolicyId()), former);
+    }
+
     public synchronized void deleteLifecyclePolicy(String policyId, String region) {
         getLifecyclePolicy(policyId, region);
         policies.delete(storageKey(region, policyId));

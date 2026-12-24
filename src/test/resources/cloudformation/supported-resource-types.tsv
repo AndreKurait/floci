@@ -1,5 +1,6 @@
 AWS::ACMPCA::CertificateAuthority	AcmPcaCfnProvisioner
 AWS::ACMPCA::Permission	AcmPcaPermissionCfnProvisioner
+AWS::AccessAnalyzer::Analyzer	AccessAnalyzerCfnProvisioner
 AWS::AmazonMQ::Broker	AmazonMqCfnProvisioner
 AWS::AmazonMQ::Configuration	AmazonMqCfnProvisioner
 AWS::ApiGateway::Account	ApiGatewayAccountCfnProvisioner
@@ -121,6 +122,7 @@ AWS::Config::ConfigurationAggregator	ConfigServiceCfnProvisioner
 AWS::Config::ConfigurationRecorder	ConfigServiceCfnProvisioner
 AWS::Config::ConformancePack	ConfigServiceCfnProvisioner
 AWS::Config::DeliveryChannel	ConfigServiceCfnProvisioner
+AWS::DLM::LifecyclePolicy	DlmCfnProvisioner
 AWS::DSQL::Cluster	DsqlCfnProvisioner
 AWS::DocDB::DBCluster	DocDbCfnProvisioner
 AWS::DocDB::DBClusterParameterGroup	RdsFamilyGroupCfnProvisioner
@@ -402,4 +404,5 @@ AWS::WAFv2::RegexPatternSet	WafV2RuleGroupCfnProvisioner
 AWS::WAFv2::RuleGroup	WafV2RuleGroupCfnProvisioner
 AWS::WAFv2::WebACL	WafV2CfnProvisioner
 AWS::WAFv2::WebACLAssociation	WafV2CfnProvisioner
+AWS::XRay::SamplingRule	XrayCfnProvisioner
 Custom::DynamoDBReplica	DynamoDbCfnProvisioner

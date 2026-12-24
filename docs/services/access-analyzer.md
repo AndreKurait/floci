@@ -32,6 +32,13 @@ Use `maxResults` and `nextToken` query parameters to page through findings. The 
 
 These are basic syntax and grammar checks, not the full AWS policy analyzer. Floci does not validate action existence, service-specific resource or condition semantics, or security best practices. An empty findings list only means that the implemented checks found no issue. Accepted `locale` values currently return English explanations. These limits also apply when a resource type is supplied.
 
+## CloudFormation
+
+A stack makes [`AWS::AccessAnalyzer::Analyzer`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-accessanalyzer-analyzer.html) and names it after the
+stack and the resource when the template has no `AnalyzerName`. An update changes `AnalyzerConfiguration` and `Tags`
+where the analyzer is, leaves a configuration that the template drops, and a failed one puts back what was there. The
+quotas of the API count for a stack, too. `ArchiveRules` are ignored, as Floci makes no findings to archive.
+
 ## AWS-compatible failures
 
 Analyzer names, types, tags, pagination, duplicate names, and local analyzer quotas are validated. Floci returns `ValidationException`, `ConflictException`, `ResourceNotFoundException`, and `ServiceQuotaExceededException` for deterministic conditions represented by local state.

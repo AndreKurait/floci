@@ -55,6 +55,7 @@ FETCH_TIMEOUT_SECONDS = 60
 # The resource types whose provisioners read their properties through CfnPropertyTypes, or whose properties are
 # converted to their schema's types when an update is compared (CfnPropertyCoercion).
 RESOURCE_TYPES = [
+    'AWS::AccessAnalyzer::Analyzer',
     'AWS::AmazonMQ::Broker',
     'AWS::AmazonMQ::Configuration',
     'AWS::Athena::DataCatalog',
@@ -79,6 +80,7 @@ RESOURCE_TYPES = [
     'AWS::Config::ConfigurationRecorder',
     'AWS::Config::ConformancePack',
     'AWS::Config::DeliveryChannel',
+    'AWS::DLM::LifecyclePolicy',
     'AWS::DSQL::Cluster',
     'AWS::DocDB::DBCluster',
     'AWS::DocDB::DBClusterParameterGroup',
@@ -153,6 +155,7 @@ RESOURCE_TYPES = [
     'AWS::SQS::QueuePolicy',
     'AWS::SSM::PatchBaseline',
     'AWS::SSM::ResourceDataSync',
+    'AWS::XRay::SamplingRule',
 ]
 
 # The shared shape each unconstrained scalar body is written as, inline; a definition keeps its own name.
