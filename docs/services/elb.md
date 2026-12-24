@@ -401,9 +401,9 @@ load balancer's frontends.
 
 `alb` target-type declarations do not implement NLB-to-ALB chaining. Use the HTTP, HTTPS,
 TCP or TLS rows for local routing. Do not use a successful registration alone as evidence of
-backend TLS, UDP, or NLB target-type compatibility. Unsupported transports are not consistently
-rejected by the management API: clients can instead see failed TLS handshakes or timeouts
-on the listener socket.
+UDP or NLB target-type compatibility. Unsupported transports are not consistently rejected by
+the management API: clients can instead see failed TLS handshakes or timeouts on the listener
+socket.
 
 ### Health checks
 
@@ -753,10 +753,13 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   TLS on) is served too. An HTTPS listener terminates TLS there with its own certificates, and a
   request needs no SNI server name or Host header to reach its load balancer.
 - An NLB TLS listener with a default certificate terminates TLS at these addresses. Each listener
-  selects a certificate from its own list using SNI and forwards the decrypted stream to a TCP
-  target, or encrypted again to a TLS target, without parsing HTTP. A TCP listener still passes
-  encrypted traffic through unchanged.
-  Floci stores `AlpnPolicy` but does not negotiate ALPN.
+  selects a certificate from its own list using SNI and forwards the decrypted stream without
+  parsing HTTP. A target in a TCP target group receives plain bytes. For a TLS target group, Floci
+  opens a TLS connection to the target and, as "The load balancer does not validate these
+  certificates" (Network Load Balancer user guide), accepts a self-signed or expired certificate.
+  When that handshake fails, the client's connection closes and nothing is sent in plain text.
+  A TCP listener still passes encrypted traffic through unchanged. Floci stores `AlpnPolicy` but
+  does not negotiate ALPN.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load

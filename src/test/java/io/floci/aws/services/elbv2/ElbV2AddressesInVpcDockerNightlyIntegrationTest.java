@@ -22,6 +22,7 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.parsetools.RecordParser;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
@@ -31,6 +32,8 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acm.AcmClient;
@@ -137,8 +140,9 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
         assumeTrue(DockerAvailability.answers(dockerClient), "Docker must be available for the addresses-in-VPC check");
     }
 
-    @Test
-    void networkListenerDecryptsTrafficOnlyAtItsVpcAddress() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = ProtocolEnum.class, names = {"TCP", "TLS"})
+    void networkListenerDecryptsTrafficOnlyAtItsVpcAddress(ProtocolEnum targetProtocol) throws Exception {
         List<String> containers = new ArrayList<>();
         String host = "node-" + suffix() + ".example.test";
         CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator()
@@ -149,7 +153,11 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                      ACCOUNT, Region.US_EAST_1)) {
             Subnet subnet = defaultSubnets(ec2).getFirst();
             vpcIds.add(subnet.vpcId());
-            NetServer target = vertx.createNetServer().connectHandler(socket ->
+            NetServerOptions targetOptions = new NetServerOptions();
+            if (targetProtocol == ProtocolEnum.TLS) {
+                ElbV2TlsTargets.selfSigned(targetOptions, "target.example.test");
+            }
+            NetServer target = vertx.createNetServer(targetOptions).connectHandler(socket ->
                     socket.handler(RecordParser.newFixed(4, bytes -> socket.end(bytes)))).listen(0, "127.0.0.1")
                     .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
             List<Executable> cleanup = new ArrayList<>();
@@ -157,7 +165,7 @@ class ElbV2AddressesInVpcDockerNightlyIntegrationTest {
                 String arn = acm.importCertificate(r -> r.certificate(SdkBytes.fromUtf8String(pair.certificatePem()))
                         .privateKey(SdkBytes.fromUtf8String(pair.privateKeyPem()))).certificateArn();
                 cleanup.addFirst(() -> acm.deleteCertificate(r -> r.certificateArn(arn)));
-                String tg = elb.createTargetGroup(r -> r.name("echo-" + suffix()).protocol(ProtocolEnum.TCP)
+                String tg = elb.createTargetGroup(r -> r.name("echo-" + suffix()).protocol(targetProtocol)
                         .port(target.actualPort()).vpcId(subnet.vpcId()).targetType(TargetTypeEnum.IP))
                         .targetGroups().getFirst().targetGroupArn();
                 cleanup.addFirst(() -> elb.deleteTargetGroup(r -> r.targetGroupArn(tg)));

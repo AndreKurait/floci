@@ -1,8 +1,6 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
@@ -12,7 +10,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.UpgradeRejectedException;
@@ -22,7 +19,6 @@ import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.NetSocket;
-import io.vertx.core.net.PemKeyCertOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -343,11 +339,7 @@ class ElbV2BackendTlsIntegrationTest {
     private NetServer slowPeer(boolean tls, boolean handshake) throws Exception {
         NetServerOptions options = new NetServerOptions();
         if (tls) {
-            CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
-                    .generateSelfSignedCertificate("backend.example.test", List.of(), KeyAlgorithm.RSA_2048);
-            options.setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
-                    .setCertValue(Buffer.buffer(certificate.certificatePem()))
-                    .setKeyValue(Buffer.buffer(certificate.privateKeyPem())));
+            ElbV2TlsTargets.selfSigned(options, "backend.example.test");
         }
         List<NetSocket> connections = new CopyOnWriteArrayList<>();
         List<Long> timers = new CopyOnWriteArrayList<>();
@@ -410,11 +402,7 @@ class ElbV2BackendTlsIntegrationTest {
     private HttpServer backend(boolean tls) throws Exception {
         HttpServerOptions options = new HttpServerOptions();
         if (tls) {
-            CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
-                    .generateSelfSignedCertificate("backend.example.test", List.of(), KeyAlgorithm.RSA_2048);
-            options.setSsl(true).setKeyCertOptions(new PemKeyCertOptions()
-                    .setCertValue(Buffer.buffer(certificate.certificatePem()))
-                    .setKeyValue(Buffer.buffer(certificate.privateKeyPem())));
+            ElbV2TlsTargets.selfSigned(options, "backend.example.test");
         }
         HttpServer backend = vertx.createHttpServer(options).requestHandler(request -> {
             if ("/health".equals(request.path())) {
