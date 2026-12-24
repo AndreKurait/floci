@@ -112,7 +112,8 @@ class IamIntegrationTest {
                     startsWith("ASIA"))
             .body("AssumeRoleResponse.AssumeRoleResult.Credentials.SecretAccessKey", notNullValue())
             .body("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken", notNullValue())
-            .body("AssumeRoleResponse.AssumeRoleResult.Credentials.Expiration", notNullValue())
+            .body("AssumeRoleResponse.AssumeRoleResult.Credentials.Expiration",
+                    matchesPattern("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ"))
             .body("AssumeRoleResponse.AssumeRoleResult.AssumedRoleUser.Arn",
                     containsString("assumed-role/StsAssumeTestRole/test-session"));
     }
