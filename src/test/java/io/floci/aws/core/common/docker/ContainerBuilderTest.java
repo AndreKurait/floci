@@ -1,9 +1,11 @@
 package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.VersionCmd;
 import com.github.dockerjava.api.model.DeviceRequest;
 import com.github.dockerjava.api.model.HealthCheck;
+import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Version;
 import com.github.dockerjava.api.model.VersionComponent;
 import com.github.dockerjava.api.model.VersionPlatform;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.RecordComponent;
@@ -219,6 +222,39 @@ class ContainerBuilderTest {
         assertEquals(List.of("host.docker.internal:host-gateway"), first.extraHosts());
         assertEquals(first.extraHosts(), second.extraHosts());
         verify(fixture.dockerClient, times(1)).versionCmd();
+    }
+
+    /** Docker waits for a container's bridge port since version 28, the first that refuses these settings, too. */
+    @ParameterizedTest
+    @CsvSource({
+            "Docker Engine - Community, 1.41, name=cgroupns, , true",
+            "Docker Engine - Community, 1.44, name=cgroupns, own-network, true",
+            "Docker Engine - Community, 1.47, name=cgroupns, bridge, true",
+            "Docker Engine - Community, 1.48, name=cgroupns, own-network, false",
+            "Docker Engine - Community, 1.44, name=rootless, own-network, false",
+            "Docker Engine - Community, 1.44, name=userns, own-network, false",
+            "Podman Engine, 1.41, name=cgroupns, own-network, false",
+            "Docker Engine - Community, 1.44, name=cgroupns, host, false",
+            "Docker Engine - Community, 1.44, name=cgroupns, none, false",
+            "Docker Engine - Community, 1.44, name=cgroupns, container:helper, false"})
+    void withQuickArpRetries_appliesWhereAContainerStartsBeforeItsBridgePortForwards(
+            String engine, String apiVersion, String security, String networkMode, boolean applies) {
+        TestFixture fixture = new TestFixture();
+        stubDaemonVersion(fixture.dockerClient, engine, List.of());
+        when(fixture.dockerClient.versionCmd().exec().getApiVersion()).thenReturn(apiVersion);
+        InfoCmd infoCmd = mock(InfoCmd.class);
+        Info info = mock(Info.class);
+        when(fixture.dockerClient.infoCmd()).thenReturn(infoCmd);
+        when(infoCmd.exec()).thenReturn(info);
+        when(info.getSecurityOptions()).thenReturn(List.of("name=seccomp,profile=builtin", security));
+
+        ContainerSpec spec = fixture.builder.newContainer("alpine")
+                .withNetworkMode(networkMode)
+                .withQuickArpRetries()
+                .build();
+
+        assertEquals(applies ? Map.of("net.ipv4.neigh.eth0.retrans_time_ms", "50",
+                "net.ipv4.neigh.eth0.mcast_solicit", "60") : Map.of(), spec.linuxOptions().networkSysctls());
     }
 
     @Test
