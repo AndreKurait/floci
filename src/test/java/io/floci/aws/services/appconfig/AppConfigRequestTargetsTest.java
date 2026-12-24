@@ -76,20 +76,23 @@ class AppConfigRequestTargetsTest {
     @Test
     void missingSelectionCannotBecomeANewTargetDuringTheRequest() {
         String app = service.createApplication(Map.of("Name", "orders")).getId();
-        assertEquals("Environment not found", assertThrows(AwsException.class,
+        String missing = "Environment with Application Id " + app
+                + " and Environment Id production could not be found for account 000000000000.";
+        assertEquals(missing, assertThrows(AwsException.class,
                 () -> targets.environment(app, "production")).getMessage());
         service.createEnvironment(app, Map.of("Name", "production"));
-        assertEquals("Environment not found", assertThrows(AwsException.class,
+        assertEquals(missing, assertThrows(AwsException.class,
                 () -> targets.getEnvironment(app, "production")).getMessage());
     }
 
     @Test
     void missingApplicationRetainsItsOriginalError() {
-        assertEquals("Application not found", assertThrows(AwsException.class,
+        String missing = "Application with Id orders could not be found for account 000000000000.";
+        assertEquals(missing, assertThrows(AwsException.class,
                 () -> targets.environment("orders", "production")).getMessage());
         String app = service.createApplication(Map.of("Name", "orders")).getId();
         service.createEnvironment(app, Map.of("Name", "production"));
-        assertEquals("Application not found", assertThrows(AwsException.class,
+        assertEquals(missing, assertThrows(AwsException.class,
                 () -> targets.getEnvironment("orders", "production")).getMessage());
     }
 

@@ -36,6 +36,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -113,20 +114,23 @@ public class AppConfigController {
     @GET
     @Path("/applications/{appId}/environments/{envId}")
     public Response getEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId) {
-        return Response.ok(resourceResponse(targets.getEnvironment(appId, envId))).build();
+        return Response.ok(resourceResponse(namingEnvironment(appId, envId,
+                () -> targets.getEnvironment(appId, envId)))).build();
     }
 
     @PATCH
     @Path("/applications/{appId}/environments/{envId}")
     public Response updateEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId,
                                       String body) {
-        return Response.ok(resourceResponse(service.updateEnvironment(appId, envId,
-                AppConfigUpdateRequest.read(objectMapper, body)))).build();
+        Map<String, Object> request = AppConfigUpdateRequest.read(objectMapper, body);
+        return Response.ok(resourceResponse(namingEnvironment(appId, envId,
+                () -> service.updateEnvironment(appId, envId, request)))).build();
     }
 
     @DELETE
     @Path("/applications/{appId}/environments/{envId}")
     public Response deleteEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId) {
+        namingEnvironment(appId, envId, () -> targets.environment(appId, envId));
         service.deleteEnvironmentPinned(appId, envId, targets);
         return Response.noContent().build();
     }
@@ -156,7 +160,8 @@ public class AppConfigController {
     @GET
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response getConfigurationProfile(@PathParam("appId") String appId, @PathParam("profileId") String profileId) {
-        ConfigurationProfile profile = service.getConfigurationProfilePinned(appId, profileId, targets);
+        ConfigurationProfile profile = namingProfile(appId, profileId,
+                () -> service.getConfigurationProfilePinned(appId, profileId, targets));
         ObjectNode response = resourceResponse(profile);
         if ("".equals(profile.getDescription())) {
             response.remove("Description");
@@ -171,8 +176,8 @@ public class AppConfigController {
                                                 String body) throws IOException {
         @SuppressWarnings("unchecked")
         Map<String, Object> request = objectMapper.readValue(body, Map.class);
-        return Response.ok(resourceResponse(service.updateConfigurationProfilePinned(appId, profileId, request,
-                targets))).build();
+        return Response.ok(resourceResponse(namingProfile(appId, profileId,
+                () -> service.updateConfigurationProfilePinned(appId, profileId, request, targets)))).build();
     }
 
     @POST
@@ -181,7 +186,8 @@ public class AppConfigController {
     public Response validateConfiguration(@PathParam("appId") String appId,
                                           @PathParam("profileId") String profileId,
                                           @QueryParam("configuration_version") String version) {
-        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        AppConfigRequestTargets.ProfileTarget profile = namingProfile(appId, profileId,
+                () -> targets.profile(appId, profileId));
         service.validateConfigurationById(profile.applicationId(), profile.profileId(), version);
         return Response.noContent().build();
     }
@@ -200,7 +206,10 @@ public class AppConfigController {
     @DELETE
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response deleteConfigurationProfile(@PathParam("appId") String appId, @PathParam("profileId") String profileId) {
-        service.deleteConfigurationProfilePinned(appId, profileId, targets);
+        namingProfile(appId, profileId, () -> {
+            service.deleteConfigurationProfilePinned(appId, profileId, targets);
+            return null;
+        });
         return Response.noContent().build();
     }
 
@@ -213,7 +222,8 @@ public class AppConfigController {
                                                     @QueryParam("max_results") String maxResults,
                                                     @QueryParam("next_token") String nextToken,
                                                     @Context UriInfo uriInfo) {
-        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        AppConfigRequestTargets.ProfileTarget profile = namingProfile(appId, profileId,
+                () -> targets.profile(appId, profileId));
         PaginatedResult<HostedConfigurationVersionSummary> page = service.listHostedConfigurationVersionsPageById(
                 profile.applicationId(), profile.profileId(), parseListMaxResults(maxResults, uriInfo),
                 rawNextToken(nextToken, uriInfo), uriInfo.getQueryParameters().getFirst("version_label"));
@@ -250,7 +260,9 @@ public class AppConfigController {
     public Response getHostedConfigurationVersion(@PathParam("appId") String appId,
                                                   @PathParam("profileId") String profileId,
                                                   @PathParam("versionNumber") int versionNumber) {
-        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        AppConfigRequestTargets.ProfileTarget profile = naming(
+                () -> service.hostedVersionNotFound(appId, profileId, versionNumber),
+                () -> targets.profile(appId, profileId));
         HostedConfigurationVersion version = service.getHostedConfigurationVersionById(
                 profile.applicationId(), profile.profileId(), versionNumber);
         return versionResponse(version, 200);
@@ -261,7 +273,9 @@ public class AppConfigController {
     public Response deleteHostedConfigurationVersion(@PathParam("appId") String appId,
                                                      @PathParam("profileId") String profileId,
                                                      @PathParam("versionNumber") int versionNumber) {
-        AppConfigRequestTargets.ProfileTarget profile = targets.profile(appId, profileId);
+        AppConfigRequestTargets.ProfileTarget profile = naming(
+                () -> service.hostedVersionNotFound(appId, profileId, versionNumber),
+                () -> targets.profile(appId, profileId));
         service.deleteHostedConfigurationVersionById(profile.applicationId(), profile.profileId(), versionNumber);
         return Response.noContent().build();
     }
@@ -354,7 +368,8 @@ public class AppConfigController {
                                      @PathParam("envId") String envId,
                                      @QueryParam("max_results") String maxResults,
                                      @QueryParam("next_token") String nextToken) {
-        AppConfigRequestTargets.EnvironmentTarget environment = targets.environment(appId, envId);
+        AppConfigRequestTargets.EnvironmentTarget environment = namingEnvironment(appId, envId,
+                () -> targets.environment(appId, envId));
         AppConfigService.DeploymentPage page = service.listDeploymentsById(environment.applicationId(),
                 environment.environmentId(), Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
         return listResponse(page.items(), page.nextToken());
@@ -383,7 +398,7 @@ public class AppConfigController {
     @GET
     @Path("/applications/{appId}/environments/{envId}/deployments/{deploymentNumber}")
     public Response getDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId, @PathParam("deploymentNumber") int deploymentNumber) {
-        AppConfigRequestTargets.EnvironmentTarget environment = targets.environment(appId, envId);
+        AppConfigRequestTargets.EnvironmentTarget environment = deploymentEnvironment(appId, envId, deploymentNumber);
         return Response.ok(service.getDeploymentById(environment.applicationId(), environment.environmentId(),
                 deploymentNumber)).build();
     }
@@ -393,9 +408,38 @@ public class AppConfigController {
     public Response stopDeployment(@PathParam("appId") String appId, @PathParam("envId") String envId,
                                    @PathParam("deploymentNumber") int deploymentNumber,
                                    @HeaderParam("Allow-Revert") boolean allowRevert) {
-        AppConfigRequestTargets.EnvironmentTarget environment = targets.environment(appId, envId);
+        AppConfigRequestTargets.EnvironmentTarget environment = deploymentEnvironment(appId, envId, deploymentNumber);
         return Response.status(202).entity(service.stopDeploymentById(environment.applicationId(),
                 environment.environmentId(), deploymentNumber, allowRevert)).build();
+    }
+
+    private AppConfigRequestTargets.EnvironmentTarget deploymentEnvironment(String appId, String envId,
+                                                                            int deploymentNumber) {
+        return naming(() -> service.deploymentNotFound(appId, envId, deploymentNumber),
+                () -> targets.environment(appId, envId));
+    }
+
+    private <T> T namingEnvironment(String appId, String envId, Supplier<T> call) {
+        return naming(() -> service.environmentNotFound(appId, envId), call);
+    }
+
+    private <T> T namingProfile(String appId, String profileId, Supplier<T> call) {
+        return naming(() -> service.profileNotFound(appId, profileId), call);
+    }
+
+    /**
+     * What {@code call} finds. When the application, or another parent, is what is missing, AWS still names the
+     * resource the request is about, with the identifiers as sent.
+     */
+    private static <T> T naming(Supplier<AwsException> notFound, Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (AwsException failure) {
+            if (!"ResourceNotFoundException".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            throw notFound.get();
+        }
     }
 
     // ──────────────────────────── Configuration ────────────────────────────

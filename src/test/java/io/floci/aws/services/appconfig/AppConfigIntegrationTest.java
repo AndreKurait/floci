@@ -4,6 +4,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
@@ -538,6 +539,112 @@ class AppConfigIntegrationTest {
                     .when().delete("/applications/" + appId + "/environments/" + otherEnvId)
                     .then().statusCode(204);
         }
+    }
+
+    /** AWS names the deployment also when the application or the environment is what is missing. */
+    @Test @Order(42)
+    void aMissingDeploymentIsNamedWithItsApplicationAndEnvironment() {
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", envId}, {appId, envId}}) {
+            String path = "/applications/" + ids[0] + "/environments/" + ids[1] + "/deployments/99";
+            String message = "Deployment with Application Id " + ids[0] + ", Environment Id " + ids[1]
+                    + ", and deploymentNumber 99 could not be found for account 000000000000.";
+            given()
+                    .when().get(path)
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo(message));
+            given()
+                    .when().delete(path)
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo(message));
+        }
+    }
+
+    /** The application is named only where the request is about it, or is what a create or a deployment starts from. */
+    @Test @Order(42)
+    void aMissingResourceIsNamedAsAwsNamesIt() {
+        String noApplication = "Application with Id zzzzzzz could not be found for account 000000000000.";
+        for (String route : List.of("GET ", "PATCH ", "GET /environments", "POST /environments",
+                "GET /configurationprofiles", "POST /configurationprofiles",
+                "POST /environments/" + envId + "/deployments",
+                "POST /configurationprofiles/" + profileId + "/hostedconfigurationversions")) {
+            assertNotFound(route, "zzzzzzz", noApplication);
+        }
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", envId}}) {
+            String environment = "Environment with Application Id " + ids[0] + " and Environment Id " + ids[1]
+                    + " could not be found for account 000000000000.";
+            String path = "/environments/" + ids[1];
+            for (String route : List.of("GET " + path, "PATCH " + path, "DELETE " + path,
+                    "GET " + path + "/deployments")) {
+                assertNotFound(route, ids[0], environment);
+            }
+        }
+        assertNotFound("POST /environments/zzzzzzz/deployments", appId, "Environment with Application Id " + appId
+                + " and Environment Id zzzzzzz could not be found for account 000000000000.");
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", profileId}}) {
+            String profile = "Configuration Profile with Application Id " + ids[0] + " and Configuration Profile Id "
+                    + ids[1] + " could not be found for account 000000000000.";
+            String path = "/configurationprofiles/" + ids[1];
+            for (String route : List.of("GET " + path, "PATCH " + path,
+                    "POST " + path + "/validators?configuration_version=1",
+                    "GET " + path + "/hostedconfigurationversions")) {
+                assertNotFound(route, ids[0], profile);
+            }
+        }
+        assertNotFound("DELETE /configurationprofiles/" + profileId, "zzzzzzz", "Configuration Profile with Application "
+                + "Id zzzzzzz and Configuration Profile Id " + profileId
+                + " could not be found for account 000000000000.");
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", profileId}}) {
+            assertNotFound("DELETE /configurationprofiles/" + ids[1] + "/hostedconfigurationversions/1", ids[0],
+                    "Hosted Configuration Version with Application Id " + ids[0] + ", Configuration Profile Id "
+                            + ids[1] + ", and Version 1 could not be found for account 000000000000");
+        }
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", profileId}, {appId, profileId}}) {
+            assertNotFound("GET /configurationprofiles/" + ids[1] + "/hostedconfigurationversions/99", ids[0],
+                    "Hosted Configuration Version with Application Id " + ids[0] + ", Configuration Profile Id "
+                            + ids[1] + ", and Version 99 could not be found for account 000000000000");
+        }
+    }
+
+    @Test @Order(42)
+    void aDeploymentOfAMissingProfileOrVersionNamesIt() {
+        String deployments = "/applications/" + appId + "/environments/" + envId + "/deployments";
+        String profileName = given()
+                .when().get("/applications/" + appId + "/configurationprofiles/" + profileId)
+                .then().statusCode(200)
+                .extract().path("Name");
+        Map<String, String> missing = Map.of(
+                "zzzzzzz 1", "Configuration Profile with Application Id " + appId
+                        + " and Configuration Profile Id zzzzzzz could not be found for account 000000000000.",
+                profileId + " 77", "Could not find configuration " + profileName + " with version number 77",
+                profileId + " autumn", "Could not find configuration " + profileName + " with version label autumn");
+        missing.forEach((selected, message) -> {
+            String[] profileAndVersion = selected.split(" ");
+            given()
+                    .contentType(ContentType.JSON)
+                    .body(Map.of("ConfigurationProfileId", profileAndVersion[0],
+                            "ConfigurationVersion", profileAndVersion[1], "DeploymentStrategyId", strategyId))
+                    .when().post(deployments)
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo(message));
+        });
+    }
+
+    /** {@code route} is a method and what follows the application's path. */
+    private static void assertNotFound(String route, String application, String message) {
+        String[] methodAndPath = route.split(" ", 2);
+        RequestSpecification request = given();
+        if ("POST".equals(methodAndPath[0]) || "PATCH".equals(methodAndPath[0])) {
+            request.contentType(ContentType.JSON).body(Map.of("Name", "missing", "LocationUri", "hosted",
+                    "ConfigurationProfileId", profileId, "ConfigurationVersion", "1",
+                    "DeploymentStrategyId", strategyId));
+        }
+        request.when().request(methodAndPath[0], "/applications/" + application + methodAndPath[1])
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo(message));
     }
 
     // ──────────────────────────── Application tagging ────────────────────────────

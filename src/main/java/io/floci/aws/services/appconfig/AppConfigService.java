@@ -183,7 +183,7 @@ public class AppConfigService implements Resettable {
         return applicationStore.get(idOrName)
                 .or(() -> uniqueNamed(listApplications().stream()
                         .filter(a -> idOrName.equals(a.getName())).toList(), "Application"))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Application not found", 404));
+                .orElseThrow(() -> applicationNotFound(idOrName));
     }
 
     public List<Application> listApplications() {
@@ -200,18 +200,48 @@ public class AppConfigService implements Resettable {
         return applicationStore.get(applicationId);
     }
 
+    private AwsException applicationNotFound(String applicationId) {
+        return notFound("Application with Id " + applicationId, ".");
+    }
+
+    AwsException environmentNotFound(String applicationId, String environmentId) {
+        return notFound("Environment with Application Id " + applicationId + " and Environment Id "
+                + environmentId, ".");
+    }
+
+    AwsException profileNotFound(String applicationId, String profileId) {
+        return notFound("Configuration Profile with Application Id " + applicationId
+                + " and Configuration Profile Id " + profileId, ".");
+    }
+
+    /** AWS ends this one without a period. */
+    AwsException hostedVersionNotFound(String applicationId, String profileId, int versionNumber) {
+        return notFound("Hosted Configuration Version with Application Id " + applicationId
+                + ", Configuration Profile Id " + profileId + ", and Version " + versionNumber, "");
+    }
+
+    AwsException deploymentNotFound(String applicationId, String environmentId, int deploymentNumber) {
+        return notFound("Deployment with Application Id " + applicationId + ", Environment Id " + environmentId
+                + ", and deploymentNumber " + deploymentNumber, ".");
+    }
+
+    private AwsException notFound(String resource, String end) {
+        return new AwsException("ResourceNotFoundException",
+                resource + " could not be found for account " + regions.getAccountId() + end, 404);
+    }
+
     /** The environment {@code environmentId} of {@code applicationId} by ID alone: an ID is never read as a name. */
     private Environment requireEnvironmentById(String applicationId, String environmentId) {
         return environmentStore.get(environmentId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
+                .orElseThrow(() -> environmentNotFound(applicationId, environmentId));
     }
 
     /** The profile {@code profileId} of {@code applicationId} by ID alone. */
     private ConfigurationProfile requireProfileById(String applicationId, String profileId) {
         return profileStore.get(profileId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Configuration profile not found", 404));
+                .orElseThrow(() -> profileNotFound(applicationId, profileId));
     }
 
     /**
@@ -276,7 +306,7 @@ public class AppConfigService implements Resettable {
 
     private Application requireApplicationById(String applicationId) {
         return applicationStore.get(applicationId)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Application not found", 404));
+                .orElseThrow(() -> applicationNotFound(applicationId));
     }
 
     public synchronized void deleteApplication(String idOrName) {
@@ -390,7 +420,7 @@ public class AppConfigService implements Resettable {
     public synchronized Environment getEnvironmentById(String applicationId, String environmentId) {
         Environment environment = environmentStore.get(environmentId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
+                .orElseThrow(() -> environmentNotFound(applicationId, environmentId));
         return withState(environment);
     }
 
@@ -482,7 +512,7 @@ public class AppConfigService implements Resettable {
     public synchronized void deleteEnvironmentById(String applicationId, String environmentId) {
         Environment environment = environmentStore.get(environmentId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
+                .orElseThrow(() -> environmentNotFound(applicationId, environmentId));
         removeEnvironment(applicationId, environment.getId());
     }
 
@@ -502,7 +532,7 @@ public class AppConfigService implements Resettable {
                 .filter(e -> appId.equals(e.getApplicationId()))
                 .or(() -> uniqueNamed(listEnvironments(appId).stream()
                         .filter(e -> idOrName.equals(e.getName())).toList(), "Environment"))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
+                .orElseThrow(() -> environmentNotFound(appId, idOrName));
     }
 
     public List<Environment> listEnvironments(String applicationIdentifier) {
@@ -547,7 +577,7 @@ public class AppConfigService implements Resettable {
         requireApplicationById(applicationId);
         Environment environment = copy(environmentStore.get(environmentId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404)));
+                .orElseThrow(() -> environmentNotFound(applicationId, environmentId)));
         if (request.get("Name") != null) {
             environment.setName((String) request.get("Name"));
         }
@@ -583,7 +613,7 @@ public class AppConfigService implements Resettable {
                                          List<Monitor> checked) {
         Environment env = copy(environmentStore.get(environmentId)
                 .filter(e -> applicationId.equals(e.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404)));
+                .orElseThrow(() -> environmentNotFound(applicationId, environmentId)));
         env.setName(name);
         env.setDescription(description);
         env.setMonitors(checked);
@@ -676,7 +706,7 @@ public class AppConfigService implements Resettable {
                 .filter(p -> appId.equals(p.getApplicationId()))
                 .or(() -> uniqueNamed(listConfigurationProfiles(appId).stream()
                         .filter(p -> idOrName.equals(p.getName())).toList(), "Configuration profile"))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Configuration profile not found", 404));
+                .orElseThrow(() -> profileNotFound(appId, idOrName));
     }
 
     private static <T> Optional<T> uniqueNamed(List<T> matches, String resourceType) {
@@ -750,7 +780,7 @@ public class AppConfigService implements Resettable {
                                                                         String name, String description) {
         ConfigurationProfile profile = copy(profileStore.get(profileId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Configuration profile not found", 404)));
+                .orElseThrow(() -> profileNotFound(applicationId, profileId)));
         profile.setName(name);
         profile.setDescription(description);
         profileStore.put(profile.getId(), profile);
@@ -762,7 +792,7 @@ public class AppConfigService implements Resettable {
                                                                         String retrievalRoleArn, Object validators) {
         ConfigurationProfile profile = copy(profileStore.get(profileId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Configuration profile not found", 404)));
+                .orElseThrow(() -> profileNotFound(applicationId, profileId)));
         profile.setName(name);
         profile.setDescription(description);
         profile.setRetrievalRoleArn(retrievalRoleArn);
@@ -812,10 +842,15 @@ public class AppConfigService implements Resettable {
     }
 
     private HostedConfigurationVersion validationVersion(ConfigurationProfile profile, String version) {
-        if (version == null || version.isEmpty() || version.length() > 1024) {
-            throw new AwsException("BadRequestException", "ConfigurationVersion must contain 1 to 1024 characters.", 400);
-        }
-        return selectHostedVersion(profile, version);
+        return selectHostedVersion(profile, version).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", "Hosted configuration version not found", 404));
+    }
+
+    /** The hosted version StartDeployment names; AWS names the profile and the number or label it has none for. */
+    private HostedConfigurationVersion versionToDeploy(ConfigurationProfile profile, String version) {
+        return selectHostedVersion(profile, version).orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                "Could not find configuration " + profile.getName() + " with version "
+                        + (isVersionNumber(version) ? "number " : "label ") + version, 404));
     }
 
     private byte[] validationContent(ConfigurationProfile profile, String version, ConfigurationContent source) {
@@ -843,8 +878,7 @@ public class AppConfigService implements Resettable {
                     .findFirst()
                     .orElse(null);
         if (profile == null && exactProfile != null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Configuration profile not found in this application", 404);
+            throw profileNotFound(appId, profileIdentifier);
         }
         if (profile == null) {
             return;
@@ -873,8 +907,7 @@ public class AppConfigService implements Resettable {
             }
             ConfigurationProfile other = profileStore.get(profileIdentifier).orElse(null);
             if (other != null && !appId.equals(other.getApplicationId())) {
-                throw new AwsException("ResourceNotFoundException",
-                        "Configuration profile not found in this application", 404);
+                throw profileNotFound(appId, profileIdentifier);
             }
             return;
         }
@@ -899,7 +932,7 @@ public class AppConfigService implements Resettable {
             return;
         }
         if (!applicationId.equals(profile.getApplicationId())) {
-            throw new AwsException("ResourceNotFoundException", "Configuration profile not found in this application", 404);
+            throw profileNotFound(applicationId, profileId);
         }
         removeConfigurationProfile(applicationId, profileId);
     }
@@ -1041,7 +1074,7 @@ public class AppConfigService implements Resettable {
         String appId = application(applicationIdentifier, pinned).getId();
         String profileId = profile(appId, profileIdentifier, pinned).getId();
         return versionStore.get(appId + "::" + profileId + "::" + versionNumber)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Hosted configuration version not found", 404));
+                .orElseThrow(() -> hostedVersionNotFound(appId, profileId, versionNumber));
     }
 
     public List<HostedConfigurationVersionSummary> listHostedConfigurationVersions(String applicationIdentifier,
@@ -1128,15 +1161,19 @@ public class AppConfigService implements Resettable {
         return !selector.isEmpty() && selector.chars().allMatch(c -> c >= '0' && c <= '9');
     }
 
-    private HostedConfigurationVersion selectHostedVersion(ConfigurationProfile profile, String selector) {
+    private Optional<HostedConfigurationVersion> selectHostedVersion(ConfigurationProfile profile, String selector) {
+        if (selector == null || selector.isEmpty() || selector.length() > 1024) {
+            throw new AwsException("BadRequestException",
+                    "ConfigurationVersion must contain 1 to 1024 characters.", 400);
+        }
         if (!isVersionNumber(selector)) {
             Optional<HostedConfigurationVersion> labeled = hostedVersionIndex.findLabel(
                     profile.getApplicationId(), profile.getId(), selector);
             if (labeled.isPresent()) {
-                return labeled.get();
+                return labeled;
             }
         }
-        return requireDeployedVersion(profile, selector);
+        return findDeployedVersion(profile, selector);
     }
 
     HostedConfigurationVersion requireDeployedVersion(ConfigurationProfile profile, String storedVersion) {
@@ -1386,7 +1423,7 @@ public class AppConfigService implements Resettable {
                 ? Objects.requireNonNull(s3Source.retrieve(profile, version)) : null;
         HostedConfigurationVersion selected = null;
         if ("hosted".equals(profile.getLocationUri())) {
-            selected = validationVersion(profile, version);
+            selected = versionToDeploy(profile, version);
             validateProfile(profile, selected);
             version = Integer.toString(selected.getVersionNumber());
         } else if (profile.getValidators() != null && !profile.getValidators().isEmpty()) {
@@ -1452,7 +1489,7 @@ public class AppConfigService implements Resettable {
         String appId = application(applicationIdentifier, pinned).getId();
         String envId = environment(appId, environmentIdentifier, pinned).getId();
         Deployment deployment = deploymentStore.get(appId + "::" + envId + "::" + deploymentNumber)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Deployment not found", 404));
+                .orElseThrow(() -> deploymentNotFound(appId, envId, deploymentNumber));
         return refreshDeployment(deployment);
     }
 
@@ -1472,7 +1509,7 @@ public class AppConfigService implements Resettable {
         String appId = application(applicationIdentifier, pinned).getId();
         String envId = environment(appId, environmentIdentifier, pinned).getId();
         Deployment stored = deploymentStore.get(appId + "::" + envId + "::" + deploymentNumber)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Deployment not found", 404));
+                .orElseThrow(() -> deploymentNotFound(appId, envId, deploymentNumber));
         // Explicit recovery must remain available when an alarm or its monitoring role is unhealthy.
         Deployment deployment = copy(refreshTiming(stored));
         String state = deployment.getState();
@@ -1579,7 +1616,8 @@ public class AppConfigService implements Resettable {
         if (active(deployment)) {
             Environment environment = environmentStore.get(deployment.getEnvironmentId())
                     .filter(value -> deployment.getApplicationId().equals(value.getApplicationId()))
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
+                    .orElseThrow(() -> environmentNotFound(deployment.getApplicationId(),
+                            deployment.getEnvironmentId()));
             String cause = deploymentAlarmMonitor(environment)
                     .map(monitor -> monitor.rollbackCause(environment.getMonitors())).orElse(null);
             if (cause != null) {
