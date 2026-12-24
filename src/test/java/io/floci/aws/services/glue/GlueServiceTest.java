@@ -1768,6 +1768,26 @@ class GlueServiceTest {
         assertTrue(glueService.getCrawlers().isEmpty());
     }
 
+    /** Both names hold what they were given, a colon too, so the table {@code zz:t} of db1 is not {@code t} of db1:zz. */
+    @Test
+    void aNameWithAColonNamesNoTableOrFunctionOfAnotherDatabase() {
+        glueService.createDatabase(new Database("db1:zz"));
+        glueService.createTable("db1", namedTable("zz:t"));
+        glueService.createTable("db1:zz", namedTable("own"));
+        UserDefinedFunction function = new UserDefinedFunction();
+        function.setFunctionName("zz:f");
+        glueService.createUserDefinedFunction("db1", function);
+
+        assertThrows(AwsException.class, () -> glueService.getTable("db1:zz", "t"));
+        assertThrows(AwsException.class, () -> glueService.deleteTable("db1:zz", "t"));
+        assertThrows(AwsException.class, () -> glueService.updateTable("db1:zz", namedTable("t"), null, true));
+        assertEquals(1, glueService.batchDeleteTables("db1:zz", List.of("t")).size());
+        assertThrows(AwsException.class, () -> glueService.deleteUserDefinedFunction("db1:zz", "f"));
+        assertEquals(List.of("zz:t"), glueService.getTables("db1").stream().map(Table::getName).toList());
+        assertEquals(List.of("own"), glueService.getTables("db1:zz").stream().map(Table::getName).toList());
+        assertEquals("zz:f", glueService.getUserDefinedFunction("db1", "zz:f").getFunctionName());
+    }
+
     @Test
     void resourceTaggingWorksForJobsAndCrawlers() {
         Job job = createValidJob("tagged-job");

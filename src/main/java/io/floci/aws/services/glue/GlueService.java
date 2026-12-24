@@ -517,13 +517,29 @@ public class GlueService {
     }
 
     private Table getTableOrElse(String databaseName, String tableName, Supplier<AwsException> miss) {
-        Table table = tableStore.get(tableKey(databaseName, tableName)).orElseThrow(miss);
+        Table table = storedTable(databaseName, tableName).orElseThrow(miss);
         return withResolvedSchemaReference(table);
     }
 
-    public List<Table> getTables(String databaseName) {
+    /** The table of that database. Names may hold a colon, so the key alone can be another database's table's. */
+    private Optional<Table> storedTable(String databaseName, String tableName) {
+        return tableStore.get(tableKey(databaseName, tableName))
+                .filter(table -> isIn(databaseName, table.getDatabaseName()));
+    }
+
+    /** The tables of that database and of no other, whose name may begin with this one's and a colon. */
+    private List<Table> storedTables(String databaseName) {
         String prefix = normalizeName(databaseName) + ":";
-        List<Table> tables = tableStore.scan(k -> k.startsWith(prefix));
+        return tableStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(table -> isIn(databaseName, table.getDatabaseName())).toList();
+    }
+
+    private static boolean isIn(String databaseName, String storedDatabaseName) {
+        return storedDatabaseName == null || normalizeName(databaseName).equals(normalizeName(storedDatabaseName));
+    }
+
+    public List<Table> getTables(String databaseName) {
+        List<Table> tables = storedTables(databaseName);
         List<Table> resolved = new ArrayList<>(tables.size());
         for (Table table : tables) {
             resolved.add(withResolvedSchemaReference(table));
@@ -543,7 +559,7 @@ public class GlueService {
                 ? "glue-tables:" + prefix
                 : "glue-tables-expr:" + prefix + filter.tokenScope();
         Page<Table> page = paginate(() -> {
-            List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
+            List<Table> tables = storedTables(databaseName);
             if (filter == null) {
                 return tables;
             }
@@ -758,7 +774,7 @@ public class GlueService {
         requireValidSortColumns(sortColumnViolations("tableInput", table.getStorageDescriptor()));
         Database database = getDatabase(databaseName);
         String key = tableKey(databaseName, table.getName());
-        Table existing = tableStore.get(key)
+        Table existing = storedTable(databaseName, table.getName())
                 .orElseThrow(() -> GlueErrors.tableNotFound(table.getName()));
         if (versionId != null && !versionId.equals(existing.getVersionId())) {
             throw new AwsException("ConcurrentModificationException",
@@ -893,7 +909,7 @@ public class GlueService {
      * table of the same name created after it stays.
      */
     public synchronized void deleteCreatedTable(String databaseName, Table created) {
-        tableStore.get(tableKey(databaseName, created.getName()))
+        storedTable(databaseName, created.getName())
                 .filter(held -> Objects.equals(held.getCreateTime(), created.getCreateTime()))
                 .ifPresent(held -> deleteTable(databaseName, held.getName()));
     }
@@ -908,9 +924,7 @@ public class GlueService {
             getDatabase(databaseName);
             List<BatchDeleteTableError> errors = new ArrayList<>();
             for (String tableName : tableNames) {
-                String key = tableKey(databaseName, tableName);
-                Optional<Table> table = tableStore.get(key);
-                if (table.isEmpty()) {
+                if (storedTable(databaseName, tableName).isEmpty()) {
                     errors.add(new BatchDeleteTableError(
                             tableName,
                             new ErrorDetail("EntityNotFoundException", "Table " + tableName + " not found")));
@@ -1392,6 +1406,7 @@ public class GlueService {
     public synchronized UserDefinedFunction getUserDefinedFunction(String databaseName, String functionName) {
         getDatabase(databaseName);
         return functionStore.get(functionKey(databaseName, functionName))
+                .filter(function -> isIn(databaseName, function.getDatabaseName()))
                 .orElseThrow(() -> new AwsException("EntityNotFoundException",
                         "Function not found: " + databaseName + "." + functionName, 400));
     }
@@ -3450,7 +3465,7 @@ public class GlueService {
         } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.tagResource(arn, tags, region);
         } else {
-            validateResourceExists(arn);
+            validateResourceExists(arn, region);
             resourceGroupsTaggingService.tagResources(List.of(storedArn(arn)), tags, region);
         }
     }
@@ -3462,7 +3477,7 @@ public class GlueService {
         } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.untagResource(arn, tagKeys, region);
         } else {
-            validateResourceExists(arn);
+            validateResourceExists(arn, region);
             resourceGroupsTaggingService.untagResources(List.of(storedArn(arn)), tagKeys, region);
         }
     }
@@ -3474,7 +3489,7 @@ public class GlueService {
         } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             return schemaRegistryService.getTags(arn, region);
         } else {
-            validateResourceExists(arn);
+            validateResourceExists(arn, region);
             return resourceGroupsTaggingService.getTagsForResource(region, storedArn(arn));
         }
     }
@@ -3509,9 +3524,10 @@ public class GlueService {
         }
     }
 
-    private void validateResourceExists(String arn) {
+    /** Refuses an ARN that is not of a resource the caller's account holds in the Region: it names none of them. */
+    private void validateResourceExists(String arn, String region) {
         // At most six parts: a job, table or other name may itself contain ':'.
-        if (AwsArnUtils.isArn(arn)) {
+        if (isOwnArn(arn, region)) {
             String resource = AwsArnUtils.parse(arn).resource();
             if (resource.startsWith(GlueResourceType.JOB.prefix())) {
                 getJob(resource.substring(4));
@@ -3550,6 +3566,15 @@ public class GlueService {
             }
         }
         throw new AwsException("EntityNotFoundException", "Resource " + arn + " not found or not supported.", 400);
+    }
+
+    private boolean isOwnArn(String arn, String region) {
+        if (!AwsArnUtils.isArnFor(arn, "glue")) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return parsed.region().equals(region) && parsed.accountId().equals(regionResolver.getAccountId())
+                && regionResolver.inRegionPartition(parsed);
     }
 
     // ── Data quality rulesets ─────────────────────────────────────────────────

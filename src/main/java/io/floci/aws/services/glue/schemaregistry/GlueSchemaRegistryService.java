@@ -164,11 +164,11 @@ public class GlueSchemaRegistryService {
 
     /**
      * The registry of {@code region} that {@code registryId} names. Registries are Regional: another Region's,
-     * by name or by ARN, is not found, as one that doesn't exist.
+     * by name or by ARN, is not found, as one that doesn't exist, and neither is another account's.
      */
     public Registry getRegistry(RegistryId registryId, String region) {
         String name = resolveRegistryName(registryId);
-        requireArnInRegion(registryId == null ? null : registryId.getRegistryArn(), region,
+        requireOwnArn(registryId == null ? null : registryId.getRegistryArn(), buildRegistryArn(region, name),
                 () -> new AwsException("EntityNotFoundException", "Registry not found: " + name, 400));
         if (DEFAULT_REGISTRY_NAME.equals(name) && registryStore.get(registryKey(region, name)).isEmpty()) {
             return autoCreateDefaultRegistry(region);
@@ -779,7 +779,7 @@ public class GlueSchemaRegistryService {
         void persist();
     }
 
-    /** The registry or schema {@code resourceArn} names, if it is of {@code region}: another Region's is not found. */
+    /** The registry or schema whose ARN is {@code resourceArn}: another Region's or account's is not found. */
     private TaggedResource resolveTaggedResource(String resourceArn, String region) {
         if (resourceArn == null || resourceArn.isBlank()) {
             throw new AwsException("InvalidInputException", "ResourceArn is required", 400);
@@ -788,7 +788,7 @@ public class GlueSchemaRegistryService {
             String name = parseRegistryNameFromArn(resourceArn);
             Supplier<AwsException> notFound = () -> new AwsException("EntityNotFoundException",
                     "Registry not found: " + name, 400);
-            requireArnInRegion(resourceArn, region, notFound);
+            requireOwnArn(resourceArn, buildRegistryArn(region, name), notFound);
             String key = registryKey(region, name);
             Registry r = registryStore.get(key).orElseThrow(notFound);
             return new TaggedResource() {
@@ -801,7 +801,7 @@ public class GlueSchemaRegistryService {
             String[] parts = parseSchemaArn(resourceArn);
             Supplier<AwsException> notFound = () -> new AwsException("EntityNotFoundException",
                     "Schema not found: " + parts[0] + "/" + parts[1], 400);
-            requireArnInRegion(resourceArn, region, notFound);
+            requireOwnArn(resourceArn, buildSchemaArn(region, parts[0], parts[1]), notFound);
             String key = schemaKey(region, parts[0], parts[1]);
             Schema s = schemaStore.get(key).orElseThrow(notFound);
             return new TaggedResource() {
@@ -915,8 +915,9 @@ public class GlueSchemaRegistryService {
         String schemaName;
         if (schemaId.getSchemaArn() != null && !schemaId.getSchemaArn().isBlank()) {
             String[] parsed = parseSchemaArn(schemaId.getSchemaArn());
-            requireArnInRegion(schemaId.getSchemaArn(), region, () -> new AwsException("EntityNotFoundException",
-                    "Schema is not found. " + parsed[0] + "/" + parsed[1], 400));
+            requireOwnArn(schemaId.getSchemaArn(), buildSchemaArn(region, parsed[0], parsed[1]),
+                    () -> new AwsException("EntityNotFoundException",
+                            "Schema is not found. " + parsed[0] + "/" + parsed[1], 400));
             registryName = parsed[0];
             schemaName = parsed[1];
         } else {
@@ -1166,9 +1167,9 @@ public class GlueSchemaRegistryService {
                         "Schema version not found: " + schemaVersionId, 400));
     }
 
-    /** Refuses an ARN naming another Region: registries and schemas are Regional, so it names none here. */
-    private void requireArnInRegion(String arn, String region, Supplier<AwsException> notFound) {
-        if (arn != null && !arn.isBlank() && !region.equals(regionResolver.regionOf(arn))) {
+    /** Refuses a given ARN that is not {@code own}, the caller's of that name in the request's Region. */
+    private static void requireOwnArn(String arn, String own, Supplier<AwsException> notFound) {
+        if (arn != null && !arn.isBlank() && !arn.equals(own)) {
             throw notFound.get();
         }
     }

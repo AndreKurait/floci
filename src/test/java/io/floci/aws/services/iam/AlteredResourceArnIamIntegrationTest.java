@@ -107,6 +107,45 @@ class AlteredResourceArnIamIntegrationTest {
                         + dms.read("ListTagsForResource", named("ResourceArn", instance)));
     }
 
+    @Test
+    void aGlueResourceAnswersToItsOwnArnAlone() {
+        JsonApi glue = new JsonApi(endpoint.getPort(), "glue", "AWSGlue.");
+        String name = "altered-" + suffix();
+        String tags = "\"Tags\":{\"team\":\"blue\"}";
+        String registry = glue.created("CreateRegistry", """
+                {"RegistryName":"%s",%s}""".formatted(name, tags), "RegistryArn");
+        cleanup.register(() -> glue.asRoot("DeleteRegistry",
+                "{\"RegistryId\":" + named("RegistryArn", registry) + "}"));
+        String schema = glue.created("CreateSchema", """
+                {"RegistryId":{"RegistryName":"%s"},"SchemaName":"%s","DataFormat":"AVRO","Compatibility":"NONE",
+                 "SchemaDefinition":"{\\"type\\":\\"string\\"}",%s}""".formatted(name, name, tags), "SchemaArn");
+        glue.asRoot("CreateDatabase", """
+                {"DatabaseInput":{"Name":"%s"},%s}""".formatted(name, tags)).then().statusCode(200);
+        cleanup.register(() -> glue.asRoot("DeleteDatabase", named("Name", name)));
+        String database = "arn:aws:glue:" + REGION + ":" + ACCOUNT + ":database/" + name;
+        List<Call> tagging = List.of(
+                glue.call("GetTags", "{\"ResourceArn\":\"%s\"}"),
+                glue.call("TagResource", "{\"ResourceArn\":\"%s\",\"TagsToAdd\":{\"team\":\"red\"}}"),
+                glue.call("UntagResource", "{\"ResourceArn\":\"%s\",\"TagsToRemove\":[\"team\"]}"));
+
+        assertAnswersToItsArnAlone("glue", database, tagging,
+                () -> glue.read("GetTags", named("ResourceArn", database)));
+        assertAnswersToItsArnAlone("glue", schema, with(tagging,
+                glue.call("GetSchema", "{\"SchemaId\":{\"SchemaArn\":\"%s\"}}"),
+                glue.call("ListSchemaVersions", "{\"SchemaId\":{\"SchemaArn\":\"%s\"}}"),
+                glue.call("UpdateSchema", "{\"SchemaId\":{\"SchemaArn\":\"%s\"},\"Description\":\"after\"}"),
+                glue.call("DeleteSchema", "{\"SchemaId\":{\"SchemaArn\":\"%s\"}}")),
+                () -> glue.read("GetSchema", "{\"SchemaId\":" + named("SchemaArn", schema) + "}")
+                        + glue.read("GetTags", named("ResourceArn", schema)));
+        assertAnswersToItsArnAlone("glue", registry, with(tagging,
+                glue.call("GetRegistry", "{\"RegistryId\":{\"RegistryArn\":\"%s\"}}"),
+                glue.call("ListSchemas", "{\"RegistryId\":{\"RegistryArn\":\"%s\"}}"),
+                glue.call("UpdateRegistry", "{\"RegistryId\":{\"RegistryArn\":\"%s\"},\"Description\":\"after\"}"),
+                glue.call("DeleteRegistry", "{\"RegistryId\":{\"RegistryArn\":\"%s\"}}")),
+                () -> glue.read("GetRegistry", "{\"RegistryId\":" + named("RegistryArn", registry) + "}")
+                        + glue.read("GetTags", named("ResourceArn", registry)));
+    }
+
     /** Makes each call with each altered ARN, as a user allowed all but on {@code arn}: all fail and change nothing. */
     private void assertAnswersToItsArnAlone(String service, String arn, List<Call> calls, Supplier<String> state) {
         String user = userDenied(service, arn);

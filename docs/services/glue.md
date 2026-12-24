@@ -414,6 +414,9 @@ ARN `arn:aws:glue:<region>:<account>:dataQualityRuleset/<name>`.
 | UntagResource | Removes tags from a Glue schema registry resource. |
 | GetTags | Returns tags stored for a Glue schema registry resource. |
 
+A registry, a schema and a resource whose tags are read or changed answer to their own ARN alone: one of another
+account, Region or partition, or with one left out, is an `EntityNotFoundException`.
+
 Supported schema formats are `AVRO`, `JSON`, and `PROTOBUF`. Compatibility modes are `NONE`, `DISABLED`, `BACKWARD`, `BACKWARD_ALL`, `FORWARD`, `FORWARD_ALL`, `FULL`, and `FULL_ALL`.
 
 ## Iceberg REST endpoint
