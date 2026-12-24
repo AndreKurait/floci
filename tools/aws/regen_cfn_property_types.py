@@ -116,6 +116,8 @@ RESOURCE_TYPES = [
     'AWS::CodeGuruReviewer::RepositoryAssociation',
     'AWS::Cognito::LogDeliveryConfiguration',
     'AWS::Cognito::ManagedLoginBranding',
+    'AWS::Cognito::UserPoolRiskConfigurationAttachment',
+    'AWS::Cognito::UserPoolUICustomizationAttachment',
     'AWS::Config::AggregationAuthorization',
     'AWS::Config::ConfigurationAggregator',
     'AWS::Config::ConfigurationRecorder',

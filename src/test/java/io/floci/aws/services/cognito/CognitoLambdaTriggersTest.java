@@ -461,7 +461,7 @@ class CognitoLambdaTriggersTest {
         request.put("Username", "alice");
         request.put("ConfirmationCode", "123456");
         request.putObject("ClientMetadata").put("source", "confirm-sign-up");
-        new CognitoJsonHandler(service, MAPPER).handle("ConfirmSignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("ConfirmSignUp", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
@@ -484,7 +484,7 @@ class CognitoLambdaTriggersTest {
         request.put("UserPoolId", pool.getId());
         request.put("Username", "alice");
         request.putObject("ClientMetadata").put("source", "admin-confirm");
-        new CognitoJsonHandler(service, MAPPER).handle("AdminConfirmSignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("AdminConfirmSignUp", request, "us-east-1");
 
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
                 payload.capture(), eq(InvocationType.RequestResponse));
@@ -507,7 +507,7 @@ class CognitoLambdaTriggersTest {
                 request.put("ClientId", client.getClientId());
                 request.put("Username", "alice");
                 request.put("ConfirmationCode", "123456");
-                new CognitoJsonHandler(service, MAPPER).handle("ConfirmSignUp", request, "us-east-1");
+                new CognitoJsonHandler(service, MAPPER, null, null, null).handle("ConfirmSignUp", request, "us-east-1");
             } else {
                 service.adminConfirmSignUp(pool.getId(), "alice");
             }
@@ -540,7 +540,7 @@ class CognitoLambdaTriggersTest {
         request.put("ConfirmationCode", "123456");
         request.put("Password", "NewPass1234!");
         request.putObject("ClientMetadata").put("source", "forgot-password");
-        new CognitoJsonHandler(svc, MAPPER).handle("ConfirmForgotPassword", request, "us-east-1");
+        new CognitoJsonHandler(svc, MAPPER, null, null, null).handle("ConfirmForgotPassword", request, "us-east-1");
 
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::post-confirm"),
                 payload.capture(), eq(InvocationType.RequestResponse));
@@ -618,7 +618,7 @@ class CognitoLambdaTriggersTest {
         request.putArray("UserAttributes").addObject().put("Name", "email").put("Value", "alice@example.com");
         request.putArray("ValidationData").addObject().put("Name", "inviteCode").put("Value", "abc123");
         request.putObject("ClientMetadata").put("source", "signup-form");
-        new CognitoJsonHandler(service, MAPPER).handle("SignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("SignUp", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
@@ -653,7 +653,7 @@ class CognitoLambdaTriggersTest {
         request.put("Password", "Perm1234!");
         request.putArray("UserAttributes").addObject().put("Name", "email").put("Value", "alice@example.com");
         request.putObject("ClientMetadata").put("source", "signup-form");
-        new CognitoJsonHandler(service, MAPPER).handle("SignUp", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("SignUp", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService, times(2)).invoke(anyString(), anyString(),
@@ -808,7 +808,7 @@ class CognitoLambdaTriggersTest {
         request.putArray("UserAttributes").addObject().put("Name", "email").put("Value", "alice@example.com");
         request.putArray("ValidationData").addObject().put("Name", "inviteCode").put("Value", "abc123");
         request.putObject("ClientMetadata").put("source", "admin-console");
-        new CognitoJsonHandler(service, MAPPER).handle("AdminCreateUser", request, "us-east-1");
+        new CognitoJsonHandler(service, MAPPER, null, null, null).handle("AdminCreateUser", request, "us-east-1");
 
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),

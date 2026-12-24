@@ -2195,6 +2195,20 @@
     "a": {"DetectorName": "audit-a-{S}", "LogGroupArnList": ["@{LogAArn}"], "EvaluationFrequency": "FIVE_MIN", "FilterPattern": "ERROR", "AnomalyVisibilityTime": 14},
     "b": {"DetectorName": "audit-b-{S}", "LogGroupArnList": ["@{LogBArn}"], "EvaluationFrequency": "ONE_HOUR", "FilterPattern": "WARN", "AnomalyVisibilityTime": 30}
   },
+  "UserPoolRiskConfiguration": {
+    "type": "AWS::Cognito::UserPoolRiskConfigurationAttachment",
+    "extra": {"P": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "p-{S}", "UserPoolTier": "PLUS", "UserPoolAddOns": {"AdvancedSecurityMode": "ENFORCED"}}}},
+    "fixed": {"UserPoolId": {"Ref": "P"}, "ClientId": "ALL"},
+    "a": {"CompromisedCredentialsRiskConfiguration": {"Actions": {"EventAction": "NO_ACTION"}, "EventFilter": ["SIGN_IN"]}, "AccountTakeoverRiskConfiguration": {"Actions": {"HighAction": {"EventAction": "BLOCK", "Notify": false}}}, "RiskExceptionConfiguration": {"BlockedIPRangeList": ["192.0.2.0/24"]}},
+    "b": {"CompromisedCredentialsRiskConfiguration": {"Actions": {"EventAction": "BLOCK"}, "EventFilter": ["SIGN_IN"]}, "AccountTakeoverRiskConfiguration": {"Actions": {"HighAction": {"EventAction": "BLOCK", "Notify": true}}}, "RiskExceptionConfiguration": {"BlockedIPRangeList": ["198.51.100.0/24"]}}
+  },
+  "UserPoolUICustomization": {
+    "type": "AWS::Cognito::UserPoolUICustomizationAttachment",
+    "extra": {"P": {"Type": "AWS::Cognito::UserPool", "Properties": {"UserPoolName": "p-{S}"}}, "D": {"Type": "AWS::Cognito::UserPoolDomain", "Properties": {"UserPoolId": {"Ref": "P"}, "Domain": "ui-{S}"}}},
+    "fixed": {"UserPoolId": {"Fn::Select": ["0", {"Fn::Split": ["|", {"Fn::Join": ["|", [{"Ref": "P"}, {"Ref": "D"}]]}]}]}, "ClientId": "ALL"},
+    "a": {"CSS": ".banner-customizable { background-color: red; }"},
+    "b": {"CSS": ".banner-customizable { background-color: blue; }"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

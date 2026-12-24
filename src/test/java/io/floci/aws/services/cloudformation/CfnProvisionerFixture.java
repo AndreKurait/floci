@@ -118,6 +118,7 @@ import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityPoolRole
 import io.floci.aws.services.cloudformation.provisioners.CognitoIdentityProviderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoLogDeliveryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoManagedLoginBrandingCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.CognitoPoolAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoResourceServerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CognitoUserPoolUserCfnProvisioner;
@@ -366,7 +367,9 @@ import io.floci.aws.services.codeartifact.CodeArtifactService;
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codedeploy.CodeDeployService;
 import io.floci.aws.services.codegurureviewer.CodeGuruReviewerService;
+import io.floci.aws.services.cognito.CognitoRiskConfigurationService;
 import io.floci.aws.services.cognito.CognitoService;
+import io.floci.aws.services.cognito.CognitoUiCustomizationService;
 import io.floci.aws.services.cognitoidentity.CognitoIdentityService;
 import io.floci.aws.services.configservice.AwsConfigService;
 import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
@@ -847,6 +850,8 @@ final class CfnProvisionerFixture {
             discovered.add(new ApiGatewayV2ResponseCfnProvisioner(mock(ApiGatewayV2Service.class)));
             discovered.add(new ApiGatewayDocumentationCfnProvisioner(mock(ApiGatewayService.class)));
             discovered.add(new CognitoManagedLoginBrandingCfnProvisioner(mock(CognitoService.class)));
+            discovered.add(new CognitoPoolAttachmentCfnProvisioner(mock(CognitoService.class),
+                    mock(CognitoRiskConfigurationService.class), mock(CognitoUiCustomizationService.class)));
             discovered.add(new CloudFrontConfigurationCfnProvisioner(mock(CloudFrontService.class)));
             discovered.add(new CloudFrontMonitoringCfnProvisioner(mock(CloudFrontService.class)));
             discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));

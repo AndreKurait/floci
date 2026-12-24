@@ -59,17 +59,30 @@ final class CognitoSesIdentityAccess {
         if (!(request.get(senders.configuration()) instanceof Map<?, ?> configuration)
                 || configuration.get(senders.member()) != null
                 && !senders.value().equals(configuration.get(senders.member()))
-                || !(configuration.get(senders.sourceArn()) instanceof String sourceArn)
-                || !AwsArnUtils.isArn(sourceArn)) {
+                || !(configuration.get(senders.sourceArn()) instanceof String sourceArn)) {
             return;
         }
+        checkIdentity(senders.configuration(), sourceArn, poolArn);
+    }
+
+    /**
+     * As {@link #check}, for {@code sourceArn}, the identity that {@code structure} of a request names: the risk
+     * configuration's {@code NotifyConfiguration} names one too, with the "sending authorization policy" that "permits
+     * Amazon Cognito to send for the email address", and SetRiskConfiguration has the same
+     * {@code InvalidEmailRoleAccessPolicyException}.
+     */
+    void checkIdentity(String structure, String sourceArn, String poolArn) {
+        if (!AwsArnUtils.isArn(sourceArn)) {
+            return;
+        }
+        CognitoSesSenders senders = IamAuthorizedActions.cognitoSesSenders();
         AwsArnUtils.Arn pool = AwsArnUtils.parse(poolArn);
         Optional<CognitoSesSender> found = senders.sender(pool.region());
         if (found.isEmpty()) {
             return;
         }
         CognitoSesSender sender = found.get();
-        List<String> identities = identities(senders, sender, AwsArnUtils.parse(sourceArn));
+        List<String> identities = identities(structure, senders, sender, AwsArnUtils.parse(sourceArn));
         if (authorizer == null) {
             return;
         }
@@ -85,7 +98,7 @@ final class CognitoSesIdentityAccess {
     }
 
     /** The identities {@code source} stands for, in the SES Regions {@code sender} gives. */
-    private static List<String> identities(CognitoSesSenders senders, CognitoSesSender sender,
+    private static List<String> identities(String structure, CognitoSesSenders senders, CognitoSesSender sender,
                                            AwsArnUtils.Arn source) {
         if (source.region().equals(sender.anyRegion())) {
             return sender.ses().stream().map(region -> new AwsArnUtils.Arn(source.partition(), source.service(),
@@ -94,7 +107,7 @@ final class CognitoSesIdentityAccess {
         if (sender.ses().contains(source.region())) {
             return List.of(source.toString());
         }
-        throw new AwsException("InvalidParameterException", "Invalid " + senders.configuration() + "."
+        throw new AwsException("InvalidParameterException", "Invalid " + structure + "."
                 + senders.sourceArn() + ". Provided " + senders.sourceArn() + " must be in one of the following SES"
                 + " regions: " + String.join(", ", sender.ses()) + ".", 400);
     }

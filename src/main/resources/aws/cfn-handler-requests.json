@@ -8261,6 +8261,76 @@
         ]
       }
     },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment": {
+      "identifier": [
+        "UserPoolId",
+        "ClientId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:SetRiskConfiguration",
+            "call": "cognito-idp:SetRiskConfiguration",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:SetRiskConfiguration",
+            "call": "cognito-idp:SetRiskConfiguration",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:SetRiskConfiguration",
+            "call": "cognito-idp:SetRiskConfiguration",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Cognito::UserPoolUICustomizationAttachment": {
+      "identifier": [
+        "UserPoolId",
+        "ClientId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "cognito-idp:SetUICustomization",
+            "call": "cognito-idp:SetUICustomization",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "cognito-idp:SetUICustomization",
+            "call": "cognito-idp:SetUICustomization",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "cognito-idp:SetUICustomization",
+            "call": "cognito-idp:SetUICustomization",
+            "members": {
+              "UserPoolId": "UserPoolId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Cognito::UserPoolUser": {
       "identifier": [
         "UserPoolId",

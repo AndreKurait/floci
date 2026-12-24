@@ -154,6 +154,8 @@ AWS::Cognito::UserPoolDomain	CloudFrontDistribution	CustomDomainConfig,Domain,Ma
 AWS::Cognito::UserPoolGroup		Description,GroupName,Precedence,RoleArn,UserPoolId	iam:PassRole
 AWS::Cognito::UserPoolIdentityProvider		AcrMapping,AttributeMapping,IdpIdentifiers,ProviderDetails,ProviderName,ProviderType,UserPoolId
 AWS::Cognito::UserPoolResourceServer		Identifier,Name,Scopes,UserPoolId
+AWS::Cognito::UserPoolRiskConfigurationAttachment		AccountTakeoverRiskConfiguration,ClientId,CompromisedCredentialsRiskConfiguration,RiskExceptionConfiguration,UserPoolId	iam:PassRole
+AWS::Cognito::UserPoolUICustomizationAttachment		CSS,ClientId,UserPoolId
 AWS::Cognito::UserPoolUser		ClientMetadata,DesiredDeliveryMediums,ForceAliasCreation,MessageAction,UserAttributes,UserPoolId,Username,ValidationData	iam:PassRole
 AWS::Cognito::UserPoolUserToGroupAttachment		GroupName,UserPoolId,Username
 AWS::Config::AggregationAuthorization	AggregationAuthorizationArn	AuthorizedAccountId,AuthorizedAwsRegion,Tags

@@ -58,6 +58,8 @@ class CfnRoleRequestsTest {
             "AWS::LakeFormation::Resource", "AWS::Lambda::Function");
 
     private static final Map<String, String> ASKED_NOWHERE = Map.of(
+            "AWS::Cognito::UserPoolRiskConfigurationAttachment",
+            "NotifyConfiguration names the SES identity that sends, and no property names a role",
             "AWS::RUM::AppMonitor", "the metric destinations that take one are not set",
             "AWS::Config::ConformancePack", "no property of the type and no member of PutConformancePack names a role",
             "AWS::Athena::DataCatalog", "no property of the type and no member of CreateDataCatalog names a role",

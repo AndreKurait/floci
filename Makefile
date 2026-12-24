@@ -73,6 +73,9 @@
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
 # contact, phone verification and account information operations, is generated from botocore's Account model by
 # tools/aws/regen_account_shapes.py.
+# src/main/resources/aws/cognito-request-shapes.json, the constraints of the Cognito user pools requests for the risk
+# configuration and the classic hosted UI's branding, is generated from botocore's model by
+# tools/aws/regen_cognito_shapes.py.
 # src/main/resources/aws/mwaa-request-shapes.json, the Amazon MWAA request constraints of the environment
 # create, update and list operations, is generated from botocore's MWAA model by tools/aws/regen_mwaa_shapes.py.
 # src/main/resources/aws/kinesisvideo-request-shapes.json, the Kinesis Video Streams request constraints of the
@@ -562,6 +565,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_bedrock_shapes.py
 	$(PYTHON) tools/aws/regen_bedrock_runtime_shapes.py
 	$(PYTHON) tools/aws/regen_account_shapes.py
+	$(PYTHON) tools/aws/regen_cognito_shapes.py
 	$(PYTHON) tools/aws/regen_mwaa_shapes.py
 	$(PYTHON) tools/aws/regen_kinesisvideo_shapes.py
 	$(PYTHON) tools/aws/regen_s3vectors_shapes.py
@@ -760,6 +764,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_account_shapes.py --check || { \
 		echo "error: Account Management request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_cognito_shapes.py --check || { \
+		echo "error: Cognito user pools request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_mwaa_shapes.py --check || { \

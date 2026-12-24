@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -41,6 +42,12 @@ public class UserPoolClient {
 
     /** One managed login branding per client, or null when none has been created. */
     private ManagedLoginBranding managedLoginBranding;
+
+    /** The client's own, in place of the user pool's; null when it has none. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RiskConfiguration riskConfiguration;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private UiCustomization uiCustomization;
 
     public UserPoolClient() {
         long now = System.currentTimeMillis() / 1000L;
@@ -149,6 +156,12 @@ public class UserPoolClient {
 
     public long getLastModifiedDate() { return lastModifiedDate; }
     public void setLastModifiedDate(long lastModifiedDate) { this.lastModifiedDate = lastModifiedDate; }
+
+    public RiskConfiguration getRiskConfiguration() { return riskConfiguration; }
+    public void setRiskConfiguration(RiskConfiguration riskConfiguration) { this.riskConfiguration = riskConfiguration; }
+
+    public UiCustomization getUiCustomization() { return uiCustomization; }
+    public void setUiCustomization(UiCustomization uiCustomization) { this.uiCustomization = uiCustomization; }
 
     public ManagedLoginBranding getManagedLoginBranding() { return managedLoginBranding; }
     public void setManagedLoginBranding(ManagedLoginBranding managedLoginBranding) {

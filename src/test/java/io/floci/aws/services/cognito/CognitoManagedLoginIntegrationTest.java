@@ -1222,6 +1222,29 @@ class CognitoManagedLoginIntegrationTest {
         assertNull(setCookie(refused, "cognito"));
     }
 
+    @Test
+    void anAddressTheRiskConfigurationBlocksIsNotSignedInNotEvenByItsSession() throws Exception {
+        Pool pool = newPool();
+        String session = signIn(null, pool, authorizeRequest(pool.clientId())).getCookie("cognito");
+        cognitoJson("UpdateUserPool", """
+                {"UserPoolId": "%s", "UserPoolTier": "PLUS", "UserPoolAddOns": {"AdvancedSecurityMode": "ENFORCED"}}
+                """.formatted(pool.poolId()));
+        cognitoJson("SetRiskConfiguration", """
+                {"UserPoolId": "%s", "RiskExceptionConfiguration": {"BlockedIPRangeList": ["127.0.0.0/8", "::1/128"]}}
+                """.formatted(pool.poolId()));
+
+        String location = browserGet(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()), session)
+                .then().statusCode(302).extract().header("Location");
+        assertTrue(location.startsWith("/cognito-idp/login?"), location);
+        Response page = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()));
+        Response refused = submit(null, page, pool.username(), PASSWORD);
+        refused.then().statusCode(400).body(containsString("blocks the IP address"));
+        assertNull(setCookie(refused, "cognito"));
+
+        cognitoJson("SetRiskConfiguration", "{\"UserPoolId\": \"" + pool.poolId() + "\"}");
+        submit(null, page, pool.username(), PASSWORD).then().statusCode(302);
+    }
+
     /** AWS's own form posts the authorization request in the query string and only the credentials in the body. */
     @Test
     void signInAcceptsTheRequestInTheQueryStringAsAwsFormPostsIt() throws Exception {

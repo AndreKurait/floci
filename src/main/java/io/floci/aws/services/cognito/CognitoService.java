@@ -262,6 +262,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return poolLocks.lockFor(poolId);
     }
 
+    /** Applies {@code change} to a copy of the stored pool and stores the copy. */
+    void changeUserPool(String userPoolId, Consumer<UserPool> change) {
+        synchronized (poolLock(userPoolId)) {
+            UserPool changed = MAPPER.convertValue(describeUserPool(userPoolId), UserPool.class);
+            change.accept(changed);
+            poolStore.put(userPoolId, changed);
+        }
+    }
+
+    /** As {@link #changeUserPool}, of an app client of the pool. */
+    void changeUserPoolClient(String userPoolId, String clientId, Consumer<UserPoolClient> change) {
+        synchronized (poolLock(userPoolId)) {
+            UserPoolClient changed = copyOf(describeUserPoolClient(userPoolId, clientId));
+            change.accept(changed);
+            clientStore.put(clientId, changed);
+        }
+    }
+
     @Inject
     public CognitoService(StorageFactory storageFactory, EmulatorConfig emulatorConfig,
             RegionResolver regionResolver, LambdaService lambdaService, AcmService acmService,
@@ -1286,6 +1304,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return poolId;
     }
 
+    boolean hasDomain(String userPoolId) {
+        return domainStore.scan(k -> true).stream().anyMatch(d -> userPoolId.equals(d.getUserPoolId()));
+    }
+
     public void deleteUserPool(String id) {
         // Deletion protection is the pool's own guard against this call: with it ACTIVE, AWS
         // refuses until an UpdateUserPool switches it to INACTIVE (developer guide, "User pool
@@ -1298,9 +1320,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         // AWS refuses to delete a pool that still has a hosted UI / custom domain; the
         // DeleteUserPool API reference documents this exact InvalidParameterException.
-        boolean hasDomain = domainStore.scan(k -> true).stream()
-                .anyMatch(d -> id.equals(d.getUserPoolId()));
-        if (hasDomain) {
+        if (hasDomain(id)) {
             throw new AwsException("InvalidParameterException",
                     "User pool cannot be deleted. It has a domain configured that should be deleted first.", 400);
         }
@@ -1457,6 +1477,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /** The client in this pool, a miss naming the id: for the operations that reach a client on the way to something else. */
     public UserPoolClient describeUserPoolClient(String userPoolId, String clientId) {
         return userPoolClient(userPoolId, clientId, () -> CognitoErrors.userPoolClientNotFound(clientId));
+    }
+
+    /** Whether the pool exists and has the client, or with a null {@code clientId} whether it exists. */
+    public boolean hasUserPoolClient(String userPoolId, String clientId) {
+        return poolStore.get(userPoolId).isPresent() && (clientId == null || clientStore.get(clientId)
+                .filter(client -> userPoolId.equals(client.getUserPoolId())).isPresent());
     }
 
     /** The client in this pool, a miss not naming the id: DescribeUserPoolClient and UpdateUserPoolClient's own wording. */
@@ -5087,10 +5113,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /** Refuses a threat-protection operation on a pool that does not record sign-in events, as AWS refuses it. */
-    private static void requireThreatProtection(UserPool pool) {
+    static void requireThreatProtection(UserPool pool) {
         if (!signInEventsEnabled(pool)) {
             throw CognitoErrors.threatProtectionNotEnabled();
         }
+    }
+
+    /** {@link CognitoSesIdentityAccess#checkIdentity} for a setting of the pool other than its email configuration. */
+    void requireSesIdentity(String structure, String sourceArn, String poolArn) {
+        sesIdentityAccess.checkIdentity(structure, sourceArn, poolArn);
+    }
+
+    /**
+     * {@link CognitoClientAddress#requireNotBlocked} for a sign-in or sign-up through the app client. An unknown client
+     * has nothing to check: the operation itself refuses it, in its own order.
+     */
+    void requireAddressNotBlocked(String clientId, CognitoClientAddress address, boolean customAuthentication) {
+        clientStore.get(clientId).ifPresent(client -> address.requireNotBlocked(
+                describeUserPool(client.getUserPoolId()), client, customAuthentication));
     }
 
     /**

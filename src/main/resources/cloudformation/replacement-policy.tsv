@@ -155,6 +155,8 @@ AWS::Cognito::UserPoolDomain	engine
 AWS::Cognito::UserPoolGroup	own:Moving pools can keep the group name. The group records the pool for each owed delete.
 AWS::Cognito::UserPoolIdentityProvider	own:Cleanup uses the encoded pool and provider name.
 AWS::Cognito::UserPoolResourceServer	own:Cleanup uses the encoded pool and resource server identifier.
+AWS::Cognito::UserPoolRiskConfigurationAttachment	engine
+AWS::Cognito::UserPoolUICustomizationAttachment	engine
 AWS::Cognito::UserPoolUser	own:The user reads the new cleanup record to retain the pool for each displaced user.
 AWS::Cognito::UserPoolUserToGroupAttachment	own:The attachment reads the new cleanup record to retain displaced memberships.
 AWS::Config::AggregationAuthorization	engine

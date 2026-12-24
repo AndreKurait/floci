@@ -63,6 +63,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class CloudControlService {
@@ -271,7 +272,8 @@ public class CloudControlService {
     private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of(
             "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
             "AWS::Backup::LogicallyAirGappedBackupVault", "AWS::ECS::PrimaryTaskSet",
-            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization",
+            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Cognito::UserPoolRiskConfigurationAttachment",
+            "AWS::Cognito::UserPoolUICustomizationAttachment", "AWS::Config::AggregationAuthorization",
             "AWS::EC2::VPNConnectionRoute",
             "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Filter",
@@ -286,6 +288,12 @@ public class CloudControlService {
             "AWS::ServiceCatalog::PortfolioPrincipalAssociation", "AWS::ServiceCatalog::PortfolioProductAssociation",
             "AWS::ServiceCatalog::PortfolioShare", "AWS::ServiceCatalog::ServiceActionAssociation",
             "AWS::ServiceCatalog::TagOptionAssociation");
+
+    /** The properties whose values are the whole identifier, the physical id being something else, by type. */
+    private static final Map<String, List<String>> PROPERTIES_AS_IDENTIFIER = Map.of(
+            "AWS::Cognito::UserPoolRiskConfigurationAttachment", List.of("UserPoolId", "ClientId"),
+            "AWS::Cognito::UserPoolUICustomizationAttachment", List.of("UserPoolId", "ClientId"),
+            "AWS::Config::AggregationAuthorization", List.of("AuthorizedAccountId", "AuthorizedAwsRegion"));
 
     /** The properties whose values an identifier has in front of the physical id, by type. */
     private static final Map<String, List<String>> PARENTS_IN_IDENTIFIER = Map.of(
@@ -668,9 +676,9 @@ public class CloudControlService {
             return desiredState != null && desiredState.path(parentBehind).isString()
                     ? physicalId + "|" + JsonNodes.asText(desiredState.path(parentBehind)) : physicalId;
         }
-        if ("AWS::Config::AggregationAuthorization".equals(typeName) && desiredState != null) {
-            return JsonNodes.asText(desiredState.path("AuthorizedAccountId")) + "|"
-                    + JsonNodes.asText(desiredState.path("AuthorizedAwsRegion"));
+        if (PROPERTIES_AS_IDENTIFIER.containsKey(typeName) && desiredState != null) {
+            return PROPERTIES_AS_IDENTIFIER.get(typeName).stream()
+                    .map(property -> JsonNodes.asText(desiredState.path(property))).collect(Collectors.joining("|"));
         }
         if ("AWS::Backup::LogicallyAirGappedBackupVault".equals(typeName)) {
             return AwsArnUtils.afterLastColon(physicalId);

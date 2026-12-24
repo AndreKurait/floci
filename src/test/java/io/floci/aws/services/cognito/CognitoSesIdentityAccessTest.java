@@ -130,6 +130,19 @@ class CognitoSesIdentityAccessTest {
     }
 
     @Test
+    void theIdentityOfARiskConfigurationsNotificationsIsCheckedTheSameWay() {
+        access.checkIdentity("NotifyConfiguration", identity("us-west-2"), POOL);
+        when(authorizer.authorize(anyString(), anyString(), eq(identity("us-east-1")), anyString(), anyString()))
+                .thenReturn(Decision.DENY);
+        assertEquals("InvalidEmailRoleAccessPolicyException", assertThrows(AwsException.class, () ->
+                access.checkIdentity("NotifyConfiguration", identity("us-east-1"), POOL)).getErrorCode());
+        AwsException elsewhere = assertThrows(AwsException.class, () ->
+                access.checkIdentity("NotifyConfiguration", identity("ap-northeast-3"), POOL));
+        assertTrue(elsewhere.getMessage().startsWith(
+                "Invalid NotifyConfiguration.SourceArn. Provided SourceArn must be"));
+    }
+
+    @Test
     void aUserPoolSendingOtherwiseOrNamingNoIdentityHasNothingToCheck() {
         access.check(sending("DEVELOPER", identity("eu-west-1")), POOL);
         access.check(sending("COGNITO_DEFAULT", null), POOL);

@@ -155,6 +155,8 @@ AWS::Cognito::UserPoolDomain	none:the update keeps a property the template drops
 AWS::Cognito::UserPoolGroup	none:the update cannot clear every property
 AWS::Cognito::UserPoolIdentityProvider	own
 AWS::Cognito::UserPoolResourceServer	own
+AWS::Cognito::UserPoolRiskConfigurationAttachment	own
+AWS::Cognito::UserPoolUICustomizationAttachment	own
 AWS::Cognito::UserPoolUser	own
 AWS::Cognito::UserPoolUserToGroupAttachment	own
 AWS::Config::AggregationAuthorization	own

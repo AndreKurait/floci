@@ -608,6 +608,14 @@
     "UserPoolId",
     "Identifier"
   ],
+  "AWS::Cognito::UserPoolRiskConfigurationAttachment": [
+    "ClientId",
+    "UserPoolId"
+  ],
+  "AWS::Cognito::UserPoolUICustomizationAttachment": [
+    "ClientId",
+    "UserPoolId"
+  ],
   "AWS::Cognito::UserPoolUser": [
     "DesiredDeliveryMediums",
     "ForceAliasCreation",

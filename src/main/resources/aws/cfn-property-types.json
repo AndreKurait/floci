@@ -67,6 +67,8 @@
     "AWS::CodeGuruReviewer::RepositoryAssociation": "AWS::CodeGuruReviewer::RepositoryAssociation",
     "AWS::Cognito::LogDeliveryConfiguration": "AWS::Cognito::LogDeliveryConfiguration",
     "AWS::Cognito::ManagedLoginBranding": "AWS::Cognito::ManagedLoginBranding",
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment": "AWS::Cognito::UserPoolRiskConfigurationAttachment",
+    "AWS::Cognito::UserPoolUICustomizationAttachment": "AWS::Cognito::UserPoolUICustomizationAttachment",
     "AWS::Config::AggregationAuthorization": "AWS::Config::AggregationAuthorization",
     "AWS::Config::ConfigurationAggregator": "AWS::Config::ConfigurationAggregator",
     "AWS::Config::ConfigurationRecorder": "AWS::Config::ConfigurationRecorder",
@@ -7567,6 +7569,127 @@
       "minLength": 1,
       "maxLength": 40,
       "pattern": "^[\\w\\- ]+$"
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment": {
+      "type": "structure",
+      "members": {
+        "UserPoolId": "String",
+        "ClientId": "String",
+        "RiskExceptionConfiguration": "AWS::Cognito::UserPoolRiskConfigurationAttachment/RiskExceptionConfigurationType",
+        "CompromisedCredentialsRiskConfiguration": "AWS::Cognito::UserPoolRiskConfigurationAttachment/CompromisedCredentialsRiskConfigurationType",
+        "AccountTakeoverRiskConfiguration": "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverRiskConfigurationType"
+      },
+      "required": [
+        "UserPoolId",
+        "ClientId"
+      ]
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverActionType": {
+      "type": "structure",
+      "members": {
+        "EventAction": "String",
+        "Notify": "Boolean"
+      },
+      "required": [
+        "EventAction",
+        "Notify"
+      ]
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverActionsType": {
+      "type": "structure",
+      "members": {
+        "HighAction": "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverActionType",
+        "LowAction": "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverActionType",
+        "MediumAction": "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverActionType"
+      }
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverRiskConfigurationType": {
+      "type": "structure",
+      "members": {
+        "Actions": "AWS::Cognito::UserPoolRiskConfigurationAttachment/AccountTakeoverActionsType",
+        "NotifyConfiguration": "AWS::Cognito::UserPoolRiskConfigurationAttachment/NotifyConfigurationType"
+      },
+      "required": [
+        "Actions"
+      ]
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/CompromisedCredentialsActionsType": {
+      "type": "structure",
+      "members": {
+        "EventAction": "String"
+      },
+      "required": [
+        "EventAction"
+      ]
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/CompromisedCredentialsRiskConfigurationType": {
+      "type": "structure",
+      "members": {
+        "Actions": "AWS::Cognito::UserPoolRiskConfigurationAttachment/CompromisedCredentialsActionsType",
+        "EventFilter": "AWS::Cognito::UserPoolRiskConfigurationAttachment/CompromisedCredentialsRiskConfigurationType.EventFilter"
+      },
+      "required": [
+        "Actions"
+      ]
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/CompromisedCredentialsRiskConfigurationType.EventFilter": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/NotifyConfigurationType": {
+      "type": "structure",
+      "members": {
+        "BlockEmail": "AWS::Cognito::UserPoolRiskConfigurationAttachment/NotifyEmailType",
+        "MfaEmail": "AWS::Cognito::UserPoolRiskConfigurationAttachment/NotifyEmailType",
+        "NoActionEmail": "AWS::Cognito::UserPoolRiskConfigurationAttachment/NotifyEmailType",
+        "From": "String",
+        "ReplyTo": "String",
+        "SourceArn": "String"
+      },
+      "required": [
+        "SourceArn"
+      ]
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/NotifyEmailType": {
+      "type": "structure",
+      "members": {
+        "HtmlBody": "String",
+        "Subject": "String",
+        "TextBody": "String"
+      },
+      "required": [
+        "Subject"
+      ]
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/RiskExceptionConfigurationType": {
+      "type": "structure",
+      "members": {
+        "BlockedIPRangeList": "AWS::Cognito::UserPoolRiskConfigurationAttachment/RiskExceptionConfigurationType.BlockedIPRangeList",
+        "SkippedIPRangeList": "AWS::Cognito::UserPoolRiskConfigurationAttachment/RiskExceptionConfigurationType.SkippedIPRangeList"
+      }
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/RiskExceptionConfigurationType.BlockedIPRangeList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Cognito::UserPoolRiskConfigurationAttachment/RiskExceptionConfigurationType.SkippedIPRangeList": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::Cognito::UserPoolUICustomizationAttachment": {
+      "type": "structure",
+      "members": {
+        "UserPoolId": "String",
+        "ClientId": "String",
+        "CSS": "String"
+      },
+      "required": [
+        "UserPoolId",
+        "ClientId"
+      ]
     },
     "AWS::Config::AggregationAuthorization": {
       "type": "structure",

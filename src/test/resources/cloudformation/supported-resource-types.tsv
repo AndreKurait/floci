@@ -155,6 +155,8 @@ AWS::Cognito::UserPoolDomain	CognitoCfnProvisioner
 AWS::Cognito::UserPoolGroup	CognitoUserPoolGroupCfnProvisioner
 AWS::Cognito::UserPoolIdentityProvider	CognitoIdentityProviderCfnProvisioner
 AWS::Cognito::UserPoolResourceServer	CognitoResourceServerCfnProvisioner
+AWS::Cognito::UserPoolRiskConfigurationAttachment	CognitoPoolAttachmentCfnProvisioner
+AWS::Cognito::UserPoolUICustomizationAttachment	CognitoPoolAttachmentCfnProvisioner
 AWS::Cognito::UserPoolUser	CognitoUserPoolUserCfnProvisioner
 AWS::Cognito::UserPoolUserToGroupAttachment	CognitoUserPoolUserToGroupAttachmentCfnProvisioner
 AWS::Config::AggregationAuthorization	ConfigServiceCfnProvisioner

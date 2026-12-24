@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
@@ -149,6 +150,7 @@ public class CognitoOAuthController {
             return check.error();
         }
         Optional<String> code = check.client().getSupportedIdentityProviders().contains(COGNITO_PROVIDER)
+                && blockedAddress(check.client()) == null
                 ? issueAuthorizationCode(sessionId, check.client(), request) : Optional.empty();
         if (code.isPresent()) {
             return redirectWithCode(request, code.get());
@@ -207,6 +209,11 @@ public class CognitoOAuthController {
             return firstPage(requestContext, request, !choiceFactors.isEmpty(), Response.Status.FORBIDDEN,
                     "Your sign-in page expired. Sign in again.", username);
         }
+        String blocked = blockedAddress(check.client());
+        if (blocked != null) {
+            return firstPage(requestContext, request, !choiceFactors.isEmpty(), Response.Status.BAD_REQUEST, blocked,
+                    username);
+        }
         if (formParams.containsKey("mfa")) {
             return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
         }
@@ -225,6 +232,17 @@ public class CognitoOAuthController {
         }
 
         return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
+    }
+
+    /** Why the client's risk configuration keeps the browser's address from signing in and up, null when it doesn't. */
+    private String blockedAddress(UserPoolClient client) {
+        try {
+            cognitoService.requireAddressNotBlocked(client.getClientId(), CognitoClientAddress.of(
+                    () -> RequestSourceAddress.ofCurrent(currentVertxRequest)), false);
+            return null;
+        } catch (AwsException e) {
+            return e.getMessage();
+        }
     }
 
     private Response passwordSignIn(ContainerRequestContext context, AuthorizationRequest request,
@@ -1146,6 +1164,11 @@ public class CognitoOAuthController {
         Registration policy = Registration.forPool(pool);
         if (policy == null) {
             return oauthError("invalid_request", "Registration unavailable");
+        }
+        String blocked = submit ? blockedAddress(client) : null;
+        if (blocked != null) {
+            return firstPage(context, request, !managedLoginService.choiceBasedFactors(client).isEmpty(),
+                    Response.Status.BAD_REQUEST, blocked, null);
         }
         return "signup".equals(page)
                 ? signUpPage(context, request, policy, username, form)

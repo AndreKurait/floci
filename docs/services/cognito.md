@@ -862,6 +862,57 @@ plain, so branding is stored and returned rather than rendered. Two divergences 
   Reproducing that needs Cognito's default corpus, so Floci returns the stored branding
   either way.
 
+### Classic Hosted UI Branding
+
+| Action | Description |
+|--------|-------------|
+| SetUICustomization | Sets the CSS and the logo of an app client or, with a `ClientId` of `ALL` or none, of every client without branding of its own. |
+| GetUICustomization | Returns the app client's branding, else the user pool's, else an empty `UICustomization`. |
+
+The user pool needs a domain, as [SetUICustomization](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_SetUICustomization.html)
+says. `CSS` may style only the classes
+[the developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/hosted-ui-classic-branding.html)
+lists, without `@import`, `@supports`, `@page` or `@media`; anything else fails with `InvalidParameterException`. A
+request with neither `CSS` nor `ImageFile` removes the branding. The CSS is stored and returned with a `CSSVersion`,
+but Floci's sign-in page is not styled with it. An `ImageFile` is checked for its size and not kept, so `ImageUrl` is
+never returned.
+
+A stack sets it with `AWS::Cognito::UserPoolUICustomizationAttachment`.
+
+### Risk Configuration
+
+| Action | Description |
+|--------|-------------|
+| SetRiskConfiguration | Sets the threat protection settings of a user pool or, with a `ClientId`, of one app client. |
+| DescribeRiskConfiguration | Returns the settings given to the user pool or to the app client, and only the ids when there are none. |
+
+Both need threat protection, as `AdminListUserAuthEvents` does, and fail with `UserPoolAddOnNotEnabledException`
+without it. A request replaces all the settings of what it names, and one with only the ids removes them. An app client
+with settings of its own no longer has the user pool's. Requests are checked against the types, required members,
+lengths, patterns and values of the API's model, and IP address ranges must be in CIDR notation.
+
+Floci evaluates no risk and knows no compromised credentials. It stores and returns
+`CompromisedCredentialsRiskConfiguration`, `AccountTakeoverRiskConfiguration` and `SkippedIPRangeList`, but takes none of
+their actions and sends none of their emails. The SES identity in `NotifyConfiguration.SourceArn` is still checked as
+the one in a user pool's `EmailConfiguration` is, [above](#user-pools).
+
+`BlockedIPRangeList` is enforced while `AdvancedSecurityMode` is `ENFORCED`. As
+[the developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-settings-threat-protection.html)
+says, "Devices with IP addresses in an Always block IP range can't sign up or sign in with SDK-based or managed login
+applications, but they can sign in with third-party IdPs", and token refresh is not affected. `SignUp`, `InitiateAuth`,
+`RespondToAuthChallenge`, their administrator's versions, and signing in or up on Floci's managed login pages fail with
+`NotAuthorizedException`; a browser's managed login session does not sign it in either.
+
+- The address is the one Floci sees the request come from. With Floci in a container that may be the container
+  network's gateway.
+- `AdminInitiateAuth` and `AdminRespondToAuthChallenge` use `ContextData.IpAddress` when the request has it. The other
+  operations use `UserContextData.IpAddress` only for an app client with `EnablePropagateAdditionalUserContextData`. An
+  address that cannot be read is blocked while there is a list.
+- Custom authentication follows `AdvancedSecurityAdditionalFlows.CustomAuthMode` when the user pool sets it, and
+  `AdvancedSecurityMode` when it does not.
+
+A stack sets it with `AWS::Cognito::UserPoolRiskConfigurationAttachment`, whose `ClientId` is `ALL` for the user pool.
+
 ## Well-Known And OAuth Endpoints
 
 | Endpoint                                             | Description                                                      |

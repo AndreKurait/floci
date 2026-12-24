@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.CognitoService.UserPoolDomainNames;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -18,6 +19,7 @@ import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.services.cognito.model.WebAuthnConfiguration;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -43,11 +45,19 @@ public class CognitoJsonHandler {
 
     private final CognitoService service;
     private final ObjectMapper objectMapper;
+    private final CognitoRiskConfigurationService riskConfigurations;
+    private final CognitoUiCustomizationService uiCustomizations;
+    private final CurrentVertxRequest currentRequest;
 
     @Inject
-    public CognitoJsonHandler(CognitoService service, ObjectMapper objectMapper) {
+    public CognitoJsonHandler(CognitoService service, ObjectMapper objectMapper,
+                              CognitoRiskConfigurationService riskConfigurations,
+                              CognitoUiCustomizationService uiCustomizations, CurrentVertxRequest currentRequest) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.riskConfigurations = riskConfigurations;
+        this.uiCustomizations = uiCustomizations;
+        this.currentRequest = currentRequest;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -115,6 +125,10 @@ public class CognitoJsonHandler {
             case "DescribeManagedLoginBrandingByClient" -> handleDescribeManagedLoginBrandingByClient(request);
             case "UpdateManagedLoginBranding" -> handleUpdateManagedLoginBranding(request);
             case "DeleteManagedLoginBranding" -> handleDeleteManagedLoginBranding(request);
+            case "SetRiskConfiguration" -> Response.ok(riskConfigurations.set(request)).build();
+            case "DescribeRiskConfiguration" -> Response.ok(riskConfigurations.describe(request)).build();
+            case "SetUICustomization" -> Response.ok(uiCustomizations.set(request)).build();
+            case "GetUICustomization" -> Response.ok(uiCustomizations.get(request)).build();
             case "ListUsers" -> handleListUsers(request);
             case "InitiateAuth" -> handleInitiateAuth(request);
             case "AdminInitiateAuth" -> handleAdminInitiateAuth(request);
@@ -961,7 +975,24 @@ public class CognitoJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    /** Refuses a sign-in or sign-up from an address the risk configuration always blocks. */
+    private void requireAddressNotBlocked(JsonNode request, boolean administrator, boolean customAuthentication) {
+        String reported = JsonNodes.asText(
+                request.path(administrator ? "ContextData" : "UserContextData").path("IpAddress"), null);
+        service.requireAddressNotBlocked(JsonNodes.asText(request.path("ClientId")), new CognitoClientAddress(
+                () -> RequestSourceAddress.ofCurrent(currentRequest), reported, administrator), customAuthentication);
+    }
+
+    /** As above, at the start of an auth flow: "Always allow and Always block lists don't affect token refresh." */
+    private void requireAddressNotBlockedToStart(JsonNode request, boolean administrator) {
+        String flow = JsonNodes.asText(request.path("AuthFlow"));
+        if (!"REFRESH_TOKEN_AUTH".equals(flow) && !"REFRESH_TOKEN".equals(flow)) {
+            requireAddressNotBlocked(request, administrator, "CUSTOM_AUTH".equals(flow));
+        }
+    }
+
     private Response handleInitiateAuth(JsonNode request) {
+        requireAddressNotBlockedToStart(request, false);
         Map<String, String> params = new HashMap<>();
         request.path("AuthParameters").properties().iterator().forEachRemaining(e -> params.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
@@ -977,6 +1008,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleAdminInitiateAuth(JsonNode request) {
+        requireAddressNotBlockedToStart(request, true);
         Map<String, String> params = new HashMap<>();
         request.path("AuthParameters").properties().iterator().forEachRemaining(e -> params.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
@@ -992,7 +1024,12 @@ public class CognitoJsonHandler {
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
+    private static boolean answersCustomChallenge(JsonNode request) {
+        return "CUSTOM_CHALLENGE".equals(JsonNodes.asText(request.path("ChallengeName")));
+    }
+
     private Response handleRespondToAuthChallenge(JsonNode request) {
+        requireAddressNotBlocked(request, false, answersCustomChallenge(request));
         Map<String, String> responses = new HashMap<>();
         request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
@@ -1008,6 +1045,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleAdminRespondToAuthChallenge(JsonNode request) {
+        requireAddressNotBlocked(request, true, answersCustomChallenge(request));
         Map<String, String> responses = new HashMap<>();
         request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
@@ -1037,6 +1075,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleSignUp(JsonNode request) {
+        requireAddressNotBlocked(request, false, false);
         Map<String, String> attrs = readNameValuePairs(request, "UserAttributes");
         Map<String, String> validationData = readNameValuePairs(request, "ValidationData");
         Map<String, String> clientMetadata = clientMetadata(request);
