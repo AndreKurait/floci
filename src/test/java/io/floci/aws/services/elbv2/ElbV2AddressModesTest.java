@@ -1,12 +1,16 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,5 +85,27 @@ class ElbV2AddressModesTest {
         assertEquals(List.of("10.0.99.99"),
                 source.resolveAliasTarget(NAME, "OWNED", 1, OWNER).orElseThrow().addresses());
         verify(protectedNetworks, never()).frontendAddresses(eq(target), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"application", "network"})
+    void aNodesOwnNameNeverLeadsToFlociWhereOnlyTheProtectedFrontendsServe(String type) {
+        when(nodes.enabled()).thenReturn(false);
+        when(nodes.inVpc(target)).thenReturn(false);
+        target.setType(type);
+        target.setScheme("internal");
+        target.setRegion("us-west-2");
+        target.setVpcId("vpc-owner");
+        String node = "us-west-2a." + NAME;
+
+        assertEquals(Optional.of(DnsAnswer.noData()), source.resolve(node, 1, OWNER));
+        assertEquals(Optional.of(DnsAnswer.noData()), source.resolveAuthoritative(node, 1, "192.0.2.10", OWNER));
+        when(protectedNetworks.frontendAddresses(target, OWNER, "us-west-2a")).thenReturn(List.of("10.0.1.10"));
+        assertEquals(List.of("10.0.1.10"), source.resolve(node, 1, OWNER).orElseThrow().addresses());
+        assertEquals(List.of("10.0.1.10"),
+                source.resolveAuthoritative(node, 1, "192.0.2.10", OWNER).orElseThrow().addresses());
+        assertEquals(source.resolve(NAME, 1, FOREIGN), source.resolve(node, 1, FOREIGN),
+                "Another VPC gets the answer that the load balancer's name gives it");
+        assertEquals(Optional.empty(), source.resolve("us-west-2z." + NAME, 1, OWNER));
     }
 }

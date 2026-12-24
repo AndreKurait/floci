@@ -799,6 +799,9 @@ security groups, if it has any, decide who connects. Until then both answer no a
 the frontends use themselves. For any other client its name still answers Floci's address, and an alias of it is
 refused.
 
+The name of one node of a load balancer with protected frontends, `<zone>.<name>`, answers the clients that get the nodes'
+addresses from the load balancer's name with that node's address alone, or with none while it does not serve.
+
 A client in a VPC whose network namespace has none of the VPC's routes, such as a `bridge` mode ECS task, cannot reach
 those private addresses. A load balancer's own name answers it as it answers a client outside any VPC.
 
