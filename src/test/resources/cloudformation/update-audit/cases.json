@@ -1262,6 +1262,18 @@
     "a": {"EndPoints": [{"StreamType": "Kinesis", "KinesisStreamConfig": {"RoleArn": "@{RoleAArn}", "StreamArn": "@{StreamAArn}"}}], "Fields": ["timestamp"], "SamplingRate": 10},
     "b": {"EndPoints": [{"StreamType": "Kinesis", "KinesisStreamConfig": {"RoleArn": "@{RoleBArn}", "StreamArn": "@{StreamBArn}"}}], "Fields": ["timestamp", "c-ip"], "SamplingRate": 20}
   },
+  "IdentityStoreGroup": {
+    "type": "AWS::IdentityStore::Group",
+    "fixed": {"IdentityStoreId": "d-0123456789"},
+    "a": {"DisplayName": "{S}-one", "Description": "one"},
+    "b": {"DisplayName": "{S}-two", "Description": "two"}
+  },
+  "IdentityStoreUser": {
+    "type": "AWS::IdentityStore::User",
+    "fixed": {"IdentityStoreId": "d-0123456789", "UserName": "{S}"},
+    "a": {"DisplayName": "one", "NickName": "one", "Name": {"GivenName": "one", "FamilyName": "one"}, "ProfileUrl": "https://example.com/one", "UserType": "one", "Title": "one", "PreferredLanguage": "one", "Locale": "one", "Timezone": "one", "Website": "https://example.org/one", "Birthdate": "2000-01-01"},
+    "b": {"DisplayName": "two", "NickName": "two", "Name": {"GivenName": "two", "FamilyName": "two"}, "ProfileUrl": "https://example.com/two", "UserType": "two", "Title": "two", "PreferredLanguage": "two", "Locale": "two", "Timezone": "two", "Website": "https://example.org/two", "Birthdate": "2000-01-02"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

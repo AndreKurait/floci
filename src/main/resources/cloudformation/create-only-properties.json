@@ -1294,6 +1294,23 @@
     "UserName"
   ],
   "AWS::IAM::UserToGroupAddition": [],
+  "AWS::IdentityStore::Group": [
+    "IdentityStoreId"
+  ],
+  "AWS::IdentityStore::GroupMembership": [
+    "GroupId",
+    "IdentityStoreId",
+    "MemberId"
+  ],
+  "AWS::IdentityStore::User": [
+    "Addresses",
+    "Emails",
+    "IdentityStoreId",
+    "PhoneNumbers",
+    "Photos",
+    "Roles",
+    "UserName"
+  ],
   "AWS::IoT::Authorizer": [
     "SigningDisabled",
     "AuthorizerName"

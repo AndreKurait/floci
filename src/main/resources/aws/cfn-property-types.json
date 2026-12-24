@@ -100,6 +100,9 @@
     "AWS::GuardDuty::Detector": "AWS::GuardDuty::Detector",
     "AWS::GuardDuty::Member": "AWS::GuardDuty::Member",
     "AWS::GuardDuty::PublishingDestination": "AWS::GuardDuty::PublishingDestination",
+    "AWS::IdentityStore::Group": "AWS::IdentityStore::Group",
+    "AWS::IdentityStore::GroupMembership": "AWS::IdentityStore::GroupMembership",
+    "AWS::IdentityStore::User": "AWS::IdentityStore::User",
     "AWS::Lambda::Function": "AWS::Lambda::Function",
     "AWS::Lambda::LayerVersion": "AWS::Lambda::LayerVersion",
     "AWS::Lambda::ResourcePolicy": "AWS::Lambda::ResourcePolicy",
@@ -11028,6 +11031,385 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 256
+    },
+    "AWS::IdentityStore::Group": {
+      "type": "structure",
+      "members": {
+        "Description": "AWS::IdentityStore::Group.Description",
+        "DisplayName": "AWS::IdentityStore::Group.DisplayName",
+        "GroupId": "AWS::IdentityStore::Group.GroupId",
+        "IdentityStoreId": "AWS::IdentityStore::Group.IdentityStoreId"
+      },
+      "required": [
+        "IdentityStoreId",
+        "DisplayName"
+      ]
+    },
+    "AWS::IdentityStore::Group.Description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r  \u3000]+$"
+    },
+    "AWS::IdentityStore::Group.DisplayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r  ]+$"
+    },
+    "AWS::IdentityStore::Group.GroupId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "pattern": "^([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$"
+    },
+    "AWS::IdentityStore::Group.IdentityStoreId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "AWS::IdentityStore::GroupMembership": {
+      "type": "structure",
+      "members": {
+        "GroupId": "AWS::IdentityStore::GroupMembership.GroupId",
+        "IdentityStoreId": "AWS::IdentityStore::GroupMembership.IdentityStoreId",
+        "MemberId": "AWS::IdentityStore::GroupMembership/MemberId",
+        "MembershipId": "AWS::IdentityStore::GroupMembership.MembershipId"
+      },
+      "required": [
+        "IdentityStoreId",
+        "GroupId",
+        "MemberId"
+      ]
+    },
+    "AWS::IdentityStore::GroupMembership.GroupId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "pattern": "^([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$"
+    },
+    "AWS::IdentityStore::GroupMembership.IdentityStoreId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "AWS::IdentityStore::GroupMembership.MembershipId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "pattern": "^([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$"
+    },
+    "AWS::IdentityStore::GroupMembership/MemberId": {
+      "type": "structure",
+      "members": {
+        "UserId": "AWS::IdentityStore::GroupMembership/MemberId.UserId"
+      },
+      "required": [
+        "UserId"
+      ]
+    },
+    "AWS::IdentityStore::GroupMembership/MemberId.UserId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "pattern": "^([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$"
+    },
+    "AWS::IdentityStore::User": {
+      "type": "structure",
+      "members": {
+        "Arn": "String",
+        "IdentityStoreId": "AWS::IdentityStore::User.IdentityStoreId",
+        "UserId": "AWS::IdentityStore::User.UserId",
+        "UserName": "AWS::IdentityStore::User.UserName",
+        "Name": "AWS::IdentityStore::User.Name",
+        "DisplayName": "AWS::IdentityStore::User.DisplayName",
+        "NickName": "AWS::IdentityStore::User.NickName",
+        "ProfileUrl": "AWS::IdentityStore::User.ProfileUrl",
+        "Emails": "AWS::IdentityStore::User.Emails",
+        "Addresses": "AWS::IdentityStore::User.Addresses",
+        "PhoneNumbers": "AWS::IdentityStore::User.PhoneNumbers",
+        "UserType": "AWS::IdentityStore::User.UserType",
+        "Title": "AWS::IdentityStore::User.Title",
+        "PreferredLanguage": "AWS::IdentityStore::User.PreferredLanguage",
+        "Locale": "AWS::IdentityStore::User.Locale",
+        "Timezone": "AWS::IdentityStore::User.Timezone",
+        "Photos": "AWS::IdentityStore::User.Photos",
+        "Website": "AWS::IdentityStore::User.Website",
+        "Birthdate": "AWS::IdentityStore::User.Birthdate",
+        "Roles": "AWS::IdentityStore::User.Roles",
+        "UserStatus": "String",
+        "CreatedAt": "String",
+        "CreatedBy": "String",
+        "UpdatedAt": "String",
+        "UpdatedBy": "String"
+      },
+      "required": [
+        "IdentityStoreId"
+      ]
+    },
+    "AWS::IdentityStore::User.Addresses": {
+      "type": "list",
+      "member": "AWS::IdentityStore::User.Addresses[]",
+      "maxItems": 1
+    },
+    "AWS::IdentityStore::User.Addresses[]": {
+      "type": "structure",
+      "members": {
+        "StreetAddress": "AWS::IdentityStore::User.Addresses[].StreetAddress",
+        "Locality": "AWS::IdentityStore::User.Addresses[].Locality",
+        "Region": "AWS::IdentityStore::User.Addresses[].Region",
+        "PostalCode": "AWS::IdentityStore::User.Addresses[].PostalCode",
+        "Country": "AWS::IdentityStore::User.Addresses[].Country",
+        "Formatted": "AWS::IdentityStore::User.Addresses[].Formatted",
+        "Type": "AWS::IdentityStore::User.Addresses[].Type",
+        "Primary": "Boolean"
+      }
+    },
+    "AWS::IdentityStore::User.Addresses[].Country": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Addresses[].Formatted": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Addresses[].Locality": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Addresses[].PostalCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Addresses[].Region": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Addresses[].StreetAddress": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Addresses[].Type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Birthdate": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.DisplayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Emails": {
+      "type": "list",
+      "member": "AWS::IdentityStore::User.Emails[]",
+      "maxItems": 1
+    },
+    "AWS::IdentityStore::User.Emails[]": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::IdentityStore::User.Emails[].Value",
+        "Type": "AWS::IdentityStore::User.Emails[].Type",
+        "Primary": "Boolean"
+      }
+    },
+    "AWS::IdentityStore::User.Emails[].Type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Emails[].Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.IdentityStoreId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "AWS::IdentityStore::User.Locale": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Name": {
+      "type": "structure",
+      "members": {
+        "Formatted": "AWS::IdentityStore::User.Name.Formatted",
+        "FamilyName": "AWS::IdentityStore::User.Name.FamilyName",
+        "GivenName": "AWS::IdentityStore::User.Name.GivenName",
+        "MiddleName": "AWS::IdentityStore::User.Name.MiddleName",
+        "HonorificPrefix": "AWS::IdentityStore::User.Name.HonorificPrefix",
+        "HonorificSuffix": "AWS::IdentityStore::User.Name.HonorificSuffix"
+      }
+    },
+    "AWS::IdentityStore::User.Name.FamilyName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Name.Formatted": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Name.GivenName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Name.HonorificPrefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Name.HonorificSuffix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Name.MiddleName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.NickName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.PhoneNumbers": {
+      "type": "list",
+      "member": "AWS::IdentityStore::User.PhoneNumbers[]",
+      "maxItems": 1
+    },
+    "AWS::IdentityStore::User.PhoneNumbers[]": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::IdentityStore::User.PhoneNumbers[].Value",
+        "Type": "AWS::IdentityStore::User.PhoneNumbers[].Type",
+        "Primary": "Boolean"
+      }
+    },
+    "AWS::IdentityStore::User.PhoneNumbers[].Type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.PhoneNumbers[].Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Photos": {
+      "type": "list",
+      "member": "AWS::IdentityStore::User.Photos[]",
+      "maxItems": 3
+    },
+    "AWS::IdentityStore::User.Photos[]": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::IdentityStore::User.Photos[].Value",
+        "Type": "AWS::IdentityStore::User.Photos[].Type",
+        "Display": "AWS::IdentityStore::User.Photos[].Display",
+        "Primary": "Boolean"
+      },
+      "required": [
+        "Value"
+      ]
+    },
+    "AWS::IdentityStore::User.Photos[].Display": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Photos[].Type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Photos[].Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.PreferredLanguage": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.ProfileUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Roles": {
+      "type": "list",
+      "member": "AWS::IdentityStore::User.Roles[]"
+    },
+    "AWS::IdentityStore::User.Roles[]": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::IdentityStore::User.Roles[].Value",
+        "Type": "AWS::IdentityStore::User.Roles[].Type",
+        "Primary": "Boolean"
+      }
+    },
+    "AWS::IdentityStore::User.Roles[].Type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Roles[].Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Timezone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.UserId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "pattern": "^([0-9a-f]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$"
+    },
+    "AWS::IdentityStore::User.UserName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}]+$"
+    },
+    "AWS::IdentityStore::User.UserType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::IdentityStore::User.Website": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
     },
     "AWS::Lambda::Function": {
       "type": "structure",

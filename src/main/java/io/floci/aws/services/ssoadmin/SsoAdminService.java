@@ -367,6 +367,22 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
     }
 
     /**
+     * Refuses a request on an identity store its caller may not use so ({@link #identityStoreAccess}): one it cannot
+     * see as not found, and a change from an account that may only read the store as access denied.
+     */
+    public void requireIdentityStoreAccess(String identityStoreId, String callerAccountId, boolean changes) {
+        IdentityStoreAccess access = identityStoreAccess(identityStoreId, callerAccountId);
+        if (access == IdentityStoreAccess.NONE) {
+            throw new AwsException("ResourceNotFoundException", "Identity store not found: " + identityStoreId, 400,
+                    Map.of("ResourceType", "IDENTITY_STORE", "ResourceId", identityStoreId));
+        }
+        if (access == IdentityStoreAccess.READ && changes) {
+            throw new AwsException("AccessDeniedException",
+                    "You do not have sufficient access to perform this action.", 400);
+        }
+    }
+
+    /**
      * The instance holding the identity store, read where its account keeps its one instance: the caller's, the
      * default account's, or the one last found holding it ({@code identityStoreOwners}). Only a store none of those
      * holds is looked for among every account's instances, which records each instance's store for the next request,

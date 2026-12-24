@@ -27,6 +27,7 @@ order:
   - AWS::Organizations
   - AWS::RAM
   - AWS::SSO
+  - AWS::IdentityStore
   - AWS::SSM
   - AWS::KMS
   - AWS::SecretsManager
@@ -220,6 +221,7 @@ service_labels:
   AWS::RAM: Resource Access Manager
   AWS::CE: Cost Explorer
   AWS::SecurityHub: Security Hub
+  AWS::IdentityStore: Identity Store
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -290,6 +292,9 @@ notes:
   AWS::CloudFront::KeyValueStore: '`Ref` returns the name; `ImportSource` is read once, on the create, and needs `s3:GetObject` and `s3:GetBucketLocation`; a change of it fails'
   AWS::CloudFront::MonitoringSubscription: '`Ref` returns the distribution''s ID; it fails when the distribution has one already; Floci publishes no additional metrics'
   AWS::CloudFront::RealtimeLogConfig: '`Ref` returns the ARN; Floci sends no real-time logs'
+  AWS::IdentityStore::Group: '`Ref` returns `<group ID>|<identity store ID>`; an update leaves an attribute that the template drops'
+  AWS::IdentityStore::GroupMembership: '`Ref` returns `<membership ID>|<identity store ID>`'
+  AWS::IdentityStore::User: '`Ref` returns the ARN; an update leaves an attribute that the template drops'
   AWS::CloudWatch::OTelEnrichment: one per account and Region; Ref returns the account ID; a create while enrichment runs fails with `AlreadyExists`, and a failed update puts the previous filters and tag setting back
   AWS::CloudWatch::ResourceMetricsConfiguration: Ref returns the monitored resource's ARN; a create for an ARN that has a configuration fails with `AlreadyExists`, and a failed update puts the previous metric selections back
   AWS::ObservabilityAdmin::TelemetryEnrichment: Ref returns the scope, `ACCOUNT`; starts and stops resource tags for telemetry in the stack's Region

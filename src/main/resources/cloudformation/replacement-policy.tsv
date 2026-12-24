@@ -280,6 +280,9 @@ AWS::IAM::ServiceLinkedRole	engine
 AWS::IAM::User	unchecked:not read yet
 AWS::IAM::UserPolicy	engine
 AWS::IAM::UserToGroupAddition	engine
+AWS::IdentityStore::Group	engine
+AWS::IdentityStore::GroupMembership	engine
+AWS::IdentityStore::User	engine
 AWS::IoT::Authorizer	provisioner
 AWS::IoT::DomainConfiguration	engine
 AWS::IoT::Policy	provisioner

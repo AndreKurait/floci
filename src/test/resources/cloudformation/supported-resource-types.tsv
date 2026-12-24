@@ -280,6 +280,9 @@ AWS::IAM::ServiceLinkedRole	IamServiceLinkedRoleCfnProvisioner
 AWS::IAM::User	IamUserCfnProvisioner
 AWS::IAM::UserPolicy	IamInlinePolicyCfnProvisioner
 AWS::IAM::UserToGroupAddition	IamUserToGroupAdditionCfnProvisioner
+AWS::IdentityStore::Group	IdentityStoreCfnProvisioner
+AWS::IdentityStore::GroupMembership	IdentityStoreCfnProvisioner
+AWS::IdentityStore::User	IdentityStoreCfnProvisioner
 AWS::IoT::Authorizer	IotAuthorizerCfnProvisioner
 AWS::IoT::DomainConfiguration	IotDomainConfigurationCfnProvisioner
 AWS::IoT::Policy	IotCfnProvisioner

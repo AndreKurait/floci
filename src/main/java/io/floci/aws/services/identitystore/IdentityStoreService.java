@@ -223,6 +223,14 @@ public class IdentityStoreService implements Resettable {
         return users.getForAccount(GLOBAL_PARTITION, userKey(storeId, userId));
     }
 
+    /**
+     * The user of that id, which its id alone names, as every identity store's ids are its own; empty when there is
+     * none.
+     */
+    public Optional<User> findUser(String userId) {
+        return users.scanForAccount(GLOBAL_PARTITION, key -> key.endsWith("::" + userId)).stream().findFirst();
+    }
+
     /** The user of the identity store {@code storeId} whose {@code UserName} is {@code userName}, if it holds one. */
     public Optional<User> findUserByName(String storeId, String userName) {
         if (storeId == null || userName == null) {

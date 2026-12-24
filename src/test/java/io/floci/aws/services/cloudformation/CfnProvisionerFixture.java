@@ -172,6 +172,7 @@ import io.floci.aws.services.cloudformation.provisioners.IamServerCertificateCfn
 import io.floci.aws.services.cloudformation.provisioners.IamServiceLinkedRoleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IamUserToGroupAdditionCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IdentityStoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotAuthorizerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotDomainConfigurationCfnProvisioner;
@@ -328,6 +329,7 @@ import io.floci.aws.services.guardduty.GuardDutyService;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.SAMLProviderService;
+import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
 import io.floci.aws.services.iot.IotService;
@@ -715,6 +717,8 @@ final class CfnProvisionerFixture {
             discovered.add(new CognitoManagedLoginBrandingCfnProvisioner(mock(CognitoService.class)));
             discovered.add(new CloudFrontConfigurationCfnProvisioner(mock(CloudFrontService.class)));
             discovered.add(new CloudFrontMonitoringCfnProvisioner(mock(CloudFrontService.class)));
+            discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
+                    mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),
                     mock(CfnS3Documents.class), mock(CfnResourceAccess.class)));
             discovered.add(new CodeBuildReportGroupCfnProvisioner(mock(CodeBuildService.class),

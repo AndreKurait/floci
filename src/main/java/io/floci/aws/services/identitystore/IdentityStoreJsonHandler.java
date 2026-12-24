@@ -7,7 +7,6 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
 import io.floci.aws.services.identitystore.model.User;
-import io.floci.aws.services.ssoadmin.IdentityStoreAccess;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,7 +18,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -69,23 +67,11 @@ public class IdentityStoreJsonHandler {
         };
     }
 
-    /**
-     * Refuses a request on an identity store the caller may not use so ({@link SsoAdminService#identityStoreAccess}):
-     * one it cannot see as not found, and a change from an account that may only read the store as access denied.
-     */
     private void requireAccess(String action, JsonNode request) {
         String storeId = request == null ? null : JsonNodes.asText(request.path("IdentityStoreId"), null);
-        if (storeId == null) {
-            return;
-        }
-        IdentityStoreAccess access = ssoAdmin.identityStoreAccess(storeId, requestContext.getAccountId());
-        if (access == IdentityStoreAccess.NONE) {
-            throw new AwsException("ResourceNotFoundException", "Identity store not found: " + storeId, 400,
-                    Map.of("ResourceType", "IDENTITY_STORE", "ResourceId", storeId));
-        }
-        if (access == IdentityStoreAccess.READ && WRITE_ACTION.matcher(action).lookingAt()) {
-            throw new AwsException("AccessDeniedException",
-                    "You do not have sufficient access to perform this action.", 400);
+        if (storeId != null) {
+            ssoAdmin.requireIdentityStoreAccess(storeId, requestContext.getAccountId(),
+                    WRITE_ACTION.matcher(action).lookingAt());
         }
     }
 

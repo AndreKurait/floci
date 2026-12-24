@@ -52,6 +52,12 @@ public class User {
         return textAttribute("DisplayName");
     }
 
+    /** Whether the user is {@code ENABLED}, as one is that nothing says it of, or {@code DISABLED}. */
+    public String status() {
+        String status = textAttribute("UserStatus");
+        return status == null ? "ENABLED" : status;
+    }
+
     public void setAttributes(ObjectNode attributes) {
         this.attributes = attributes;
     }

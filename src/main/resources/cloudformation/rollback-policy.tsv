@@ -280,6 +280,9 @@ AWS::IAM::ServiceLinkedRole	own
 AWS::IAM::User	own
 AWS::IAM::UserPolicy	own
 AWS::IAM::UserToGroupAddition	own
+AWS::IdentityStore::Group	own
+AWS::IdentityStore::GroupMembership	own
+AWS::IdentityStore::User	own
 AWS::IoT::Authorizer	own
 AWS::IoT::DomainConfiguration	none:the update cannot clear every property
 AWS::IoT::Policy	replay

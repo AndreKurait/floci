@@ -29,6 +29,8 @@ AWS::EC2::TransitGatewayPeeringAttachment	Status	Floci keeps no status message o
 AWS::EC2::VPCEndpoint	NetworkInterfaceIds	endpoint ENIs are not created
 AWS::EC2::VPCGatewayAttachment	AttachmentType	the exact literal AWS returns (internet vs vpn gateway) is not given by the schema
 AWS::IAM::UserToGroupAddition	Id	not published: Ref is a generated name, AWS returns an opaque generated identifier that Floci does not model
+AWS::IdentityStore::User	CreatedBy	not published: Floci does not record who made or changed a user
+AWS::IdentityStore::User	UpdatedBy	not published: Floci does not record who made or changed a user
 AWS::Kinesis::Stream	WarmThroughputObject	the dotted WarmThroughputObject.TargetMiBps and WarmThroughputObject.CurrentMiBps are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::Lambda::MicrovmImage	CreatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::MicrovmImage	LatestFailedImageVersion	failure history is not tracked

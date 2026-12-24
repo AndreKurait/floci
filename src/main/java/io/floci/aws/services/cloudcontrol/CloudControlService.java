@@ -613,11 +613,13 @@ public class CloudControlService {
         }
         if (!IDENTIFIED_BY_PROPERTIES.contains(typeName)) {
             // A policy template's physical id is <PolicyStoreId>|<PolicyTemplateId>, a budget action's
-            // <ActionId>|<BudgetName>; the model names the template and the action alone.
+            // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
+            // resource alone.
             model.put(primaryIdentifierField(typeName), switch (typeName) {
                 case "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
-                case "AWS::Budgets::BudgetsAction" -> physicalId.split("\\|", 2)[0];
+                case "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
+                        "AWS::IdentityStore::GroupMembership" -> physicalId.split("\\|", 2)[0];
                 default -> physicalId;
             });
         }
@@ -760,6 +762,9 @@ public class CloudControlService {
             case "AWS::CloudFront::CloudFrontOriginAccessIdentity",
                     "AWS::CloudFront::ContinuousDeploymentPolicy" -> "Id";
             case "AWS::CloudFront::KeyValueStore" -> "Name";
+            case "AWS::IdentityStore::User" -> "Arn";
+            case "AWS::IdentityStore::Group" -> "GroupId";
+            case "AWS::IdentityStore::GroupMembership" -> "MembershipId";
             default -> "Id";
         };
     }

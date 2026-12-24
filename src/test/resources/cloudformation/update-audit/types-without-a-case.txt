@@ -126,6 +126,7 @@ AWS::GuardDuty::MalwareProtectionPlan
 AWS::GuardDuty::Member
 AWS::IAM::AccessKey
 AWS::IAM::ServerCertificate
+AWS::IdentityStore::GroupMembership
 AWS::IoT::Authorizer
 AWS::IoT::DomainConfiguration
 AWS::IoT::Policy
