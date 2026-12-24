@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -36,6 +37,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CloudWatchMetricMathAlarmTest {
 
@@ -119,6 +121,48 @@ class CloudWatchMetricMathAlarmTest {
         singleMetric.remove("Period");
         put(singleMetric, false);
         assertSingleMetricAlarm(60);
+    }
+
+    /** The alarm of the user guide's page on alarms based on anomaly detection. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAlarmComparesItsMetricWithAnAnomalyDetectionBand(boolean queryProtocol) throws Exception {
+        ObjectNode request = bandRequest();
+        put(request, queryProtocol);
+
+        JsonNode alarm = describeJson();
+        assertEquals(request.path("Metrics"), alarm.path("Metrics"));
+        assertEquals("ad1", alarm.path("ThresholdMetricId").asString());
+        assertEquals("INSUFFICIENT_DATA", alarm.path("StateValue").asString());
+        assertFalse(alarm.has("Threshold"), "an alarm based on an anomaly detection model has no threshold");
+        assertEquals("0", cloudWatchXPath().evaluate("count(" + XML_ALARM + "/cw:Threshold)", describeXml()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ComparisonOperator,GreaterThanThreshold", "ThresholdMetricId,m1", "ThresholdMetricId,"})
+    void anAlarmOnABandNeedsItsOperatorAndTheBandsId(String member, String value) throws Exception {
+        ObjectNode request = bandRequest();
+        if (value == null) {
+            request.remove(member);
+        } else {
+            request.put(member, value);
+        }
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> jsonHandler.handle("PutMetricAlarm", request, REGION));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    private static ObjectNode bandRequest() {
+        return (ObjectNode) MAPPER.readTree("""
+                {"AlarmName":"metric-math-round-trip","EvaluationPeriods":1,"ThresholdMetricId":"ad1",
+                 "ComparisonOperator":"LessThanLowerOrGreaterThanUpperThreshold","Metrics":[
+                  {"Id":"m1","MetricStat":{"Metric":{"Namespace":"AWS/EC2","MetricName":"CPUUtilization",
+                    "Dimensions":[{"Name":"InstanceId","Value":"instance-id"}]},"Period":300,"Stat":"Average"},
+                   "ReturnData":true},
+                  {"Id":"ad1","Expression":"ANOMALY_DETECTION_BAND(m1, 2)","ReturnData":true}
+                 ]}
+                """);
     }
 
     private void put(ObjectNode request, boolean queryProtocol) {

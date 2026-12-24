@@ -1203,7 +1203,7 @@ public class CloudWatchMetricsQueryHandler {
         }
 
         xml.elem("EvaluationPeriods", String.valueOf(a.getEvaluationPeriods()))
-                .elem("Threshold", String.valueOf(a.getThreshold()))
+                .elem("Threshold", a.getThresholdMetricId() == null ? String.valueOf(a.getThreshold()) : null)
                 .elem("ComparisonOperator", a.getComparisonOperator())
                 .elem("TreatMissingData", a.getTreatMissingData())
                 .elem("EvaluateLowSampleCountPercentile", a.getEvaluateLowSampleCountPercentile());

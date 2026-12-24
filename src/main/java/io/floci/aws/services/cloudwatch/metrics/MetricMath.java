@@ -27,6 +27,8 @@ final class MetricMath {
     private static final int MAX_DEPTH = 128;
     private static final int MAX_SERIES_POINTS = 100800;
     private static final long MAX_GENERATED_POINTS = 10L * MAX_SERIES_POINTS;
+    private static final String BAND = "ANOMALY_DETECTION_BAND";
+    private static final Pattern BAND_EXPRESSION = Pattern.compile("\\s*" + BAND + "\\s*\\(");
     private final Map<String, MetricDataQuery> queries = new LinkedHashMap<>();
     private final Map<String, Node> expressions = new HashMap<>();
     private final Map<String, Shape> shapes = new HashMap<>();
@@ -79,14 +81,25 @@ final class MetricMath {
         }
     }
 
-    int alarmPeriod() {
+    /** Whether the query is an anomaly detection band. */
+    boolean isBand(String id) {
+        return expressions.get(id) instanceof Band;
+    }
+
+    /** @param band the band that an alarm on an anomaly detection model compares its metric with, or null */
+    int alarmPeriod(String band) {
         long metricCount = queries.values().stream().filter(query -> query.metricStat() != null).count();
         if (queries.size() > 20 || metricCount > 10 || queries.size() - metricCount > 10) {
             throw invalid("An alarm supports at most 10 metric queries and 10 expression queries.");
         }
-        List<MetricDataQuery> output = queries.values().stream().filter(MetricDataQuery::returnData).toList();
+        List<MetricDataQuery> output = queries.values().stream()
+                .filter(query -> query.returnData() && !query.id().equals(band)).toList();
         if (output.size() != 1) {
-            throw invalid("A metric-math alarm must have exactly one ReturnData query.");
+            throw invalid("A metric-math alarm must have exactly one ReturnData query"
+                    + (band == null ? "." : " beside its " + BAND + "."));
+        }
+        if (isBand(output.getFirst().id())) {
+            throw invalid("ThresholdMetricId must be the ID of the " + BAND + " function.");
         }
         return shapes.get(output.getFirst().id()).period();
     }
@@ -241,6 +254,9 @@ final class MetricMath {
     private record Reference(String id) implements Node {
         @Override
         public Shape shape(MetricMath plan, Set<String> visiting) {
+            if (plan.isBand(id)) {
+                throw invalid("Expressions on the result of " + BAND + " are not currently supported.");
+            }
             Shape shape = plan.shape(id, visiting);
             return new Shape(shape.period(), shape.depth() + 1, shape.array());
         }
@@ -278,6 +294,23 @@ final class MetricMath {
         public Value evaluate(Evaluation evaluation) {
             MetricStat metric = evaluation.metric(id);
             return "PERIOD".equals(name) ? Value.scalar(metric.period()) : evaluation.quota(metric);
+        }
+    }
+
+    /** The band of expected values around a time series, for an alarm. Floci trains no model that gives it values. */
+    private record Band(Node series) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            Shape shape = plan.nodeShape(series, visiting);
+            if (shape.period() == null || shape.array()) {
+                throw invalid(BAND + " requires a single time series.");
+            }
+            return new Shape(shape.period(), shape.depth() + 1, false);
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            throw invalid("Unsupported metric math function: " + BAND);
         }
     }
 
@@ -514,7 +547,7 @@ final class MetricMath {
         }
 
         Node parse() {
-            Node result = sum();
+            Node result = BAND_EXPRESSION.matcher(text).lookingAt() ? band() : sum();
             whitespace();
             if (position != text.length()) {
                 throw invalid("Unsupported metric expression near offset " + position);
@@ -624,6 +657,18 @@ final class MetricMath {
                 return node(new MetricFunction(identifier, argument));
             }
             return node(new Reference(identifier));
+        }
+
+        /** The band as a whole expression: its series and, if given, the number of standard deviations, a constant. */
+        private Node band() {
+            identifier();
+            require('(');
+            Node series = sum();
+            if (take(',') && !(sum() instanceof Constant(double width) && width > 0)) {
+                throw invalid(BAND + " takes a positive number of standard deviations.");
+            }
+            require(')');
+            return node(new Band(series));
         }
 
         private Node fill() {
