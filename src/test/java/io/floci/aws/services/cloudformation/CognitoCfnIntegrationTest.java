@@ -751,6 +751,37 @@ class CognitoCfnIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
+    /** A parameter's value is text, so the pool stores {@code Mutable} as "false" rather than false. */
+    @Test
+    void anAttributeAParameterDeclaresImmutableIsNotUpdated() throws Exception {
+        String stack = "cognito-cfn-immutable-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Parameters": {"Mutable": {"Type": "String", "Default": "false"}},
+              "Resources": {
+                "Pool": {
+                  "Type": "AWS::Cognito::UserPool",
+                  "Properties": {
+                    "UserPoolName": "cognito-cfn-immutable-pool",
+                    "Schema": [{"Name": "given_name", "AttributeDataType": "String", "Mutable": {"Ref": "Mutable"}}]
+                  }
+                }
+              },
+              "Outputs": {"PoolId": {"Value": {"Ref": "Pool"}}}
+            }
+            """);
+        String poolId = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "PoolId");
+        String user = "{\"UserPoolId\": \"" + poolId + "\", \"Username\": \"jane\", \"UserAttributes\": "
+                + "[{\"Name\": \"given_name\", \"Value\": \"%s\"}]}";
+        cognitoAction("AdminCreateUser", user.formatted("Jane")).then().statusCode(200);
+
+        cognitoAction("AdminUpdateUserAttributes", user.formatted("Mary")).then().statusCode(400)
+            .body("message", equalTo("user.given_name: Attribute cannot be updated.\n"));
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+    }
+
     private static void assertMfa(String poolId, String mode, boolean softwareToken, boolean sms) {
         cognitoAction("GetUserPoolMfaConfig", "{\"UserPoolId\": \"" + poolId + "\"}")
             .then().statusCode(200)

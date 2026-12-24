@@ -2825,8 +2825,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         for (Map<String, Object> attribute : CognitoStandardAttributes.merge(pool.getSchemaAttributes())) {
             String name = String.valueOf(attribute.get("Name"));
             String value = user.getAttributes().get(name);
-            boolean required = Boolean.parseBoolean(String.valueOf(attribute.get("Required")));
-            if (required && (value == null || value.isEmpty())) {
+            if (isRequired(attribute) && (value == null || value.isEmpty())) {
                 missing.add(name + ": The attribute is required");
             }
         }
@@ -3104,8 +3103,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     .filter(candidate -> Objects.equals(name, candidate.get("Name")))
                     .findFirst()
                     .orElse(Map.of());
-            boolean required = Boolean.TRUE.equals(definition.get("Required"));
-            boolean immutable = Boolean.FALSE.equals(definition.get("Mutable"));
+            boolean required = isRequired(definition);
+            boolean immutable = isImmutable(definition);
             String current = user.getAttributes().get(name);
             boolean hasValue = current != null && !current.isBlank();
             if (required && hasValue) {
@@ -3158,7 +3157,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     static String requiredAttributesLacking(UserPool pool, CognitoUser user) {
         List<String> names = CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
-                .filter(attribute -> Boolean.TRUE.equals(attribute.get("Required")))
+                .filter(CognitoService::isRequired)
                 .map(attribute -> (String) attribute.get("Name"))
                 .filter(name -> {
                     String value = user.getAttributes().get(name);
@@ -3171,8 +3170,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private static boolean isImmutableInPool(UserPool pool, String name) {
         return CognitoStandardAttributes.merge(pool.getSchemaAttributes()).stream()
-                .anyMatch(attribute -> Objects.equals(name, attribute.get("Name"))
-                        && Boolean.FALSE.equals(attribute.get("Mutable")));
+                .anyMatch(attribute -> Objects.equals(name, attribute.get("Name")) && isImmutable(attribute));
+    }
+
+    // A template may give both flags as text.
+    private static boolean isRequired(Map<String, Object> schemaAttribute) {
+        return Boolean.parseBoolean(String.valueOf(schemaAttribute.get("Required")));
+    }
+
+    private static boolean isImmutable(Map<String, Object> schemaAttribute) {
+        return "false".equalsIgnoreCase(String.valueOf(schemaAttribute.get("Mutable")));
     }
 
     private static AwsException immutableAttributeRefused(String name) {
