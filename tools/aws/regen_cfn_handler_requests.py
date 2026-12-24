@@ -578,6 +578,11 @@ PAGES = {
     ("AWS::EC2::CapacityReservation", DELETE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CancelCapacityReservation.html",
         "needs": "ec2:CancelCapacityReservation"},
+    # UpdateDomain "Updates the default settings for new user profiles in the domain"; the schema lists the action that
+    # makes an app in it too.
+    ("AWS::SageMaker::Domain", UPDATE): {
+        "page": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_UpdateDomain.html",
+        "needs": "sagemaker:UpdateDomain"},
     # "The ID of the EBS snapshot", of a type that its ARN identifies.
     ("AWS::EC2::Snapshot", DELETE): {
         "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteSnapshot.html",

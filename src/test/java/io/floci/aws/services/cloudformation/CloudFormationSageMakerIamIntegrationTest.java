@@ -1,0 +1,105 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.sagemaker.SageMakerDomainService;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** A stack changes a SageMaker domain only for a caller who may update that domain and pass it its roles. */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class CloudFormationSageMakerIamIntegrationTest extends CloudFormationEnforcementFixture {
+
+    private static final String REGION = "us-east-1";
+    private static final String TRUST_SAGEMAKER = TRUST_EC2.replace("ec2.", "sagemaker.");
+
+    @Inject
+    SageMakerDomainService studio;
+    @Inject
+    ObjectMapper mapper;
+
+    @Test
+    void aDomainIsMadeAndChangedOnlyByWhoMayDoItAndPassItsRole() {
+        String first = role("first");
+        String second = role("second");
+        String passFirst = statement("Allow", "iam:PassRole", first);
+        String passSecond = statement("Allow", "iam:PassRole", second);
+        assertCreateRefused(caller(STACKS_ONLY, allow("sagemaker:*")), domain(first, "ENABLED"), "iam:PassRole",
+                first);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("sagemaker:CreateDomain"), passFirst),
+                domain(first, "ENABLED"), "CREATE_COMPLETE");
+
+        assertUpdateRefused(caller(STACKS_ONLY, allow("sagemaker:*"), passFirst), domain(second, "ENABLED"),
+                "iam:PassRole");
+        assertUpdateRefused(caller(STACKS_ONLY, allow("sagemaker:CreateApp"), passFirst), domain(first, "DISABLED"),
+                "sagemaker:UpdateDomain");
+        assertUpdateRefused(caller(STACKS_ONLY, passFirst,
+                        statement("Allow", "sagemaker:UpdateDomain", arn("domain/d-000000000000"))),
+                domain(first, "DISABLED"), "sagemaker:UpdateDomain");
+        String arn = arn("domain/" + domainId());
+        deploy("UpdateStack", caller(STACKS_ONLY, passSecond, statement("Allow", "sagemaker:UpdateDomain", arn)),
+                domain(second, "DISABLED"), "UPDATE_COMPLETE");
+        deleteStack(caller(STACKS_ONLY, statement("Allow", "sagemaker:DeleteDomain", arn)));
+    }
+
+    @Test
+    void aProfileIsMadeOnlyByWhoMayPassItsRole() {
+        String role = role("user");
+        String domain = RequestScopes.callAs(account, REGION, () -> studio.createDomain(mapper.readTree("""
+                {"DomainName": "given", "AuthMode": "IAM", "DefaultUserSettings": {}}"""), REGION))
+                .path("DomainId").asString();
+        String template = resource("AWS::SageMaker::UserProfile", """
+                "DomainId": "%s", "UserProfileName": "ada", "UserSettings": {"ExecutionRole": "%s"}"""
+                .formatted(domain, role));
+        String create = statement("Allow", "sagemaker:CreateUserProfile", arn("user-profile/" + domain + "/ada"));
+        assertCreateRefused(caller(STACKS_ONLY, create), template, "iam:PassRole", role);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, create, statement("Allow", "iam:PassRole", role)), template,
+                "CREATE_COMPLETE");
+        deleteStack(caller(STACKS_ONLY,
+                statement("Allow", "sagemaker:DeleteUserProfile", arn("user-profile/" + domain + "/ada"))));
+    }
+
+    private String role(String name) {
+        return EnforcementFixtures.createRole(cleanup, port(), account, "/", name + "-" + suffix, TRUST_SAGEMAKER,
+                NOTHING);
+    }
+
+    private String arn(String resource) {
+        return "arn:aws:sagemaker:" + REGION + ":" + account + ":" + resource;
+    }
+
+    private String domainId() {
+        return RequestScopes.callAs(account, REGION, () -> studio.listDomains(mapper.createObjectNode(), REGION))
+                .path("Domains").path(0).path("DomainId").asString();
+    }
+
+    private void assertUpdateRefused(Map<String, String> caller, String template, String action) {
+        deploy("UpdateStack", caller, template, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action));
+        assertEquals("ENABLED", RequestScopes.callAs(account, REGION, () -> studio.describeDomain(
+                mapper.createObjectNode().put("DomainId", domainId()), REGION))
+                .path("DomainSettings").path("DockerSettings").path("EnableDockerAccess").asString());
+    }
+
+    private static String domain(String role, String docker) {
+        return resource("AWS::SageMaker::Domain", """
+                "DomainName": "studio", "AuthMode": "IAM", "DefaultUserSettings": {"ExecutionRole": "%s"},
+                "DomainSettings": {"DockerSettings": {"EnableDockerAccess": "%s"}}""".formatted(role, docker));
+    }
+}

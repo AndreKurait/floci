@@ -140,8 +140,10 @@ Floci stops endpoint containers when it shuts down. With persistent storage, eac
 
 A stack creates, updates and deletes
 [`AWS::SageMaker::Model`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-model.html),
-[`EndpointConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpointconfig.html) and
-[`Endpoint`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpoint.html).
+[`EndpointConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpointconfig.html),
+[`Endpoint`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpoint.html),
+[`Domain`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-domain.html) and
+[`UserProfile`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-userprofile.html).
 
 - The stack waits until an endpoint is `InService`. One whose container does not start fails the stack with the
   endpoint's `FailureReason`, and a failed update starts the former configuration again.
@@ -151,6 +153,11 @@ A stack creates, updates and deletes
   `DataCaptureConfig` or `KmsKeyId`, but they change nothing for the container: it is not isolated, nothing is captured
   and no volume is encrypted.
 - `DeploymentConfig` and the `Retain` settings of an endpoint are ignored: its container is replaced at once.
+- `Ref` returns the ID of a domain, and `<profile name>|<domain ID>` for a user profile. An update keeps a setting that
+  the template drops, as `UpdateDomain` and `UpdateUserProfile` do, and a failed one puts the former settings back.
+- The roles in the settings of a domain or user profile need `iam:PassRole` for `sagemaker.amazonaws.com`.
+- A domain has no file system, security groups or IAM Identity Center application of its own, so `Url`,
+  `HomeEfsFileSystemId` and the like have no value. One that still has user profiles is not deleted.
 
 ## Examples
 

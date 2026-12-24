@@ -412,6 +412,8 @@ notes:
   AWS::NetworkFirewall::FirewallPolicy: '`Ref` returns the ARN; a description that the template drops stays'
   AWS::NetworkFirewall::LoggingConfiguration: '`Ref` returns the ARN of the firewall; Floci writes no firewall logs'
   AWS::NetworkFirewall::RuleGroup: '`Ref` returns the ARN; a description or summary configuration that the template drops stays'
+  AWS::SageMaker::Domain: '`Ref` returns the domain''s ID; a setting that the template drops stays; a domain with user profiles is not deleted; Floci starts no apps in it'
+  AWS::SageMaker::UserProfile: '`Ref` returns `<profile name>|<domain ID>`; a setting that the template drops stays'
   AWS::SageMaker::Endpoint: '`Ref` returns the ARN; starts a real container, and the stack waits until the endpoint is `InService`; another `EndpointConfigName` starts the container again'
   AWS::SageMaker::EndpointConfig: '`Ref` returns the ARN; only its tags change in place; Floci keeps the settings, and only the first variant''s `ModelName` counts for the endpoint'
   AWS::SageMaker::Model: '`Ref` returns the ARN; only its tags change in place'

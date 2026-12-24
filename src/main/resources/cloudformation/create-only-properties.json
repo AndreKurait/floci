@@ -2192,6 +2192,11 @@
     "InstanceArn",
     "Name"
   ],
+  "AWS::SageMaker::Domain": [
+    "AuthMode",
+    "DomainName",
+    "KmsKeyId"
+  ],
   "AWS::SageMaker::Endpoint": [
     "EndpointName"
   ],
@@ -2217,6 +2222,12 @@
     "ModelName",
     "PrimaryContainer",
     "VpcConfig"
+  ],
+  "AWS::SageMaker::UserProfile": [
+    "DomainId",
+    "SingleSignOnUserIdentifier",
+    "SingleSignOnUserValue",
+    "UserProfileName"
   ],
   "AWS::Scheduler::Schedule": [
     "Name"

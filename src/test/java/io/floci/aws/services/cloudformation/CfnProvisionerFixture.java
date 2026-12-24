@@ -256,6 +256,7 @@ import io.floci.aws.services.cloudformation.provisioners.S3TablesPolicyCfnProvis
 import io.floci.aws.services.cloudformation.provisioners.S3TablesTableCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.S3VectorsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SageMakerCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SageMakerDomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SchedulerScheduleGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretRotationScheduleCfnProvisioner;
@@ -415,6 +416,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsService;
+import io.floci.aws.services.sagemaker.SageMakerDomainService;
 import io.floci.aws.services.sagemaker.SageMakerService;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
@@ -770,6 +772,7 @@ final class CfnProvisionerFixture {
             discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));
             discovered.add(new NetworkFirewallCfnProvisioner(mock(NetworkFirewallService.class)));
             discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class)));
+            discovered.add(new SageMakerDomainCfnProvisioner(mock(SageMakerDomainService.class)));
             discovered.add(new DmsCfnProvisioner(mock(DmsService.class)));
             discovered.add(new PrometheusCfnProvisioner(mock(ApsService.class), mock(ApsAnomalyDetectorService.class),
                     mock(ApsWorkspaceKeys.class), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class)));

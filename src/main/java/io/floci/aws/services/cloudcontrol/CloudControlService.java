@@ -278,7 +278,7 @@ public class CloudControlService {
             "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
             "AWS::LakeFormation::TagAssociation",
             "AWS::Logs::AccountPolicy", "AWS::RAM::PrincipalAssociation", "AWS::RAM::ResourceAssociation",
-            "AWS::S3Tables::Namespace");
+            "AWS::S3Tables::Namespace", "AWS::SageMaker::UserProfile");
 
     /** The properties whose values an identifier has in front of the physical id, by type. */
     private static final Map<String, List<String>> PARENTS_IN_IDENTIFIER = Map.of(
@@ -839,6 +839,7 @@ public class CloudControlService {
             case "AWS::EC2::IPAMAllocation" -> "IpamPoolAllocationId";
             case "AWS::EC2::IPAMPoolCidr" -> "IpamPoolCidrId";
             case "AWS::EC2::IPAMPool" -> "IpamPoolId";
+            case "AWS::SageMaker::Domain" -> "DomainId";
             default -> "Id";
         };
     }

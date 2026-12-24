@@ -206,9 +206,11 @@
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy",
     "AWS::SSM::PatchBaseline": "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync": "AWS::SSM::ResourceDataSync",
+    "AWS::SageMaker::Domain": "AWS::SageMaker::Domain",
     "AWS::SageMaker::Endpoint": "AWS::SageMaker::Endpoint",
     "AWS::SageMaker::EndpointConfig": "AWS::SageMaker::EndpointConfig",
     "AWS::SageMaker::Model": "AWS::SageMaker::Model",
+    "AWS::SageMaker::UserProfile": "AWS::SageMaker::UserProfile",
     "AWS::SecurityHub::ConfigurationPolicy": "AWS::SecurityHub::ConfigurationPolicy",
     "AWS::SecurityHub::DelegatedAdmin": "AWS::SecurityHub::DelegatedAdmin",
     "AWS::SecurityHub::FindingAggregator": "AWS::SecurityHub::FindingAggregator",
@@ -21910,6 +21912,735 @@
       "minLength": 1,
       "maxLength": 64
     },
+    "AWS::SageMaker::Domain": {
+      "type": "structure",
+      "members": {
+        "DomainArn": "AWS::SageMaker::Domain.DomainArn",
+        "Url": "AWS::SageMaker::Domain.Url",
+        "AppNetworkAccessType": "String",
+        "AuthMode": "String",
+        "DefaultUserSettings": "AWS::SageMaker::Domain/UserSettings",
+        "DefaultSpaceSettings": "AWS::SageMaker::Domain/DefaultSpaceSettings",
+        "DomainName": "AWS::SageMaker::Domain.DomainName",
+        "KmsKeyId": "AWS::SageMaker::Domain.KmsKeyId",
+        "SubnetIds": "AWS::SageMaker::Domain.SubnetIds",
+        "Tags": "AWS::SageMaker::Domain.Tags",
+        "VpcId": "AWS::SageMaker::Domain.VpcId",
+        "DomainId": "AWS::SageMaker::Domain.DomainId",
+        "HomeEfsFileSystemId": "AWS::SageMaker::Domain.HomeEfsFileSystemId",
+        "SingleSignOnManagedApplicationInstanceId": "AWS::SageMaker::Domain.SingleSignOnManagedApplicationInstanceId",
+        "SingleSignOnApplicationArn": "AWS::SageMaker::Domain.SingleSignOnApplicationArn",
+        "DomainSettings": "AWS::SageMaker::Domain/DomainSettings",
+        "AppSecurityGroupManagement": "String",
+        "SecurityGroupIdForDomainBoundary": "AWS::SageMaker::Domain.SecurityGroupIdForDomainBoundary",
+        "TagPropagation": "String",
+        "HomeEfsFileSystemCreation": "String"
+      },
+      "required": [
+        "AuthMode",
+        "DefaultUserSettings",
+        "DomainName"
+      ]
+    },
+    "AWS::SageMaker::Domain.DomainArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:domain/.*"
+    },
+    "AWS::SageMaker::Domain.DomainId": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^d-(-*[a-z0-9])+"
+    },
+    "AWS::SageMaker::Domain.DomainName": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "AWS::SageMaker::Domain.HomeEfsFileSystemId": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "AWS::SageMaker::Domain.KmsKeyId": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": ".*"
+    },
+    "AWS::SageMaker::Domain.SecurityGroupIdForDomainBoundary": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "AWS::SageMaker::Domain.SingleSignOnApplicationArn": {
+      "type": "string",
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn|aws-iso|aws-iso-b):sso::[0-9]+:application/[a-zA-Z0-9-_.]+/apl-[a-zA-Z0-9]+$"
+    },
+    "AWS::SageMaker::Domain.SingleSignOnManagedApplicationInstanceId": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::SageMaker::Domain.SubnetIds": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain.SubnetIds[]",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain.SubnetIds[]": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "AWS::SageMaker::Domain.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/Tag",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain.Url": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::SageMaker::Domain.VpcId": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "AWS::SageMaker::Domain/AppInstanceType": {
+      "type": "string"
+    },
+    "AWS::SageMaker::Domain/AppLifecycleManagement": {
+      "type": "structure",
+      "members": {
+        "IdleSettings": "AWS::SageMaker::Domain/IdleSettings"
+      }
+    },
+    "AWS::SageMaker::Domain/AppType": {
+      "type": "string"
+    },
+    "AWS::SageMaker::Domain/CodeEditorAppSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultResourceSpec": "AWS::SageMaker::Domain/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::Domain/CodeEditorAppSettings.LifecycleConfigArns",
+        "CustomImages": "AWS::SageMaker::Domain/CodeEditorAppSettings.CustomImages",
+        "AppLifecycleManagement": "AWS::SageMaker::Domain/AppLifecycleManagement",
+        "BuiltInLifecycleConfigArn": "AWS::SageMaker::Domain/CodeEditorAppSettings.BuiltInLifecycleConfigArn"
+      }
+    },
+    "AWS::SageMaker::Domain/CodeEditorAppSettings.BuiltInLifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::Domain/CodeEditorAppSettings.CustomImages": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/CustomImage",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/CodeEditorAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/CodeRepository": {
+      "type": "structure",
+      "members": {
+        "RepositoryUrl": "AWS::SageMaker::Domain/CodeRepository.RepositoryUrl"
+      },
+      "required": [
+        "RepositoryUrl"
+      ]
+    },
+    "AWS::SageMaker::Domain/CodeRepository.RepositoryUrl": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^https://([.\\-_a-zA-Z0-9]+/?){3,1016}$"
+    },
+    "AWS::SageMaker::Domain/CustomFileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "EFSFileSystemConfig": "AWS::SageMaker::Domain/EFSFileSystemConfig",
+        "FSxLustreFileSystemConfig": "AWS::SageMaker::Domain/FSxLustreFileSystemConfig",
+        "S3FileSystemConfig": "AWS::SageMaker::Domain/S3FileSystemConfig"
+      }
+    },
+    "AWS::SageMaker::Domain/CustomImage": {
+      "type": "structure",
+      "members": {
+        "AppImageConfigName": "AWS::SageMaker::Domain/CustomImage.AppImageConfigName",
+        "ImageName": "AWS::SageMaker::Domain/CustomImage.ImageName",
+        "ImageVersionNumber": "Integer"
+      },
+      "required": [
+        "AppImageConfigName",
+        "ImageName"
+      ]
+    },
+    "AWS::SageMaker::Domain/CustomImage.AppImageConfigName": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "AWS::SageMaker::Domain/CustomImage.ImageName": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([-.]?[a-zA-Z0-9]){0,62}$"
+    },
+    "AWS::SageMaker::Domain/CustomPosixUserConfig": {
+      "type": "structure",
+      "members": {
+        "Uid": "Integer",
+        "Gid": "Integer"
+      },
+      "required": [
+        "Uid",
+        "Gid"
+      ]
+    },
+    "AWS::SageMaker::Domain/DefaultEbsStorageSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultEbsVolumeSizeInGb": "AWS::SageMaker::Domain/SpaceEbsVolumeSizeInGb",
+        "MaximumEbsVolumeSizeInGb": "AWS::SageMaker::Domain/SpaceEbsVolumeSizeInGb"
+      },
+      "required": [
+        "DefaultEbsVolumeSizeInGb",
+        "MaximumEbsVolumeSizeInGb"
+      ]
+    },
+    "AWS::SageMaker::Domain/DefaultSpaceSettings": {
+      "type": "structure",
+      "members": {
+        "ExecutionRole": "AWS::SageMaker::Domain/DefaultSpaceSettings.ExecutionRole",
+        "JupyterServerAppSettings": "AWS::SageMaker::Domain/JupyterServerAppSettings",
+        "KernelGatewayAppSettings": "AWS::SageMaker::Domain/KernelGatewayAppSettings",
+        "SecurityGroups": "AWS::SageMaker::Domain/DefaultSpaceSettings.SecurityGroups",
+        "JupyterLabAppSettings": "AWS::SageMaker::Domain/JupyterLabAppSettings",
+        "SpaceStorageSettings": "AWS::SageMaker::Domain/DefaultSpaceStorageSettings",
+        "CustomPosixUserConfig": "AWS::SageMaker::Domain/CustomPosixUserConfig",
+        "CustomFileSystemConfigs": "AWS::SageMaker::Domain/DefaultSpaceSettings.CustomFileSystemConfigs"
+      },
+      "required": [
+        "ExecutionRole"
+      ]
+    },
+    "AWS::SageMaker::Domain/DefaultSpaceSettings.CustomFileSystemConfigs": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/CustomFileSystemConfig",
+      "minItems": 0,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::Domain/DefaultSpaceSettings.ExecutionRole": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::SageMaker::Domain/DefaultSpaceSettings.SecurityGroups": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/DefaultSpaceSettings.SecurityGroups[]",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/DefaultSpaceSettings.SecurityGroups[]": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "AWS::SageMaker::Domain/DefaultSpaceStorageSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultEbsStorageSettings": "AWS::SageMaker::Domain/DefaultEbsStorageSettings"
+      }
+    },
+    "AWS::SageMaker::Domain/DockerSettings": {
+      "type": "structure",
+      "members": {
+        "EnableDockerAccess": "String",
+        "VpcOnlyTrustedAccounts": "AWS::SageMaker::Domain/DockerSettings.VpcOnlyTrustedAccounts"
+      }
+    },
+    "AWS::SageMaker::Domain/DockerSettings.VpcOnlyTrustedAccounts": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/DockerSettings.VpcOnlyTrustedAccounts[]",
+      "minItems": 0,
+      "maxItems": 20,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/DockerSettings.VpcOnlyTrustedAccounts[]": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12,
+      "pattern": "^\\d+$"
+    },
+    "AWS::SageMaker::Domain/DomainSettings": {
+      "type": "structure",
+      "members": {
+        "SecurityGroupIds": "AWS::SageMaker::Domain/DomainSettings.SecurityGroupIds",
+        "RStudioServerProDomainSettings": "AWS::SageMaker::Domain/RStudioServerProDomainSettings",
+        "DockerSettings": "AWS::SageMaker::Domain/DockerSettings",
+        "ExecutionRoleIdentityConfig": "String",
+        "UnifiedStudioSettings": "AWS::SageMaker::Domain/UnifiedStudioSettings",
+        "IpAddressType": "AWS::SageMaker::Domain/IpAddressType"
+      }
+    },
+    "AWS::SageMaker::Domain/DomainSettings.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/DomainSettings.SecurityGroupIds[]",
+      "minItems": 0,
+      "maxItems": 3,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/DomainSettings.SecurityGroupIds[]": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
+    "AWS::SageMaker::Domain/EFSFileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "FileSystemPath": "AWS::SageMaker::Domain/EFSFileSystemConfig.FileSystemPath",
+        "FileSystemId": "AWS::SageMaker::Domain/EFSFileSystemConfig.FileSystemId"
+      },
+      "required": [
+        "FileSystemId"
+      ]
+    },
+    "AWS::SageMaker::Domain/EFSFileSystemConfig.FileSystemId": {
+      "type": "string",
+      "minLength": 11,
+      "maxLength": 21,
+      "pattern": "^(fs-[0-9a-f]{8,})$"
+    },
+    "AWS::SageMaker::Domain/EFSFileSystemConfig.FileSystemPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\/\\S*$"
+    },
+    "AWS::SageMaker::Domain/FSxLustreFileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "FileSystemPath": "AWS::SageMaker::Domain/FSxLustreFileSystemConfig.FileSystemPath",
+        "FileSystemId": "AWS::SageMaker::Domain/FSxLustreFileSystemConfig.FileSystemId"
+      },
+      "required": [
+        "FileSystemId"
+      ]
+    },
+    "AWS::SageMaker::Domain/FSxLustreFileSystemConfig.FileSystemId": {
+      "type": "string",
+      "minLength": 11,
+      "maxLength": 21,
+      "pattern": "^(fs-[0-9a-f]{8,})$"
+    },
+    "AWS::SageMaker::Domain/FSxLustreFileSystemConfig.FileSystemPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\/\\S*$"
+    },
+    "AWS::SageMaker::Domain/HiddenSageMakerImage": {
+      "type": "structure",
+      "members": {
+        "SageMakerImageName": "String",
+        "VersionAliases": "AWS::SageMaker::Domain/HiddenSageMakerImage.VersionAliases"
+      }
+    },
+    "AWS::SageMaker::Domain/HiddenSageMakerImage.VersionAliases": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/HiddenSageMakerImage.VersionAliases[]",
+      "maxItems": 20,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/HiddenSageMakerImage.VersionAliases[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+    },
+    "AWS::SageMaker::Domain/IdleSettings": {
+      "type": "structure",
+      "members": {
+        "LifecycleManagement": "AWS::SageMaker::Domain/LifecycleManagement",
+        "IdleTimeoutInMinutes": "AWS::SageMaker::Domain/IdleTimeoutInMinutes",
+        "MinIdleTimeoutInMinutes": "AWS::SageMaker::Domain/MinIdleTimeoutInMinutes",
+        "MaxIdleTimeoutInMinutes": "AWS::SageMaker::Domain/MaxIdleTimeoutInMinutes"
+      }
+    },
+    "AWS::SageMaker::Domain/IdleTimeoutInMinutes": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::Domain/IpAddressType": {
+      "type": "string"
+    },
+    "AWS::SageMaker::Domain/JupyterLabAppSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultResourceSpec": "AWS::SageMaker::Domain/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::Domain/JupyterLabAppSettings.LifecycleConfigArns",
+        "CodeRepositories": "AWS::SageMaker::Domain/JupyterLabAppSettings.CodeRepositories",
+        "CustomImages": "AWS::SageMaker::Domain/JupyterLabAppSettings.CustomImages",
+        "AppLifecycleManagement": "AWS::SageMaker::Domain/AppLifecycleManagement",
+        "BuiltInLifecycleConfigArn": "AWS::SageMaker::Domain/JupyterLabAppSettings.BuiltInLifecycleConfigArn"
+      }
+    },
+    "AWS::SageMaker::Domain/JupyterLabAppSettings.BuiltInLifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::Domain/JupyterLabAppSettings.CodeRepositories": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/CodeRepository",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/JupyterLabAppSettings.CustomImages": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/CustomImage",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/JupyterLabAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/JupyterServerAppSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultResourceSpec": "AWS::SageMaker::Domain/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::Domain/JupyterServerAppSettings.LifecycleConfigArns"
+      }
+    },
+    "AWS::SageMaker::Domain/JupyterServerAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/KernelGatewayAppSettings": {
+      "type": "structure",
+      "members": {
+        "CustomImages": "AWS::SageMaker::Domain/KernelGatewayAppSettings.CustomImages",
+        "DefaultResourceSpec": "AWS::SageMaker::Domain/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::Domain/KernelGatewayAppSettings.LifecycleConfigArns"
+      }
+    },
+    "AWS::SageMaker::Domain/KernelGatewayAppSettings.CustomImages": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/CustomImage",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/KernelGatewayAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/LifecycleManagement": {
+      "type": "string"
+    },
+    "AWS::SageMaker::Domain/MaxIdleTimeoutInMinutes": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::Domain/MinIdleTimeoutInMinutes": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::Domain/MlTools": {
+      "type": "string"
+    },
+    "AWS::SageMaker::Domain/RSessionAppSettings": {
+      "type": "structure",
+      "members": {
+        "CustomImages": "AWS::SageMaker::Domain/RSessionAppSettings.CustomImages",
+        "DefaultResourceSpec": "AWS::SageMaker::Domain/ResourceSpec"
+      }
+    },
+    "AWS::SageMaker::Domain/RSessionAppSettings.CustomImages": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/CustomImage",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/RStudioServerProAppSettings": {
+      "type": "structure",
+      "members": {
+        "AccessStatus": "String",
+        "UserGroup": "String"
+      }
+    },
+    "AWS::SageMaker::Domain/RStudioServerProDomainSettings": {
+      "type": "structure",
+      "members": {
+        "DomainExecutionRoleArn": "AWS::SageMaker::Domain/RStudioServerProDomainSettings.DomainExecutionRoleArn",
+        "RStudioConnectUrl": "AWS::SageMaker::Domain/RStudioServerProDomainSettings.RStudioConnectUrl",
+        "RStudioPackageManagerUrl": "AWS::SageMaker::Domain/RStudioServerProDomainSettings.RStudioPackageManagerUrl",
+        "DefaultResourceSpec": "AWS::SageMaker::Domain/ResourceSpec"
+      },
+      "required": [
+        "DomainExecutionRoleArn"
+      ]
+    },
+    "AWS::SageMaker::Domain/RStudioServerProDomainSettings.DomainExecutionRoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::SageMaker::Domain/RStudioServerProDomainSettings.RStudioConnectUrl": {
+      "type": "string",
+      "pattern": "^(https:|http:|www\\.)\\S*"
+    },
+    "AWS::SageMaker::Domain/RStudioServerProDomainSettings.RStudioPackageManagerUrl": {
+      "type": "string",
+      "pattern": "^(https:|http:|www\\.)\\S*"
+    },
+    "AWS::SageMaker::Domain/ResourceSpec": {
+      "type": "structure",
+      "members": {
+        "InstanceType": "AWS::SageMaker::Domain/AppInstanceType",
+        "SageMakerImageArn": "AWS::SageMaker::Domain/ResourceSpec.SageMakerImageArn",
+        "SageMakerImageVersionArn": "AWS::SageMaker::Domain/ResourceSpec.SageMakerImageVersionArn",
+        "LifecycleConfigArn": "AWS::SageMaker::Domain/ResourceSpec.LifecycleConfigArn",
+        "TrainingPlanArn": "AWS::SageMaker::Domain/ResourceSpec.TrainingPlanArn"
+      }
+    },
+    "AWS::SageMaker::Domain/ResourceSpec.LifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::Domain/ResourceSpec.SageMakerImageArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^arn:aws(-[\\w]+)*:sagemaker:.+:[0-9]{12}:image/[a-z0-9]([-.]?[a-z0-9])*$"
+    },
+    "AWS::SageMaker::Domain/ResourceSpec.SageMakerImageVersionArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws(-[\\w]+)*:sagemaker:.+:[0-9]{12}:image-version/[a-z0-9]([-.]?[a-z0-9])*/[0-9]+|None)$"
+    },
+    "AWS::SageMaker::Domain/ResourceSpec.TrainingPlanArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 2048,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:training-plan/.*|None)$"
+    },
+    "AWS::SageMaker::Domain/S3FileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "MountPath": "AWS::SageMaker::Domain/S3FileSystemConfig.MountPath",
+        "S3Uri": "AWS::SageMaker::Domain/S3FileSystemConfig.S3Uri"
+      }
+    },
+    "AWS::SageMaker::Domain/S3FileSystemConfig.MountPath": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::SageMaker::Domain/S3FileSystemConfig.S3Uri": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "(s3)://([^/]+)/?(.*)"
+    },
+    "AWS::SageMaker::Domain/SharingSettings": {
+      "type": "structure",
+      "members": {
+        "NotebookOutputOption": "String",
+        "S3KmsKeyId": "AWS::SageMaker::Domain/SharingSettings.S3KmsKeyId",
+        "S3OutputPath": "AWS::SageMaker::Domain/SharingSettings.S3OutputPath"
+      }
+    },
+    "AWS::SageMaker::Domain/SharingSettings.S3KmsKeyId": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": ".*"
+    },
+    "AWS::SageMaker::Domain/SharingSettings.S3OutputPath": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^(https|s3)://([^/]+)/?(.*)$"
+    },
+    "AWS::SageMaker::Domain/SpaceEbsVolumeSizeInGb": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::Domain/StudioLifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::Domain/StudioWebPortalSettings": {
+      "type": "structure",
+      "members": {
+        "HiddenMlTools": "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenMlTools",
+        "HiddenAppTypes": "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenAppTypes",
+        "HiddenInstanceTypes": "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenInstanceTypes",
+        "HiddenSageMakerImageVersionAliases": "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenSageMakerImageVersionAliases"
+      }
+    },
+    "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenAppTypes": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/AppType",
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenInstanceTypes": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/AppInstanceType",
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenMlTools": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/MlTools",
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::Domain/StudioWebPortalSettings.HiddenSageMakerImageVersionAliases": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/HiddenSageMakerImage",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::Domain/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::SageMaker::Domain/Tag.Value",
+        "Key": "AWS::SageMaker::Domain/Tag.Key"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SageMaker::Domain/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SageMaker::Domain/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SageMaker::Domain/UnifiedStudioSettings": {
+      "type": "structure",
+      "members": {
+        "StudioWebPortalAccess": "String",
+        "DomainAccountId": "AWS::SageMaker::Domain/UnifiedStudioSettings.DomainAccountId",
+        "DomainRegion": "AWS::SageMaker::Domain/UnifiedStudioSettings.DomainRegion",
+        "DomainId": "AWS::SageMaker::Domain/UnifiedStudioSettings.DomainId",
+        "ProjectId": "AWS::SageMaker::Domain/UnifiedStudioSettings.ProjectId",
+        "EnvironmentId": "AWS::SageMaker::Domain/UnifiedStudioSettings.EnvironmentId",
+        "ProjectS3Path": "AWS::SageMaker::Domain/UnifiedStudioSettings.ProjectS3Path"
+      }
+    },
+    "AWS::SageMaker::Domain/UnifiedStudioSettings.DomainAccountId": {
+      "type": "string",
+      "minLength": 12,
+      "maxLength": 12,
+      "pattern": "^\\d+$"
+    },
+    "AWS::SageMaker::Domain/UnifiedStudioSettings.DomainId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^dzd[-_][a-zA-Z0-9_-]{1,36}$"
+    },
+    "AWS::SageMaker::Domain/UnifiedStudioSettings.DomainRegion": {
+      "type": "string",
+      "pattern": "[a-zA-Z]{2}-[a-zA-Z\\-]+-\\d+"
+    },
+    "AWS::SageMaker::Domain/UnifiedStudioSettings.EnvironmentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^[a-zA-Z0-9_-]{1,36}$"
+    },
+    "AWS::SageMaker::Domain/UnifiedStudioSettings.ProjectId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,36}$"
+    },
+    "AWS::SageMaker::Domain/UnifiedStudioSettings.ProjectS3Path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "[\\w\\.-]+$"
+    },
+    "AWS::SageMaker::Domain/UserSettings": {
+      "type": "structure",
+      "members": {
+        "ExecutionRole": "AWS::SageMaker::Domain/UserSettings.ExecutionRole",
+        "AutoMountHomeEFS": "String",
+        "JupyterServerAppSettings": "AWS::SageMaker::Domain/JupyterServerAppSettings",
+        "KernelGatewayAppSettings": "AWS::SageMaker::Domain/KernelGatewayAppSettings",
+        "RStudioServerProAppSettings": "AWS::SageMaker::Domain/RStudioServerProAppSettings",
+        "RSessionAppSettings": "AWS::SageMaker::Domain/RSessionAppSettings",
+        "JupyterLabAppSettings": "AWS::SageMaker::Domain/JupyterLabAppSettings",
+        "SpaceStorageSettings": "AWS::SageMaker::Domain/DefaultSpaceStorageSettings",
+        "CodeEditorAppSettings": "AWS::SageMaker::Domain/CodeEditorAppSettings",
+        "StudioWebPortalSettings": "AWS::SageMaker::Domain/StudioWebPortalSettings",
+        "DefaultLandingUri": "AWS::SageMaker::Domain/UserSettings.DefaultLandingUri",
+        "StudioWebPortal": "String",
+        "CustomPosixUserConfig": "AWS::SageMaker::Domain/CustomPosixUserConfig",
+        "CustomFileSystemConfigs": "AWS::SageMaker::Domain/UserSettings.CustomFileSystemConfigs",
+        "SecurityGroups": "AWS::SageMaker::Domain/UserSettings.SecurityGroups",
+        "SharingSettings": "AWS::SageMaker::Domain/SharingSettings"
+      },
+      "required": [
+        "ExecutionRole"
+      ]
+    },
+    "AWS::SageMaker::Domain/UserSettings.CustomFileSystemConfigs": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/CustomFileSystemConfig",
+      "minItems": 0,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::Domain/UserSettings.DefaultLandingUri": {
+      "type": "string",
+      "maxLength": 1023
+    },
+    "AWS::SageMaker::Domain/UserSettings.ExecutionRole": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::SageMaker::Domain/UserSettings.SecurityGroups": {
+      "type": "list",
+      "member": "AWS::SageMaker::Domain/UserSettings.SecurityGroups[]",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::Domain/UserSettings.SecurityGroups[]": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "[-0-9a-zA-Z]+"
+    },
     "AWS::SageMaker::Endpoint": {
       "type": "structure",
       "members": {
@@ -22657,6 +23388,546 @@
       "type": "list",
       "member": "String",
       "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile": {
+      "type": "structure",
+      "members": {
+        "UserProfileArn": "AWS::SageMaker::UserProfile.UserProfileArn",
+        "DomainId": "AWS::SageMaker::UserProfile.DomainId",
+        "SingleSignOnUserIdentifier": "AWS::SageMaker::UserProfile.SingleSignOnUserIdentifier",
+        "SingleSignOnUserValue": "AWS::SageMaker::UserProfile.SingleSignOnUserValue",
+        "UserProfileName": "AWS::SageMaker::UserProfile.UserProfileName",
+        "UserSettings": "AWS::SageMaker::UserProfile/UserSettings",
+        "Tags": "AWS::SageMaker::UserProfile.Tags"
+      },
+      "required": [
+        "DomainId",
+        "UserProfileName"
+      ]
+    },
+    "AWS::SageMaker::UserProfile.DomainId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::UserProfile.SingleSignOnUserIdentifier": {
+      "type": "string",
+      "pattern": "UserName"
+    },
+    "AWS::SageMaker::UserProfile.SingleSignOnUserValue": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::SageMaker::UserProfile.Tags": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/Tag",
+      "minItems": 0,
+      "maxItems": 50,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile.UserProfileArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:user-profile/.*"
+    },
+    "AWS::SageMaker::UserProfile.UserProfileName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::SageMaker::UserProfile/AppInstanceType": {
+      "type": "string"
+    },
+    "AWS::SageMaker::UserProfile/AppLifecycleManagement": {
+      "type": "structure",
+      "members": {
+        "IdleSettings": "AWS::SageMaker::UserProfile/IdleSettings"
+      }
+    },
+    "AWS::SageMaker::UserProfile/AppType": {
+      "type": "string"
+    },
+    "AWS::SageMaker::UserProfile/CodeEditorAppSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultResourceSpec": "AWS::SageMaker::UserProfile/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::UserProfile/CodeEditorAppSettings.LifecycleConfigArns",
+        "CustomImages": "AWS::SageMaker::UserProfile/CodeEditorAppSettings.CustomImages",
+        "AppLifecycleManagement": "AWS::SageMaker::UserProfile/AppLifecycleManagement",
+        "BuiltInLifecycleConfigArn": "AWS::SageMaker::UserProfile/CodeEditorAppSettings.BuiltInLifecycleConfigArn"
+      }
+    },
+    "AWS::SageMaker::UserProfile/CodeEditorAppSettings.BuiltInLifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::UserProfile/CodeEditorAppSettings.CustomImages": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/CustomImage",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/CodeEditorAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/CodeRepository": {
+      "type": "structure",
+      "members": {
+        "RepositoryUrl": "AWS::SageMaker::UserProfile/CodeRepository.RepositoryUrl"
+      },
+      "required": [
+        "RepositoryUrl"
+      ]
+    },
+    "AWS::SageMaker::UserProfile/CodeRepository.RepositoryUrl": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^https://([.\\-_a-zA-Z0-9]+/?){3,1016}$"
+    },
+    "AWS::SageMaker::UserProfile/CustomFileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "EFSFileSystemConfig": "AWS::SageMaker::UserProfile/EFSFileSystemConfig",
+        "FSxLustreFileSystemConfig": "AWS::SageMaker::UserProfile/FSxLustreFileSystemConfig",
+        "S3FileSystemConfig": "AWS::SageMaker::UserProfile/S3FileSystemConfig"
+      }
+    },
+    "AWS::SageMaker::UserProfile/CustomImage": {
+      "type": "structure",
+      "members": {
+        "AppImageConfigName": "AWS::SageMaker::UserProfile/CustomImage.AppImageConfigName",
+        "ImageName": "AWS::SageMaker::UserProfile/CustomImage.ImageName",
+        "ImageVersionNumber": "Integer"
+      },
+      "required": [
+        "AppImageConfigName",
+        "ImageName"
+      ]
+    },
+    "AWS::SageMaker::UserProfile/CustomImage.AppImageConfigName": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}"
+    },
+    "AWS::SageMaker::UserProfile/CustomImage.ImageName": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([-.]?[a-zA-Z0-9]){0,62}$"
+    },
+    "AWS::SageMaker::UserProfile/CustomPosixUserConfig": {
+      "type": "structure",
+      "members": {
+        "Uid": "Integer",
+        "Gid": "Integer"
+      },
+      "required": [
+        "Uid",
+        "Gid"
+      ]
+    },
+    "AWS::SageMaker::UserProfile/DefaultEbsStorageSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultEbsVolumeSizeInGb": "AWS::SageMaker::UserProfile/SpaceEbsVolumeSizeInGb",
+        "MaximumEbsVolumeSizeInGb": "AWS::SageMaker::UserProfile/SpaceEbsVolumeSizeInGb"
+      },
+      "required": [
+        "DefaultEbsVolumeSizeInGb",
+        "MaximumEbsVolumeSizeInGb"
+      ]
+    },
+    "AWS::SageMaker::UserProfile/DefaultSpaceStorageSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultEbsStorageSettings": "AWS::SageMaker::UserProfile/DefaultEbsStorageSettings"
+      }
+    },
+    "AWS::SageMaker::UserProfile/EFSFileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "FileSystemPath": "AWS::SageMaker::UserProfile/EFSFileSystemConfig.FileSystemPath",
+        "FileSystemId": "AWS::SageMaker::UserProfile/EFSFileSystemConfig.FileSystemId"
+      },
+      "required": [
+        "FileSystemId"
+      ]
+    },
+    "AWS::SageMaker::UserProfile/EFSFileSystemConfig.FileSystemId": {
+      "type": "string",
+      "minLength": 11,
+      "maxLength": 21,
+      "pattern": "^(fs-[0-9a-f]{8,})$"
+    },
+    "AWS::SageMaker::UserProfile/EFSFileSystemConfig.FileSystemPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\/\\S*$"
+    },
+    "AWS::SageMaker::UserProfile/EmrSettings": {
+      "type": "structure",
+      "members": {
+        "AssumableRoleArns": "AWS::SageMaker::UserProfile/EmrSettings.AssumableRoleArns",
+        "ExecutionRoleArns": "AWS::SageMaker::UserProfile/EmrSettings.ExecutionRoleArns"
+      }
+    },
+    "AWS::SageMaker::UserProfile/EmrSettings.AssumableRoleArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/EmrSettings.AssumableRoleArns[]",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/EmrSettings.AssumableRoleArns[]": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::SageMaker::UserProfile/EmrSettings.ExecutionRoleArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/EmrSettings.ExecutionRoleArns[]",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/EmrSettings.ExecutionRoleArns[]": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::SageMaker::UserProfile/FSxLustreFileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "FileSystemPath": "AWS::SageMaker::UserProfile/FSxLustreFileSystemConfig.FileSystemPath",
+        "FileSystemId": "AWS::SageMaker::UserProfile/FSxLustreFileSystemConfig.FileSystemId"
+      },
+      "required": [
+        "FileSystemId"
+      ]
+    },
+    "AWS::SageMaker::UserProfile/FSxLustreFileSystemConfig.FileSystemId": {
+      "type": "string",
+      "minLength": 11,
+      "maxLength": 21,
+      "pattern": "^(fs-[0-9a-f]{8,})$"
+    },
+    "AWS::SageMaker::UserProfile/FSxLustreFileSystemConfig.FileSystemPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^\\/\\S*$"
+    },
+    "AWS::SageMaker::UserProfile/HiddenSageMakerImage": {
+      "type": "structure",
+      "members": {
+        "SageMakerImageName": "String",
+        "VersionAliases": "AWS::SageMaker::UserProfile/HiddenSageMakerImage.VersionAliases"
+      }
+    },
+    "AWS::SageMaker::UserProfile/HiddenSageMakerImage.VersionAliases": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/HiddenSageMakerImage.VersionAliases[]",
+      "maxItems": 20,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/HiddenSageMakerImage.VersionAliases[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+    },
+    "AWS::SageMaker::UserProfile/IdleSettings": {
+      "type": "structure",
+      "members": {
+        "LifecycleManagement": "AWS::SageMaker::UserProfile/LifecycleManagement",
+        "IdleTimeoutInMinutes": "AWS::SageMaker::UserProfile/IdleTimeoutInMinutes",
+        "MinIdleTimeoutInMinutes": "AWS::SageMaker::UserProfile/MinIdleTimeoutInMinutes",
+        "MaxIdleTimeoutInMinutes": "AWS::SageMaker::UserProfile/MaxIdleTimeoutInMinutes"
+      }
+    },
+    "AWS::SageMaker::UserProfile/IdleTimeoutInMinutes": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::UserProfile/JupyterLabAppSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultResourceSpec": "AWS::SageMaker::UserProfile/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::UserProfile/JupyterLabAppSettings.LifecycleConfigArns",
+        "CodeRepositories": "AWS::SageMaker::UserProfile/JupyterLabAppSettings.CodeRepositories",
+        "CustomImages": "AWS::SageMaker::UserProfile/JupyterLabAppSettings.CustomImages",
+        "AppLifecycleManagement": "AWS::SageMaker::UserProfile/AppLifecycleManagement",
+        "BuiltInLifecycleConfigArn": "AWS::SageMaker::UserProfile/JupyterLabAppSettings.BuiltInLifecycleConfigArn",
+        "EmrSettings": "AWS::SageMaker::UserProfile/EmrSettings"
+      }
+    },
+    "AWS::SageMaker::UserProfile/JupyterLabAppSettings.BuiltInLifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::UserProfile/JupyterLabAppSettings.CodeRepositories": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/CodeRepository",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/JupyterLabAppSettings.CustomImages": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/CustomImage",
+      "minItems": 0,
+      "maxItems": 200,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/JupyterLabAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/JupyterServerAppSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultResourceSpec": "AWS::SageMaker::UserProfile/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::UserProfile/JupyterServerAppSettings.LifecycleConfigArns"
+      }
+    },
+    "AWS::SageMaker::UserProfile/JupyterServerAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/KernelGatewayAppSettings": {
+      "type": "structure",
+      "members": {
+        "CustomImages": "AWS::SageMaker::UserProfile/KernelGatewayAppSettings.CustomImages",
+        "DefaultResourceSpec": "AWS::SageMaker::UserProfile/ResourceSpec",
+        "LifecycleConfigArns": "AWS::SageMaker::UserProfile/KernelGatewayAppSettings.LifecycleConfigArns"
+      }
+    },
+    "AWS::SageMaker::UserProfile/KernelGatewayAppSettings.CustomImages": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/CustomImage",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/KernelGatewayAppSettings.LifecycleConfigArns": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/StudioLifecycleConfigArn",
+      "minItems": 0,
+      "maxItems": 30,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/LifecycleManagement": {
+      "type": "string"
+    },
+    "AWS::SageMaker::UserProfile/MaxIdleTimeoutInMinutes": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::UserProfile/MinIdleTimeoutInMinutes": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::UserProfile/MlTools": {
+      "type": "string"
+    },
+    "AWS::SageMaker::UserProfile/RStudioServerProAppSettings": {
+      "type": "structure",
+      "members": {
+        "AccessStatus": "String",
+        "UserGroup": "String"
+      }
+    },
+    "AWS::SageMaker::UserProfile/ResourceSpec": {
+      "type": "structure",
+      "members": {
+        "InstanceType": "AWS::SageMaker::UserProfile/AppInstanceType",
+        "SageMakerImageArn": "AWS::SageMaker::UserProfile/ResourceSpec.SageMakerImageArn",
+        "SageMakerImageVersionArn": "AWS::SageMaker::UserProfile/ResourceSpec.SageMakerImageVersionArn",
+        "LifecycleConfigArn": "AWS::SageMaker::UserProfile/ResourceSpec.LifecycleConfigArn",
+        "TrainingPlanArn": "AWS::SageMaker::UserProfile/ResourceSpec.TrainingPlanArn"
+      }
+    },
+    "AWS::SageMaker::UserProfile/ResourceSpec.LifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::UserProfile/ResourceSpec.SageMakerImageArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^arn:aws(-[\\w]+)*:sagemaker:.+:[0-9]{12}:image/[a-z0-9]([-.]?[a-z0-9])*$"
+    },
+    "AWS::SageMaker::UserProfile/ResourceSpec.SageMakerImageVersionArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws(-[\\w]+)*:sagemaker:.+:[0-9]{12}:image-version/[a-z0-9]([-.]?[a-z0-9])*/[0-9]+|None)"
+    },
+    "AWS::SageMaker::UserProfile/ResourceSpec.TrainingPlanArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 2048,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:training-plan/.*|None)$"
+    },
+    "AWS::SageMaker::UserProfile/S3FileSystemConfig": {
+      "type": "structure",
+      "members": {
+        "MountPath": "AWS::SageMaker::UserProfile/S3FileSystemConfig.MountPath",
+        "S3Uri": "AWS::SageMaker::UserProfile/S3FileSystemConfig.S3Uri"
+      }
+    },
+    "AWS::SageMaker::UserProfile/S3FileSystemConfig.MountPath": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::SageMaker::UserProfile/S3FileSystemConfig.S3Uri": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "(s3)://([^/]+)/?(.*)"
+    },
+    "AWS::SageMaker::UserProfile/SharingSettings": {
+      "type": "structure",
+      "members": {
+        "NotebookOutputOption": "String",
+        "S3KmsKeyId": "AWS::SageMaker::UserProfile/SharingSettings.S3KmsKeyId",
+        "S3OutputPath": "AWS::SageMaker::UserProfile/SharingSettings.S3OutputPath"
+      }
+    },
+    "AWS::SageMaker::UserProfile/SharingSettings.S3KmsKeyId": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": ".*"
+    },
+    "AWS::SageMaker::UserProfile/SharingSettings.S3OutputPath": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^(https|s3)://([^/]+)/?(.*)$"
+    },
+    "AWS::SageMaker::UserProfile/SpaceEbsVolumeSizeInGb": {
+      "type": "integer"
+    },
+    "AWS::SageMaker::UserProfile/StudioLifecycleConfigArn": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(arn:aws[a-z\\-]*:sagemaker:[a-z0-9\\-]*:[0-9]{12}:studio-lifecycle-config/.*|None)$"
+    },
+    "AWS::SageMaker::UserProfile/StudioWebPortalSettings": {
+      "type": "structure",
+      "members": {
+        "HiddenMlTools": "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenMlTools",
+        "HiddenAppTypes": "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenAppTypes",
+        "HiddenInstanceTypes": "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenInstanceTypes",
+        "HiddenSageMakerImageVersionAliases": "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenSageMakerImageVersionAliases"
+      }
+    },
+    "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenAppTypes": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/AppType",
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenInstanceTypes": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/AppInstanceType",
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenMlTools": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/MlTools",
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::UserProfile/StudioWebPortalSettings.HiddenSageMakerImageVersionAliases": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/HiddenSageMakerImage",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::UserProfile/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "AWS::SageMaker::UserProfile/Tag.Value",
+        "Key": "AWS::SageMaker::UserProfile/Tag.Key"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::SageMaker::UserProfile/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SageMaker::UserProfile/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::SageMaker::UserProfile/UserSettings": {
+      "type": "structure",
+      "members": {
+        "ExecutionRole": "AWS::SageMaker::UserProfile/UserSettings.ExecutionRole",
+        "AutoMountHomeEFS": "String",
+        "JupyterServerAppSettings": "AWS::SageMaker::UserProfile/JupyterServerAppSettings",
+        "KernelGatewayAppSettings": "AWS::SageMaker::UserProfile/KernelGatewayAppSettings",
+        "RStudioServerProAppSettings": "AWS::SageMaker::UserProfile/RStudioServerProAppSettings",
+        "JupyterLabAppSettings": "AWS::SageMaker::UserProfile/JupyterLabAppSettings",
+        "SpaceStorageSettings": "AWS::SageMaker::UserProfile/DefaultSpaceStorageSettings",
+        "CodeEditorAppSettings": "AWS::SageMaker::UserProfile/CodeEditorAppSettings",
+        "StudioWebPortalSettings": "AWS::SageMaker::UserProfile/StudioWebPortalSettings",
+        "DefaultLandingUri": "AWS::SageMaker::UserProfile/UserSettings.DefaultLandingUri",
+        "StudioWebPortal": "String",
+        "CustomPosixUserConfig": "AWS::SageMaker::UserProfile/CustomPosixUserConfig",
+        "CustomFileSystemConfigs": "AWS::SageMaker::UserProfile/UserSettings.CustomFileSystemConfigs",
+        "SecurityGroups": "AWS::SageMaker::UserProfile/UserSettings.SecurityGroups",
+        "SharingSettings": "AWS::SageMaker::UserProfile/SharingSettings"
+      }
+    },
+    "AWS::SageMaker::UserProfile/UserSettings.CustomFileSystemConfigs": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/CustomFileSystemConfig",
+      "minItems": 0,
+      "maxItems": 10,
+      "uniqueItems": true
+    },
+    "AWS::SageMaker::UserProfile/UserSettings.DefaultLandingUri": {
+      "type": "string",
+      "maxLength": 1023
+    },
+    "AWS::SageMaker::UserProfile/UserSettings.ExecutionRole": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[a-z\\-]*:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::SageMaker::UserProfile/UserSettings.SecurityGroups": {
+      "type": "list",
+      "member": "AWS::SageMaker::UserProfile/UserSettings.SecurityGroups[]",
+      "minItems": 0,
+      "maxItems": 5,
+      "uniqueItems": false
+    },
+    "AWS::SageMaker::UserProfile/UserSettings.SecurityGroups[]": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "[-0-9a-zA-Z]+"
     },
     "AWS::SecurityHub::ConfigurationPolicy": {
       "type": "structure",

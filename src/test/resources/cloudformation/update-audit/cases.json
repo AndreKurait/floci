@@ -1686,6 +1686,19 @@
     "a": {"Cidr": "10.0.0.0/16"},
     "b": {"Cidr": "10.1.0.0/16"}
   },
+  "SageMakerDomain": {
+    "type": "AWS::SageMaker::Domain",
+    "fixed": {"DomainName": "{S}", "AuthMode": "IAM", "VpcId": "@{Vpc}"},
+    "a": {"DefaultUserSettings": {"ExecutionRole": "@{RoleAArn}", "SecurityGroups": ["@{SgA}"], "StudioWebPortal": "ENABLED"}, "DefaultSpaceSettings": {"ExecutionRole": "@{RoleAArn}", "SecurityGroups": ["@{SgA}"]}, "SubnetIds": ["@{SubnetA}"], "AppNetworkAccessType": "PublicInternetOnly", "AppSecurityGroupManagement": "Service", "HomeEfsFileSystemCreation": "Enabled", "TagPropagation": "DISABLED", "DomainSettings": {"SecurityGroupIds": ["@{SgA}"], "DockerSettings": {"EnableDockerAccess": "ENABLED"}, "RStudioServerProDomainSettings": {"DomainExecutionRoleArn": "@{RoleAArn}", "RStudioConnectUrl": "https://a.example.com"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"DefaultUserSettings": {"ExecutionRole": "@{RoleBArn}", "SecurityGroups": ["@{SgB}"], "StudioWebPortal": "DISABLED"}, "DefaultSpaceSettings": {"ExecutionRole": "@{RoleBArn}", "SecurityGroups": ["@{SgB}"]}, "SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "AppNetworkAccessType": "VpcOnly", "AppSecurityGroupManagement": "Customer", "HomeEfsFileSystemCreation": "Disabled", "TagPropagation": "ENABLED", "DomainSettings": {"SecurityGroupIds": ["@{SgB}"], "DockerSettings": {"EnableDockerAccess": "DISABLED"}, "RStudioServerProDomainSettings": {"DomainExecutionRoleArn": "@{RoleBArn}", "RStudioConnectUrl": "https://b.example.com"}}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "SageMakerUserProfile": {
+    "type": "AWS::SageMaker::UserProfile",
+    "extra": {"D": {"Type": "AWS::SageMaker::Domain", "Properties": {"DomainName": "{S}", "AuthMode": "IAM", "DefaultUserSettings": {"ExecutionRole": "@{RoleAArn}"}}}},
+    "fixed": {"DomainId": {"Ref": "D"}, "UserProfileName": "{S}"},
+    "a": {"UserSettings": {"ExecutionRole": "@{RoleAArn}", "SecurityGroups": ["@{SgA}"], "StudioWebPortal": "ENABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"UserSettings": {"ExecutionRole": "@{RoleBArn}", "SecurityGroups": ["@{SgB}"], "StudioWebPortal": "DISABLED"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

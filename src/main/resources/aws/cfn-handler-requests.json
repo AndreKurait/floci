@@ -28590,6 +28590,60 @@
         ]
       }
     },
+    "AWS::SageMaker::Domain": {
+      "identifier": [
+        "DomainId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sagemaker:CreateDomain",
+            "call": "sagemaker:CreateDomain",
+            "conditions": {
+              "AppNetworkAccessType": "AppNetworkAccessType",
+              "AuthMode": "AuthMode"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sagemaker:UpdateDomain",
+            "call": "sagemaker:UpdateDomain",
+            "members": {
+              "DomainId": "DomainId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sagemaker:DeleteDomain",
+            "call": "sagemaker:DeleteDomain",
+            "members": {
+              "DomainId": "DomainId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sagemaker:AddTags",
+            "call": "sagemaker:AddTags",
+            "members": {
+              "ResourceArn": "DomainId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "sagemaker:DeleteTags",
+            "call": "sagemaker:DeleteTags",
+            "members": {
+              "ResourceArn": "DomainId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::SageMaker::Endpoint": {
       "identifier": [
         "EndpointArn"
@@ -28729,6 +28783,57 @@
             "members": {
               "ResourceArn": "ModelArn"
             }
+          }
+        ]
+      }
+    },
+    "AWS::SageMaker::UserProfile": {
+      "identifier": [
+        "UserProfileName",
+        "DomainId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "sagemaker:CreateUserProfile",
+            "call": "sagemaker:CreateUserProfile",
+            "members": {
+              "DomainId": "DomainId",
+              "UserProfileName": "UserProfileName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "sagemaker:UpdateUserProfile",
+            "call": "sagemaker:UpdateUserProfile",
+            "members": {
+              "DomainId": "DomainId",
+              "UserProfileName": "UserProfileName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "sagemaker:DeleteUserProfile",
+            "call": "sagemaker:DeleteUserProfile",
+            "members": {
+              "DomainId": "DomainId",
+              "UserProfileName": "UserProfileName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "sagemaker:AddTags",
+            "call": "sagemaker:AddTags"
+          }
+        ],
+        "untag": [
+          {
+            "action": "sagemaker:DeleteTags",
+            "call": "sagemaker:DeleteTags"
           }
         ]
       }

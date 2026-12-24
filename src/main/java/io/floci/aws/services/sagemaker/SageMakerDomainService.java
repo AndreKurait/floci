@@ -344,6 +344,34 @@ public class SageMakerDomainService {
                 }, "UserProfiles");
     }
 
+    /** The domain the request names as it is stored, for {@link #restoreDomain}. */
+    public synchronized JsonNode storedDomain(JsonNode request, String region) {
+        return mapper.valueToTree(requireDomain(regionResolver.getAccountId(), region,
+                SageMakerService.required(request, "DomainId")));
+    }
+
+    /** Puts back what {@link #storedDomain} gave, but for the tags: an update keeps the settings it does not name. */
+    public synchronized void restoreDomain(JsonNode stored, String region) {
+        String account = regionResolver.getAccountId();
+        DomainResource domain = mapper.convertValue(stored, DomainResource.class);
+        domain.tags = requireDomain(account, region, domain.domainId).tags;
+        putInAccount(domains, account, domainKey(region, domain.domainId), domain);
+    }
+
+    /** The user profile the request names as it is stored, for {@link #restoreProfile}. */
+    public synchronized JsonNode storedProfile(JsonNode request, String region) {
+        return mapper.valueToTree(requireProfile(regionResolver.getAccountId(), region,
+                SageMakerService.required(request, "DomainId"), SageMakerService.required(request, "UserProfileName")));
+    }
+
+    /** Puts back what {@link #storedProfile} gave, but for the tags. */
+    public synchronized void restoreProfile(JsonNode stored, String region) {
+        String account = regionResolver.getAccountId();
+        UserProfileResource profile = mapper.convertValue(stored, UserProfileResource.class);
+        profile.tags = requireProfile(account, region, profile.domainId, profile.userProfileName).tags;
+        putInAccount(profiles, account, profileKey(region, profile.domainId, profile.userProfileName), profile);
+    }
+
     public boolean supportsArn(String arn) {
         boolean domain = AwsArnUtils.isArnFor(arn, "sagemaker", "domain");
         boolean userProfile = AwsArnUtils.isArnFor(arn, "sagemaker", "user-profile");
