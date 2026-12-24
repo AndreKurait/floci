@@ -29,6 +29,9 @@ The EFS emulator provides a metadata control plane for file systems, mount targe
 | `CreateAccessPoint` | - |
 | `DescribeAccessPoints` | - |
 | `DeleteAccessPoint` | - |
+| `CreateReplicationConfiguration` | - |
+| `DescribeReplicationConfigurations` | - |
+| `DeleteReplicationConfiguration` | - |
 | `PutFileSystemPolicy` | - |
 | `DescribeFileSystemPolicy` | - |
 | `DeleteFileSystemPolicy` | - |
@@ -37,6 +40,10 @@ The EFS emulator provides a metadata control plane for file systems, mount targe
 | `PutLifecycleConfiguration` | - |
 | `DescribeLifecycleConfiguration` | - |
 <!-- floci:actions:end -->
+
+### Replication
+
+A replication configuration names one source and one destination file system, and a file system is part of only one. The destination is an existing file system whose replication overwrite protection is `DISABLED`, or, when `CreateReplicationConfiguration` names none, a new file system in the destination Region, which is encrypted with the Region's default key unless the request names one. The destination goes to `REPLICATING` and its status is `ENABLED` at once; floci copies no data. `DeleteReplicationConfiguration` (and deleting either file system) ends the configuration and puts the destination's protection back to `ENABLED`; while it is a destination, `UpdateFileSystemProtection` refuses to change its protection with `ReplicationAlreadyExists`. A file system is named by its ID or by its ARN, which must be of this account and Region. `DescribeReplicationConfigurations` finds a configuration through its source or its destination.
 
 ## CloudFormation
 
@@ -49,7 +56,7 @@ A template can create `AWS::EFS::FileSystem`, `AWS::EFS::MountTarget` and `AWS::
 | `AWS::EFS::AccessPoint` | `AccessPointId` | `AccessPointId`, `Arn` | `AccessPointTags` | `FileSystemId`, `ClientToken`, `PosixUser`, `RootDirectory` |
 
 - **Replacement**: the new resource is created first and the displaced one is deleted once the stack update commits. A failed update deletes the new one and keeps the old.
-- **Replacement that collides**: because the new resource exists before the old one is deleted, a replacement that keeps the old one's key is refused. A mount target is keyed by file system and subnet, so changing only `IpAddress`, `IpAddressType` or `Ipv6Address` fails with `Mount target already exists in this subnet`. An access point that keeps an explicit `ClientToken` fails the same way when `PosixUser` or `RootDirectory` changes. The update then rolls back and the old resource stays as it was. To change those properties, also change the subnet, or change the `ClientToken` or leave it out so a new one is generated.
+- **Replacement that collides**: because the new resource exists before the old one is deleted, a replacement that keeps the old one's key is refused. A mount target is keyed by file system and subnet, so changing only `IpAddress`, `IpAddressType` or `Ipv6Address` fails with `Mount target already exists in this subnet`; changing `SubnetId` to another subnet in the same Availability Zone fails with `Mount target already exists in this Availability Zone`, as a file system has one mount target per zone. An access point that keeps an explicit `ClientToken` fails the same way when `PosixUser` or `RootDirectory` changes. The update then rolls back and the old resource stays as it was. To change those properties, also change the subnet, or change the `ClientToken` or leave it out so a new one is generated.
 - **Rollback**: a failed stack update puts back what it changed in place (throughput, backup and lifecycle settings, policy, protection, tags, security groups).
 - **Dropped properties**: removing a property the previous template declared resets it to the AWS default. A setting made outside the stack is left alone, with one exception: `FileSystemTags` and `AccessPointTags` are driven to the template's set on every update, so a tag added outside the stack is removed.
 - **Backup**: a file system that leaves `BackupPolicy` out is created with automatic backups off, or on when `AvailabilityZoneName` is set (One Zone). Dropping a declared `BackupPolicy` resets it to that same default.
