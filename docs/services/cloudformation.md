@@ -1341,7 +1341,8 @@ the one type in this section where bare `Ref` does not return the resource's own
 returns the management account id, while `Fn::GetAtt Org.Id` returns the organization id.
 
 - `OrganizationalUnit` — `ParentId` is create-only per the registry schema, so an update only
-  renames the OU in place; the physical id survives, keeping every `Ref` to it valid.
+  renames the OU in place; the physical id survives, keeping every `Ref` to it valid. A stack update
+  that fails puts the name and the tags of an OU it changed back.
 - `Account` — `ParentIds` accepts a single entry and the account is moved there after creation
   (accounts are always created under the root). Because Floci resolves a 12-digit access key id
   straight to an account, `Ref`/`Fn::GetAtt AccountId` yields an id you can immediately use as a
@@ -1355,7 +1356,8 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
   property is dropped, as AWS does. The move changes which service control policies apply to the
   account. A stack update that fails puts the parent and the tags of an account it changed back.
 - `Policy` — `TargetIds` is reconciled on update: targets the template adds are attached and ones
-  it drops are detached. Deleting the resource detaches its remaining targets first, since
+  it drops are detached. A stack update that fails puts the settings, the targets and the tags of a
+  policy it changed back. Deleting the resource detaches its remaining targets first, since
   `DeletePolicy` refuses while a policy is still attached.
 - `ResourcePolicy` — backed by `PutResourcePolicy`, which is create-or-update but applies `Tags`
   only when it creates the policy, so an update converges `Tags` through `TagResource` and

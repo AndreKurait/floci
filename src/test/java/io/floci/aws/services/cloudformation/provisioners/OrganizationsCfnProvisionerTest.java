@@ -214,7 +214,7 @@ class OrganizationsCfnProvisionerTest {
         unit.setId("ou-ab12-abcd1234");
         unit.setArn("arn:aws:organizations::" + ACCOUNT + ":ou/" + ORG_ID + "/ou-ab12-abcd1234");
         unit.setName("Renamed");
-        when(organizations.updateOrganizationalUnit(ACCOUNT, "ou-ab12-abcd1234", "Renamed")).thenReturn(unit);
+        when(organizations.describeOrganizationalUnit(ACCOUNT, "ou-ab12-abcd1234")).thenReturn(unit);
 
         StackResource r = resource("AWS::Organizations::OrganizationalUnit", "Ou");
         r.setPhysicalId("ou-ab12-abcd1234");
@@ -487,8 +487,8 @@ class OrganizationsCfnProvisionerTest {
 
     @Test
     void otherOrganizationsTypesKeepTheDefaultRollback() {
-        StackResource r = resource("AWS::Organizations::OrganizationalUnit", "Unit");
-        r.setPhysicalId("ou-ab12-one11111");
+        StackResource r = resource("AWS::Organizations::ResourcePolicy", "Rp");
+        r.setPhysicalId("rp-abcd1234");
 
         assertFalse(provisioner.rollbackUpdate(r));
 
@@ -689,8 +689,7 @@ class OrganizationsCfnProvisionerTest {
 
     @Test
     void policyUpdateAttachesNewTargetsAndDetachesDroppedOnes() {
-        when(organizations.updatePolicy(eq(ACCOUNT), eq("p-abcd1234"), anyString(), any(), anyString()))
-                .thenReturn(policy(ROOT_ID, "ou-ab12-stale111"));
+        when(organizations.describePolicy(ACCOUNT, "p-abcd1234")).thenReturn(policy(ROOT_ID, "ou-ab12-stale111"));
         when(organizations.listTagsForResource(ACCOUNT, "p-abcd1234")).thenReturn(Map.of());
 
         StackResource r = resource("AWS::Organizations::Policy", "Scp");

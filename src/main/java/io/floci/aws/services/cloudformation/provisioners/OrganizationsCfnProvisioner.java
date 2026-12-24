@@ -23,7 +23,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for AWS Organizations: {@code AWS::Organizations::Organization},
@@ -43,6 +46,10 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private static final String ACCOUNT = "AWS::Organizations::Account";
     private static final String POLICY = "AWS::Organizations::Policy";
     private static final String RESOURCE_POLICY = "AWS::Organizations::ResourcePolicy";
+    /** The types an update of which is put back when the stack update fails. */
+    private static final Set<String> RESTORED = Set.of(ORGANIZATIONAL_UNIT, ACCOUNT, POLICY);
+    private static final String ATTACH = "organizations:AttachPolicy";
+    private static final String DETACH = "organizations:DetachPolicy";
     private static final String SNAPSHOT = CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -140,8 +147,14 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         OrganizationalUnit unit;
         if (r.getPhysicalId() != null) {
             // ParentId is createOnly in the registry schema, so an update only renames.
-            unit = organizationsService.updateOrganizationalUnit(ctx.accountId(), r.getPhysicalId(), name);
-            replaceTags(ctx.accountId(), unit.getId(), tags);
+            String caller = ctx.accountId();
+            String id = r.getPhysicalId();
+            unit = organizationsService.describeOrganizationalUnit(caller, id);
+            ObjectNode snapshot = snapshot(caller, replaced(caller, id, tags)).put("name", unit.getName());
+            updateInPlace(r, ctx, snapshot, () -> {
+                organizationsService.updateOrganizationalUnit(caller, id, name);
+                replaceTags(caller, id, tags);
+            });
         } else {
             unit = organizationsService.createOrganizationalUnit(ctx.accountId(), parentId, name, tags);
             // The OU is real once createOrganizationalUnit returns, so mark it stack-owned before
@@ -234,7 +247,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         String id = account.getId();
         String previousParent = account.getParentId();
         boolean moves = parent != null && !parent.equals(previousParent);
-        Map<String, String> previousTags = tags == null ? null : organizationsService.listTagsForResource(caller, id);
+        Map<String, String> previousTags = replaced(caller, id, tags);
         boolean retags = tags != null && !tags.equals(previousTags);
         if (!moves && !retags) {
             return account;
@@ -242,15 +255,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         if (moves) {
             requireMove(r, account, parent, ctx);
         }
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreAccount(r), () -> {
-            ObjectNode snapshot = MAPPER.createObjectNode().put("caller", caller);
-            if (moves) {
-                snapshot.put("parentId", previousParent);
-            }
-            if (retags) {
-                previousTags.forEach(snapshot.putObject("tags")::put);
-            }
-            r.getAttributes().put(SNAPSHOT, snapshot.toString());
+        ObjectNode snapshot = snapshot(caller, retags ? previousTags : null);
+        if (moves) {
+            snapshot.put("parentId", previousParent);
+        }
+        updateInPlace(r, ctx, snapshot, () -> {
             if (moves) {
                 organizationsService.moveAccount(caller, id, previousParent, parent);
             }
@@ -267,42 +276,65 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 .put("SourceParentId", account.getParentId()).put("DestinationParentId", parent));
     }
 
+    /** What {@link #restore} puts back, so far {@code tags}, those the resource has; null when it keeps them. */
+    private static ObjectNode snapshot(String caller, Map<String, String> tags) {
+        ObjectNode snapshot = MAPPER.createObjectNode().put("caller", caller);
+        if (tags != null) {
+            tags.forEach(snapshot.putObject("tags")::put);
+        }
+        return snapshot;
+    }
+
+    /** The tags of the resource an update is about to replace with {@code tags}; null when it leaves them. */
+    private Map<String, String> replaced(String caller, String id, Map<String, String> tags) {
+        return tags == null ? null : organizationsService.listTagsForResource(caller, id);
+    }
+
     /**
-     * Puts an account back in the parent it was in and gives it the tags it had before an update
-     * of it, and spends the snapshot of both. Nothing happens for an account no update changed. The
-     * snapshot stays when a step fails, so a ContinueUpdateRollback tries again.
+     * Runs the {@code steps} of an update with what they change recorded in {@code snapshot} first, so a step that
+     * fails, or a later resource that fails the stack update, puts it back.
      */
-    private void restoreAccount(StackResource r) {
+    private void updateInPlace(StackResource r, ProvisionContext ctx, ObjectNode snapshot, Runnable steps) {
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> {
+            r.getAttributes().put(SNAPSHOT, snapshot.toString());
+            steps.run();
+        });
+    }
+
+    /**
+     * Puts back what an update of the resource recorded before it changed it, and spends the snapshot: an account's
+     * parent, a unit's name, a policy's settings and targets, and the tags of each. Nothing happens for a resource no
+     * update changed. The snapshot stays when a step fails, so a ContinueUpdateRollback tries again.
+     */
+    private void restore(StackResource r) {
         JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT);
         if (snapshot == null) {
             return;
         }
         String caller = CfnRollback.snapshotText(snapshot, "caller");
         String id = r.getPhysicalId();
+        List<Runnable> steps = switch (r.getResourceType()) {
+            case ORGANIZATIONAL_UNIT -> List.of(() -> organizationsService.updateOrganizationalUnit(
+                    caller, id, CfnRollback.snapshotText(snapshot, "name")));
+            case POLICY -> List.of(
+                    () -> organizationsService.updatePolicy(caller, id, CfnRollback.snapshotText(snapshot, "name"),
+                            CfnRollback.snapshotText(snapshot, "description"),
+                            CfnRollback.snapshotText(snapshot, "content")),
+                    () -> reconcileTargets(caller, id, targets(caller, id), snapshot.path("targets").valueStream()
+                            .map(JsonNodes::asText).collect(Collectors.toSet())));
+            default -> List.of(() -> restoreParent(caller, id, CfnRollback.snapshotText(snapshot, "parentId")));
+        };
         RuntimeException failure = null;
-        try {
-            String parentId = CfnRollback.snapshotText(snapshot, "parentId");
-            if (parentId != null) {
-                OrganizationAccount current = organizationsService.describeAccount(caller, id);
-                if (!parentId.equals(current.getParentId())) {
-                    organizationsService.moveAccount(caller, id, current.getParentId(), parentId);
+        for (Runnable step : Stream.concat(steps.stream(), Stream.<Runnable>of(
+                () -> restoreTags(caller, id, snapshot.get("tags")))).toList()) {
+            try {
+                step.run();
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
                 }
-            }
-        } catch (RuntimeException e) {
-            failure = e;
-        }
-        try {
-            JsonNode tags = snapshot.get("tags");
-            if (tags != null && tags.isObject()) {
-                Map<String, String> previous = new LinkedHashMap<>();
-                tags.properties().forEach(tag -> previous.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
-                replaceTags(caller, id, previous);
-            }
-        } catch (RuntimeException e) {
-            if (failure == null) {
-                failure = e;
-            } else {
-                failure.addSuppressed(e);
             }
         }
         if (failure != null) {
@@ -311,17 +343,34 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(SNAPSHOT);
     }
 
+    private void restoreParent(String caller, String id, String parentId) {
+        if (parentId != null) {
+            OrganizationAccount current = organizationsService.describeAccount(caller, id);
+            if (!parentId.equals(current.getParentId())) {
+                organizationsService.moveAccount(caller, id, current.getParentId(), parentId);
+            }
+        }
+    }
+
+    private void restoreTags(String caller, String id, JsonNode tags) {
+        if (tags != null && tags.isObject()) {
+            Map<String, String> previous = new LinkedHashMap<>();
+            tags.properties().forEach(tag -> previous.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
+            replaceTags(caller, id, previous);
+        }
+    }
+
     /**
-     * The account an update moved or retagged is put back, even when the update that failed was of
-     * another resource; every account is reported as restored, since one no update changed has
+     * An account, a unit or a policy an update changed is put back, even when the update that failed was
+     * of another resource; every one of them is reported as restored, since one no update changed has
      * nothing to restore. The other types keep the default, which undoes a recorded replacement.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!ACCOUNT.equals(resource.getResourceType())) {
+        if (!RESTORED.contains(resource.getResourceType())) {
             return CfnResourceProvisioner.super.rollbackUpdate(resource);
         }
-        restoreAccount(resource);
+        restore(resource);
         return true;
     }
 
@@ -344,7 +393,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         return "UPDATE_FAILED".equals(resource.getStatus()) && resource.getAttributes().containsKey(SNAPSHOT);
     }
 
-    /** Keeps the snapshot of an account whose own undo did not complete, for a ContinueUpdateRollback. */
+    /** Keeps the snapshot of a resource whose own undo did not complete, for a ContinueUpdateRollback. */
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
@@ -386,10 +435,22 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         OrganizationPolicy policy;
         boolean made = r.getPhysicalId() == null;
         if (!made) {
-            requireTargets(r, targets(ctx.accountId(), r.getPhysicalId()), desiredTargets, ctx);
-            policy = organizationsService.updatePolicy(
-                    ctx.accountId(), r.getPhysicalId(), name, description, content);
-            replaceTags(ctx.accountId(), policy.getId(), tags);
+            String caller = ctx.accountId();
+            String id = r.getPhysicalId();
+            policy = organizationsService.describePolicy(caller, id);
+            List<String> targets = List.copyOf(policy.getTargets());
+            requireTargets(r, targets, desiredTargets, ctx);
+            ObjectNode snapshot = snapshot(caller, replaced(caller, id, tags)).put("name", policy.getName())
+                    .put("content", policy.getContent());
+            if (description != null) {
+                snapshot.put("description", Objects.requireNonNullElse(policy.getDescription(), ""));
+            }
+            targets.forEach(snapshot.putArray("targets")::add);
+            updateInPlace(r, ctx, snapshot, () -> {
+                organizationsService.updatePolicy(caller, id, name, description, content);
+                replaceTags(caller, id, tags);
+                reconcileTargets(caller, id, targets, desiredTargets);
+            });
         } else {
             policy = organizationsService.createPolicy(ctx.accountId(), content, description, name, type, tags);
             // As above: the policy is real once createPolicy returns, so mark it stack-owned before
@@ -401,22 +462,30 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(policy.getId());
         if (made) {
             requireTargets(r, List.of(), desiredTargets, ctx);
+            reconcileTargets(ctx.accountId(), policy.getId(), List.copyOf(policy.getTargets()), desiredTargets);
         }
-
-        reconcileTargets(ctx.accountId(), policy, desiredTargets);
 
         r.getAttributes().put("Id", policy.getId());
         r.getAttributes().put("Arn", policy.getArn());
         r.getAttributes().put("AwsManaged", String.valueOf(policy.isAwsManaged()));
     }
 
-    /** Requires each request {@link #reconcileTargets} is about to make, on the target it names. */
+    /**
+     * Requires each request {@link #reconcileTargets} is about to make, on the target it names, and has a rollback ask
+     * for the one that undoes it.
+     */
     private static void requireTargets(StackResource r, List<String> current, Set<String> desired,
                                        ProvisionContext ctx) {
-        desired.stream().filter(target -> !current.contains(target)).forEach(target ->
-                ctx.requireUpdateCall(r, "organizations:AttachPolicy", targetRequest(r.getPhysicalId(), target)));
-        current.stream().filter(target -> !desired.contains(target)).forEach(target ->
-                ctx.requireUpdateCall(r, "organizations:DetachPolicy", targetRequest(r.getPhysicalId(), target)));
+        desired.stream().filter(target -> !current.contains(target)).forEach(
+                target -> requireTarget(r, ATTACH, DETACH, targetRequest(r.getPhysicalId(), target), ctx));
+        current.stream().filter(target -> !desired.contains(target)).forEach(
+                target -> requireTarget(r, DETACH, ATTACH, targetRequest(r.getPhysicalId(), target), ctx));
+    }
+
+    private static void requireTarget(StackResource r, String operation, String undo, JsonNode request,
+                                      ProvisionContext ctx) {
+        ctx.requireUpdateCall(r, operation, request);
+        ctx.undoneBy(r, undo, request);
     }
 
     private static ObjectNode targetRequest(String policyId, String target) {
@@ -429,16 +498,15 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Attaches targets the template added and detaches the ones it dropped. */
-    private void reconcileTargets(String caller, OrganizationPolicy policy, Set<String> desired) {
-        Set<String> current = new LinkedHashSet<>(policy.getTargets());
+    private void reconcileTargets(String caller, String policyId, List<String> current, Set<String> desired) {
         for (String target : desired) {
             if (!current.contains(target)) {
-                organizationsService.attachPolicy(caller, policy.getId(), target);
+                organizationsService.attachPolicy(caller, policyId, target);
             }
         }
         for (String target : current) {
             if (!desired.contains(target)) {
-                organizationsService.detachPolicy(caller, policy.getId(), target);
+                organizationsService.detachPolicy(caller, policyId, target);
             }
         }
     }
@@ -464,7 +532,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
         }
-        return Map.of("organizations:DetachPolicy", requests);
+        return Map.of(DETACH, requests);
     }
 
     // ──────────────────────────── Resource policy ────────────────────────────

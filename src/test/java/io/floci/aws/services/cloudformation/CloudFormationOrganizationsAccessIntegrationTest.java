@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -135,6 +136,74 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         CfnStackWaits.deleteStack(deployer, stack);
     }
 
+    @Test
+    void aPolicyIsPutBackWhenALaterResourceFails() {
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "CREATE_COMPLETE");
+        String before = describePolicy();
+        String changed = failing(policy("s3:*", second), "Policy").replace("\"Name\": \"cfn-access\"", """
+                "Name": "renamed", "Description": "changed", "Tags": [{"Key": "k", "Value": "v"}]""");
+        CfnStackWaits.updateStack(deployer, stack, changed, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertEquals(before, describePolicy());
+        assertEquals(List.of(first), targets());
+        assertEquals(List.of(), tags(physicalId("Policy")));
+    }
+
+    /** The rollback takes the policy off what the update attached it to, so it asks for that. */
+    @Test
+    void aPolicyIsTakenOffAgainOnlyByWhoMayDetachItThere() {
+        String detach = "organizations:DetachPolicy";
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, policy("ec2:*", first), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "organizations:*", "*"), statement("Deny", detach, arn(second)));
+        CfnStackWaits.updateStack(deployer, stack, failing(policy("ec2:*", first, second), "Policy"),
+                "UPDATE_ROLLBACK_FAILED");
+        assertReason("UPDATE_FAILED", detach + " on resource: " + arn(second));
+        assertEquals(Set.of(first, second), Set.copyOf(targets()));
+
+        grant("organizations:*");
+        deployer.continueUpdateRollback(request -> request.stackName(stack));
+        CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(first), targets());
+    }
+
+    @Test
+    void aUnitGetsItsNameAndTagsBackWhenALaterResourceFails() {
+        grant("organizations:*");
+        CfnStackWaits.createStack(deployer, stack, unit("before", "kept"), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, failing(unit("after", "added"), "Unit"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        String id = physicalId("Unit");
+        assertEquals("before", organizations.request(ACCOUNT, "DescribeOrganizationalUnit",
+                "{\"OrganizationalUnitId\":\"" + id + "\"}").post("/").then().statusCode(200).extract()
+                .path("OrganizationalUnit.Name"));
+        assertEquals(List.of("kept"), tags(id));
+    }
+
+    private String unit(String name, String tag) {
+        return """
+                {"Resources": {"Unit": {"Type": "AWS::Organizations::OrganizationalUnit", "Properties": {
+                 "Name": "%s", "ParentId": "%s", "Tags": [{"Key": "%s", "Value": "v"}]}}}}
+                """.formatted(name, first, tag);
+    }
+
+    /** The template with a topic besides that nobody here may create, once {@code after} is done. */
+    private static String failing(String template, String after) {
+        return template.replace("{\"Resources\": {", "{\"Resources\": {\"Later\": {\"Type\": \"AWS::SNS::Topic\","
+                + " \"DependsOn\": \"" + after + "\"}, ");
+    }
+
+    private List<String> tags(String id) {
+        return organizations.request(ACCOUNT, "ListTagsForResource", "{\"ResourceId\":\"" + id + "\"}").post("/")
+                .then().statusCode(200).extract().jsonPath().getList("Tags.Key", String.class);
+    }
+
+    private String describePolicy() {
+        return organizations.request(ACCOUNT, "DescribePolicy", "{\"PolicyId\":\"" + physicalId("Policy") + "\"}")
+                .post("/").then().statusCode(200).extract().asString();
+    }
+
     /** A move names the unit an account leaves and the one it goes to. */
     @Test
     void anAccountIsMovedOnlyByWhoMayTakeItFromOneUnitToTheOther() {
@@ -178,10 +247,13 @@ class CloudFormationOrganizationsAccessIntegrationTest {
     }
 
     private List<String> targets() {
-        String id = root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Policy"))
+        return organizations.request(ACCOUNT, "ListTargetsForPolicy",
+                "{\"PolicyId\":\"" + physicalId("Policy") + "\"}").post("/").then().statusCode(200).extract().jsonPath().getList("Targets.TargetId", String.class);
+    }
+
+    private String physicalId(String logicalId) {
+        return root.describeStackResource(request -> request.stackName(stack).logicalResourceId(logicalId))
                 .stackResourceDetail().physicalResourceId();
-        return organizations.request(ACCOUNT, "ListTargetsForPolicy", "{\"PolicyId\":\"" + id + "\"}").post("/")
-                .then().statusCode(200).extract().jsonPath().getList("Targets.TargetId", String.class);
     }
 
     private void grant(String... actions) {

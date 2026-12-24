@@ -450,8 +450,8 @@ AWS::ObservabilityAdmin::TelemetryEnrichment	own
 AWS::OpenSearchService::Domain	own
 AWS::Organizations::Account	own
 AWS::Organizations::Organization	none:the update keeps a property the template drops
-AWS::Organizations::OrganizationalUnit	none:the update cannot clear every property
-AWS::Organizations::Policy	none:the update cannot clear every property
+AWS::Organizations::OrganizationalUnit	own
+AWS::Organizations::Policy	own
 AWS::Organizations::ResourcePolicy	none:the update cannot clear every property
 AWS::PaymentCryptography::Alias	own
 AWS::PaymentCryptography::Key	own

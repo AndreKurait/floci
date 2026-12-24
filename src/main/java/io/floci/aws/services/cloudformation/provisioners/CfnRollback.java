@@ -495,8 +495,8 @@ public final class CfnRollback {
     public static final String APPCONFIG_UPDATE_SNAPSHOT_ATTR = "__FlociAppConfigUpdateSnapshot";
 
     /**
-     * Holds the parent and the tags an Organizations account carried before an in-place update moved
-     * or retagged it, so a failed stack update can put it back. Written by
+     * Holds what an Organizations account, unit or policy was before an in-place update changed it (the
+     * parent, the name or the settings and targets, and the tags), so a failed stack update can put it back. Written by
      * {@code OrganizationsCfnProvisioner} before its first mutating call and spent by its
      * {@code rollbackUpdate}; when its own undo did not complete, the provisioner carries it onto the
      * restored resource through {@code mergeFailedUpdateResourceTracking}.
