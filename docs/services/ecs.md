@@ -293,7 +293,11 @@ fixed `external.conf` path next to the generated config (`/fluent-bit/etc/extern
 `/fluentd/etc/external.conf`), and includes it from there, matching the paths the ECS agent uses.
 The object is read before any container is created, so a missing bucket or key stops the task with
 the agent's reason, `Unable to download firelens s3 config file: unable to download s3 config
-<key> from bucket <bucket>: <detail>`, instead of leaking a started router. Shared network
+<key> from bucket <bucket>: <detail>`, instead of leaking a started router. With IAM enforcement on
+the object is read as the [task execution role](#container-secrets), which needs `s3:GetObject` on it; one that
+may not read it stops the task with the same reason. The `s3:GetBucketLocation` on the bucket that the role
+[also needs on AWS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html) is not
+asked for. Shared network
 namespaces (AppConfig agent on `127.0.0.1:2772`) are not implemented.
 
 Container `volumesFrom` entries are also stored and returned. In Docker mode, source containers

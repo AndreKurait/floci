@@ -35,7 +35,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -83,6 +85,9 @@ class EcsTaskSecretsIntegrationTest {
 
     @Inject
     KmsService kms;
+
+    @Inject
+    S3Service s3;
 
     @Inject
     EcsTaskSecrets taskSecrets;
@@ -370,6 +375,43 @@ class EcsTaskSecretsIntegrationTest {
         assertTrue(error.getMessage().contains(name + ": AccessDeniedException: "), error.getMessage());
         assertFalse(error.getMessage().contains("api-key"), error.getMessage());
         verifyNothingStarted();
+    }
+
+    @Test
+    void aLogRoutersConfigInS3IsReadAsTheExecutionRole() {
+        String bucket = uniqueName("firelens-").toLowerCase(Locale.ROOT);
+        RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            s3.createBucket(bucket, REGION);
+            s3.putObject(bucket, "extra.conf", "[OUTPUT]".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+        });
+        cleanup.register(() -> RequestScopes.runAs(ACCOUNT, REGION, () -> {
+            s3.deleteObject(bucket, "extra.conf");
+            s3.deleteBucket(bucket);
+        }));
+        String object = "arn:aws:s3:::" + bucket + "/extra.conf";
+        ContainerDefinition router = container("router");
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit",
+                Map.of("config-file-type", "s3", "config-file-value", object)));
+        TaskDefinition definition = new TaskDefinition();
+        definition.setFamily("family");
+        definition.setContainerDefinitions(List.of(router));
+
+        definition.setExecutionRoleArn(fixture.role(ECS_TASKS, statement("Allow", "s3:GetObject", object + "-other")));
+        AwsException error = assertThrows(AwsException.class,
+                () -> manager.startTask(task(), definition, List.of(), REGION));
+        assertEquals("ResourceInitializationError", error.getErrorCode());
+        assertTrue(error.getMessage().startsWith("Unable to download firelens s3 config file: unable to download s3 "
+                + "config extra.conf from bucket " + bucket + ": "), error.getMessage());
+        assertTrue(error.getMessage().contains("s3:GetObject"), error.getMessage());
+        verifyNothingStarted();
+
+        String read = statement("Allow", "s3:GetObject", object);
+        definition.setExecutionRoleArn(fixture.role("lambda.amazonaws.com", read));
+        assertThrows(AwsException.class, () -> taskSecrets.routerConfig(task(), definition, bucket, "extra.conf"));
+
+        definition.setExecutionRoleArn(fixture.role(ECS_TASKS, read));
+        assertEquals("[OUTPUT]", new String(taskSecrets.routerConfig(task(), definition, bucket, "extra.conf")
+                .getData(), StandardCharsets.UTF_8));
     }
 
     @Test

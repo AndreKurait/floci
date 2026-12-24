@@ -660,7 +660,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
             if (firelensRouter != null) {
                 firelensConfig = firelensConfig(task, taskDef, firelensRouter, firelensLogOptions, flociAccess);
-                firelensExternalConfig = s3ExternalConfig(firelensRouter);
+                firelensExternalConfig = s3ExternalConfig(task, taskDef, firelensRouter);
                 firelensVolumeName = firelensVolumeName(config, task.getTaskArn());
                 Map<String, String> labels = new LinkedHashMap<>(ownerLabels());
                 labels.put(ContainerStorageHelper.SERVICE_LABEL, "ecs");
@@ -2820,13 +2820,14 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     /**
      * Reads a {@code config-file-type=s3} external config from Floci's S3, before any container is
-     * created, so a missing object stops the task without leaking a started router.
+     * created, so a missing object stops the task without leaking a started router. With IAM enforcement on it is
+     * read as the task execution role.
      *
      * <p>Wording is the ECS agent's, and the error code is ResourceInitializationError so that
      * EcsService passes the message through verbatim as the task's stoppedReason rather than
      * wrapping it in its generic start-failure prefix.
      */
-    private String s3ExternalConfig(ContainerDefinition router) {
+    private String s3ExternalConfig(EcsTask task, TaskDefinition taskDef, ContainerDefinition router) {
         FirelensConfiguration firelens = router.getFirelensConfiguration();
         Map<String, String> options = firelens.options() != null ? firelens.options() : Map.of();
         if (!"s3".equals(options.get("config-file-type"))) {
@@ -2840,7 +2841,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw firelensS3Failure("unable to parse s3 arn: " + value, 400);
         }
         try {
-            S3Object object = s3Service.getObject(ref.bucket(), ref.key());
+            S3Object object = readsAsExecutionRole() ? taskSecrets.routerConfig(task, taskDef, ref.bucket(), ref.key())
+                    : s3Service.getObject(ref.bucket(), ref.key());
             return new String(object.getData(), StandardCharsets.UTF_8);
         } catch (AwsException e) {
             throw firelensS3Failure("unable to download s3 config " + ref.key()
@@ -3669,13 +3671,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return value;
     }
 
-    /** Whether a container's secrets are read as the task execution role, which has to be allowed to. */
+    /** Whether a task's secrets and log router config are read as its execution role, which has to be allowed to. */
     private boolean readsAsExecutionRole() {
         if (!config.services().iam().enforcementEnabled()) {
             return false;
         }
         if (taskSecrets == null) {
-            throw new AwsException("AccessDeniedException", "The secret authorizer is unavailable.", 400);
+            throw new AwsException("AccessDeniedException", "The task execution role authorizer is unavailable.", 400);
         }
         return true;
     }

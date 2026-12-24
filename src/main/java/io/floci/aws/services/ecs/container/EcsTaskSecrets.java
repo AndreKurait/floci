@@ -7,6 +7,8 @@ import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.RoleParameterReader;
@@ -19,17 +21,21 @@ import jakarta.inject.Inject;
  * {@code secretsmanager:GetSecretValue} "if you are referencing a Secrets Manager secret either directly or if your
  * Systems Manager Parameter Store parameter is referencing a Secrets Manager secret in a task definition", and
  * {@code ssm:GetParameters} "if you are referencing a Systems Manager Parameter Store parameter in a task definition".
+ * The config file of a FireLens log router in S3 is read as that role too, which "must include the s3:GetObject
+ * permission for the configuration file".
  */
 @ApplicationScoped
 public class EcsTaskSecrets {
 
     private final RoleSecretReader secrets;
     private final RoleParameterReader parameters;
+    private final ServiceRoleS3Access s3;
 
     @Inject
-    public EcsTaskSecrets(RoleSecretReader secrets, RoleParameterReader parameters) {
+    public EcsTaskSecrets(RoleSecretReader secrets, RoleParameterReader parameters, ServiceRoleS3Access s3) {
         this.secrets = secrets;
         this.parameters = parameters;
+        this.s3 = s3;
     }
 
     /** @throws AwsException when the task execution role may not read the secret, or there is none */
@@ -41,6 +47,12 @@ public class EcsTaskSecrets {
     /** @throws AwsException when the task execution role may not read the parameter, or there is none */
     String parameter(EcsTask task, TaskDefinition definition, String nameOrArn, String region) {
         return parameters.read(executionRole(task, definition), nameOrArn, region);
+    }
+
+    /** @throws AwsException when the task execution role may not read the object, or there is none */
+    S3Object routerConfig(EcsTask task, TaskDefinition definition, String bucket, String key) {
+        ServiceRole role = executionRole(task, definition);
+        return s3.read(role, AwsArnUtils.parse(task.getTaskArn()).region(), bucket, key, null);
     }
 
     private static ServiceRole executionRole(EcsTask task, TaskDefinition definition) {
