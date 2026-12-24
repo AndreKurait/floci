@@ -2868,7 +2868,8 @@ A request is decided on what its body names as its operation reads the body: JSO
 whatever `Content-Type` and `Content-Encoding` it is sent with. A body that is neither, or is JSON that isn't
 UTF-8, is refused with HTTP 400 `SerializationException` where the operation's input is a document, unless the caller
 may not make the request at all, which it is told first. An operation whose input is a payload of the caller's own, such
-as Lambda's `Invoke` or IoT's `Publish`, takes any body.
+as Lambda's `Invoke` or IoT's `Publish`, takes any body. A route botocore models no operation for, such as
+CloudWatch's OTLP endpoint, may take another format, so only a body that may still be read as JSON is refused there.
 
 IAM authorization denials return HTTP 400 `AccessDeniedException` for AWS JSON 1.0/1.1
 requests, SSM's and KMS's included. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3

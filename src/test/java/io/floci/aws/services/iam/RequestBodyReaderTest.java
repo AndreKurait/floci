@@ -139,6 +139,41 @@ class RequestBodyReaderTest {
                 JSON));
     }
 
+    /** No model tells whether a route it doesn't describe takes a document, so one a handler may still read is refused. */
+    @Test
+    void aRouteNoModelDescribesRefusesABodyThatMayStillBeReadAsADocument() {
+        ContainerRequestContext request = rest("cloudwatch:PutMetricData", "/v1/metrics");
+        String json = "{\"note\":\"\u00e9\",\"tags\":{\"a\":\"b\"}}";
+        byte[] overlong = concat(utf8("{\"note\":\""), HexFormat.of().parseHex("c1a1"), utf8("\"}"));
+
+        assertEquals(JSON.readTree(json), RequestBodyReader.document(request, utf8(json), JSON));
+        for (byte[] body : List.of(json.getBytes(StandardCharsets.ISO_8859_1),
+                json.getBytes(StandardCharsets.UTF_16BE), json.getBytes(StandardCharsets.UTF_16LE), overlong,
+                utf8("{\"a\":".repeat(5_000)))) {
+            assertUnreadable(request, body);
+        }
+        when(request.getHeaderString(HttpHeaders.CONTENT_ENCODING)).thenReturn("gzip");
+        assertUnreadable(request, gzip(json.getBytes(StandardCharsets.ISO_8859_1)));
+        assertEquals(413, assertThrows(AwsException.class,
+                () -> RequestBodyReader.document(request, gzip(new byte[10 * 1024 * 1024 + 1]), JSON))
+                .getHttpStatus());
+    }
+
+    @Test
+    void aRouteNoModelDescribesTakesABodyThatIsNoJson() {
+        ContainerRequestContext request = rest("cloudwatch:PutMetricData", "/v1/metrics");
+        when(request.getHeaderString(HttpHeaders.CONTENT_ENCODING)).thenReturn("gzip");
+        // A Protobuf message whose first field is 123 bytes long starts with a line feed and an opening brace.
+        byte[] protobuf = concat(HexFormat.of().parseHex("0a7b0a220a"), new byte[120]);
+
+        // Jackson reads no text starting with a byte order mark, so no handler reads the last one either.
+        for (byte[] body : List.of(protobuf, gzip(protobuf), utf8("query=up%7Ba%3D%22b%22%7D"), utf8("no document"),
+                utf8("{\"note\":"), concat(utf8("[\""), new byte[] {(byte) 0xFF}, utf8("\"]")),
+                concat(utf8("\ufeff{\"note\":\""), new byte[] {(byte) 0xFF}, utf8("\"}")))) {
+            assertNull(RequestBodyReader.document(request, body, JSON));
+        }
+    }
+
     /** The decision reads the body as none, and the request it lets through is refused once it is over. */
     @Test
     void aBodyThatIsNoDocumentIsRefusedOnceItsRequestIsDecided() {

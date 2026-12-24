@@ -15,6 +15,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -30,6 +31,7 @@ import java.nio.charset.CoderResult;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 public final class RequestBodyReader {
 
@@ -117,15 +119,15 @@ public final class RequestBodyReader {
     /**
      * The JSON or CBOR document {@code body} holds, as the operation the request is served by reads it; null for an
      * empty body, and for one that is no document where the operation takes none: a payload of its caller's (Lambda's
-     * Invoke), a form, or a body no botocore model describes. A body that is no document is refused where the
-     * operation reads its members from one, since a request is never decided on fewer members than it may be served
-     * with; in {@link #decide}, once the request is decided.
+     * Invoke), a form, or the Protobuf of a route no botocore model describes. A body that is no document is refused
+     * where the operation reads its members from one, or may on a route no model describes, since a request is never
+     * decided on fewer members than it may be served with; in {@link #decide}, once the request is decided.
      */
     public static JsonNode document(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
         try {
             return parsed(ctx, body, json);
         } catch (AwsException e) {
-            if (takesDocument(ctx)) {
+            if (takesDocument(ctx, body, json)) {
                 return refused(ctx, e);
             }
             LOG.debugv(e, "Request body is no document, and its operation reads none");
@@ -185,9 +187,11 @@ public final class RequestBodyReader {
     /**
      * Whether the operation the request is served by reads its members from a document in the body: any of a JSON or
      * CBOR protocol, and one of a botocore REST model that does not model its body as a payload, unless it takes
-     * another body too ({@link #TAKING_A_DEFINITION}).
+     * another body too ({@link #TAKING_A_DEFINITION}). No model tells what a route it doesn't describe takes, so
+     * {@code body}, which is no document, is refused there when a handler may still read one from it
+     * ({@link #holdsAnObject}).
      */
-    private static boolean takesDocument(ContainerRequestContext ctx) {
+    private static boolean takesDocument(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
         WireProtocol protocol = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
                 ? claim.protocol() : null;
         if (protocol != null && protocol != WireProtocol.REST) {
@@ -198,7 +202,35 @@ public final class RequestBodyReader {
             return false;
         }
         IamActionRegistry.RouteMembers route = IamActionRegistry.routeMembers(operation, ctx);
-        return route.model() != null && !route.documented() && !route.rawBody();
+        return route.model() == null ? holdsAnObject(ctx, body, json) : !route.documented() && !route.rawBody();
+    }
+
+    /**
+     * Whether a handler may read a JSON object from a body {@link #parsed} refuses: Jackson reads one in UTF-16 from its
+     * bytes, and one holding invalid UTF-8 from its text, where that is replaced. So may a handler from a body past the
+     * limits it is read in here. A form or a Protobuf message is no JSON either way.
+     */
+    private static boolean holdsAnObject(ContainerRequestContext ctx, byte[] body, ObjectMapper json) {
+        try {
+            byte[] sent = decompressed(ctx, body);
+            return isObject(() -> json.readTree(sent))
+                    || isObject(() -> json.readTree(new String(sent, StandardCharsets.UTF_8)));
+        } catch (AwsException e) {
+            LOG.debugv(e, "Request body does not decompress, or to more than is read of one");
+            return true;
+        }
+    }
+
+    private static boolean isObject(Supplier<JsonNode> read) {
+        try {
+            return read.get().isObject();
+        } catch (StreamConstraintsException e) {
+            LOG.debugv(e, "Request body is past the limits it is read in");
+            return true;
+        } catch (JacksonException e) {
+            LOG.debugv(e, "Request body holds no JSON");
+            return false;
+        }
     }
 
     /** The body decompressed where it is compressed and says so; a handler that takes no compressed one refuses it. */

@@ -11,9 +11,9 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 
 /**
- * Reformats authentication error responses for OTLP metrics requests.
- * Auth filters produce standard JSON errors; this filter translates them to the OTLP
- * {@code Status} envelope the OTLP spec requires.
+ * Reformats the error responses of the filters an OTLP metrics request passes before its endpoint.
+ * They produce standard JSON errors; this filter translates a refused caller's, and a body's that can't be read,
+ * to the OTLP {@code Status} envelope the OTLP spec requires, as the endpoint answers them.
  */
 @Provider
 @Priority(Priorities.AUTHENTICATION)
@@ -26,14 +26,18 @@ public class OtlpMetricsAuthResponseFilter implements ContainerResponseFilter {
             return;
         }
         int status = response.getStatus();
-        boolean incompleteSignature = status == 400 && response.getEntity() instanceof AwsErrorResponse error
-                && "IncompleteSignatureException".equals(error.type());
-        if (status != 401 && status != 403 && !incompleteSignature) {
+        String type = response.getEntity() instanceof AwsErrorResponse error ? error.type() : null;
+        boolean refusedCaller = status == 401 || status == 403
+                || status == 400 && "IncompleteSignatureException".equals(type);
+        boolean unreadableBody = type != null && (status == 400 || status == 413);
+        if (!refusedCaller && !unreadableBody) {
             return;
         }
-        String message = extractMessage(response);
-        Response otlpError = OtlpMetricsResponses.error(ResteasyRequests.mediaType(request), 403, 7, message);
-        response.setStatus(403);
+        int httpStatus = refusedCaller ? 403 : status;
+        int code = refusedCaller ? 7 : status == 413 ? 8 : 3;
+        Response otlpError = OtlpMetricsResponses.error(ResteasyRequests.mediaType(request), httpStatus, code,
+                extractMessage(response));
+        response.setStatus(httpStatus);
         response.setEntity(otlpError.getEntity());
         String contentType = otlpError.getMediaType() != null
                 ? otlpError.getMediaType().toString() : "application/json";

@@ -266,6 +266,32 @@ class IamRequestBodyEnforcementIntegrationTest {
         }
     }
 
+    /** CloudWatch's OTLP endpoint takes JSON or Protobuf, and no model says so. */
+    @Test
+    void aRouteNoModelDescribesRefusesOnlyABodyThatMayBeReadAsJson() throws Exception {
+        String user = user(statement("Allow", "cloudwatch:PutMetricData", "*"));
+        String other = user(statement("Allow", "cloudwatch:ListMetrics", "*"));
+        // The endpoint reads JSON in UTF-16 too.
+        byte[] json = "{\"resourceMetrics\":[],\"note\":\"\u00e9\"}".getBytes(StandardCharsets.UTF_16BE);
+        // One ResourceMetrics of 123 bytes, a schema_url: a line feed and an opening brace come first.
+        byte[] protobuf = utf8("\n{\u001ay" + "a".repeat(121));
+
+        assertServed(otlp(ADMIN, "application/json", json));
+        Sent refused = otlp(user, "application/json", json);
+        assertEquals(400, refused.status(), refused::toString);
+        assertEquals(3, JacksonConfig.jsonMapper().readTree(refused.body()).path("code").asInt());
+        assertServed(otlp(user, "application/json", utf8("{}")));
+        assertServed(otlp(user, "application/x-protobuf", protobuf));
+        for (Sent denied : List.of(otlp(other, "application/json", json),
+                otlp(other, "application/x-protobuf", protobuf))) {
+            assertEquals(403, denied.status(), denied::toString);
+        }
+    }
+
+    private static Sent otlp(String accessKeyId, String contentType, byte[] body) {
+        return send(accessKeyId, "monitoring", "/v1/metrics", null, contentType, null, body);
+    }
+
     private static void assertServed(Sent sent) {
         assertEquals(200, sent.status(), sent::toString);
     }

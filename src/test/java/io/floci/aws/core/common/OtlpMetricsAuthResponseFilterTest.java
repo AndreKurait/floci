@@ -8,6 +8,8 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -18,8 +20,23 @@ import static org.mockito.Mockito.when;
 
 class OtlpMetricsAuthResponseFilterTest {
 
+    /** A body a filter can't read is answered as the endpoint answers one: with the status and code for it. */
+    @ParameterizedTest
+    @CsvSource({"400, SerializationException, 400, 3", "413, PayloadTooLargeException, 413, 8",
+            "400, IncompleteSignatureException, 403, 7", "403, AccessDeniedException, 403, 7"})
+    void aFiltersErrorIsAnsweredAsAnOtlpStatus(int sent, String type, int httpStatus, int code) throws Exception {
+        assertEquals(code, answered(sent, type, "The error", httpStatus).getCode());
+    }
+
     @Test
     void blankContentTypeKeepsTheDeniedResponseInProtobuf() throws Exception {
+        Status status = answered(403, "AccessDeniedException", "Access denied", 403);
+
+        assertEquals(7, status.getCode());
+        assertEquals("Access denied", status.getMessage());
+    }
+
+    private static Status answered(int sent, String type, String message, int httpStatus) throws Exception {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         UriInfo uri = mock(UriInfo.class);
         when(request.getMethod()).thenReturn("POST");
@@ -29,18 +46,16 @@ class OtlpMetricsAuthResponseFilterTest {
         ContainerResponseContext response = mock(ContainerResponseContext.class);
         MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
         when(response.getHeaders()).thenReturn(headers);
-        when(response.getStatus()).thenReturn(403);
-        when(response.getEntity()).thenReturn(new AwsErrorResponse("AccessDeniedException", "Access denied"));
+        when(response.getStatus()).thenReturn(sent);
+        when(response.getEntity()).thenReturn(new AwsErrorResponse(type, message));
 
         new OtlpMetricsAuthResponseFilter().filter(request, response);
 
         verify(request, never()).getMediaType();
-        verify(response).setStatus(403);
+        verify(response).setStatus(httpStatus);
         assertEquals("application/x-protobuf", headers.getFirst(HttpHeaders.CONTENT_TYPE));
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
         verify(response).setEntity(body.capture());
-        Status status = Status.parseFrom(body.getValue());
-        assertEquals(7, status.getCode());
-        assertEquals("Access denied", status.getMessage());
+        return Status.parseFrom(body.getValue());
     }
 }
