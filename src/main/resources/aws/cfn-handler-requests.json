@@ -116,6 +116,78 @@
         }
       }
     },
+    "AWS::Backup::BackupPlan": {
+      "identifier": [
+        "BackupPlanId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "backup:CreateBackupPlan",
+            "call": "backup:CreateBackupPlan",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "backup:UpdateBackupPlan",
+            "call": "backup:UpdateBackupPlan",
+            "members": {
+              "BackupPlanId": "BackupPlanId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "backup:DeleteBackupPlan",
+            "call": "backup:DeleteBackupPlan",
+            "members": {
+              "BackupPlanId": "BackupPlanId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "backup:TagResource",
+            "call": "backup:TagResource",
+            "members": {
+              "ResourceArn": "BackupPlanId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "backup:UntagResource",
+            "call": "backup:UntagResource",
+            "members": {
+              "ResourceArn": "BackupPlanId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Backup::BackupSelection": {
+      "identifier": [
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "backup:CreateBackupSelection",
+            "call": "backup:CreateBackupSelection",
+            "members": {
+              "BackupPlanId": "BackupPlanId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "backup:DeleteBackupSelection",
+            "call": "backup:DeleteBackupSelection"
+          }
+        ]
+      }
+    },
     "AWS::Backup::BackupVault": {
       "identifier": [
         "BackupVaultName"
@@ -236,6 +308,112 @@
         }
       }
     },
+    "AWS::Backup::Framework": {
+      "identifier": [
+        "FrameworkArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "backup:CreateFramework",
+            "call": "backup:CreateFramework",
+            "members": {
+              "FrameworkName": "FrameworkName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "backup:UpdateFramework",
+            "call": "backup:UpdateFramework",
+            "members": {
+              "FrameworkName": "FrameworkArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "backup:DeleteFramework",
+            "call": "backup:DeleteFramework",
+            "members": {
+              "FrameworkName": "FrameworkArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "backup:TagResource",
+            "call": "backup:TagResource",
+            "members": {
+              "ResourceArn": "FrameworkArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "backup:UntagResource",
+            "call": "backup:UntagResource",
+            "members": {
+              "ResourceArn": "FrameworkArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Backup::ReportPlan": {
+      "identifier": [
+        "ReportPlanArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "backup:CreateReportPlan",
+            "call": "backup:CreateReportPlan",
+            "members": {
+              "ReportPlanName": "ReportPlanName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "backup:UpdateReportPlan",
+            "call": "backup:UpdateReportPlan",
+            "members": {
+              "ReportPlanName": "ReportPlanName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "backup:DeleteReportPlan",
+            "call": "backup:DeleteReportPlan",
+            "members": {
+              "ReportPlanName": "ReportPlanArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "backup:TagResource",
+            "call": "backup:TagResource",
+            "members": {
+              "ResourceArn": "ReportPlanArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "backup:UntagResource",
+            "call": "backup:UntagResource",
+            "members": {
+              "ResourceArn": "ReportPlanArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::CloudWatch::Alarm": {
       "identifier": [
         "AlarmName"
@@ -344,6 +522,254 @@
             "call": "dsql:TagResource",
             "members": {
               "resourceArn": "Identifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::DocDB::DBCluster": {
+      "identifier": [
+        "DBClusterIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBCluster",
+            "call": "rds:CreateDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "GlobalClusterIdentifier": "GlobalClusterIdentifier",
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "conditions": {
+              "ManageMasterUserPassword": "ManageMasterUserPassword",
+              "StorageEncrypted": "StorageEncrypted"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "rds:RestoreDBClusterFromSnapshot",
+            "call": "rds:RestoreDBClusterFromSnapshot",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "DBSubnetGroupName": "DBSubnetGroupName",
+              "SnapshotIdentifier": "SnapshotIdentifier"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "rds:RestoreDBClusterToPointInTime",
+            "call": "rds:RestoreDBClusterToPointInTime",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBSubnetGroupName": "DBSubnetGroupName",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBCluster",
+            "call": "rds:ModifyDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          },
+          {
+            "action": "rds:RemoveFromGlobalCluster",
+            "call": "rds:RemoveFromGlobalCluster",
+            "members": {
+              "DbClusterIdentifier": "DBClusterIdentifier",
+              "GlobalClusterIdentifier": "GlobalClusterIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBCluster",
+            "call": "rds:DeleteDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBClusterIdentifier"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBClusterIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::DocDB::DBClusterParameterGroup": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBClusterParameterGroup",
+            "call": "rds:CreateDBClusterParameterGroup",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBClusterParameterGroup",
+            "call": "rds:ModifyDBClusterParameterGroup",
+            "members": {
+              "DBClusterParameterGroupName": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBClusterParameterGroup",
+            "call": "rds:DeleteDBClusterParameterGroup",
+            "members": {
+              "DBClusterParameterGroupName": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::DocDB::DBInstance": {
+      "identifier": [
+        "DBInstanceIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBInstance",
+            "call": "rds:CreateDBInstance",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBInstanceIdentifier": "DBInstanceIdentifier"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBInstance",
+            "call": "rds:ModifyDBInstance",
+            "members": {
+              "DBInstanceIdentifier": "DBInstanceIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBInstance",
+            "call": "rds:DeleteDBInstance",
+            "members": {
+              "DBInstanceIdentifier": "DBInstanceIdentifier"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBInstanceIdentifier"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBInstanceIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::DocDB::DBSubnetGroup": {
+      "identifier": [
+        "DBSubnetGroupName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBSubnetGroup",
+            "call": "rds:CreateDBSubnetGroup",
+            "members": {
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBSubnetGroup",
+            "call": "rds:ModifyDBSubnetGroup",
+            "members": {
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBSubnetGroup",
+            "call": "rds:DeleteDBSubnetGroup",
+            "members": {
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBSubnetGroupName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBSubnetGroupName"
             }
           }
         ]
@@ -2685,6 +3111,435 @@
             }
           }
         ]
+      }
+    },
+    "AWS::Neptune::DBCluster": {
+      "identifier": [
+        "DBClusterIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBCluster",
+            "call": "rds:CreateDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "GlobalClusterIdentifier": "GlobalClusterIdentifier",
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "conditions": {
+              "StorageEncrypted": "StorageEncrypted"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "rds:RestoreDBClusterFromSnapshot",
+            "call": "rds:RestoreDBClusterFromSnapshot",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "DBSubnetGroupName": "DBSubnetGroupName",
+              "SnapshotIdentifier": "SnapshotIdentifier"
+            },
+            "requestTags": true
+          },
+          {
+            "action": "rds:RestoreDBClusterToPointInTime",
+            "call": "rds:RestoreDBClusterToPointInTime",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBSubnetGroupName": "DBSubnetGroupName",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:AddRoleToDBCluster",
+            "call": "rds:AddRoleToDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier"
+            }
+          },
+          {
+            "action": "rds:ModifyDBCluster",
+            "call": "rds:ModifyDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBClusterParameterGroupName": "DBClusterParameterGroupName",
+              "DBInstanceParameterGroupName": "DBInstanceParameterGroupName",
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          },
+          {
+            "action": "rds:ModifyDBInstance",
+            "call": "rds:ModifyDBInstance",
+            "members": {
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          },
+          {
+            "action": "rds:RemoveFromGlobalCluster",
+            "call": "rds:RemoveFromGlobalCluster",
+            "members": {
+              "DbClusterIdentifier": "DBClusterIdentifier",
+              "GlobalClusterIdentifier": "GlobalClusterIdentifier"
+            }
+          },
+          {
+            "action": "rds:RemoveRoleFromDBCluster",
+            "call": "rds:RemoveRoleFromDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBCluster",
+            "call": "rds:DeleteDBCluster",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBClusterIdentifier"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBClusterIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Neptune::DBClusterParameterGroup": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBClusterParameterGroup",
+            "call": "rds:CreateDBClusterParameterGroup",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBClusterParameterGroup",
+            "call": "rds:ModifyDBClusterParameterGroup",
+            "members": {
+              "DBClusterParameterGroupName": "Name"
+            }
+          },
+          {
+            "action": "rds:ResetDBClusterParameterGroup",
+            "call": "rds:ResetDBClusterParameterGroup",
+            "members": {
+              "DBClusterParameterGroupName": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBClusterParameterGroup",
+            "call": "rds:DeleteDBClusterParameterGroup",
+            "members": {
+              "DBClusterParameterGroupName": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Neptune::DBInstance": {
+      "identifier": [
+        "DBInstanceIdentifier"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBInstance",
+            "call": "rds:CreateDBInstance",
+            "members": {
+              "DBClusterIdentifier": "DBClusterIdentifier",
+              "DBInstanceIdentifier": "DBInstanceIdentifier",
+              "DBParameterGroupName": "DBParameterGroupName",
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "conditions": {
+              "PubliclyAccessible": "PubliclyAccessible"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBInstance",
+            "call": "rds:ModifyDBInstance",
+            "members": {
+              "DBInstanceIdentifier": "DBInstanceIdentifier",
+              "DBParameterGroupName": "DBParameterGroupName",
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          },
+          {
+            "action": "rds:RebootDBInstance",
+            "call": "rds:RebootDBInstance",
+            "members": {
+              "DBInstanceIdentifier": "DBInstanceIdentifier"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBInstance",
+            "call": "rds:DeleteDBInstance",
+            "members": {
+              "DBInstanceIdentifier": "DBInstanceIdentifier"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBInstanceIdentifier"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBInstanceIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Neptune::DBParameterGroup": {
+      "identifier": [
+        "Name"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBParameterGroup",
+            "call": "rds:CreateDBParameterGroup",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBParameterGroup",
+            "call": "rds:ModifyDBParameterGroup",
+            "members": {
+              "DBParameterGroupName": "Name"
+            }
+          },
+          {
+            "action": "rds:ResetDBParameterGroup",
+            "call": "rds:ResetDBParameterGroup",
+            "members": {
+              "DBParameterGroupName": "Name"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBParameterGroup",
+            "call": "rds:DeleteDBParameterGroup",
+            "members": {
+              "DBParameterGroupName": "Name"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "Name"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "Name"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Neptune::DBSubnetGroup": {
+      "identifier": [
+        "DBSubnetGroupName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "rds:CreateDBSubnetGroup",
+            "call": "rds:CreateDBSubnetGroup",
+            "members": {
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "rds:ModifyDBSubnetGroup",
+            "call": "rds:ModifyDBSubnetGroup",
+            "members": {
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "rds:DeleteDBSubnetGroup",
+            "call": "rds:DeleteDBSubnetGroup",
+            "members": {
+              "DBSubnetGroupName": "DBSubnetGroupName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "rds:AddTagsToResource",
+            "call": "rds:AddTagsToResource",
+            "members": {
+              "ResourceName": "DBSubnetGroupName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "rds:RemoveTagsFromResource",
+            "call": "rds:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "DBSubnetGroupName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::OpenSearchService::Domain": {
+      "identifier": [
+        "DomainName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "es:CreateDomain",
+            "call": "es:CreateDomain",
+            "members": {
+              "DomainName": "DomainName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "es:UpdateDomainConfig",
+            "call": "es:UpdateDomainConfig",
+            "members": {
+              "DomainName": "DomainName"
+            }
+          },
+          {
+            "action": "es:UpgradeDomain",
+            "call": "es:UpgradeDomain",
+            "members": {
+              "DomainName": "DomainName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "es:DeleteDomain",
+            "call": "es:DeleteDomain",
+            "members": {
+              "DomainName": "DomainName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "es:AddTags",
+            "call": "es:AddTags",
+            "members": {
+              "ARN": "DomainName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "es:RemoveTags",
+            "call": "es:RemoveTags",
+            "members": {
+              "ARN": "DomainName"
+            }
+          }
+        ]
+      },
+      "granting": {
+        "AccessPolicies": {
+          "give": [
+            {
+              "action": "es:UpdateDomainConfig",
+              "call": "es:UpdateDomainConfig",
+              "members": {
+                "DomainName": "DomainName"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "es:UpdateDomainConfig",
+              "call": "es:UpdateDomainConfig",
+              "members": {
+                "DomainName": "DomainName"
+              }
+            }
+          ]
+        }
       }
     },
     "AWS::RDS::DBCluster": {

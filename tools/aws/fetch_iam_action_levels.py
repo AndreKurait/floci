@@ -16,10 +16,10 @@ reads one, the file has it under its namespace, in the Service Reference's spell
 
 - `writes`: the actions that write or manage permissions and do more than tag;
 - `tagging`: the ones that only tag;
-- `permissions`: of the first, the ones that manage permissions, which say who may use a resource.
+- `permissions`: of the first, the ones that manage permissions, which say who may use a resource;
+- `unknown`: the listed names the Service Reference has no action of, such as `es:UpdateDomain`, in lowercase.
 
-An action that only reads is in neither, and nor is a listed name the Service Reference has no action of, such as
-`s3:REST.PUT.OBJECT`. Nothing in the output is written by hand.
+An action that only reads is in none. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_iam_action_levels.py           # rewrite the vendored file
@@ -40,7 +40,7 @@ INDEX = "https://servicereference.us-east-1.amazonaws.com/"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-action-levels.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("writes", "tagging", "permissions")
+FIELDS = ("writes", "tagging", "permissions", "unknown")
 PROPERTIES = {"IsWrite", "IsPermissionManagement", "IsTaggingOnly"}
 
 
@@ -84,11 +84,14 @@ def level(namespace: str, action: dict) -> str | None:
 
 def build(page, listed: dict[str, set[str]]) -> dict:
     found: dict[str, dict[str, list[str]]] = {field: {} for field in FIELDS}
-    for namespace, url in sorted(documents(page(INDEX)).items()):
-        if namespace not in listed:
-            continue
-        for action in sorted(json.loads(page(url))["Actions"], key=lambda each: each["Name"]):
-            if action["Name"].lower() in listed[namespace]:
+    urls = documents(page(INDEX))
+    for namespace, names in sorted(listed.items()):
+        actions = json.loads(page(urls[namespace]))["Actions"] if namespace in urls else []
+        unknown = {name for name in names if "*" not in name} - {action["Name"].lower() for action in actions}
+        if unknown:
+            found["unknown"][namespace] = sorted(unknown)
+        for action in sorted(actions, key=lambda each: each["Name"]):
+            if action["Name"].lower() in names:
                 field = level(namespace, action)
                 if field:
                     found[field].setdefault(namespace, []).append(action["Name"])
@@ -102,7 +105,8 @@ def build(page, listed: dict[str, set[str]]) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Of the actions CloudFormation's resource schemas list for a handler, those the Service Reference "
                     "says write or manage permissions ('writes'), of these the ones that manage permissions "
-                    "('permissions'), and those that only tag ('tagging'), by namespace.",
+                    "('permissions'), those that only tag ('tagging') and those it has no action of ('unknown'), by "
+                    "namespace.",
         },
         **found,
     }

@@ -116,8 +116,9 @@ SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
 OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 # The services whose types' needs are given so far; the others follow.
-SERVICES = ("Backup", "DSQL", "DynamoDB", "ECR", "EFS", "ElastiCache", "KMS", "Kinesis", "Logs", "RDS", "Redshift",
-            "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS", "SSM", "SecretsManager", "WAFv2")
+SERVICES = ("Backup", "DSQL", "DocDB", "DynamoDB", "ECR", "EFS", "ElastiCache", "KMS", "Kinesis", "Logs", "Neptune",
+            "OpenSearchService", "RDS", "Redshift", "RedshiftServerless", "S3", "S3Tables", "S3Vectors", "SNS", "SQS",
+            "SSM", "SecretsManager", "WAFv2")
 
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
@@ -149,9 +150,9 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",)}
 # is asked for on, where the page's policies name none of the request's others. `instead`: the actions of other services
 # any one of which is needed instead of the type's own, each on the resource the property `on` gives, of that service.
 # `members`: the property giving a request member where the two are named apart. `needs`: the one action the page says
-# is needed, which takes a property away too. `covers`: the properties it gives with no action of their own. `own`: the
-# actions of a property that says who may use the resource, where the two are named apart, and `unless` the value of one
-# that a create gives without it.
+# is needed, which takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the
+# properties it gives with no action of their own. `own`: the actions of a property that says who may use the resource,
+# where the two are named apart, and `unless` the value of one that a create gives without it.
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -192,6 +193,12 @@ PAGES = {
         "needs": "ecr:UpdateRepositoryCreationTemplate"},
     ("AWS::ElastiCache::CacheCluster", CREATE): CACHE_CLUSTER,
     ("AWS::ElastiCache::CacheCluster", DELETE): CACHE_CLUSTER,
+    # UpdateDomainConfig "Modifies the cluster configuration of the specified Amazon OpenSearch Service domain", its
+    # "AccessPolicies" ("access policy as a JSON-formatted string") among it; the schema lists es:UpdateDomain.
+    ("AWS::OpenSearchService::Domain", UPDATE): {
+        "page": "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_UpdateDomainConfig.html",
+        "names": {"es:UpdateDomain": "es:UpdateDomainConfig"},
+        "own": {"AccessPolicies": ("es:UpdateDomainConfig",)}},
     ("AWS::Lambda::Url", CREATE): FUNCTION_URL,
     ("AWS::Lambda::Url", UPDATE): FUNCTION_URL,
     # "Permissions for AssociateWebACL": the Resource of wafv2:AssociateWebACL is the web ACL, whatever it protects.
@@ -294,6 +301,7 @@ class Needs:
         self.grants = {f"{namespace}:{name}" for namespace, names in levels["permissions"].items() for name in names}
         self.tags = {f"{namespace}:{name}".lower(): f"{namespace}:{name}"
                      for namespace, names in levels["tagging"].items() for name in names}
+        self.unknown = {f"{namespace}:{name}" for namespace, names in levels["unknown"].items() for name in names}
         self.requests = requests["operations"]
         self.condition_keys = condition_keys["members"]
         self.tagged_creates = {call: entry for call, entry in tag_on_create["operations"].items() if entry.get("tags")}
@@ -305,8 +313,25 @@ class Needs:
 
     def writing(self, resource_type: str, operation: str) -> list[str]:
         """The actions the schema lists for the handler that change something, as the Service Reference spells them."""
-        listed = self.permissions.get(resource_type, {}).get("handlers", {}).get(operation, [])
-        return list(dict.fromkeys(self.writes[action.lower()] for action in listed if action.lower() in self.writes))
+        meant = PAGES.get((resource_type, operation), {}).get("names", {})
+        return list(dict.fromkeys(meant.get(action) or self.writes[action.lower()]
+                                  for action in self.listed(resource_type, operation)
+                                  if action in meant or action.lower() in self.writes))
+
+    def listed(self, resource_type: str, operation: str) -> list[str]:
+        return self.permissions.get(resource_type, {}).get("handlers", {}).get(operation, [])
+
+    def misnamed(self, resource_type: str, operation: str) -> str | None:
+        """The name the schema has for the action the handler makes the type's own request with, where IAM has none of
+        that name and no other listed action does the same: a role that lacks what else it lists may do that."""
+        page = PAGES.get((resource_type, operation), {})
+        if "needs" in page or any(self.does(action, operation) & nouns(resource_type)
+                                  for action in self.writing(resource_type, operation)):
+            return None
+        return next((action for action in self.listed(resource_type, operation)
+                     if action.lower() in self.unknown and action not in page.get("names", {})
+                     and action.split(":")[0] in self.namespaces[service_of(resource_type)]
+                     and self.does(action, operation) & nouns(resource_type)), None)
 
     def own_namespaces(self) -> dict[str, set[str]]:
         """The namespaces of each service's own actions, by the service as its types name it."""
@@ -365,7 +390,7 @@ class Needs:
             page = PAGES.get((resource_type, operation), {})
             own = [action for actions in page.get("own", {}).values() for action in actions]
             for action in dict.fromkeys([*self.writing(resource_type, operation), *own]):
-                if action not in self.grants or self.needed(resource_type, operation) == [action]:
+                if action not in self.grants and action not in own or self.needed(resource_type, operation) == [action]:
                     continue
                 for call in self.calls.get(action.lower(), [action]):
                     name = call.split(":")[1]
@@ -443,6 +468,10 @@ class Needs:
             return {}, {resource_type: "AWS publishes no permissions of its handlers"}
         found, unasked = {}, {}
         for operation in VERBS:
+            misnamed = self.misnamed(resource_type, operation)
+            if misnamed:
+                unasked[f"{resource_type} {operation}"] = f"its handler lists {misnamed}, which is no IAM action"
+                continue
             needed = self.needed(resource_type, operation) if operation in entry["handlers"] else None
             if needed:
                 found[operation] = [self.request(resource_type, operation, action) for action in needed]

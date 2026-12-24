@@ -85,8 +85,8 @@ def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
 
     built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
                     {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
-                    {"operations": resources}, {"members": {}}, {"writes": {}, "tagging": {}, "permissions": {}},
-                        {"operations": {}}, {})
+                    {"operations": resources}, {"members": {}},
+                    {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, {})
 
     assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
 
@@ -95,10 +95,10 @@ THING = "AWS::Test::Thing"
 
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
-          tagging=None, keys=None, tagged=None, grants=(), part="needs"):
+          tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs"):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
-    actions = sorted({action for listed in handlers.values() for action in listed})
+    actions = sorted({action for listed in handlers.values() for action in listed} - set(unknown))
     writes, tags = {}, {}
     for action in actions:
         namespace, name = action.split(":")
@@ -108,7 +108,9 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
     built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}}, {"operations": given},
-                    {"members": keys or {}}, {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes}},
+                    {"members": keys or {}},
+                    {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
+                     "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
                     {"operations": tagged or {}},
                     {resource_type: list(properties)}, services=(resource_type.split("::")[1],))
     return built["types"].get(resource_type, {}).get(part, {}), built["unasked"]
@@ -204,8 +206,9 @@ def test_a_page_says_which_call_gives_or_takes_away_what_says_who_may_use_the_re
     monkeypatch.setattr(r, "PAGES", {(THING, "create"): {"covers": ("Policy",)},
                                      (THING, "update"): {"needs": "test:UpdateThing"}})
 
-    found, _ = needs({"create": ["test:CreateThing", "test:PutPolicy"], "update": ["test:UpdateThing", "test:PutPolicy"]},
-                     properties=("Policy",), grants=("PutPolicy",), part="granting")
+    found, _ = needs({"create": ["test:CreateThing", "test:PutPolicy"],
+                      "update": ["test:UpdateThing", "test:PutPolicy"]}, properties=("Policy",),
+                     grants=("PutPolicy",), part="granting")
 
     assert actions(found["Policy"]) == {"give": ["test:PutPolicy"]}
 
@@ -268,10 +271,23 @@ def test_what_aws_does_not_say_is_named_and_needs_nothing():
         {}, {f"{THING} delete": "its handler lists no action that changes something"})
 
 
+def test_an_action_listed_by_a_name_iam_has_none_of_is_not_replaced_by_the_others(monkeypatch):
+    listed = {"update": ["test:UpdateThing", "test:UpgradeThing"]}
+
+    assert needs(listed, unknown=("test:UpdateThing",)) == (
+        {}, {f"{THING} update": "its handler lists test:UpdateThing, which is no IAM action"})
+    assert actions(needs({"update": [*listed["update"], "test:ModifyThing"]}, unknown=("test:UpdateThing",))[0]) == {
+        "update": ["test:UpgradeThing", "test:ModifyThing"]}
+
+    monkeypatch.setattr(r, "PAGES", {(THING, "update"): {"names": {"test:UpdateThing": "test:UpdateThingConfig"}}})
+    assert actions(needs(listed, unknown=("test:UpdateThing",))[0]) == {
+        "update": ["test:UpdateThingConfig", "test:UpgradeThing"]}
+
+
 def test_a_type_of_a_service_that_is_not_given_yet_is_in_neither():
     built = r.build({"types": {}, "unread": []}, {"types": {THING: {"handlers": {}, "identifier": ["Id"]}}},
-                    {"operations": {}}, {"members": {}}, {"writes": {}, "tagging": {}, "permissions": {}},
-                    {"operations": {}}, {THING: []},
+                    {"operations": {}}, {"members": {}},
+                    {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, {THING: []},
                     services=("Other",))
 
     assert (built["types"], built["unasked"]) == ({}, {})

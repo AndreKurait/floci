@@ -600,8 +600,10 @@ A role the template gives to a resource of another service needs
   `AdminCreateUser` names a role.
 
 The types of the services that hold data need what their handlers cannot do without, as do those of AWS WAF: `Backup`,
-`DSQL`, `DynamoDB`, `ECR`, `EFS`, `ElastiCache`, `KMS`, `Kinesis`, `Logs`, `RDS`, `Redshift`, `RedshiftServerless`, `S3`,
-`S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`, `SecretsManager` and `WAFv2`. The permissions a
+`DSQL`, `DocDB`, `DynamoDB`, `ECR`, `EFS`, `ElastiCache`, `KMS`, `Kinesis`, `Logs`, `Neptune`, `OpenSearchService`,
+`RDS`, `Redshift`, `RedshiftServerless`, `S3`, `S3Tables`, `S3Vectors`, `SNS`, `SQS`, `SSM`, `SecretsManager` and
+`WAFv2`. The [resource policy types](#resource-policy-types), `AWS::SNS::TopicPolicy` and `AWS::SNS::Subscription`
+need what each of their requests does instead. The permissions a
 [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists for a
 handler are all it may need, more than one request takes, so Floci asks for less:
 

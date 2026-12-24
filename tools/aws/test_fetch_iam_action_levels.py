@@ -40,6 +40,14 @@ def test_a_listed_action_is_in_the_field_of_what_it_does():
     assert built["writes"] == {"thing": ["CreateThing", "GrantThing"]}
     assert built["tagging"] == {"thing": ["TagThing"]}
     assert built["permissions"] == {"thing": ["GrantThing"]}
+    assert built["unknown"] == {"thing": ["rest.put.thing"]}
+
+
+def test_a_listed_name_no_action_has_is_unknown_and_a_pattern_is_not():
+    listed = {**LISTED, "gone": {"creategone", "describe*"}}
+
+    assert f.build(page(action("GetThing")).__getitem__, listed)["unknown"] == {
+        "gone": ["creategone"], "thing": ["creatething", "grantthing", "rest.put.thing", "tagthing"]}
 
 
 def test_only_the_documents_of_listed_namespaces_are_read():

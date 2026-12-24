@@ -3,8 +3,8 @@
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
     "permissions": "src/main/resources/aws/cfn-handler-permissions.json",
     "fetcher": "tools/aws/fetch_iam_action_levels.py",
-    "retrieved": "2026-12-23",
-    "note": "Of the actions CloudFormation's resource schemas list for a handler, those the Service Reference says write or manage permissions ('writes'), of these the ones that manage permissions ('permissions'), and those that only tag ('tagging'), by namespace."
+    "retrieved": "2026-12-24",
+    "note": "Of the actions CloudFormation's resource schemas list for a handler, those the Service Reference says write or manage permissions ('writes'), of these the ones that manage permissions ('permissions'), those that only tag ('tagging') and those it has no action of ('unknown'), by namespace."
   },
   "writes": {
     "access-analyzer": [
@@ -7880,6 +7880,307 @@
     ],
     "workspaces": [
       "ModifySelfservicePermissions"
+    ]
+  },
+  "unknown": {
+    "acm": [
+      "createcertificaterelation",
+      "removecertificaterelation"
+    ],
+    "aidevops": [
+      "getoperatorappteams",
+      "updateservice"
+    ],
+    "apigateway": [
+      "gettags",
+      "tagresource",
+      "untagresource"
+    ],
+    "autoloop": [
+      "allowvendedlogdeliveryforresource"
+    ],
+    "backup-storage": [
+      "mount"
+    ],
+    "bedrock-agentcore": [
+      "createtokenvault"
+    ],
+    "cloudformation": [
+      "enableorganizationsaccess"
+    ],
+    "cloudfront": [
+      "createdistributionwithtags"
+    ],
+    "codestar-connections": [
+      "listbranches",
+      "listrepositories"
+    ],
+    "connect": [
+      "createqueueagentgroup",
+      "createtestcase",
+      "deletequeueagentgroup",
+      "deletetestcase",
+      "describetestcase",
+      "listqueueagentgroups",
+      "listtestcases",
+      "updatequeueagentgroup",
+      "updatetestcase",
+      "updateuserconfig"
+    ],
+    "datazone": [
+      "deletegroupprofile",
+      "deleteuserprofile"
+    ],
+    "dms": [
+      "describedataproviders",
+      "describeinstanceprofiles",
+      "modifydataprovider",
+      "modifyinstanceprofile",
+      "modifymigrationproject"
+    ],
+    "ds": [
+      "checkstabilizationfordelete",
+      "checkstabilizationforsso"
+    ],
+    "ec2": [
+      "associatenetworkingflexcostallocationpolicy",
+      "createnetworkingflexcostallocationpolicy",
+      "createvpcendpointservicepermissions",
+      "deletenetworkingflexcostallocationpolicies",
+      "deletevpcendpoint",
+      "deletevpcendpointservicepermissions",
+      "describeavailabilityzonemappings",
+      "describenetworkingflexcostallocationpolicies",
+      "describenetworkingflexcostallocationpolicyassociations",
+      "describesecuritygroup",
+      "describevpcendpoint",
+      "disassociatenetworkingflexcostallocationpolicy",
+      "modifynetworkingflexcostallocationpolicy",
+      "modifyrouteserverendpoint",
+      "modifyrouteserverpeer",
+      "modifysecuritygroupattribute",
+      "modifytransitgatewayoptions",
+      "modifytransitgatewaypeeringattachment",
+      "resetsecuritygroupattribute"
+    ],
+    "efs": [
+      "createfilesystem",
+      "deletefilesystem",
+      "deletemounttarget",
+      "describemounttargets"
+    ],
+    "emrwal": [
+      "createworkspace",
+      "deleteworkspace",
+      "listtagsforresource",
+      "listworkspaces",
+      "tagresource",
+      "untagresource"
+    ],
+    "es": [
+      "updatedomain"
+    ],
+    "events": [
+      "createrule"
+    ],
+    "evidently": [
+      "createexperiment",
+      "createfeature",
+      "createlaunch",
+      "createproject",
+      "createsegment",
+      "deleteexperiment",
+      "deletefeature",
+      "deletelaunch",
+      "deleteproject",
+      "deletesegment",
+      "exportprojectasconfiguration",
+      "getexperiment",
+      "getfeature",
+      "getlaunch",
+      "getproject",
+      "getsegment",
+      "listsegment",
+      "listtagsforresource",
+      "startexperiment",
+      "startlaunch",
+      "stopexperiment",
+      "stoplaunch",
+      "tagresource",
+      "untagresource",
+      "updateexperiment",
+      "updatefeature",
+      "updatelaunch",
+      "updateproject",
+      "updateprojectdatadelivery"
+    ],
+    "iam": [
+      "acquirerole",
+      "assumerole",
+      "describeorganization"
+    ],
+    "initech": [
+      "deletereport",
+      "describereport",
+      "listreports",
+      "updatereport"
+    ],
+    "kafka": [
+      "createreplicatorreference"
+    ],
+    "kms": [
+      "listkeysforservice",
+      "reencrypt"
+    ],
+    "lakeformation": [
+      "createtable"
+    ],
+    "lambda": [
+      "getlayerversionbyarn",
+      "invoke",
+      "tagresource20170331v2",
+      "untagresource20170331v2"
+    ],
+    "lex": [
+      "listcustomvocabularies"
+    ],
+    "lightsail": [
+      "getcertificatedetails"
+    ],
+    "logs": [
+      "allowvendedlogdeliveryforresource",
+      "deletemetricextractionpolicy",
+      "getmetricextractionpolicy",
+      "putmetricextractionpolicy"
+    ],
+    "managed-fleets": [
+      "createautoscalinggroup",
+      "deleteautoscalinggroup",
+      "deregisterautoscalinggroup",
+      "registerautoscalinggroup",
+      "updateautoscalinggroup"
+    ],
+    "mediaconnect": [
+      "associatedestination",
+      "associatesource",
+      "disassociatedestination",
+      "disassociatesource"
+    ],
+    "memorydb": [
+      "modifyreplicationgroup"
+    ],
+    "network-firewall": [
+      "listtagsforresources",
+      "updateproxysettings"
+    ],
+    "noservice": [
+      "noaction"
+    ],
+    "opensearch": [
+      "adddirectquerydatasource",
+      "createapplication",
+      "dashboardsaccessall",
+      "deleteapplication",
+      "deletedirectquerydatasource",
+      "getapplication",
+      "getdirectquerydatasource",
+      "updateapplication"
+    ],
+    "quickbeam": [
+      "createcertificaterelation",
+      "removecertificaterelation"
+    ],
+    "quickbeam-admin": [
+      "createcertificaterelation",
+      "removecertificaterelation"
+    ],
+    "redshift": [
+      "describesnapshotcopygrant",
+      "modifyclusterdbrevisions"
+    ],
+    "redshiftchannelmanagement": [
+      "createchannel"
+    ],
+    "resolverdnssec": [
+      "createconfig",
+      "deleteconfig",
+      "getconfig",
+      "listconfig"
+    ],
+    "resolverquerylogging": [
+      "associateconfig",
+      "createconfig",
+      "deleteconfig",
+      "disassociateconfig",
+      "getconfig",
+      "getconfigassociation",
+      "listconfig",
+      "listconfigassociation",
+      "listconfigassociations"
+    ],
+    "route53-recovery-readiness": [
+      "getreadinesschecks"
+    ],
+    "s3": [
+      "deletebucketanalyticsconfiguration",
+      "deletebucketcors",
+      "deletebucketencryption",
+      "deletebucketlifecycle",
+      "deletebucketmetricsconfiguration",
+      "deletebucketreplication",
+      "doesobjectexist",
+      "getbucketnotificationconfiguration",
+      "getobjectmetadata",
+      "headbucket",
+      "headobject",
+      "listbuckets",
+      "listobjects",
+      "listobjectsv2",
+      "putbucketencryption",
+      "putbucketnotificationconfiguration",
+      "putbucketreplication",
+      "putobjectlockconfiguration",
+      "rest.put.object"
+    ],
+    "s3-outposts": [
+      "deletebuckettagging"
+    ],
+    "sagemaker": [
+      "listmonitoringschedule"
+    ],
+    "sms-voice": [
+      "deletedefaultmessagefeedbackenabled"
+    ],
+    "sso": [
+      "getperegrinestatus",
+      "registerregion",
+      "startperegrine",
+      "taginstance",
+      "updateapplicationprofileforawsaccountinstance"
+    ],
+    "stepfunctions": [
+      "describestatemachine",
+      "startexecution",
+      "stopexecution",
+      "tagresource"
+    ],
+    "synthetics": [
+      "replicatecanary"
+    ],
+    "vpc-lattice": [
+      "associateviaservice",
+      "describeservicenetworkvpcendpointassociation"
+    ],
+    "wickr": [
+      "updatenetwork"
+    ],
+    "wisdom": [
+      "getaiagentversion",
+      "getaiguardrailversion",
+      "getaipromptversion"
+    ],
+    "workspaces-web": [
+      "updateresource"
     ]
   }
 }
