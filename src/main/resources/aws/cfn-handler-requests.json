@@ -12,6 +12,7 @@
       "src/main/resources/aws/rest-routes.json",
       "src/test/resources/cloudformation/schema-surface.tsv",
       "src/test/resources/cloudformation/supported-resource-types.tsv",
+      "src/main/resources/aws/cfn-property-types.json",
       "botocore's service models, at the version of tools/aws/requirements.txt"
     ],
     "note": "make cfn-handler-requests-check checks the file against its sources, and cfn-handler-requests-verify the calls and action levels against AWS."
@@ -3698,6 +3699,9 @@
           {
             "action": "bcm-data-exports:CreateExport",
             "call": "bcm-data-exports:CreateExport",
+            "members": {
+              "Export.DataQuery.QueryStatement": "Export/DataQuery/QueryStatement"
+            },
             "requestTags": true
           }
         ],
@@ -3707,7 +3711,8 @@
             "call": "bcm-data-exports:UpdateExport",
             "members": {
               "Export.ExportArn": "ExportArn",
-              "ExportArn": "ExportArn"
+              "ExportArn": "ExportArn",
+              "Export.DataQuery.QueryStatement": "Export/DataQuery/QueryStatement"
             }
           }
         ],

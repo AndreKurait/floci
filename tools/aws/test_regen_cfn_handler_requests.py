@@ -110,7 +110,7 @@ THING = "AWS::Test::Thing"
 
 def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn",), properties=("ThingName", "Size"),
           tagging=None, keys=None, tagged=None, grants=(), unknown=(), part="needs", methods=None, members=None,
-          others=(), associated=None):
+          others=(), associated=None, shapes=None):
     """What each operation of the type needs, given the actions its schema lists for each handler."""
     entry = {"handlers": handlers, "identifier": list(identifier), **({"tagging": tagging} if tagging else {})}
     actions = sorted({action for listed in handlers.values() for action in listed} - set(unknown))
@@ -128,7 +128,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
                      "unknown": {"test": [action.split(":")[1].lower() for action in unknown]}},
                     {"operations": tagged or {}}, *(methods or NO_METHODS),
                     {resource_type: list(properties), **{other: [] for other in others}},
-                    lambda call: (members or {}).get(call, {}))
+                    lambda call: (members or {}).get(call, {}), shapes)
     return built["types"].get(resource_type, {}).get(part, {}), built["unasked"]
 
 
@@ -529,6 +529,20 @@ def test_what_a_request_reaches_its_resource_through_is_the_property_of_that_nam
     needed, _ = needs({"delete": ["test:DeleteThing"]}, operations={"test:DeleteThing": reached}, identifier=("Id",),
                       properties=("PartId",))
     assert "members" not in needed["delete"][0]
+
+
+def test_what_a_request_reaches_its_resource_through_may_be_inside_a_property_of_the_same_structures():
+    reached = [{"types": ["thing"], "through": "Export.Query.Statement"}, {"types": ["thing"], "through": "Export.Name"}]
+    shapes = {THING: {"type": "structure", "members": {"Export": "Export"}},
+              "Export": {"type": "structure", "members": {"Query": "Query"}},
+              "Query": {"type": "structure", "members": {"Statement": "Text"}}, "Text": {"type": "string"}}
+    calls = {operation: [f"test:{operation.title()}Thing"] for operation in ("create", "update", "delete")}
+    needed, _ = needs(calls, operations={calls[operation][0]: reached for operation in calls},
+                      identifier=("Id",), properties=("Export",), shapes=shapes)
+
+    # The schema has no `Name` in it, and nobody gives a delete its properties.
+    given = {"Export.Query.Statement": "Export/Query/Statement"}
+    assert [needed[operation][0].get("members") for operation in calls] == [given, given, None]
 
 
 def test_the_id_of_a_type_named_as_a_member_ends_is_what_its_requests_reach_the_resource_through():

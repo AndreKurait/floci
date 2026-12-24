@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -61,6 +62,13 @@ public class BcmDataExportsService {
     private static final Set<String> ALLOWED_COMPRESSION = Set.of("PARQUET");
     private static final Set<String> ALLOWED_OVERWRITE = Set.of("CREATE_NEW_REPORT", "OVERWRITE_REPORT");
     private static final Set<String> ALLOWED_OUTPUT_TYPE = Set.of("CUSTOM");
+
+    /** What a query's keywords are not read in: a string between single quotes, and a comment. */
+    private static final Pattern STRING_OR_COMMENT =
+            Pattern.compile("'(?:[^']|'')*'|--[^\\n]*|/\\*.*?\\*/", Pattern.DOTALL);
+    /** A {@code FROM}, whose table's name is case-sensitive as the keyword is not; a join or a list names another. */
+    private static final Pattern FROM_TABLE = Pattern.compile(
+            "\\b(?i:FROM|JOIN)\\b\\s*(?:[\"`]?([A-Za-z_][A-Za-z0-9_]*)[\"`]?(?![\\w.\"`])(?!\\s*,))?");
 
     private final StorageBackend<String, Export> exportStore;
     private final StorageBackend<String, ExportExecution> executionStore;
@@ -313,6 +321,22 @@ public class BcmDataExportsService {
         return null;
     }
 
+    /**
+     * The ARN of the table a query selects from, in the caller's account and the Region, or empty for a statement that
+     * names none or more than one. The Data Exports user guide on {@code FROM}: "Required. Specifies the table to be
+     * queried. There can only be one FROM statement per query."
+     */
+    public Optional<String> queriedTableArn(String statement, String region) {
+        return queriedTable(statement).map(table -> regionResolver.buildArn("bcm-data-exports", region,
+                regionResolver.getAccountId(), BcmDataExportsResourceType.TABLE.resource(table)));
+    }
+
+    private static Optional<String> queriedTable(String statement) {
+        List<String> tables = FROM_TABLE.matcher(STRING_OR_COMMENT.matcher(statement).replaceAll(" ")).results()
+                .map(from -> from.group(1)).toList();
+        return tables.size() == 1 ? Optional.ofNullable(tables.getFirst()) : Optional.empty();
+    }
+
     private void validateExport(Export e) {
         if (e == null) {
             throw new AwsException("ValidationException", "Export is required.", 400);
@@ -330,6 +354,10 @@ public class BcmDataExportsService {
         if (dq == null || dq.getQueryStatement() == null || dq.getQueryStatement().isEmpty()) {
             throw new AwsException("ValidationException",
                     "Export.DataQuery.QueryStatement is required.", 400);
+        }
+        if (queriedTable(dq.getQueryStatement()).isEmpty()) {
+            throw new AwsException("ValidationException",
+                    "Export.DataQuery.QueryStatement must select from one table.", 400);
         }
         validateDestination(e.getDestinationConfigurations());
         validateRefreshCadence(e.getRefreshCadence());

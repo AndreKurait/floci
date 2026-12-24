@@ -3351,27 +3351,50 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
-     * A Data Exports export is checked on its ARN, and a create not on the ARN its {@code Export.ExportArn} gives,
-     * which is the new export's own, so a table's there checks nothing.
+     * A Data Exports export is checked on its ARN, and a create on the table its query selects from, not on the ARN its
+     * {@code Export.ExportArn} gives, which is the new export's own. An update is checked on both the export and the
+     * table.
      */
     @Test
-    void anExportIsCheckedOnItsArnNotOnATableItsExportArnGives() {
+    void anExportIsCheckedOnItsArnAndOnTheTableItsQuerySelectsFrom() {
         String name = "res-export-" + suffix();
         String arn = adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport")
                 .body("{\"Export\":" + export(name, null) + "}").post("/").then().statusCode(200).extract()
                 .path("ExportArn");
         cleanup.register(() -> adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.DeleteExport")
                 .body("{\"ExportArn\":\"" + arn + "\"}").post("/"));
-        String table = "arn:aws:bcm-data-exports:" + REGION + ":" + ACCOUNT + ":table/COST_AND_USAGE_REPORT";
+        String tables = "arn:aws:bcm-data-exports:" + REGION + ":" + ACCOUNT + ":table/";
+        String table = tables + "COST_AND_USAGE_REPORT";
+        String elsewhere = tables + "FOCUS_1_2_AWS";
 
         User user = user("res-export");
-        user.policy(allowOn("bcm-data-exports:GetExport", arn) + "," + allowOn("bcm-data-exports:CreateExport", table));
+        user.policy(allowOn("bcm-data-exports:GetExport", arn) + "," + allowOn("bcm-data-exports:CreateExport", elsewhere));
         send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.GetExport", "1.1",
                 "{\"ExportArn\":\"" + arn + "\"}").statusCode(200);
         refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.GetExport", "1.1",
                 "{\"ExportArn\":\"" + arn + "-other\"}"), "bcm-data-exports:GetExport");
         refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport", "1.1",
-                "{\"Export\":" + export(name + "-other", table) + "}"), "bcm-data-exports:CreateExport");
+                "{\"Export\":" + export(name + "-other", elsewhere) + "}"), "bcm-data-exports:CreateExport");
+
+        user.policy(allowOn("bcm-data-exports:CreateExport", table) + ","
+                + allowOn("bcm-data-exports:UpdateExport", arn));
+        String made = send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport", "1.1",
+                "{\"Export\":" + export(name + "-other", null) + "}").statusCode(200).extract().path("ExportArn");
+        cleanup.register(() -> adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.DeleteExport")
+                .body("{\"ExportArn\":\"" + made + "\"}").post("/"));
+        String update = "{\"ExportArn\":\"" + arn + "\",\"Export\":" + export(name, null) + "}";
+        refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1", update),
+                "bcm-data-exports:UpdateExport");
+        user.policy(allowOn("bcm-data-exports:UpdateExport", arn) + ","
+                + allowOn("bcm-data-exports:UpdateExport", table));
+        send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1", update)
+                .statusCode(200);
+        user.policy(allowOn("bcm-data-exports:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"bcm-data-exports:*\","
+                + "\"Resource\":\"" + table + "\"}");
+        refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport", "1.1",
+                "{\"Export\":" + export(name + "-third", null) + "}"), "bcm-data-exports:CreateExport");
+        refusedJson(send(user, "bcm-data-exports", "AWSBillingAndCostManagementDataExports.UpdateExport", "1.1", update),
+                "bcm-data-exports:UpdateExport");
     }
 
     /** A Pricing Calculator workload estimate is checked on {@code workload-estimate/<id>}, with no Region. */

@@ -100,7 +100,7 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
     @Test
     void aDataExportFollowsTheTemplate() {
         String export = """
-                "Export": {"Name": "%s", "Description": "%s", "DataQuery": {"QueryStatement": "SELECT 1",
+                "Export": {"Name": "%s", "Description": "%s", "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT",
                     "TableConfigurations": {"COST_AND_USAGE_REPORT": {"TIME_GRANULARITY": "DAILY"}}},
                   "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
                     "S3Bucket": "%s", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {

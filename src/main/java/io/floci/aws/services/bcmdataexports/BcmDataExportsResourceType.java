@@ -4,7 +4,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this resource category. */
 public enum BcmDataExportsResourceType implements ArnResourcePrefix {
-    EXPORT("export/");
+    EXPORT("export/"),
+    TABLE("table/");
 
     private final String prefix;
 

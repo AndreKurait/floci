@@ -10,11 +10,14 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks BCM Data Exports of the resources a request names: the tags it keeps on an export, which the
- * request-resources table's resource-tag keys for that type take as their values ({@code aws:ResourceTag/<key>}).
+ * What IAM asks BCM Data Exports of the resources a request names: the table an export's query selects from, and the
+ * tags it keeps on an export, which the request-resources table's resource-tag keys for that type take as their values
+ * ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class BcmDataExportsStoredResourceArns implements StoredResourceArns {
+
+    private static final String QUERY = "Export.DataQuery.QueryStatement";
 
     private final BcmDataExportsService exports;
 
@@ -32,6 +35,12 @@ public class BcmDataExportsStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /** The table a query selects from, which a create or an update of an export of it acts on. */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return QUERY.equals(member) ? exports.queriedTableArn(value, region).stream().toList() : List.of();
     }
 
     @Override

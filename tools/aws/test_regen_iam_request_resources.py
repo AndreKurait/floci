@@ -10497,3 +10497,29 @@ def test_a_member_documented_as_a_types_arn_names_the_resource_by_it(tmp_path):
     # The ARN of another thing than the action acts on, and an identifier that is no ARN.
     assert documented("other", text, types=("Instance",)) == []
     assert documented("id", "<p>This value comes from the result of the RegisterClient API.</p>") == []
+
+
+def test_a_query_of_a_types_resource_names_it_through_the_statement_the_service_reads(tmp_path):
+    formats = {"table": "arn:${Partition}:svc:${Region}:${Account}:table/${Identifier}",
+               "export": "arn:${Partition}:svc:${Region}:${Account}:export/${Identifier}"}
+
+    def queried(name: str, text: str, resources=(), required=("QueryStatement",), types=("export", "table")):
+        service = model({"CreateExport": {"Export": "Export"}})
+        service["shapes"].update({
+            "Export": {"type": "structure", "members": {"Name": {"shape": "String"}, "DataQuery": {"shape": "DataQuery"}}},
+            "DataQuery": {"type": "structure", "required": list(required), "documentation": text, "members": {
+                "QueryStatement": {"shape": "String"}, "Comment": {"shape": "String"}}}})
+        write_models(tmp_path / name, {"svc": service})
+        return r.with_queried(list(resources), list(types), formats, r.load_models(tmp_path / name, {"svc"}),
+                              "CreateExport")
+
+    text = "<p>The SQL query of column selections and row filters from the data table you want.</p>"
+    through = {"types": ["table"], "through": "Export.DataQuery.QueryStatement"}
+    assert queried("one", text) == [through]
+    # The query is named beside what the request names itself: UpdateExport's export.
+    named = {"types": ["export"], "arn": "ExportArn"}
+    assert queried("named", text, resources=[named]) == [named, through]
+    # A query of a thing the action does not act on, one of two required members, and prose of no query name nothing.
+    assert queried("other", text, types=("export",)) == []
+    assert queried("two", text, required=("QueryStatement", "Comment")) == []
+    assert queried("none", "<p>The query to run.</p>") == []

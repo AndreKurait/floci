@@ -449,6 +449,9 @@ whose botocore shape takes an alias as well as the type's ARN, named for the typ
 (`IncomingKeyIdentifier`), names a resource of the type, which its service resolves. A type named by its variables takes one no member fills from the ARN of another type the action acts
 on whose format is that variable alone, given by the one top-level ARN member named after that type: a permission
 set an IAM Identity Center create makes has the id of the instance its `InstanceArn` names.
+A request holding a query of a type's resource names it `through` the query, which the service reads (`with_queried`:
+the table of Data Exports' CreateExport, whose `DataQuery` is "The SQL query of column selections and row filters from
+the data table you want").
 A request none of these rules reads a resource from names one by each structure of it, at any depth, whose fields are
 the variables of the format of one type the action acts on and no others (`with_identifying_structure`: the action type
 of CodePipeline's PollForJobs, by its `actionTypeId`). Else it names one by each member whose documentation says it is
@@ -9275,12 +9278,39 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_map_keys(resources, types, formats, models, name)
     resources = with_launch_specifications(resources, operation, types, formats, models)
     resources = with_resource_names(resources, types, formats, models, name)
+    resources = with_queried(resources, types, formats, models, name)
     resources = with_identifying_structure(resources, types, formats, models, name)
     resources = with_documented_arn_value(resources, types, formats, models, name)
     resources = with_patterned_identifiers(resources, types, formats, models, name)
     resources = with_answered_through(resources, types, formats, models, name)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
+
+
+# A structure documented as a query of one thing: Data Exports' `DataQuery`, "The SQL query of column selections and row
+# filters from the data table you want."
+QUERY_OF_RE = re.compile(r"\bSQL query of [^.]*\bfrom the data (?P<thing>\w+) you want\b")
+
+
+def with_queried(resources: list[dict], types: list[str], formats: dict[str, str], models: dict[str, dict],
+                 operation: str) -> list[dict]:
+    """The resources and, for a request holding a query (`QUERY_OF_RE`), the one of the action's types it is of, which
+    the reader asks the service that reads the query for (`through`): Data Exports' CreateExport acts on the `table`
+    its `Export.DataQuery.QueryStatement`, the one member botocore requires of the query, selects from."""
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        for path, shape in _structure_shapes(shapes, spec["input"]["shape"]):
+            said = QUERY_OF_RE.search(re.sub(r"<[^>]+>", "", shapes[shape].get("documentation") or ""))
+            required = shapes[shape].get("required", [])
+            kind = said.group("thing") if said is not None else None
+            if kind in types and kind in formats and len(required) == 1:
+                row = {"types": [kind], "through": f"{path}.{required[0]}"}
+                found += [row] if row not in found else []
+    return found
 
 
 def with_identifying_structure(resources: list[dict], types: list[str], formats: dict[str, str],
@@ -9305,24 +9335,30 @@ def with_identifying_structure(resources: list[dict], types: list[str], formats:
 
 
 def _structures(models: dict[str, dict], operation: str) -> list[tuple[str, list[str]]]:
-    """The path of each structure of strings the operation's request holds, at its top or in another at any depth, one
-    inside itself left out, with its fields."""
+    """The path of each structure of strings the operation's request holds, with its fields."""
     found: list[tuple[str, list[str]]] = []
-
-    def walk(shapes: dict, shape_name: str, prefix: str, seen: frozenset) -> None:
-        for name, member in shapes[shape_name].get("members", {}).items():
-            shape = shapes[member["shape"]]
-            if shape["type"] != "structure" or member["shape"] in seen:
-                continue
-            fields = shape.get("members", {})
-            if fields and all(shapes[field["shape"]]["type"] == "string" for field in fields.values()):
-                found.append((prefix + name, list(fields)))
-            walk(shapes, member["shape"], f"{prefix}{name}.", seen | {member["shape"]})
-
     for model in models.values():
-        spec = model["operations"].get(operation)
+        spec, shapes = model["operations"].get(operation), model["shapes"]
         if spec is not None and "input" in spec and _reading(model) == "all":
-            walk(model["shapes"], spec["input"]["shape"], "", frozenset({spec["input"]["shape"]}))
+            for path, shape in _structure_shapes(shapes, spec["input"]["shape"]):
+                fields = shapes[shape].get("members", {})
+                if fields and all(shapes[field["shape"]]["type"] == "string" for field in fields.values()):
+                    found.append((path, list(fields)))
+    return found
+
+
+def _structure_shapes(shapes: dict, request: str) -> list[tuple[str, str]]:
+    """The path and the shape of each structure a request holds, at its top or in another at any depth, one inside
+    itself left out."""
+    found: list[tuple[str, str]] = []
+
+    def walk(shape_name: str, prefix: str, seen: frozenset) -> None:
+        for name, member in shapes[shape_name].get("members", {}).items():
+            if shapes[member["shape"]]["type"] == "structure" and member["shape"] not in seen:
+                found.append((prefix + name, member["shape"]))
+                walk(member["shape"], f"{prefix}{name}.", seen | {member["shape"]})
+
+    walk(request, "", frozenset({request}))
     return found
 
 

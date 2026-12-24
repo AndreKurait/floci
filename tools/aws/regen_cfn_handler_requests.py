@@ -14,7 +14,8 @@ the services behind their resources, from vendored sources. Cloud Control API ru
 - src/main/resources/aws/rest-routes.json, that method, by the API the call is of;
 - the request of each call in the pinned botocore (tools/aws/requirements.txt), whose members say what the call writes;
 - src/test/resources/cloudformation/schema-surface.tsv, the properties of each provisioned type;
-- src/test/resources/cloudformation/supported-resource-types.tsv, the types Floci provisions.
+- src/test/resources/cloudformation/supported-resource-types.tsv, the types Floci provisions;
+- src/main/resources/aws/cfn-property-types.json, what each structure a property holds has.
 
 The table answers two questions, each from what its sources can say:
 
@@ -154,6 +155,7 @@ from collections import Counter
 from collections.abc import Callable, Collection
 from pathlib import Path
 
+from regen_cfn_property_types import OUTPUT as PROPERTY_TYPES
 from regen_cfn_schema_surface import INVENTORY, OUTPUT as SURFACE, inventory_types
 from regen_partitions import resolve_botocore_data, service_model
 from regen_query_services import latest_version, load_model
@@ -1060,8 +1062,9 @@ class Needs:
 
     def __init__(self, permissions: dict, levels: dict, requests: dict, condition_keys: dict, tag_on_create: dict,
                  authorized: dict, routes: dict, properties: dict[str, list[str]],
-                 members: Callable[[str], dict[str, list[str]]]):
+                 members: Callable[[str], dict[str, list[str]]], shapes: dict[str, dict]):
         self.members = members
+        self.shapes = shapes
         self.apis = {name: Api(model) for name, model in routes["models"].items()
                      if model["credentialScope"] in authorized["authorizedByMethod"]}
         self.permissions = permissions["types"]
@@ -1354,6 +1357,15 @@ class Needs:
         made = set().union(*types[1:])
         return bool(types[0] and made) and not types[0] & made
 
+    def part(self, resource_type: str, member: str) -> str | None:
+        """The part of a property that gives a request member inside structures, where the type's schema has a property
+        and structures of the same names: `Export/DataQuery/QueryStatement` the `Export.DataQuery.QueryStatement` of a
+        Data Exports request."""
+        steps, shape = member.split("."), resource_type
+        for step in steps:
+            shape = self.shapes.get(shape, {}).get("members", {}).get(step)
+        return "/".join(steps) if len(steps) > 1 and shape is not None else None
+
     def request(self, resource_type: str, operation: str, action: str, named: str | None = None) -> dict:
         """The action with the request it is needed for, the one of `named` or as far as the table reads one."""
         page = PAGES.get((resource_type, operation), {})
@@ -1418,6 +1430,9 @@ class Needs:
         if operation != CREATE and identifier == ["Id"]:
             members |= {member: "Id" for member in sorted(reaching) if member.endswith("Id") and any(
                 noun.endswith(member.removesuffix("Id").lower()) for noun in nouns(resource_type))}
+        if operation in (CREATE, UPDATE):
+            members |= {member: part for member in sorted(reaching)
+                        if (part := self.part(resource_type, member)) is not None}
         members |= {member: name for member, name in page.get("members", {}).items() if member in reaching}
         listed = self.requests[call].get("targets", {}).get("member")
         given = page.get("members", {}).get(listed) or next(
@@ -1581,7 +1596,8 @@ def joins(action: str, type_name: str, operation: str) -> bool:
 
 def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, levels: dict, tag_on_create: dict,
           authorized: dict, routes: dict, properties: dict[str, list[str]],
-          members: Callable[[str], dict[str, list[str]]] = lambda call: {}) -> dict:
+          members: Callable[[str], dict[str, list[str]]] = lambda call: {},
+          shapes: dict[str, dict] | None = None) -> dict:
     types, left_out = {}, {f"provider {name}": "names its resource type by no constant" for name in calls["unread"]}
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
@@ -1601,7 +1617,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         if found:
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
                                     "identifier": entry["identifier"], "operations": found}
-    needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties, members)
+    needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties, members,
+                  shapes or {})
     unasked: dict[str, str] = {}
     for resource_type in properties:
         found, none = needs.of(resource_type)
@@ -1624,7 +1641,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
     return {
         "_source": {
             "generator": "tools/aws/regen_cfn_handler_requests.py",
-            "sources": [str(path.relative_to(REPO_ROOT)) for path in (*SOURCES, SURFACE, INVENTORY)]
+            "sources": [str(path.relative_to(REPO_ROOT)) for path in (*SOURCES, SURFACE, INVENTORY, PROPERTY_TYPES)]
             + ["botocore's service models, at the version of tools/aws/requirements.txt"],
             "note": "make cfn-handler-requests-check checks the file against its sources, and "
                     "cfn-handler-requests-verify the calls and action levels against AWS.",
@@ -1653,7 +1670,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     models = Models(resolve_botocore_data(args.botocore_data)[0])
     built = build(*(json.loads(path.read_text(encoding="utf-8")) for path in SOURCES), provisioned_properties(),
-                  models.members)
+                  models.members, json.loads(PROPERTY_TYPES.read_text(encoding="utf-8"))["shapes"])
     text = json.dumps(built, indent=2) + "\n"
     if args.check:
         if not args.output.exists() or args.output.read_text(encoding="utf-8") != text:

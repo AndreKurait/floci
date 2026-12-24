@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
+import io.floci.aws.services.bcmdataexports.BcmDataExportsStoredResourceArns;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
@@ -22,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -32,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** What a stack operation needs of a resource's handler, decided over the generated tables. */
 class CfnHandlerAccessTest {
@@ -43,6 +47,7 @@ class CfnHandlerAccessTest {
     private static final String IP_SET = "AWS::WAFv2::IPSet";
     private static final String RULES = "AWS::APS::RuleGroupsNamespace";
     private static final String UNTAGGED = "{\"Name\": \"blocked\", \"Scope\": \"REGIONAL\"}";
+    private static final String EXPORT = "AWS::BCMDataExports::Export";
     private static final String BUCKET = "arn:aws:s3tables:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":bucket/";
     private static final String ACL = "arn:aws:wafv2:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":regional/webacl/";
 
@@ -404,6 +409,34 @@ class CfnHandlerAccessTest {
             assertRefused(work.getValue().apply(on("Allow", work.getKey(), scope + kind + "/other/*") + ","
                     + on("Allow", work.getKey(), set)));
         }
+    }
+
+    /** The query inside an export's structures names a table, which making and updating the export are checked on. */
+    @Test
+    void theTableAnExportsQuerySelectsFromIsAskedForToo() {
+        String service = "arn:aws:bcm-data-exports:" + REGION + ":" + CfnResourceAccesses.ACCOUNT + ":";
+        String table = service + "table/COST_AND_USAGE_REPORT";
+        String arn = service + "export/costs-a1b2";
+        String query = "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT";
+        BcmDataExportsService exports = mock(BcmDataExportsService.class);
+        when(exports.queriedTableArn(query, REGION)).thenReturn(Optional.of(table));
+        JsonNode properties = JacksonConfig.jsonMapper().readTree(
+                "{\"Export\": {\"Name\": \"costs\", \"DataQuery\": {\"QueryStatement\": \"" + query + "\"}}}");
+        Function<String, CfnHandlerAccess> allowed = statements -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(
+                policy(statements), new BcmDataExportsStoredResourceArns(exports)));
+        Consumer<String> creating = statements -> allowed.apply(statements).requireCreate(EXPORT, properties,
+                UnaryOperator.identity(), Set.of(), REGION);
+        Consumer<String> updating = statements -> allowed.apply(statements).requireChange(EXPORT, List.of(Work.UPDATE),
+                properties, UnaryOperator.identity(), arn, Map.of("ExportArn", arn), REGION);
+        String create = "bcm-data-exports:CreateExport";
+        String update = "bcm-data-exports:UpdateExport";
+
+        assertDoesNotThrow(() -> creating.accept(on("Allow", create, table)));
+        assertTrue(assertRefused(() -> creating.accept(on("Allow", create, table + "_2"))).getMessage().contains(table));
+        assertRefused(() -> creating.accept(on("Allow", create, "*") + "," + on("Deny", create, table)));
+        assertDoesNotThrow(() -> updating.accept(on("Allow", update, arn) + "," + on("Allow", update, table)));
+        assertRefused(() -> updating.accept(on("Allow", update, arn)));
+        assertRefused(() -> updating.accept(on("Allow", update, table)));
     }
 
     private static Optional<String> letGo(String statements, String resource) {

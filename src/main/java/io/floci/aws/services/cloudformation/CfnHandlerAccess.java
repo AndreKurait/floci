@@ -442,9 +442,16 @@ public final class CfnHandlerAccess {
                 + String.join(", ", actions) + ".");
     }
 
+    /** What {@code properties} give a property, or the part of one ({@code Export/DataQuery/QueryStatement}). */
     private static Function<String, JsonNode> given(JsonNode properties, UnaryOperator<JsonNode> resolve) {
-        return property -> properties == null || !properties.hasNonNull(property) ? null
-                : resolve.apply(properties.get(property));
+        return name -> {
+            String property = CfnPropertyValues.property(name);
+            if (properties == null || !properties.hasNonNull(property)) {
+                return null;
+            }
+            JsonNode value = resolve.apply(properties.get(property));
+            return name.equals(property) ? value : CfnPropertyValues.part(name, value).get("");
+        };
     }
 
     private static void refuse(Optional<String> refusal) {

@@ -6,7 +6,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -44,13 +46,25 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
 
     @Test
     void aDataExport() {
-        onlyThisOne("AWS::BCMDataExports::Export", arn("bcm-data-exports", "export/"), null,
-                "bcm-data-exports:UpdateExport", "bcm-data-exports:TagResource", "bcm-data-exports:DeleteExport", """
-                "Export": {"Name": "%s", "Description": "%s", "DataQuery": {"QueryStatement": "SELECT 1"},
+        String type = "AWS::BCMDataExports::Export";
+        String properties = """
+                "Export": {"Name": "%s", "Description": "%s", "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT"},
                   "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
                     "S3Bucket": "reports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
                       "Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM",
-                      "Overwrite": "OVERWRITE_REPORT"}}}}%s""");
+                      "Overwrite": "OVERWRITE_REPORT"}}}}%s""";
+        String tables = "arn:aws:bcm-data-exports:us-east-1:" + account + ":table/";
+        String table = tables + "COST_AND_USAGE_REPORT";
+        String create = "bcm-data-exports:CreateExport";
+        String first = template(type, properties, "a", "");
+        // An export is made of the table its query selects from, and an update is of the export and of that table.
+        assertCreateRefused(caller(STACKS_ONLY, statement("Allow", create, tables + "FOCUS_1_2_AWS")), first, create,
+                table);
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, statement("Allow", create, table)), first, "CREATE_COMPLETE");
+        deleteStack(root);
+        onlyThisOne(type, arn("bcm-data-exports", "export/"), null, List.of(table), "bcm-data-exports:UpdateExport",
+                "bcm-data-exports:TagResource", "bcm-data-exports:DeleteExport", properties);
     }
 
     @Test
@@ -102,6 +116,12 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
     /** {@code properties} takes the name, a value an update changes, and the tags; null for a create on any ARN. */
     private void onlyThisOne(String type, String arn, String create, String update, String tag, String delete,
                              String properties) {
+        onlyThisOne(type, arn, create, List.of(), update, tag, delete, properties);
+    }
+
+    /** {@code used} are the ARNs beside its own that an update is checked on. */
+    private void onlyThisOne(String type, String arn, String create, List<String> used, String update, String tag,
+                             String delete, String properties) {
         String first = template(type, properties, "a", "");
         String tagged = template(type, properties, "b", TAGS);
         if (create != null) {
@@ -110,12 +130,17 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
         }
         deploy("CreateStack", create == null ? root : caller(STACKS_ONLY, statement("Allow", create, arn)), first,
                 "CREATE_COMPLETE");
-        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, arn + "-2")),
+        String others = used.stream().map(other -> "," + statement("Allow", update, other)).collect(Collectors.joining());
+        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, arn + "-2") + others),
                 template(type, properties, "b", ""), update);
-        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, arn), statement("Allow", tag, arn + "-2")),
-                tagged, tag);
-        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", update, arn), statement("Allow", tag, arn)),
-                tagged, "UPDATE_COMPLETE");
+        if (!used.isEmpty()) {
+            assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, arn)),
+                    template(type, properties, "b", ""), update);
+        }
+        assertUpdateRefused(caller(STACKS_ONLY, statement("Allow", update, arn) + others,
+                statement("Allow", tag, arn + "-2")), tagged, tag);
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", update, arn) + others,
+                statement("Allow", tag, arn)), tagged, "UPDATE_COMPLETE");
         assertDeleteRefused(caller(STACKS_ONLY, statement("Allow", delete, arn + "-2")));
         deleteStack(caller(STACKS_ONLY, statement("Allow", delete, arn)));
     }

@@ -32,9 +32,10 @@ belong to the requested export. Invalid pagination fields return
 ## Validation rules
 
 - `Export.Name`: alphanumerics + `-_`, max 128 chars
-- `Export.DataQuery.QueryStatement`: required (free-form SQL — Floci does
-  not parse it; the export shape is determined by the bundled FOCUS
-  schema)
+- `Export.DataQuery.QueryStatement`: required, and has to select from one
+  table (`FROM <table>`), as the user guide's syntax has it. Floci reads
+  the table's name and no more of the SQL; the export shape is determined
+  by the bundled FOCUS schema
 - `Export.DestinationConfigurations.S3Destination`: required;
   `S3Bucket` + `S3Region` mandatory
 - `S3OutputConfigurations.Format`: `PARQUET` (CSV emission not yet implemented; `TEXT_OR_CSV` returns `ValidationException`)
@@ -82,6 +83,10 @@ With IAM enforcement on, the artifact is written only when the destination bucke
 `bcm-data-exports.amazonaws.com` `s3:PutObject` on its key, with `aws:SourceArn` the export's ARN and
 `aws:SourceAccount` its account; otherwise the execution fails with `AccessDenied`. The limits listed for
 [CUR's emission](cur.md#emission) apply here too.
+
+A `CreateExport` is checked on the table its query selects from
+(`arn:aws:bcm-data-exports:<region>:<account>:table/<table>`), and an `UpdateExport` on that table and on the export, also
+when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
 
 ### `FLOCI_SERVICES_BCM_DATA_EXPORTS_EMIT_MODE`
 
@@ -164,8 +169,8 @@ do.
 
 ## Out of Scope
 
-- Custom SQL evaluation in `DataQuery.QueryStatement` — Floci ignores
-  the SQL and emits the FOCUS shape directly. The query string is
+- Custom SQL evaluation in `DataQuery.QueryStatement` — Floci reads no
+  more of the SQL than its table and emits the FOCUS shape directly. The query string is
   persisted faithfully so SDK round-trips work, but it has no effect on
   the Parquet output.
 - Cost categories, billing views, and pricing-model overrides

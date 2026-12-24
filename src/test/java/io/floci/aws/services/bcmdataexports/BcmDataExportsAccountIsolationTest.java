@@ -1,6 +1,7 @@
 package io.floci.aws.services.bcmdataexports;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.bcmdataexports.model.DataQuery;
@@ -10,6 +11,8 @@ import io.floci.aws.services.bcmdataexports.model.ExportExecution;
 import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -18,6 +21,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -99,9 +103,40 @@ class BcmDataExportsAccountIsolationTest {
         assertThat(arn.resource(), equalTo("export/alpha"));
     }
 
+    /** The Data Exports user guide gives a query one FROM, "Required", and its keywords in either case. */
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT * FROM COST_AND_USAGE_REPORT", "select a from COST_AND_USAGE_REPORT limit 5",
+            "SELECT product.from_location AS b\nFROM COST_AND_USAGE_REPORT WHERE c = 'x FROM FOCUS_1_2_AWS'",
+            "SELECT a -- FROM FOCUS_1_2_AWS\nFROM/**/COST_AND_USAGE_REPORT;", "SELECT a FROM \"COST_AND_USAGE_REPORT\""})
+    void aQueryIsOfTheOneTableItSelectsFrom(String query) {
+        assertThat(service().queriedTableArn(query, "us-east-1").orElseThrow(),
+                equalTo("arn:aws:bcm-data-exports:us-east-1:111111111111:table/COST_AND_USAGE_REPORT"));
+    }
+
+    /** An export whose query names no table, or more than one, is refused, as no check can be made on what it is of. */
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT 1", "SELECT a FROM", "SELECT 'a FROM COST_AND_USAGE_REPORT'",
+            "SELECT a FROM COST_AND_USAGE_REPORT, FOCUS_1_2_AWS", "SELECT a FROM (SELECT a FROM COST_AND_USAGE_REPORT)",
+            "SELECT a FROM COST_AND_USAGE_REPORT JOIN FOCUS_1_2_AWS", "SELECT a FROM x.COST_AND_USAGE_REPORT"})
+    void anExportOfNoOneTableIsRefused(String query) {
+        BcmDataExportsService service = service();
+        Export export = validExport("alpha");
+        export.getDataQuery().setQueryStatement(query);
+
+        assertThat(service.queriedTableArn(query, "us-east-1").isPresent(), equalTo(false));
+        AwsException refused = assertThrows(AwsException.class, () -> service.createExport(export, null, "us-east-1"));
+        assertThat(refused.getErrorCode(), equalTo("ValidationException"));
+    }
+
+    private static BcmDataExportsService service() {
+        return new BcmDataExportsService(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111"),
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111"),
+                new RegionResolver("us-east-1", "111111111111"));
+    }
+
     private static Export validExport(String name) {
         DataQuery query = new DataQuery();
-        query.setQueryStatement("SELECT 1");
+        query.setQueryStatement("SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT");
         DestinationConfiguration.S3Destination s3 = new DestinationConfiguration.S3Destination();
         s3.setS3Bucket("exports-bucket");
         s3.setS3Region("us-east-1");
