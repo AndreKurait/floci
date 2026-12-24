@@ -2843,7 +2843,10 @@ public final class RequestResources {
         }
         String arn = stored == null ? rendered : stored.spelled(rendered).orElse(rendered);
         if (stored != null) {
-            Optional<String> resolved = stored.resolveStoredArn(arn);
+            // A service may resolve an ARN to a resource of another type, which is not the one asked for: a KMS alias
+            // to the key it points at.
+            Optional<String> resolved = stored.resolveStoredArn(arn)
+                    .filter(found -> format.pattern().matcher(found).matches());
             if (resolved.isPresent()) {
                 return resolved.get();
             }

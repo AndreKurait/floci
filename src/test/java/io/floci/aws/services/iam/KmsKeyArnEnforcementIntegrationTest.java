@@ -411,6 +411,26 @@ class KmsKeyArnEnforcementIntegrationTest {
         keyCall(withKeys, "DeleteAlias", "{\"AliasName\": \"" + aliasName + "\"}").then().statusCode(200);
     }
 
+    @Test
+    void aDenyOnAnAliasHoldsForTheCallsThatNameIt() {
+        String keyArn = createKey();
+        String aliasName = "alias/" + UUID.randomUUID().toString().substring(0, 8);
+        Session denied = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"*","Resource":"%s"}]}"""
+                .formatted(ALIAS_ARN_PREFIX + aliasName.substring("alias/".length())));
+        String named = "{\"AliasName\": \"" + aliasName + "\", \"TargetKeyId\": \"" + keyArn + "\"}";
+
+        keyCall(denied, "CreateAlias", named)
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        createAlias(aliasName, keyArn);
+        keyCall(denied, "UpdateAlias", named)
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        keyCall(denied, "DeleteAlias", "{\"AliasName\": \"" + aliasName + "\"}")
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
     /** ReplicateKey also needs kms:CreateKey, which the permissions table lists beside kms:ReplicateKey. */
     @Test
     void aReplicateKeyNeedsCreateKeyBesideReplicateKey() {
