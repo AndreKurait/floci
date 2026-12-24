@@ -44,6 +44,7 @@ import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
@@ -357,10 +358,10 @@ class StsTest {
         Instant afterResponse = Instant.now();
 
         assertThat(response.credentials()).isNotNull();
-        // Root credentials default to one hour; wire timestamps have millisecond precision.
+        // Root credentials default to one hour; the response has whole seconds.
         assertThat(response.credentials().expiration()).isBetween(
-                beforeRequest.plusSeconds(3600).minusMillis(1),
-                afterResponse.plusSeconds(3600).plusMillis(1));
+                beforeRequest.plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS),
+                afterResponse.plusSeconds(3600));
     }
 
     @Test
