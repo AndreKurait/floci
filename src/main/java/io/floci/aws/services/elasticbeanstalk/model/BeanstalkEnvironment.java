@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticbeanstalk.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -22,6 +23,10 @@ public class BeanstalkEnvironment {
     private String platformArn;
     private String templateName;
     private String versionLabel;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BeanstalkEnvironmentTier tier;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String operationsRole;
     private String status;
     private String health;
     private String healthStatus;
@@ -116,6 +121,22 @@ public class BeanstalkEnvironment {
 
     public void setVersionLabel(String versionLabel) {
         this.versionLabel = versionLabel;
+    }
+
+    public BeanstalkEnvironmentTier getTier() {
+        return tier;
+    }
+
+    public void setTier(BeanstalkEnvironmentTier tier) {
+        this.tier = tier;
+    }
+
+    public String getOperationsRole() {
+        return operationsRole;
+    }
+
+    public void setOperationsRole(String operationsRole) {
+        this.operationsRole = operationsRole;
     }
 
     public String getStatus() {

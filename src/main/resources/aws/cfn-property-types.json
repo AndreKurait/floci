@@ -85,6 +85,10 @@
     "AWS::EMR::StudioSessionMapping": "AWS::EMR::StudioSessionMapping",
     "AWS::EMRContainers::VirtualCluster": "AWS::EMRContainers::VirtualCluster",
     "AWS::EMRServerless::Application": "AWS::EMRServerless::Application",
+    "AWS::ElasticBeanstalk::Application": "AWS::ElasticBeanstalk::Application",
+    "AWS::ElasticBeanstalk::ApplicationVersion": "AWS::ElasticBeanstalk::ApplicationVersion",
+    "AWS::ElasticBeanstalk::ConfigurationTemplate": "AWS::ElasticBeanstalk::ConfigurationTemplate",
+    "AWS::ElasticBeanstalk::Environment": "AWS::ElasticBeanstalk::Environment",
     "AWS::ElasticLoadBalancingV2::LoadBalancer": "AWS::ElasticLoadBalancingV2::LoadBalancer",
     "AWS::ElasticLoadBalancingV2::TargetGroup": "AWS::ElasticLoadBalancingV2::TargetGroup",
     "AWS::Events::Connection": "AWS::Events::Connection",
@@ -9889,6 +9893,221 @@
       "minLength": 1,
       "maxLength": 50,
       "pattern": "^[a-zA-Z]+[-_]*[a-zA-Z]+$"
+    },
+    "AWS::ElasticBeanstalk::Application": {
+      "type": "structure",
+      "members": {
+        "ApplicationName": "String",
+        "Description": "String",
+        "ResourceLifecycleConfig": "AWS::ElasticBeanstalk::Application/ApplicationResourceLifecycleConfig"
+      }
+    },
+    "AWS::ElasticBeanstalk::Application/ApplicationResourceLifecycleConfig": {
+      "type": "structure",
+      "members": {
+        "ServiceRole": "String",
+        "VersionLifecycleConfig": "AWS::ElasticBeanstalk::Application/ApplicationVersionLifecycleConfig"
+      }
+    },
+    "AWS::ElasticBeanstalk::Application/ApplicationVersionLifecycleConfig": {
+      "type": "structure",
+      "members": {
+        "MaxAgeRule": "AWS::ElasticBeanstalk::Application/MaxAgeRule",
+        "MaxCountRule": "AWS::ElasticBeanstalk::Application/MaxCountRule"
+      }
+    },
+    "AWS::ElasticBeanstalk::Application/MaxAgeRule": {
+      "type": "structure",
+      "members": {
+        "DeleteSourceFromS3": "Boolean",
+        "Enabled": "Boolean",
+        "MaxAgeInDays": "Integer"
+      }
+    },
+    "AWS::ElasticBeanstalk::Application/MaxCountRule": {
+      "type": "structure",
+      "members": {
+        "DeleteSourceFromS3": "Boolean",
+        "Enabled": "Boolean",
+        "MaxCount": "Integer"
+      }
+    },
+    "AWS::ElasticBeanstalk::ApplicationVersion": {
+      "type": "structure",
+      "members": {
+        "Id": "String",
+        "ApplicationName": "String",
+        "Description": "String",
+        "Process": "Boolean",
+        "SourceBundle": "AWS::ElasticBeanstalk::ApplicationVersion/SourceBundle",
+        "BuildConfiguration": "AWS::ElasticBeanstalk::ApplicationVersion/BuildConfiguration",
+        "ImageConfiguration": "AWS::ElasticBeanstalk::ApplicationVersion/ImageConfiguration"
+      },
+      "required": [
+        "ApplicationName"
+      ]
+    },
+    "AWS::ElasticBeanstalk::ApplicationVersion/BuildConfiguration": {
+      "type": "structure",
+      "members": {
+        "CodeBuildServiceRole": "String",
+        "Image": "String",
+        "ComputeType": "String",
+        "TimeoutInMinutes": "Integer",
+        "ArtifactName": "String"
+      },
+      "required": [
+        "CodeBuildServiceRole",
+        "Image"
+      ]
+    },
+    "AWS::ElasticBeanstalk::ApplicationVersion/ImageBuildConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "DockerfileLocation": "String",
+        "Buildpack": "String",
+        "Architecture": "String",
+        "CodeBuildServiceRole": "String",
+        "ComputeType": "String",
+        "TimeoutInMinutes": "Integer"
+      },
+      "required": [
+        "Type",
+        "CodeBuildServiceRole"
+      ]
+    },
+    "AWS::ElasticBeanstalk::ApplicationVersion/ImageConfiguration": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::ElasticBeanstalk::ApplicationVersion/ImageSource",
+        "Build": "AWS::ElasticBeanstalk::ApplicationVersion/ImageBuildConfiguration"
+      }
+    },
+    "AWS::ElasticBeanstalk::ApplicationVersion/ImageSource": {
+      "type": "structure",
+      "members": {
+        "Uri": "String"
+      }
+    },
+    "AWS::ElasticBeanstalk::ApplicationVersion/SourceBundle": {
+      "type": "structure",
+      "members": {
+        "S3Bucket": "String",
+        "S3Key": "String"
+      },
+      "required": [
+        "S3Bucket",
+        "S3Key"
+      ]
+    },
+    "AWS::ElasticBeanstalk::ConfigurationTemplate": {
+      "type": "structure",
+      "members": {
+        "ApplicationName": "String",
+        "Description": "String",
+        "EnvironmentId": "String",
+        "OptionSettings": "AWS::ElasticBeanstalk::ConfigurationTemplate.OptionSettings",
+        "PlatformArn": "String",
+        "SolutionStackName": "String",
+        "SourceConfiguration": "AWS::ElasticBeanstalk::ConfigurationTemplate/SourceConfiguration",
+        "TemplateName": "String"
+      },
+      "required": [
+        "ApplicationName"
+      ]
+    },
+    "AWS::ElasticBeanstalk::ConfigurationTemplate.OptionSettings": {
+      "type": "list",
+      "member": "AWS::ElasticBeanstalk::ConfigurationTemplate/ConfigurationOptionSetting",
+      "uniqueItems": false
+    },
+    "AWS::ElasticBeanstalk::ConfigurationTemplate/ConfigurationOptionSetting": {
+      "type": "structure",
+      "members": {
+        "Namespace": "String",
+        "OptionName": "String",
+        "ResourceName": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Namespace",
+        "OptionName"
+      ]
+    },
+    "AWS::ElasticBeanstalk::ConfigurationTemplate/SourceConfiguration": {
+      "type": "structure",
+      "members": {
+        "ApplicationName": "String",
+        "TemplateName": "String"
+      },
+      "required": [
+        "TemplateName",
+        "ApplicationName"
+      ]
+    },
+    "AWS::ElasticBeanstalk::Environment": {
+      "type": "structure",
+      "members": {
+        "PlatformArn": "String",
+        "ApplicationName": "String",
+        "Description": "String",
+        "EnvironmentName": "String",
+        "OperationsRole": "String",
+        "Tier": "AWS::ElasticBeanstalk::Environment/Tier",
+        "VersionLabel": "String",
+        "EndpointURL": "String",
+        "OptionSettings": "AWS::ElasticBeanstalk::Environment.OptionSettings",
+        "TemplateName": "String",
+        "SolutionStackName": "String",
+        "CNAMEPrefix": "String",
+        "Tags": "AWS::ElasticBeanstalk::Environment.Tags"
+      },
+      "required": [
+        "ApplicationName"
+      ]
+    },
+    "AWS::ElasticBeanstalk::Environment.OptionSettings": {
+      "type": "list",
+      "member": "AWS::ElasticBeanstalk::Environment/OptionSetting",
+      "uniqueItems": false
+    },
+    "AWS::ElasticBeanstalk::Environment.Tags": {
+      "type": "list",
+      "member": "AWS::ElasticBeanstalk::Environment/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ElasticBeanstalk::Environment/OptionSetting": {
+      "type": "structure",
+      "members": {
+        "ResourceName": "String",
+        "Value": "String",
+        "Namespace": "String",
+        "OptionName": "String"
+      },
+      "required": [
+        "Namespace",
+        "OptionName"
+      ]
+    },
+    "AWS::ElasticBeanstalk::Environment/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::ElasticBeanstalk::Environment/Tier": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Version": "String",
+        "Name": "String"
+      }
     },
     "AWS::ElasticLoadBalancingV2::LoadBalancer": {
       "type": "structure",

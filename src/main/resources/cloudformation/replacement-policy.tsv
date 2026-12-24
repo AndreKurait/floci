@@ -239,6 +239,10 @@ AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine
 AWS::ElastiCache::User	engine
 AWS::ElastiCache::UserGroup	engine
+AWS::ElasticBeanstalk::Application	engine
+AWS::ElasticBeanstalk::ApplicationVersion	engine
+AWS::ElasticBeanstalk::ConfigurationTemplate	engine
+AWS::ElasticBeanstalk::Environment	engine
 AWS::ElasticLoadBalancing::LoadBalancer	provisioner
 AWS::ElasticLoadBalancingV2::Listener	provisioner
 AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner

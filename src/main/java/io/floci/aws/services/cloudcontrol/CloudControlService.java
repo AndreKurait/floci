@@ -618,6 +618,8 @@ public class CloudControlService {
             model.put(primaryIdentifierField(typeName), switch (typeName) {
                 case "AWS::ServiceDiscovery::Instance", "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
+                case "AWS::ElasticBeanstalk::ApplicationVersion", "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
+                        physicalId.substring(physicalId.lastIndexOf('|') + 1);
                 case "AWS::Budgets::BudgetsAction", "AWS::IdentityStore::Group",
                         "AWS::IdentityStore::GroupMembership" -> physicalId.split("\\|", 2)[0];
                 default -> physicalId;
@@ -784,6 +786,10 @@ public class CloudControlService {
             case "AWS::APS::AnomalyDetector", "AWS::APS::RuleGroupsNamespace", "AWS::APS::Scraper",
                     "AWS::APS::Workspace" -> "Arn";
             case "AWS::APS::ResourcePolicy" -> "WorkspaceArn";
+            case "AWS::ElasticBeanstalk::Application" -> "ApplicationName";
+            case "AWS::ElasticBeanstalk::Environment" -> "EnvironmentName";
+            case "AWS::ElasticBeanstalk::ApplicationVersion" -> "Id";
+            case "AWS::ElasticBeanstalk::ConfigurationTemplate" -> "TemplateName";
             default -> "Id";
         };
     }

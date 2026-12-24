@@ -11,8 +11,8 @@ import java.util.Optional;
 /**
  * What IAM asks Elastic Beanstalk of the resources a request names: the environment a request names by its name
  * alone, its application left open in the ARN the table renders, whose stored ARN carries its application's name, and
- * the tags Elastic Beanstalk keeps on an application, an application version or an environment, the types the Service
- * Reference gives {@code aws:ResourceTag/<key>}.
+ * the tags Elastic Beanstalk keeps on an application, an application version, a configuration template or an
+ * environment, the types the Service Reference gives {@code aws:ResourceTag/<key>}.
  */
 @ApplicationScoped
 public class ElasticBeanstalkStoredResourceArns implements StoredResourceArns {

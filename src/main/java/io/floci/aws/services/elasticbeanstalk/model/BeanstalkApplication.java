@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticbeanstalk.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -14,6 +15,8 @@ public class BeanstalkApplication {
     private String applicationName;
     private String applicationArn;
     private String description;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BeanstalkResourceLifecycle resourceLifecycle;
     private Instant dateCreated;
     private Instant dateUpdated;
     private final List<String> versions = new ArrayList<>();
@@ -42,6 +45,14 @@ public class BeanstalkApplication {
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    public BeanstalkResourceLifecycle getResourceLifecycle() {
+        return resourceLifecycle;
+    }
+
+    public void setResourceLifecycle(BeanstalkResourceLifecycle resourceLifecycle) {
+        this.resourceLifecycle = resourceLifecycle;
     }
 
     public Instant getDateCreated() {

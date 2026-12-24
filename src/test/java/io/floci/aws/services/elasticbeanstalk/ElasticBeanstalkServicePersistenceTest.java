@@ -47,7 +47,7 @@ class ElasticBeanstalkServicePersistenceTest {
         first.createApplication(REGION, "shop", "storefront", Map.of("team", "web"));
         first.createApplicationVersion(REGION, "shop", "v1", null, false, "bucket", "key", Map.of());
         BeanstalkEnvironment created = first.createEnvironment(REGION, "shop", "shop-prod",
-                null, null, null, null, null, "v1", List.of(), Map.of());
+                null, null, request(null, "v1"), Map.of());
 
         ElasticBeanstalkService reloaded = serviceWithStorage(storage);
 
@@ -79,7 +79,7 @@ class ElasticBeanstalkServicePersistenceTest {
         first.createApplication(REGION, "api", null, Map.of());
         first.updateApplication(REGION, "api", "updated description");
         first.createEnvironment(REGION, "api", "api-prod",
-                null, null, null, null, null, null, List.of(), Map.of());
+                null, null, request(null, null), Map.of());
         first.terminateEnvironment(REGION, "api-prod", null);
 
         ElasticBeanstalkService reloaded = serviceWithStorage(storage);
@@ -212,6 +212,10 @@ class ElasticBeanstalkServicePersistenceTest {
                                           String... versionLabels) {
         return service.describeApplicationVersions(REGION, applicationName, List.of(versionLabels)).stream()
                 .map(BeanstalkApplicationVersion::getSourceBundleBucket).toList();
+    }
+
+    static EnvironmentRequest request(String description, String versionLabel) {
+        return new EnvironmentRequest(description, versionLabel, null, null, null, null, List.of(), List.of());
     }
 
     static ElasticBeanstalkService serviceWithStorage(StorageFactory storage) {

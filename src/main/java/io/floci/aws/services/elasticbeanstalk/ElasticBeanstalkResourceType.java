@@ -6,7 +6,8 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 public enum ElasticBeanstalkResourceType implements ArnResourcePrefix {
     ENVIRONMENT("environment/"),
     APPLICATION("application/"),
-    APPLICATION_VERSION("applicationversion/");
+    APPLICATION_VERSION("applicationversion/"),
+    CONFIGURATION_TEMPLATE("configurationtemplate/");
 
     private final String prefix;
 

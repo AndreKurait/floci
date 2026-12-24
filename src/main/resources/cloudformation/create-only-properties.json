@@ -1139,6 +1139,31 @@
   "AWS::ElastiCache::UserGroup": [
     "UserGroupId"
   ],
+  "AWS::ElasticBeanstalk::Application": [
+    "ApplicationName"
+  ],
+  "AWS::ElasticBeanstalk::ApplicationVersion": [
+    "ApplicationName",
+    "BuildConfiguration",
+    "ImageConfiguration",
+    "Process",
+    "SourceBundle"
+  ],
+  "AWS::ElasticBeanstalk::ConfigurationTemplate": [
+    "ApplicationName",
+    "EnvironmentId",
+    "PlatformArn",
+    "SolutionStackName",
+    "SourceConfiguration"
+  ],
+  "AWS::ElasticBeanstalk::Environment": [
+    "ApplicationName",
+    "CNAMEPrefix",
+    "EnvironmentName",
+    "SolutionStackName",
+    "Tier/Name",
+    "Tier/Type"
+  ],
   "AWS::ElasticLoadBalancing::LoadBalancer": [
     "LoadBalancerName",
     "Scheme"

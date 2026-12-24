@@ -1399,6 +1399,33 @@
     "a": {"Alias": "{S}-a", "AlertManagerDefinition": "alertmanager_config: |\n  route:\n    receiver: one\n  receivers:\n    - name: one\n", "LoggingConfiguration": {"LogGroupArn": "@{LogAArn}"}, "WorkspaceConfiguration": {"RetentionPeriodInDays": 30, "LimitsPerLabelSets": [{"Limits": {"MaxSeries": 100}, "LabelSet": [{"Name": "team", "Value": "a"}]}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"Alias": "{S}-b", "AlertManagerDefinition": "alertmanager_config: |\n  route:\n    receiver: two\n  receivers:\n    - name: two\n", "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": "@{LogBArn}"}, "Filters": {"QspThreshold": 10}}]}, "WorkspaceConfiguration": {"RetentionPeriodInDays": 60, "LimitsPerLabelSets": [{"Limits": {"MaxSeries": 200}, "LabelSet": [{"Name": "team", "Value": "b"}]}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "BeanstalkApplication": {
+    "type": "AWS::ElasticBeanstalk::Application",
+    "fixed": {"ApplicationName": "{S}"},
+    "a": {"Description": "one", "ResourceLifecycleConfig": {"ServiceRole": "@{RoleAArn}", "VersionLifecycleConfig": {"MaxCountRule": {"Enabled": true, "MaxCount": 3, "DeleteSourceFromS3": false}}}},
+    "b": {"Description": "two", "ResourceLifecycleConfig": {"ServiceRole": "@{RoleAArn}", "VersionLifecycleConfig": {"MaxCountRule": {"Enabled": false, "MaxCount": 5, "DeleteSourceFromS3": true}}}}
+  },
+  "BeanstalkApplicationVersion": {
+    "type": "AWS::ElasticBeanstalk::ApplicationVersion",
+    "extra": {"App": {"Type": "AWS::ElasticBeanstalk::Application", "Properties": {"ApplicationName": "{S}"}}},
+    "fixed": {"ApplicationName": {"Ref": "App"}, "SourceBundle": {"S3Bucket": "@{BucketA}", "S3Key": "app.zip"}},
+    "a": {"Description": "one"},
+    "b": {"Description": "two"}
+  },
+  "BeanstalkConfigurationTemplate": {
+    "type": "AWS::ElasticBeanstalk::ConfigurationTemplate",
+    "extra": {"App": {"Type": "AWS::ElasticBeanstalk::Application", "Properties": {"ApplicationName": "{S}"}}},
+    "fixed": {"ApplicationName": {"Ref": "App"}, "SolutionStackName": "64bit Amazon Linux 2023 v4.4.0 running Corretto 21"},
+    "a": {"Description": "one", "OptionSettings": [{"Namespace": "aws:elasticbeanstalk:application:environment", "OptionName": "SIZE", "Value": "1"}]},
+    "b": {"Description": "two", "OptionSettings": [{"Namespace": "aws:elasticbeanstalk:application:environment", "OptionName": "SIZE", "Value": "2"}]}
+  },
+  "BeanstalkEnvironment": {
+    "type": "AWS::ElasticBeanstalk::Environment",
+    "extra": {"App": {"Type": "AWS::ElasticBeanstalk::Application", "Properties": {"ApplicationName": "{S}"}}, "V1": {"Type": "AWS::ElasticBeanstalk::ApplicationVersion", "Properties": {"ApplicationName": {"Ref": "App"}}}, "V2": {"Type": "AWS::ElasticBeanstalk::ApplicationVersion", "Properties": {"ApplicationName": {"Ref": "App"}}}, "T1": {"Type": "AWS::ElasticBeanstalk::ConfigurationTemplate", "Properties": {"ApplicationName": {"Ref": "App"}, "SolutionStackName": "64bit Amazon Linux 2023 v4.4.0 running Docker", "OptionSettings": [{"Namespace": "aws:elasticbeanstalk:application:environment", "OptionName": "SIZE", "Value": "Docker"}]}}, "T2": {"Type": "AWS::ElasticBeanstalk::ConfigurationTemplate", "Properties": {"ApplicationName": {"Ref": "App"}, "SolutionStackName": "64bit Amazon Linux 2023 v4.4.0 running Python 3.13", "OptionSettings": [{"Namespace": "aws:elasticbeanstalk:application:environment", "OptionName": "SIZE", "Value": "Python 3.13"}]}}},
+    "fixed": {"ApplicationName": {"Ref": "App"}, "EnvironmentName": "{S}", "Tier": {"Name": "Worker", "Type": "SQS/HTTP"}},
+    "a": {"Description": "one", "VersionLabel": {"Ref": "V1"}, "TemplateName": {"Ref": "T1"}, "OptionSettings": [{"Namespace": "aws:elasticbeanstalk:application:environment", "OptionName": "MODE", "Value": "a"}], "OperationsRole": "@{RoleAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "two", "VersionLabel": {"Ref": "V2"}, "TemplateName": {"Ref": "T2"}, "OptionSettings": [{"Namespace": "aws:elasticbeanstalk:application:environment", "OptionName": "MODE", "Value": "b"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

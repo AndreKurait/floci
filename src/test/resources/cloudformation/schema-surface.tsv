@@ -238,6 +238,10 @@ AWS::ElastiCache::ServerlessCache	ARN,CreateTime,FullEngineVersion,Status	CacheU
 AWS::ElastiCache::SubnetGroup		CacheSubnetGroupName,Description,SubnetIds,Tags
 AWS::ElastiCache::User	Arn,Status	AccessString,AuthenticationMode,Engine,NoPasswordRequired,Passwords,Tags,UserId,UserName
 AWS::ElastiCache::UserGroup	Arn,Status	Engine,Tags,UserGroupId,UserIds
+AWS::ElasticBeanstalk::Application		ApplicationName,Description,ResourceLifecycleConfig	iam:PassRole
+AWS::ElasticBeanstalk::ApplicationVersion	Id	ApplicationName,BuildConfiguration,Description,ImageConfiguration,Process,SourceBundle
+AWS::ElasticBeanstalk::ConfigurationTemplate	TemplateName	ApplicationName,Description,EnvironmentId,OptionSettings,PlatformArn,SolutionStackName,SourceConfiguration
+AWS::ElasticBeanstalk::Environment	EndpointURL	ApplicationName,CNAMEPrefix,Description,EnvironmentName,OperationsRole,OptionSettings,PlatformArn,SolutionStackName,Tags,TemplateName,Tier,VersionLabel	iam:PassRole
 AWS::ElasticLoadBalancing::LoadBalancer	CanonicalHostedZoneName,CanonicalHostedZoneNameID,DNSName,SourceSecurityGroup	AccessLoggingPolicy,AppCookieStickinessPolicy,AvailabilityZones,ConnectionDrainingPolicy,ConnectionSettings,CrossZone,HealthCheck,Instances,LBCookieStickinessPolicy,Listeners,LoadBalancerName,Policies,Scheme,SecurityGroups,Subnets,Tags
 AWS::ElasticLoadBalancingV2::Listener	ListenerArn	AlpnPolicy,Certificates,DefaultActions,ListenerAttributes,LoadBalancerArn,MutualAuthentication,Port,Protocol,SslPolicy,Tags
 AWS::ElasticLoadBalancingV2::ListenerCertificate	Id	Certificates,ListenerArn

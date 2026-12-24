@@ -48,9 +48,13 @@ class CfnRoleRequestsTest {
     private static final String ROLES = "arn:aws:iam::" + ACCOUNT + ":role/";
     private static final String PROFILE = "arn:aws:iam::" + ACCOUNT + ":instance-profile/profile";
 
-    /** Their provisioners call {@link ProvisionContext#passRoles}, as a role is not, or not only, a template value. */
-    private static final Set<String> ASKED_BY_THE_PROVISIONER =
-            Set.of("AWS::ApiGateway::RestApi", "AWS::EC2::Instance", "AWS::Lambda::Function");
+    /**
+     * Their provisioners call {@link ProvisionContext#passRoles}, as a role is not, or not only, a template value.
+     * Elastic Beanstalk's ask themselves: AWS's Service Reference names no operation of it that passes a role.
+     */
+    private static final Set<String> ASKED_BY_THE_PROVISIONER = Set.of("AWS::ApiGateway::RestApi",
+            "AWS::EC2::Instance", "AWS::ElasticBeanstalk::Application", "AWS::ElasticBeanstalk::Environment",
+            "AWS::Lambda::Function");
 
     private static final Map<String, String> ASKED_NOWHERE = Map.of(
             "AWS::Config::ConformancePack", "no property of the type and no member of PutConformancePack names a role",

@@ -148,6 +148,8 @@ import io.floci.aws.services.cloudformation.provisioners.EksPodIdentityAssociati
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheParameterGroupCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElastiCacheServerlessCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ElasticBeanstalkCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ElasticBeanstalkVersionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbClassicCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EmrCfnProvisioner;
@@ -323,6 +325,7 @@ import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.elasticache.ElastiCacheMemcachedService;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.ElastiCacheService;
+import io.floci.aws.services.elasticbeanstalk.ElasticBeanstalkService;
 import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.emr.EmrHandler;
@@ -739,6 +742,9 @@ final class CfnProvisionerFixture {
             discovered.add(new PrometheusCfnProvisioner(mock(ApsService.class), mock(ApsAnomalyDetectorService.class),
                     mock(ApsWorkspaceKeys.class), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class)));
             discovered.add(new PrometheusScraperCfnProvisioner(mock(ApsScraperService.class), mock(ApsService.class)));
+            discovered.add(new ElasticBeanstalkCfnProvisioner(mock(ElasticBeanstalkService.class),
+                    mock(CfnResourceAccess.class)));
+            discovered.add(new ElasticBeanstalkVersionCfnProvisioner(mock(ElasticBeanstalkService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

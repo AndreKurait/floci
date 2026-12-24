@@ -239,6 +239,10 @@ AWS::ElastiCache::ServerlessCache	ElastiCacheServerlessCfnProvisioner
 AWS::ElastiCache::SubnetGroup	ElastiCacheCfnProvisioner
 AWS::ElastiCache::User	ElastiCacheCfnProvisioner
 AWS::ElastiCache::UserGroup	ElastiCacheCfnProvisioner
+AWS::ElasticBeanstalk::Application	ElasticBeanstalkCfnProvisioner
+AWS::ElasticBeanstalk::ApplicationVersion	ElasticBeanstalkVersionCfnProvisioner
+AWS::ElasticBeanstalk::ConfigurationTemplate	ElasticBeanstalkVersionCfnProvisioner
+AWS::ElasticBeanstalk::Environment	ElasticBeanstalkCfnProvisioner
 AWS::ElasticLoadBalancing::LoadBalancer	ElbClassicCfnProvisioner
 AWS::ElasticLoadBalancingV2::Listener	ElbV2CfnProvisioner
 AWS::ElasticLoadBalancingV2::ListenerCertificate	ElbV2CfnProvisioner

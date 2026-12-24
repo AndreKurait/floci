@@ -239,6 +239,10 @@ AWS::ElastiCache::ServerlessCache	own
 AWS::ElastiCache::SubnetGroup	own
 AWS::ElastiCache::User	own
 AWS::ElastiCache::UserGroup	own
+AWS::ElasticBeanstalk::Application	own
+AWS::ElasticBeanstalk::ApplicationVersion	own
+AWS::ElasticBeanstalk::ConfigurationTemplate	own
+AWS::ElasticBeanstalk::Environment	own
 AWS::ElasticLoadBalancing::LoadBalancer	own
 AWS::ElasticLoadBalancingV2::Listener	none:the update cannot clear every property
 AWS::ElasticLoadBalancingV2::ListenerCertificate	own
