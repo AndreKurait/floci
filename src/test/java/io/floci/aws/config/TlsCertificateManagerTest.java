@@ -375,7 +375,7 @@ class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
         byte[] certBefore = servedCertificate();
         String metadataBefore = Files.readString(tlsDir.resolve("floci-server.metadata.json"));
 
-        TlsCertificateManager m = new TlsCertificateManager(config, broken, registry, events);
+        TlsCertificateManager m = new TlsCertificateManager(config, broken, registry, events, serverNames);
         m.ensureHost(NEW_HOST);
 
         assertArrayEquals(certBefore, servedCertificate());

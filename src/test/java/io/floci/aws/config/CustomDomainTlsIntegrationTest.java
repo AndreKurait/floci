@@ -1,5 +1,7 @@
 package io.floci.aws.config;
 
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -22,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.Base64;
 import java.util.List;
 
 import static io.floci.aws.config.TlsTestSupport.dnsSans;
@@ -48,6 +51,7 @@ class CustomDomainTlsIntegrationTest {
     static final String API_DOMAIN = "api.custom-domain-it.localhost.floci.io";
     static final String IOT_DOMAIN = "iot.custom-domain-it.localhost.floci.io";
     static final String AUTH_DOMAIN = "auth.custom-domain-it.localhost.floci.io";
+    static final String OWN_DOMAIN = "api.custom-domain-it.example";
 
     @ConfigProperty(name = "quarkus.http.test-ssl-port", defaultValue = "0")
     int sslPort;
@@ -100,6 +104,53 @@ class CustomDomainTlsIntegrationTest {
         assertFalse(dnsSans(handshake(chain, API_DOMAIN, false)).contains(API_DOMAIN));
     }
 
+    // Catches: a domain of its customer's own name answered with Floci's certificate, which may not name it.
+    @Test
+    void aDomainOfAnyNameIsServedWithTheCertificateItNames() throws Exception {
+        String first = selfSigned();
+        String certificateArn = importCertificate(first, null);
+        assertThrows(SSLHandshakeException.class, () -> handshake(first, OWN_DOMAIN, true));
+
+        createDomain(OWN_DOMAIN, certificateArn);
+        assertEquals(parse(first).getFirst(), handshake(first, OWN_DOMAIN, true));
+
+        String renewed = selfSigned();
+        importCertificate(renewed, certificateArn);
+        assertEquals(parse(renewed).getFirst(), handshake(renewed, OWN_DOMAIN, true));
+
+        // Floci's own certificate takes up a name, with which the listener gets new options.
+        createDomain("later.custom-domain-it.localhost.floci.io", certificateArn);
+        assertEquals(parse(renewed).getFirst(), handshake(renewed, OWN_DOMAIN, true));
+
+        given().when().delete("/domainnames/" + OWN_DOMAIN).then().statusCode(202);
+        assertThrows(SSLHandshakeException.class, () -> handshake(renewed, OWN_DOMAIN, true));
+    }
+
+    private static void createDomain(String domain, String certificateArn) {
+        given().contentType(ContentType.JSON)
+                .body("{\"domainName\":\"" + domain + "\",\"regionalCertificateArn\":\"" + certificateArn + "\","
+                        + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}}")
+                .when().post("/domainnames").then().statusCode(201);
+    }
+
+    /** The certificate and its key, as one PEM text. */
+    private static String selfSigned() {
+        CertificateGenerator.GeneratedCertificate certificate = new CertificateGenerator()
+                .generateSelfSignedCertificate(OWN_DOMAIN, List.of(), KeyAlgorithm.EC_prime256v1);
+        return certificate.certificatePem() + certificate.privateKeyPem();
+    }
+
+    private static String importCertificate(String pem, String certificateArn) throws Exception {
+        int key = pem.indexOf("-----BEGIN", 1);
+        Base64.Encoder base64 = Base64.getEncoder();
+        return awsActionJson("CertificateManager", "ImportCertificate", "{\"Certificate\": \""
+                + base64.encodeToString(pem.substring(0, key).getBytes(StandardCharsets.US_ASCII))
+                + "\", \"PrivateKey\": \""
+                + base64.encodeToString(pem.substring(key).getBytes(StandardCharsets.US_ASCII)) + "\""
+                + (certificateArn == null ? "" : ", \"CertificateArn\": \"" + certificateArn + "\"") + "}")
+                .path("CertificateArn").asString();
+    }
+
     /**
      * TLS by IP trusting only {@code chainPem}, sending {@code sniHost} as SNI and, when asked,
      * verifying the server's identity for that name the way an SDK does.
@@ -128,7 +179,9 @@ class CustomDomainTlsIntegrationTest {
         }
     }
 
-    private static List<X509Certificate> parse(String pem) throws Exception {
+    private static List<X509Certificate> parse(String text) throws Exception {
+        int key = text.indexOf("PRIVATE KEY");
+        String pem = key < 0 ? text : text.substring(0, text.lastIndexOf("-----BEGIN", key));
         return CertificateFactory.getInstance("X.509")
                 .generateCertificates(new ByteArrayInputStream(pem.getBytes(StandardCharsets.UTF_8)))
                 .stream().map(X509Certificate.class::cast).toList();

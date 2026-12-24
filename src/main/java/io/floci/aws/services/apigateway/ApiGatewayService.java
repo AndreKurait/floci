@@ -5231,6 +5231,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return domainStore.scanAllAccountEntries(matchesKey);
     }
 
+    /** The ARN of the certificate the custom domain of this name answers with, or empty for another name. */
+    Optional<String> certificateOfDomain(String domainName) {
+        CustomDomainRoute route = findDomainByName(domainName);
+        return route == null ? Optional.empty()
+                : domainStore.getForAccount(route.accountId(), domainKey(route.region(), route.domainName()))
+                        .map(ApiGatewayService::v2CertificateArn);
+    }
+
     /** Every API mapping of a custom domain, read in the domain owner's account. */
     public List<BasePathMapping> domainMappings(CustomDomainRoute domain) {
         String mappingPrefix = domainKey(domain.region(), domain.domainName()) + "::";

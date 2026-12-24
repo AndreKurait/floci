@@ -26,6 +26,7 @@ import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
+import io.floci.aws.core.common.tls.SniKeyManager;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -90,7 +91,6 @@ import tools.jackson.databind.ObjectMapper;
 import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
 import javax.naming.ldap.Rdn;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.ConnectException;
@@ -99,7 +99,6 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -1030,7 +1029,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return null;
         }
         ReloadingKeyManager keyManager = new ReloadingKeyManager(
-                new ElbV2TlsKeyManager(vertx, tlsKeyCertOptions(binding.certificates())));
+                new SniKeyManager(vertx, SniKeyManager.keyStoreOf(binding.certificates())));
         options.setSsl(true)
                 .setSslEngineOptions(new JdkSSLEngineOptions())
                 .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
@@ -1055,7 +1054,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return;
         }
         try {
-            socket.keyManager.reload(new ElbV2TlsKeyManager(vertx, tlsKeyCertOptions(binding.certificates())));
+            socket.keyManager.reload(new SniKeyManager(vertx, SniKeyManager.keyStoreOf(binding.certificates())));
             socket.certificates = binding.certificates();
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "ELBv2 listener socket on port {0} keeps its previous certificates: {1}",
@@ -1297,7 +1296,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
         if (secure) {
-            state.tlsKeyManager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx, tlsKeyCertOptions(port)));
+            state.tlsKeyManager = new ReloadingKeyManager(new SniKeyManager(vertx, tlsKeyCertOptions(port)));
             options.setSsl(true)
                     .setSslEngineOptions(new JdkSSLEngineOptions())
                     .setKeyCertOptions(KeyCertOptions.wrap(state.tlsKeyManager));
@@ -1373,7 +1372,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         OwnedListener existing = ownedListeners.get(arn);
         if (existing != null && existing.port() == binding.port() && existing.secure() == binding.secure()) {
             if (existing.keyManager() != null) {
-                existing.keyManager().reload(new ElbV2TlsKeyManager(vertx,
+                existing.keyManager().reload(new SniKeyManager(vertx,
                         tlsKeyCertOptions(binding.port(), List.of(binding))));
             }
             return;
@@ -1388,7 +1387,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE).setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
         ReloadingKeyManager keyManager = null;
         if (binding.secure()) {
-            keyManager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx,
+            keyManager = new ReloadingKeyManager(new SniKeyManager(vertx,
                     tlsKeyCertOptions(binding.port(), List.of(binding))));
             options.setSsl(true).setSslEngineOptions(new JdkSSLEngineOptions())
                     .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
@@ -1504,7 +1503,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setUseProxyProtocol(true).setTcpKeepAlive(true);
         ReloadingKeyManager keyManager = null;
         if (binding.secure()) {
-            keyManager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx,
+            keyManager = new ReloadingKeyManager(new SniKeyManager(vertx,
                     tlsKeyCertOptions(binding.port(), List.of(binding))));
             options.setSsl(true).setSslEngineOptions(new JdkSSLEngineOptions())
                     .setKeyCertOptions(KeyCertOptions.wrap(keyManager));
@@ -2084,7 +2083,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         PortState state = portStates.get(port);
         if (state != null && servers.get(port) == server && state.tlsKeyManager != null) {
             try {
-                state.tlsKeyManager.reload(new ElbV2TlsKeyManager(vertx, tlsKeyCertOptions(port)));
+                state.tlsKeyManager.reload(new SniKeyManager(vertx, tlsKeyCertOptions(port)));
             } catch (RuntimeException failure) {
                 LOG.warnv(failure, "ELBv2 listener TLS certificates failed to refresh on {0}: {1}",
                         String.valueOf(port), failure.getMessage());
@@ -2310,21 +2309,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         if (certificates.isEmpty()) {
             throw new IllegalStateException("HTTPS listener port " + port + " has no certificate");
         }
-        return tlsKeyCertOptions(certificates.values());
-    }
-
-    private static PemKeyCertOptions tlsKeyCertOptions(Collection<CertificateMaterial> certificates) {
-        PemKeyCertOptions options = new PemKeyCertOptions();
-        for (CertificateMaterial certificate : certificates) {
-            if (certificate.privateKey() == null || certificate.privateKey().isBlank()
-                    || certificate.certificateBody() == null || certificate.certificateBody().isBlank()) {
-                throw new IllegalStateException("Certificate " + certificate.arn()
-                        + " does not contain TLS key material");
-            }
-            options.addKeyValue(Buffer.buffer(certificate.privateKey()));
-            options.addCertValue(Buffer.buffer(certificatePemChain(certificate)));
-        }
-        return options;
+        return SniKeyManager.keyStoreOf(certificates.values());
     }
 
     private boolean portIsSecure(int port) {
@@ -2334,23 +2319,6 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .findFirst()
                 .map(ListenerBinding::secure)
                 .orElse(false);
-    }
-
-    private static String certificatePemChain(CertificateMaterial certificate) {
-        String body = certificate.certificateBody().stripTrailing();
-        String chain = certificate.certificateChain();
-        if (chain == null || chain.isBlank()) {
-            return body + "\n";
-        }
-        try {
-            CertificateFactory.getInstance("X.509").generateCertificates(
-                    new ByteArrayInputStream(chain.getBytes(StandardCharsets.US_ASCII)));
-            return body + "\n" + chain.strip() + "\n";
-        } catch (CertificateException e) {
-            LOG.warnv("Certificate {0} has an invalid optional chain; serving its leaf certificate only",
-                    certificate.arn());
-            return body + "\n";
-        }
     }
 
     private static void addCertificateHosts(Set<String> hosts, CertificateMaterial certificate) {
