@@ -660,7 +660,7 @@ final class CfnProvisionerFixture {
                             }
                             backend.deleteTable(call.scope(), call.body().path("TableName").asText());
                             return new Reply(200, null, Map.of());
-                        }, mock(ApplicationAutoScalingService.class), null));
+                        }, mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked()));
             }
             if (ssmService != null) {
                 discovered.add(new SsmCfnProvisioner(ssmService));
@@ -822,7 +822,7 @@ final class CfnProvisionerFixture {
                         mock(EksPodIdentityAssociationService.class)));
             }
             if (elbV2Service != null) {
-                discovered.add(new ElbV2CfnProvisioner(elbV2Service));
+                discovered.add(new ElbV2CfnProvisioner(elbV2Service, CfnResourceAccesses.unchecked()));
             }
             if (elbClassicService != null) {
                 discovered.add(new ElbClassicCfnProvisioner(elbClassicService));
@@ -999,7 +999,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service));
             }
             if (route53Service != null) {
-                discovered.add(new Route53CfnProvisioner(route53Service));
+                discovered.add(new Route53CfnProvisioner(route53Service, CfnResourceAccesses.unchecked()));
             }
             if (cloudTrailService != null) {
                 discovered.add(new CloudTrailCfnProvisioner(cloudTrailService));

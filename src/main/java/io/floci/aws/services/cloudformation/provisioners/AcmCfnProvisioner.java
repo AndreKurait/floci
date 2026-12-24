@@ -120,7 +120,9 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             // A reused certificate still inside its validation wait is completed first, as a new
             // one is, so the stack does not move on with it pending.
             acmService.completeValidation(arn, ctx.region());
-            publishValidationRecords(arn, zoned, ctx.region());
+            if (!ctx.leaves(r.getResourceType(), props, "DomainValidationOptions")) {
+                publishValidationRecords(r, arn, zoned, ctx);
+            }
             reconcileTags(arn, tags, ctx.region());
             reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
         } else {
@@ -137,7 +139,7 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
                             + " was not issued: " + requested.getFailureReason(), 400);
                 }
                 acmService.completeValidation(arn, ctx.region());
-                publishValidationRecords(arn, zoned, ctx.region());
+                publishValidationRecords(r, arn, zoned, ctx);
             } catch (RuntimeException e) {
                 // No physical id is recorded yet, so a rollback could not find this certificate.
                 CfnDeletes.safeDelete("certificate", arn,
@@ -226,13 +228,16 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Writes the validation CNAME DescribeCertificate returns for each zoned domain into its hosted zone.
      * A domain and its wildcard have the same record, so one is written per zone and name; an UPSERT keeps
-     * a reused certificate's repeat harmless.
+     * a reused certificate's repeat harmless. The type's create handler lists {@code route53:ChangeResourceRecordSets}
+     * for it, so the stack needs that for each record.
      */
-    private void publishValidationRecords(String arn, List<ZonedDomain> zoned, String region) {
+    private void publishValidationRecords(StackResource r, String arn, List<ZonedDomain> zoned,
+                                          ProvisionContext ctx) {
         if (zoned.isEmpty()) {
             return;
         }
-        List<DomainValidation> validations = acmService.describeCertificate(arn, region).getDomainValidationOptions();
+        List<DomainValidation> validations = acmService.describeCertificate(arn, ctx.region())
+                .getDomainValidationOptions();
         Map<String, List<Map<String, Object>>> changesByZone = new LinkedHashMap<>();
         Set<String> written = new HashSet<>();
         for (ZonedDomain domain : zoned) {
@@ -250,6 +255,8 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
                         .add(Map.<String, Object>of("action", "UPSERT", "rrs", record));
             }
         }
+        changesByZone.forEach((zoneId, changes) -> Route53CfnProvisioner.recordRequests(zoneId, changes)
+                .forEach(request -> ctx.requireCall(r, Route53CfnProvisioner.CHANGE_RECORDS, request)));
         changesByZone.forEach((zoneId, changes) ->
                 route53Service.changeResourceRecordSets(zoneId, changes, "CloudFormation ACM validation"));
     }

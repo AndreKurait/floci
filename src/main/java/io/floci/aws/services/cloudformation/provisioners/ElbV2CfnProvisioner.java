@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbResourceType;
@@ -26,6 +27,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -56,6 +58,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String LISTENER = "AWS::ElasticLoadBalancingV2::Listener";
     private static final String LISTENER_RULE = "AWS::ElasticLoadBalancingV2::ListenerRule";
     private static final String LISTENER_CERTIFICATE = "AWS::ElasticLoadBalancingV2::ListenerCertificate";
+    private static final String ADD_CERTIFICATES = "elasticloadbalancing:AddListenerCertificates";
+    private static final String REMOVE_CERTIFICATES = "elasticloadbalancing:RemoveListenerCertificates";
     /**
      * Each listener certificate physical id's record, a JSON object of physical id to its Region, the
      * certificates it declares and the ones it added to its listener. A delete removes exactly the
@@ -97,6 +101,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             HEALTH_UPDATE_SNAPSHOT_ATTR, ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, TAGS_UPDATE_SNAPSHOT_ATTR);
 
     private final ElbV2Service elbV2Service;
+    private final CfnResourceAccess access;
     private final ElbV2CfnLoadBalancerAttributes loadBalancerAttributes;
     private final ElbV2CfnLoadBalancerSourceNat loadBalancerSourceNat;
     private final ElbV2CfnTargetGroupAttributes targetGroupAttributes;
@@ -104,8 +109,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private final ElbV2CfnListenerAttributes listenerAttributes;
 
     @Inject
-    public ElbV2CfnProvisioner(ElbV2Service elbV2Service) {
+    public ElbV2CfnProvisioner(ElbV2Service elbV2Service, CfnResourceAccess access) {
         this.elbV2Service = elbV2Service;
+        this.access = access;
         this.loadBalancerAttributes = new ElbV2CfnLoadBalancerAttributes(elbV2Service);
         this.loadBalancerSourceNat = new ElbV2CfnLoadBalancerSourceNat(elbV2Service);
         this.targetGroupAttributes = new ElbV2CfnTargetGroupAttributes(elbV2Service);
@@ -121,6 +127,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(LOAD_BALANCER, TARGET_GROUP, LISTENER, LISTENER_RULE, LISTENER_CERTIFICATE);
+    }
+
+    /** AWS publishes no permissions of the certificate's handlers, and only its record says which ones it added. */
+    @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return LISTENER_CERTIFICATE.equals(resourceType);
     }
 
     @Override
@@ -971,10 +983,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             nextAdded.removeAll(remove);
             nextAdded.addAll(add.stream().filter(arn -> !held.contains(arn) || peersAdded.contains(arn)).toList());
             List<String> takeOff = remove.stream().filter(arn -> !peersAdded.contains(arn)).toList();
+            requireCertificates(ADD_CERTIFICATES, listenerArn, add, region);
+            requireCertificates(REMOVE_CERTIFICATES, listenerArn, takeOff, region);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorCertificates(r),
                     () -> changeListenerCertificates(r, region, listenerArn, add, takeOff, newlyAdded, priorRecord));
             added = nextAdded;
         } else {
+            requireCertificates(ADD_CERTIFICATES, listenerArn, certificates, region);
             elbV2Service.addListenerCertificates(region, listenerArn, certificates);
             r.setPhysicalId(listenerArn + "|" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
             added = certificates.stream().filter(arn -> !held.contains(arn) || peersAdded.contains(arn)).toList();
@@ -983,6 +998,17 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         writeCertificateRecords(r, records);
         claimCertificates(r, listenerArn, added);
         r.getAttributes().put("Id", r.getPhysicalId());
+    }
+
+    /** Requires what {@code operation} with {@code certificates} on the listener needs; without any none is made. */
+    private void requireCertificates(String operation, String listenerArn, List<String> certificates, String region) {
+        if (certificates.isEmpty()) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("ListenerArn", listenerArn);
+        ArrayNode listed = request.putArray("Certificates");
+        certificates.forEach(arn -> listed.addObject().put("CertificateArn", arn));
+        access.require(operation, request, region);
     }
 
     private static void claimCertificates(StackResource r, String listenerArn, List<String> added) {
@@ -1048,6 +1074,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String region = recordRegion(prior, listenerArn, null);
         List<String> added = certificateList(saved.path("added"));
         List<String> removed = certificateList(saved.path("removed"));
+        requireCertificates(REMOVE_CERTIFICATES, listenerArn, added, region);
+        requireCertificates(ADD_CERTIFICATES, listenerArn, removed, region);
         if (!added.isEmpty()) {
             elbV2Service.removeListenerCertificates(region, listenerArn, added);
         }
@@ -1079,9 +1107,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 .filter(arn -> !CfnWrittenPolicy.isClaimed(peerAttributes, certificateKey(listenerArn, arn))).toList();
         if (!added.isEmpty()) {
             String recordedRegion = recordRegion(record, listenerArn, region);
-            CfnDeletes.safeDelete("listener certificates", physicalId,
-                    () -> elbV2Service.removeListenerCertificates(recordedRegion, listenerArn, added),
-                    "ListenerNotFound");
+            CfnDeletes.safeDelete("listener certificates", physicalId, () -> {
+                // Fails for a listener that is gone, for which there is no request to ask for.
+                elbV2Service.describeListenerCertificates(recordedRegion, listenerArn);
+                requireCertificates(REMOVE_CERTIFICATES, listenerArn, added, recordedRegion);
+                elbV2Service.removeListenerCertificates(recordedRegion, listenerArn, added);
+            }, "ListenerNotFound");
         }
         records.remove(physicalId);
         writeCertificateRecords(resource, records);

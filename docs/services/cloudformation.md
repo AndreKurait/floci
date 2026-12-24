@@ -446,11 +446,13 @@ one, with the permissions of the operation's caller, session policies and permis
 With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types, `AWS::EKS::AccessEntry`, which says who may
 use a cluster, the [resource policy types](#resource-policy-types), [rotation schedules](#secret-rotation-schedules),
 [custom resources](#permission-to-send-a-request),
-[identity pools](#cognito-identity-pools) and the
+[identity pools](#cognito-identity-pools), DNS records, the certificates of a listener,
+`Custom::DynamoDBReplica` and the
 [permission sets and assignments](ssoadmin.md#cloudformation) of IAM Identity Center. Each write of such a resource needs what the
 same request to its service needs, on the ARN of the role, user, group, policy, instance profile, OIDC or SAML provider,
-server certificate, cluster, access entry, secret, queue, topic, stream, layer version, permission set or account and with the condition keys of the request
-(`iam:PermissionsBoundary`, `iam:PolicyARN`, `eks:policyArn`, `aws:RequestTag/<key>`):
+server certificate, cluster, access entry, secret, queue, topic, stream, layer version, permission set, hosted zone, listener, table or account and with the condition keys of the request
+(`iam:PermissionsBoundary`, `iam:PolicyARN`, `eks:policyArn`, `aws:RequestTag/<key>`,
+`route53:ChangeResourceRecordSetsNormalizedRecordNames`):
 
 | Type | Create | Update, for what it changes | Delete |
 |---|---|---|---|
@@ -487,6 +489,9 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 | `AWS::VerifiedPermissions::IdentitySource` | `verifiedpermissions:CreateIdentitySource` | `verifiedpermissions:UpdateIdentitySource`, or for a new `PolicyStoreId` those for a create and a delete | `verifiedpermissions:DeleteIdentitySource` |
 | `AWS::Cognito::IdentityPool` | `cognito-identity:CreateIdentityPool` | `cognito-identity:UpdateIdentityPool` | `cognito-identity:DeleteIdentityPool` |
 | `AWS::Cognito::IdentityPoolRoleAttachment` | `cognito-identity:SetIdentityPoolRoles`, with `iam:PassRole` for each role | the same | `cognito-identity:SetIdentityPoolRoles` |
+| `AWS::Route53::RecordSet`, `AWS::Route53::RecordSetGroup` | `route53:ChangeResourceRecordSets` | the same, for the record it leaves too | the same |
+| `AWS::ElasticLoadBalancingV2::ListenerCertificate` | `elasticloadbalancing:AddListenerCertificates` | `elasticloadbalancing:AddListenerCertificates`, `elasticloadbalancing:RemoveListenerCertificates` | `elasticloadbalancing:RemoveListenerCertificates` |
+| `Custom::DynamoDBReplica` | `dynamodb:UpdateTable`, as Floci makes the request itself and does not call the function | the same | the same |
 | `AWS::CloudFormation::CustomResource`, `Custom::*` | `lambda:InvokeFunction` on the function `ServiceToken` names, or `sns:Publish` on the topic | the same | the same |
 
 - A refusal fails the resource with `AccessDenied` and the reason the direct request is given, and the stack rolls
@@ -502,6 +507,10 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
   Amazon CloudFront are, [the Region of that endpoint](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
 - `AWS::CloudFormation::StackSet` instances act as the [execution role of their account](#stack-output-references-fngetstackoutput).
 - A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
+
+An `AWS::CertificateManager::Certificate` whose `DomainValidationOptions` name a `HostedZoneId` needs
+`route53:ChangeResourceRecordSets` on that zone for the validation record it writes there. Without it no certificate is
+left behind. An update writes the record again only when it changes `DomainValidationOptions`.
 
 A document the template keeps in Amazon S3, `BodyS3Location` of an `AWS::ApiGateway::RestApi` or
 `AWS::ApiGatewayV2::Api`, `DefinitionS3Location` of an `AWS::StepFunctions::StateMachine` or

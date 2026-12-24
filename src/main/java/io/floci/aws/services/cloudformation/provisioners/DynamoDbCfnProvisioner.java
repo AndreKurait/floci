@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
@@ -113,10 +114,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private final DynamoDbCfnReplicas replicas;
     private final DynamoDbCfnCapacityScaling capacityScaling;
     private final DynamoDbCfnTableImport tableImport;
+    private final CfnResourceAccess access;
 
     @Inject
     public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations,
-                                  ApplicationAutoScalingService scaling, DynamoDbCfnTableImport tableImport) {
+                                  ApplicationAutoScalingService scaling, DynamoDbCfnTableImport tableImport,
+                                  CfnResourceAccess access) {
         this.dynamoDb = dynamoDb;
         this.operations = operations;
         this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
@@ -125,11 +128,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         this.replicas = new DynamoDbCfnReplicas(dynamoDb);
         this.capacityScaling = new DynamoDbCfnCapacityScaling(scaling);
         this.tableImport = tableImport;
+        this.access = access;
     }
 
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TABLE, GLOBAL_TABLE, REPLICA);
+    }
+
+    @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return REPLICA.equals(resourceType);
     }
 
     @Override
@@ -1534,6 +1543,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 : List.of();
         // Validate and persist replacement as one operation so an old-replica removal failure
         // cannot leave the new replica applied while the resource still points at the old region.
+        requireReplicaUpdates(tableName, List.of(replicaRegion), removeRegions, ctx.region());
         dynamoDb.tables().applyReplicaUpdates(
                 new Scope(ctx.accountId(), ctx.region()), tableName, List.of(replicaRegion), removeRegions);
         r.setPhysicalId(tableName + "-" + replicaRegion);
@@ -1562,11 +1572,27 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // "already gone" case is the table itself; anything else must reach the stack as DELETE_FAILED.
         String removedTableName = tableName;
         String removedRegion = replicaRegion;
-        CfnDeletes.safeDelete("DynamoDB replica", removedTableName + "-" + removedRegion,
-                () -> dynamoDb.tables().applyReplicaUpdates(
-                        // Ambient stack account, as in delete(String, String, String).
-                        dynamoDb.scope(region), removedTableName, List.of(), List.of(removedRegion)),
-                "ResourceNotFoundException");
+        // Ambient stack account, as in delete(String, String, String).
+        Scope scope = dynamoDb.scope(region);
+        CfnDeletes.safeDelete("DynamoDB replica", removedTableName + "-" + removedRegion, () -> {
+            // Fails for a table that is gone, for which there is no request to ask for.
+            dynamoDb.tables().describeTable(scope, removedTableName);
+            requireReplicaUpdates(removedTableName, List.of(), List.of(removedRegion), region);
+            dynamoDb.tables().applyReplicaUpdates(scope, removedTableName, List.of(), List.of(removedRegion));
+        }, "ResourceNotFoundException");
+    }
+
+    /**
+     * Requires what the {@code UpdateTable} request that adds and removes these replicas needs. The provider function
+     * of the custom resource makes it with its own role on AWS. Floci makes it in its place without calling the
+     * function, so it is the stack that has to be allowed to.
+     */
+    private void requireReplicaUpdates(String tableName, List<String> add, List<String> remove, String region) {
+        ObjectNode request = MAPPER.createObjectNode().put("TableName", tableName);
+        ArrayNode updates = request.putArray("ReplicaUpdates");
+        remove.forEach(replica -> updates.addObject().putObject("Delete").put("RegionName", replica));
+        add.forEach(replica -> updates.addObject().putObject("Create").put("RegionName", replica));
+        access.require("dynamodb:UpdateTable", request, region);
     }
 
     private static String replicaRegionFromPhysicalId(String physicalId, String tableName) {

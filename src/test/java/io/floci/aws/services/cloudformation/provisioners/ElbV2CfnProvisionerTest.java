@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -84,7 +85,7 @@ class ElbV2CfnProvisionerTest {
     
 
     private final ElbV2Service elb = mock(ElbV2Service.class);
-    private final ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(elb);
+    private final ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(elb, CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** The target group the Targets tests provision: on port 80, nothing registered until a test registers targets. */
     private final TargetGroup group = targetGroupOnPort80();

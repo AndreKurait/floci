@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -75,7 +76,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
                 assertEquals("DeleteTable", call.action());
                 backend.deleteTable(call.scope(), call.body().path("TableName").asText());
                 return new Reply(200, null, Map.of());
-            }, mock(ApplicationAutoScalingService.class), null);
+            }, mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked());
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);

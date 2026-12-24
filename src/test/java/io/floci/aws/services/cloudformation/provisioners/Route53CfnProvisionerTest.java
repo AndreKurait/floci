@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53Service;
@@ -55,9 +56,13 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class Route53CfnProvisionerTest {
+    private static Route53CfnProvisioner provisioner(Route53Service service) {
+        return new Route53CfnProvisioner(service, CfnResourceAccesses.unchecked());
+    }
+
     @Test
     void hostedZoneNameServersResolveAsAnOrderedListForCustomResourceProperties() {
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(mock(Route53Service.class));
+        Route53CfnProvisioner owner = provisioner(mock(Route53Service.class));
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertEquals(mapper.valueToTree(List.of("ns1.example.", "ns2.example.")),
                 owner.attributeValue("AWS::Route53::HostedZone", "NameServers", "ns1.example.,ns2.example."));
@@ -88,7 +93,7 @@ class Route53CfnProvisionerTest {
         when(service.changeResourceRecordSets(eq("ZOLD"), any(), any()))
                 .thenThrow(new AwsException("InvalidChangeBatch", "displaced cleanup failed", 400))
                 .thenReturn(null);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
 
         assertThrows(AwsException.class, () -> owner.delete(resource, "us-east-1"));
         assertTrue(resource.getAttributes().containsKey("__FlociRoute53GroupUpdate"));
@@ -117,7 +122,7 @@ class Route53CfnProvisionerTest {
         StackResource resource = new StackResource();
         resource.setLogicalId("Group");
         resource.setResourceType("AWS::Route53::RecordSetGroup");
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(
+        assertThrows(AwsException.class, () -> provisioner(service).provision(
                 resource, props, new ProvisionContext(engine, "us-east-1", "123456789012", "stack")));
         verifyNoInteractions(service);
         assertNull(resource.getPhysicalId());
@@ -152,7 +157,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Zone");
         resource.setResourceType("AWS::Route53::HostedZone");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         assertEquals("Z123456789", resource.getPhysicalId());
         assertEquals(Set.of("Id", "NameServers"), resource.getAttributes().keySet());
@@ -191,7 +196,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Zone");
         resource.setResourceType("AWS::Route53::HostedZone");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         verify(service).createHostedZone(eq("ssm.us-east-1.amazonaws.com"), eq("dns-stack/Zone"),
                 eq(null), argThat(sameVpc(firstVpc)));
@@ -227,7 +232,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HostedZone");
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, context));
+                () -> provisioner(service).provision(resource, props, context));
 
         assertEquals("boom", thrown.getMessage());
         assertEquals("Z123456789", resource.getPhysicalId());
@@ -264,7 +269,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HostedZone");
         resource.setPhysicalId("Z68119D97-4AB");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         verify(service).getHostedZone("Z68119D97-4AB");
         verify(service, never()).createHostedZone(any(), any(), any(), any());
@@ -301,7 +306,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HostedZone");
         resource.setPhysicalId("ZLEGACYSTUBID");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         verify(service).createHostedZone(eq("ssm.us-east-1.amazonaws.com"), eq("dns-stack/Zone"),
                 eq(null), argThat(sameVpc(vpc)));
@@ -325,7 +330,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HostedZone");
 
         assertThrows(IllegalArgumentException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, context));
+                () -> provisioner(service).provision(resource, props, context));
         verify(service, never()).createHostedZone(any(), any(), any(), any());
     }
 
@@ -346,7 +351,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HostedZone");
 
         assertThrows(IllegalArgumentException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, context));
+                () -> provisioner(service).provision(resource, props, context));
         verify(service, never()).createHostedZone(any(), any(), any(), any());
     }
 
@@ -376,7 +381,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Zone");
         resource.setResourceType("AWS::Route53::HostedZone");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         verify(service).changeTagsForResource("hostedzone", "Z123456789",
                 List.of(Map.of("Key", "Accelerator", "Value", "AWSAccelerator")), List.of());
@@ -421,7 +426,7 @@ class Route53CfnProvisionerTest {
         resource.setPhysicalId("ZLEGACYSTUBID");
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, context));
+                () -> provisioner(service).provision(resource, props, context));
 
         assertEquals(associateFailure, thrown);
         verify(service).deleteHostedZone("Z987654321");
@@ -460,7 +465,7 @@ class Route53CfnProvisionerTest {
         resource.setPhysicalId("ZLEGACYSTUBID");
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, context));
+                () -> provisioner(service).provision(resource, props, context));
 
         assertEquals(tagFailure, thrown);
         verify(service).deleteHostedZone("Z987654321");
@@ -487,7 +492,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         assertEquals("www.example.com", resource.getPhysicalId());
         // The internal zone/type record survives for delete, but no schema attribute is published.
@@ -527,7 +532,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         verify(service).changeResourceRecordSets(eq("Z999"), any(), any());
     }
@@ -548,7 +553,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         verify(service).changeResourceRecordSets(eq("Z999"), any(), any());
     }
@@ -570,7 +575,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::RecordSet");
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, context));
+                () -> provisioner(service).provision(resource, props, context));
         assertEquals("InvalidChangeBatch", failure.getErrorCode());
         verify(service, never()).changeResourceRecordSets(any(), any(), any());
     }
@@ -611,7 +616,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::RecordSet");
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, context));
+                () -> provisioner(service).provision(resource, props, context));
         assertEquals("ValidationError", failure.getErrorCode());
         verify(service, never()).changeResourceRecordSets(any(), any(), any());
     }
@@ -637,7 +642,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z1");
         resource.getAttributes().put("__FlociRoute53RecordType", "A");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         assertEquals("login.example.com", resource.getPhysicalId());
         // Two changes: a CREATE for the new name, which the stack does not own yet, and a DELETE
@@ -672,7 +677,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z1");
         resource.getAttributes().put("__FlociRoute53RecordType", "A");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         // Both names are the same record once fully qualified, so the UPSERT is the only change: a
         // DELETE of the "prior" name would remove the record the UPSERT just wrote.
@@ -700,7 +705,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z1");
         resource.getAttributes().put("__FlociRoute53RecordType", "A");
 
-        new Route53CfnProvisioner(service).provision(resource, props, context);
+        provisioner(service).provision(resource, props, context);
 
         // Route 53 requires a set identifier of at least one character, so a blank one is no
         // identifier: the record is the one the last provision wrote, re-applied in place.
@@ -726,7 +731,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z123456789");
         resource.getAttributes().put("__FlociRoute53RecordType", "A");
 
-        new Route53CfnProvisioner(service).delete(resource, "us-east-1");
+        provisioner(service).delete(resource, "us-east-1");
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
@@ -752,7 +757,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z1");
         resource.getAttributes().put("__FlociRoute53RecordType", "A");
 
-        new Route53CfnProvisioner(service).delete(resource, "us-east-1");
+        provisioner(service).delete(resource, "us-east-1");
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
@@ -781,7 +786,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z1");
         resource.getAttributes().put("__FlociRoute53RecordType", "A");
 
-        new Route53CfnProvisioner(service).delete(resource, "us-east-1");
+        provisioner(service).delete(resource, "us-east-1");
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
@@ -801,7 +806,7 @@ class Route53CfnProvisionerTest {
         resource.getAttributes().put("__FlociRoute53RecordZoneId", "Z123456789");
         resource.getAttributes().put("__FlociRoute53RecordType", "A");
 
-        new Route53CfnProvisioner(service).delete(resource, "us-east-1");
+        provisioner(service).delete(resource, "us-east-1");
 
         verify(service, never()).changeResourceRecordSets(any(), any(), any());
     }
@@ -810,7 +815,7 @@ class Route53CfnProvisionerTest {
     void deletingARecordSetByIdAloneLeavesTheZoneUntouched() {
         Route53Service service = mock(Route53Service.class);
 
-        new Route53CfnProvisioner(service).delete("AWS::Route53::RecordSet", "www.example.com", "us-east-1");
+        provisioner(service).delete("AWS::Route53::RecordSet", "www.example.com", "us-east-1");
 
         verifyNoInteractions(service);
     }
@@ -837,7 +842,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Record");
         resource.setResourceType("AWS::Route53::RecordSet");
 
-        new Route53CfnProvisioner(service).provision(resource, props,
+        provisioner(service).provision(resource, props,
                 new ProvisionContext(recordEngine(), "us-east-1", "000000000000", "dns-stack"));
 
         @SuppressWarnings("unchecked")
@@ -890,7 +895,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Record");
         resource.setResourceType("AWS::Route53::RecordSet");
 
-        new Route53CfnProvisioner(service).provision(resource, props,
+        provisioner(service).provision(resource, props,
                 new ProvisionContext(zoneEngine(), "us-east-1", "000000000000", "dns-stack"));
 
         @SuppressWarnings("unchecked")
@@ -929,7 +934,7 @@ class Route53CfnProvisionerTest {
                 """);
         StackResource resource = recordGroup();
 
-        new Route53CfnProvisioner(service).provision(resource, props, groupContext(null));
+        provisioner(service).provision(resource, props, groupContext(null));
 
         // Ref is the group's name, and Fn::GetAtt Id the change GetChange reads.
         assertEquals("Group", resource.getPhysicalId());
@@ -964,7 +969,7 @@ class Route53CfnProvisionerTest {
         StackResource resource = recordGroup();
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> new Route53CfnProvisioner(service).provision(resource, props, groupContext(null)));
+                () -> provisioner(service).provision(resource, props, groupContext(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("RecordSets[1]"), failure.getMessage());
@@ -1009,7 +1014,7 @@ class Route53CfnProvisionerTest {
                 """);
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> new Route53CfnProvisioner(service).provision(recordGroup(), props, groupContext(null)));
+                () -> provisioner(service).provision(recordGroup(), props, groupContext(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
         verify(service, never()).changeResourceRecordSets(any(), any(), any());
@@ -1026,7 +1031,7 @@ class Route53CfnProvisionerTest {
                 ]}
                 """);
 
-        new Route53CfnProvisioner(service).provision(recordGroup(), props, groupContext(null));
+        provisioner(service).provision(recordGroup(), props, groupContext(null));
 
         verify(service).changeResourceRecordSets(eq("Z2"), argThat(changes -> changes.size() == 2), any());
     }
@@ -1046,7 +1051,7 @@ class Route53CfnProvisionerTest {
                   {"Name": "new.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.2"]}
                 ]}
                 """);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
 
         owner.provision(resource, props, groupContext("Group"));
 
@@ -1080,7 +1085,7 @@ class Route53CfnProvisionerTest {
                   {"Name": "www.example.test", "Type": "A", "TTL": "300", "ResourceRecords": ["192.0.2.2"]}
                 ]}
                 """);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
 
         owner.provision(resource, props, groupContext("Group"));
 
@@ -1109,7 +1114,7 @@ class Route53CfnProvisionerTest {
         when(service.listResourceRecordSets("ZNEW", null, null, 0)).thenReturn(List.of(movedRecord()));
         when(service.changeResourceRecordSets(eq("ZOLD"), any(), any()))
                 .thenThrow(new AwsException("InvalidChangeBatch", "values do not match", 400));
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = movedGroup(owner, service, old);
 
         for (int attempt = 1; attempt <= 3; attempt++) {
@@ -1137,7 +1142,7 @@ class Route53CfnProvisionerTest {
         when(service.changeResourceRecordSets(eq("ZOLD"), any(), any()))
                 .thenThrow(new AwsException("InvalidChangeBatch", "values do not match", 400))
                 .thenReturn(null);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = movedGroup(owner, service, old);
 
         assertThrows(AwsException.class, () -> owner.delete(resource, "us-east-1"));
@@ -1153,7 +1158,7 @@ class Route53CfnProvisionerTest {
     @Test
     void zoneChangeRollbackThatCannotDeleteTheNewRecordsPointsBackAtTheOldOnesAndRetries() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         ResourceRecordSet old = aRecord("www.example.test.", "192.0.2.1");
         StackResource resource = failedMoveRollback(owner, service, old);
 
@@ -1181,7 +1186,7 @@ class Route53CfnProvisionerTest {
     @Test
     void recordsAFailedRollbackCouldNotDeleteGoWithTheStackWhileTheRollbackIsUnfinished() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         ResourceRecordSet old = aRecord("www.example.test.", "192.0.2.1");
         StackResource resource = failedMoveRollback(owner, service, old);
 
@@ -1201,7 +1206,7 @@ class Route53CfnProvisionerTest {
     @Test
     void aCommitNeverDeletesWhatAFailedRollbackLeftEvenWhileTheGroupIsUpdateFailed() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = failedMoveRollback(owner, service, aRecord("www.example.test.", "192.0.2.1"));
 
         // A nested stack's child is updated while it is still UPDATE_ROLLBACK_FAILED, so its commit can
@@ -1215,7 +1220,7 @@ class Route53CfnProvisionerTest {
     @Test
     void removingAGroupNeverDeletesWhatAFailedRollbackLeft() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         ResourceRecordSet old = aRecord("www.example.test.", "192.0.2.1");
         when(service.listResourceRecordSets("ZOLD", null, null, 0)).thenReturn(List.of(old));
         StackResource resource = failedMoveRollback(owner, service, old);
@@ -1229,7 +1234,7 @@ class Route53CfnProvisionerTest {
     @Test
     void aSkippedRollbackLeavesTheRecordsItCouldNotDeleteInTheirZone() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         ResourceRecordSet old = aRecord("www.example.test.", "192.0.2.1");
         when(service.listResourceRecordSets("ZOLD", null, null, 0)).thenReturn(List.of(old));
         StackResource resource = failedMoveRollback(owner, service, old);
@@ -1250,7 +1255,7 @@ class Route53CfnProvisionerTest {
     @Test
     void reApplyingAMoveAfterASkippedRollbackKeepsTheRecordItWrites() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         ResourceRecordSet old = aRecord("www.example.test.", "192.0.2.1");
         StackResource resource = failedMoveRollback(owner, service, old);
         when(service.listResourceRecordSets("ZOLD", null, null, 0)).thenReturn(List.of(old));
@@ -1278,7 +1283,7 @@ class Route53CfnProvisionerTest {
     @Test
     void aLaterUpdateForgetsWhatASkippedRollbackLeftSoARetryNeedsOnlyItsOwn() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = failedMoveRollback(owner, service, aRecord("www.example.test.", "192.0.2.1"));
         // The ZNEW record stays changed outside the stack, so deleting it keeps failing.
         doThrow(new AwsException("InvalidChangeBatch", "values do not match", 400))
@@ -1319,7 +1324,7 @@ class Route53CfnProvisionerTest {
         resource.setPhysicalId("Group-0a1b2c3d");
         resource.getAttributes().put("Arn", "arn:aws:stub:::Group");
         Map<String, String> stub = Map.copyOf(resource.getAttributes());
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
 
         owner.provision(resource, JacksonConfig.jsonMapper().readTree("""
                 {"HostedZoneId": "Z1", "RecordSets": [
@@ -1358,7 +1363,7 @@ class Route53CfnProvisionerTest {
                 .thenThrow(new AwsException("NoSuchHostedZone", "No hosted zone found with ID: Z1", 404));
         StackResource resource = existingGroup("Z1", "C1", aRecord("www.example.test.", "192.0.2.1"));
 
-        new Route53CfnProvisioner(service).delete(resource, "us-east-1");
+        provisioner(service).delete(resource, "us-east-1");
 
         verify(service, never()).changeResourceRecordSets(any(), any(), any());
     }
@@ -1368,7 +1373,7 @@ class Route53CfnProvisionerTest {
         JsonNode props = JacksonConfig.jsonMapper().readTree(json);
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> new Route53CfnProvisioner(service).provision(recordGroup(), props, groupContext(null)));
+                () -> provisioner(service).provision(recordGroup(), props, groupContext(null)));
 
         assertEquals("ValidationError", failure.getErrorCode());
         verify(service, never()).changeResourceRecordSets(any(), any(), any());
@@ -1467,7 +1472,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Check");
         resource.setResourceType("AWS::Route53::HealthCheck");
 
-        new Route53CfnProvisioner(service).provision(resource, props, healthCheckContext(null));
+        provisioner(service).provision(resource, props, healthCheckContext(null));
 
         assertEquals("hc-1", resource.getPhysicalId());
         assertEquals(Set.of("HealthCheckId"), publicAttributes(resource));
@@ -1500,7 +1505,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HealthCheck");
         resource.setPhysicalId("hc-1");
 
-        new Route53CfnProvisioner(service).provision(resource, props, healthCheckContext("hc-1"));
+        provisioner(service).provision(resource, props, healthCheckContext("hc-1"));
 
         assertEquals("hc-1", resource.getPhysicalId());
         verify(service, never()).createHealthCheck(any(), any(), any());
@@ -1514,14 +1519,14 @@ class Route53CfnProvisionerTest {
         Route53Service service = replacingService();
         StackResource resource = existingCheck();
 
-        new Route53CfnProvisioner(service).provision(resource, healthCheckProps("TCP", null), healthCheckContext("hc-1"));
+        provisioner(service).provision(resource, healthCheckProps("TCP", null), healthCheckContext("hc-1"));
 
         assertEquals("hc-2", resource.getPhysicalId());
         assertEquals("hc-2", resource.getAttributes().get("HealthCheckId"));
         verify(service, never()).updateHealthCheck(any(), any());
         verify(service, never()).deleteHealthCheck(any());
 
-        Route53CfnProvisioner provisioner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner provisioner = provisioner(service);
         assertTrue(provisioner.hasReplacementUpdate(resource));
         assertEquals("hc-1", provisioner.updateCleanupPhysicalId(resource));
         assertTrue(provisioner.completeUpdate(resource).complete());
@@ -1533,7 +1538,7 @@ class Route53CfnProvisionerTest {
         Route53Service service = replacingService();
         StackResource resource = existingCheck();
 
-        new Route53CfnProvisioner(service).provision(resource, healthCheckProps("HTTP", 10), healthCheckContext("hc-1"));
+        provisioner(service).provision(resource, healthCheckProps("HTTP", 10), healthCheckContext("hc-1"));
 
         assertEquals("hc-2", resource.getPhysicalId());
         verify(service, never()).updateHealthCheck(any(), any());
@@ -1543,12 +1548,12 @@ class Route53CfnProvisionerTest {
     void healthCheckMeasureLatencyChangeReplacesTheCheck() throws Exception {
         Route53Service service = replacingService();
         StackResource resource = existingCheck();
-        new Route53CfnProvisioner(service).provision(resource, healthCheckProps("HTTP", null), healthCheckContext("hc-1"));
+        provisioner(service).provision(resource, healthCheckProps("HTTP", null), healthCheckContext("hc-1"));
         assertEquals("hc-1", resource.getPhysicalId());
 
         JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.5", "Port": 80, "MeasureLatency": true}}""");
-        new Route53CfnProvisioner(service).provision(resource, props, healthCheckContext("hc-1"));
+        provisioner(service).provision(resource, props, healthCheckContext("hc-1"));
 
         assertEquals("hc-2", resource.getPhysicalId());
     }
@@ -1558,7 +1563,7 @@ class Route53CfnProvisionerTest {
         Route53Service service = replacingService();
         StackResource resource = existingCheck();
         resource.setUpdateReplacePolicy("Retain");
-        Route53CfnProvisioner provisioner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner provisioner = provisioner(service);
 
         provisioner.provision(resource, healthCheckProps("TCP", null), healthCheckContext("hc-1"));
 
@@ -1571,7 +1576,7 @@ class Route53CfnProvisionerTest {
     void rollingBackAReplacementDeletesTheNewCheckAndPointsBackAtTheOldOne() throws Exception {
         Route53Service service = replacingService();
         StackResource resource = existingCheck();
-        Route53CfnProvisioner provisioner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner provisioner = provisioner(service);
         provisioner.provision(resource, healthCheckProps("TCP", null), healthCheckContext("hc-1"));
 
         assertTrue(provisioner.rollbackUpdate(resource));
@@ -1594,7 +1599,7 @@ class Route53CfnProvisionerTest {
         when(service.updateHealthCheck(eq("hc-1"), any())).thenReturn(prior);
         when(service.listTagsForResource("healthcheck", "hc-1")).thenReturn(Map.of("team", "web"));
         StackResource resource = existingCheck();
-        Route53CfnProvisioner provisioner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner provisioner = provisioner(service);
         JsonNode props = JacksonConfig.jsonMapper().readTree("""
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.9", "Port": 8080}}""");
         provisioner.provision(resource, props, healthCheckContext("hc-1"));
@@ -1626,7 +1631,7 @@ class Route53CfnProvisionerTest {
                 {"HealthCheckConfig": {"Type": "HTTP", "IPAddress": "10.0.0.9"},
                  "HealthCheckTags": [{"Key": "team", "Value": "web"}]}""");
 
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service)
+        assertThrows(AwsException.class, () -> provisioner(service)
                 .provision(resource, props, healthCheckContext("hc-1")));
 
         verify(service).updateHealthCheck(eq("hc-1"), argThat(cfg -> "10.0.0.5".equals(cfg.getIpAddress())));
@@ -1647,7 +1652,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Check");
         resource.setResourceType("AWS::Route53::HealthCheck");
 
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service)
+        assertThrows(AwsException.class, () -> provisioner(service)
                 .provision(resource, props, healthCheckContext(null)));
 
         verify(service).deleteHealthCheck("hc-1");
@@ -1662,7 +1667,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Check");
         resource.setResourceType("AWS::Route53::HealthCheck");
 
-        AwsException error = assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service)
+        AwsException error = assertThrows(AwsException.class, () -> provisioner(service)
                 .provision(resource, props, healthCheckContext(null)));
         assertEquals("ValidationError", error.getErrorCode());
         verifyNoInteractions(service);
@@ -1674,7 +1679,7 @@ class Route53CfnProvisionerTest {
         zone.setLogicalId("Zone");
         zone.setResourceType("AWS::Route53::HostedZone");
 
-        assertFalse(new Route53CfnProvisioner(mock(Route53Service.class)).rollbackUpdate(zone));
+        assertFalse(provisioner(mock(Route53Service.class)).rollbackUpdate(zone));
     }
 
     /** A service holding check hc-1 (HTTP on 10.0.0.5:80) that creates hc-2. */
@@ -1719,7 +1724,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Check");
         resource.setResourceType("AWS::Route53::HealthCheck");
 
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service)
+        assertThrows(AwsException.class, () -> provisioner(service)
                 .provision(resource, props, healthCheckContext(null)));
         verifyNoInteractions(service);
     }
@@ -1734,7 +1739,7 @@ class Route53CfnProvisionerTest {
         resource.setResourceType("AWS::Route53::HealthCheck");
         resource.setPhysicalId("hc-1");
 
-        new Route53CfnProvisioner(service).delete(resource, "us-east-1");
+        provisioner(service).delete(resource, "us-east-1");
 
         verify(service).deleteHealthCheck("hc-1");
     }
@@ -1792,7 +1797,7 @@ class Route53CfnProvisionerTest {
     @Test
     void hostedZoneWithChangedNameIsReplacedAndTheOldZoneDeletedWhenTheUpdateCompletes() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
 
         StackResource resource = updatedZone(service, owner, "{\"Name\":\"old.example.test\"}",
                 "{\"Name\":\"new.example.test\"}");
@@ -1813,7 +1818,7 @@ class Route53CfnProvisionerTest {
     @Test
     void hostedZoneReplacementThatRollsBackKeepsTheOldZoneAndPointsBackAtIt() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = updatedZone(service, owner, "{\"Name\":\"old.example.test\"}",
                 "{\"Name\":\"new.example.test\"}");
 
@@ -1828,7 +1833,7 @@ class Route53CfnProvisionerTest {
     @Test
     void hostedZoneWithChangedDelegationSetIsReplaced() throws Exception {
         Route53Service service = mock(Route53Service.class);
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         HostedZone created = new HostedZone("ZNEW", "old.example.test.", "dns-stack/Zone", null,
                 (VpcAssociation) null);
         when(service.createHostedZone(any(), any(), any(), any(), any()))
@@ -1862,7 +1867,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Zone");
         resource.setResourceType(ZONE);
 
-        new Route53CfnProvisioner(service).provision(resource, MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+        provisioner(service).provision(resource, MAPPER.readTree(loggedZone(LOG_GROUP_A)),
                 new ProvisionContext(zoneEngine(), "us-east-1", "000000000000", "dns-stack"));
 
         verify(service).createQueryLoggingConfig("ZNEW", LOG_GROUP_A);
@@ -1882,7 +1887,7 @@ class Route53CfnProvisionerTest {
         resource.setLogicalId("Zone");
         resource.setResourceType(ZONE);
 
-        AwsException error = assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(
+        AwsException error = assertThrows(AwsException.class, () -> provisioner(service).provision(
                 resource, MAPPER.readTree(loggedZone(LOG_GROUP_A)),
                 new ProvisionContext(zoneEngine(), "us-east-1", "000000000000", "dns-stack")));
 
@@ -1894,7 +1899,7 @@ class Route53CfnProvisionerTest {
     void hostedZoneUpdateStartsQueryLoggingWhenTheTemplateAddsIt() throws Exception {
         Route53Service service = serviceWithOldZone();
 
-        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+        provisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
                 zoneUpdateContext("{\"Name\":\"old.example.test\"}"));
 
         verify(service).createQueryLoggingConfig("ZOLD", LOG_GROUP_A);
@@ -1907,7 +1912,7 @@ class Route53CfnProvisionerTest {
         when(service.findQueryLoggingConfig("ZOLD"))
                 .thenReturn(Optional.of(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A)));
 
-        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_B)),
+        provisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_B)),
                 zoneUpdateContext(loggedZone(LOG_GROUP_A)));
 
         InOrder order = Mockito.inOrder(service);
@@ -1921,7 +1926,7 @@ class Route53CfnProvisionerTest {
         when(service.findQueryLoggingConfig("ZOLD"))
                 .thenReturn(Optional.of(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A)));
 
-        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
+        provisioner(service).provision(trackedZone(), MAPPER.readTree(loggedZone(LOG_GROUP_A)),
                 zoneUpdateContext(loggedZone(LOG_GROUP_A)));
 
         verify(service, never()).createQueryLoggingConfig(any(), any());
@@ -1934,7 +1939,7 @@ class Route53CfnProvisionerTest {
         when(service.findQueryLoggingConfig("ZOLD"))
                 .thenReturn(Optional.of(new QueryLoggingConfig("q-1", "ZOLD", LOG_GROUP_A)));
 
-        new Route53CfnProvisioner(service).provision(trackedZone(), MAPPER.readTree("{\"Name\":\"old.example.test\"}"),
+        provisioner(service).provision(trackedZone(), MAPPER.readTree("{\"Name\":\"old.example.test\"}"),
                 zoneUpdateContext(loggedZone(LOG_GROUP_A)));
 
         verify(service, never()).createQueryLoggingConfig(any(), any());
@@ -1945,7 +1950,7 @@ class Route53CfnProvisionerTest {
     void deletingAHostedZoneStillDeletesTheZone() {
         Route53Service service = mock(Route53Service.class);
 
-        new Route53CfnProvisioner(service).delete("AWS::Route53::HostedZone", "Z123456789", "us-east-1");
+        provisioner(service).delete("AWS::Route53::HostedZone", "Z123456789", "us-east-1");
 
         verify(service).deleteHostedZone("Z123456789");
     }
@@ -1959,7 +1964,7 @@ class Route53CfnProvisionerTest {
                 record("CNAME", "_token.jkddzztszm.acm-validations.aws."), record("CNAME", otherTarget));
         when(service.listResourceRecordSets("Z123456789", null, null, Integer.MAX_VALUE)).thenReturn(records);
 
-        new Route53CfnProvisioner(service).delete("AWS::Route53::HostedZone", "Z123456789", "us-east-1");
+        provisioner(service).delete("AWS::Route53::HostedZone", "Z123456789", "us-east-1");
 
         if (removesRecords) {
             verify(service).changeResourceRecordSets("Z123456789", List.of(
@@ -2009,7 +2014,7 @@ class Route53CfnProvisionerTest {
                 .createHostedZone(any(), any(), any(), any());
         StackResource resource = trackedZone();
 
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(resource,
+        assertThrows(AwsException.class, () -> provisioner(service).provision(resource,
                 MAPPER.readTree("{\"Name\":\"new.example.test\"}"),
                 zoneUpdateContext("{\"Name\":\"old.example.test\"}")));
 
@@ -2027,7 +2032,7 @@ class Route53CfnProvisionerTest {
                 .changeTagsForResource(eq("hostedzone"), eq("ZNEW"), any(), any());
         StackResource resource = trackedZone();
 
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(resource,
+        assertThrows(AwsException.class, () -> provisioner(service).provision(resource,
                 MAPPER.readTree("{\"Name\":\"new.example.test\",\"HostedZoneTags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}"),
                 zoneUpdateContext("{\"Name\":\"old.example.test\"}")));
 
@@ -2046,7 +2051,7 @@ class Route53CfnProvisionerTest {
         when(service.getAssignedNameServers("ZNEW")).thenThrow(new AwsException("NoSuchHostedZone", "gone", 404));
         StackResource resource = trackedZone();
 
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(resource,
+        assertThrows(AwsException.class, () -> provisioner(service).provision(resource,
                 MAPPER.readTree("{\"Name\":\"new.example.test\"}"),
                 zoneUpdateContext("{\"Name\":\"old.example.test\"}")));
 
@@ -2066,7 +2071,7 @@ class Route53CfnProvisionerTest {
                 .thenReturn(new Route53Service.CreateZoneResult(created, null));
         when(service.getAssignedNameServers(any())).thenReturn(List.of("ns"));
 
-        new Route53CfnProvisioner(service).provision(trackedZone(),
+        provisioner(service).provision(trackedZone(),
                 MAPPER.readTree("{\"Name\":\"new.example.test\",\"DelegationSetId\":\"\"}"),
                 zoneUpdateContext("{\"Name\":\"old.example.test\"}"));
 
@@ -2116,7 +2121,7 @@ class Route53CfnProvisionerTest {
                 argThat(changes -> changes != null && "DELETE".equals(changes.get(0).get("action"))
                         && ((ResourceRecordSet) changes.get(0).get("rrs")).getName().startsWith("auth")), any());
 
-        assertThrows(AwsException.class, () -> new Route53CfnProvisioner(service).provision(
+        assertThrows(AwsException.class, () -> provisioner(service).provision(
                 trackedRecord("auth.example.com", "Z1"), recordProps("Z1", "login.example.com"),
                 recordUpdateContext("auth.example.com")));
 
@@ -2139,7 +2144,7 @@ class Route53CfnProvisionerTest {
     void aRollbackRestoresTheDisplacedRecordInTheCallsTheRuleNames(String writtenZone, String writtenName,
                                                                     String expectedCalls) {
         Route53Service service = serviceWithAuthAndLoginRecords();
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = trackedRecord("auth.example.com", "Z1");
         owner.provision(resource, recordProps(writtenZone, writtenName), recordUpdateContext("auth.example.com"));
         Mockito.clearInvocations(service);
@@ -2163,7 +2168,7 @@ class Route53CfnProvisionerTest {
     @Test
     void aRefusedDeleteFailsTheRollbackInsteadOfPassing() {
         Route53Service service = serviceWithAuthAndLoginRecords();
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = trackedRecord("auth.example.com", "Z1");
         owner.provision(resource, recordProps("Z1", "login.example.com"), recordUpdateContext("auth.example.com"));
         doThrow(new AwsException("InvalidChangeBatch", "changed outside", 400)).when(service)
@@ -2178,7 +2183,7 @@ class Route53CfnProvisionerTest {
         Route53Service service = mock(Route53Service.class);
         // The prior record is not in its zone when the update starts: nothing to restore.
         when(service.listResourceRecordSets("Z1", null, null, 0)).thenReturn(List.of(listedRecord("login.example.com.")));
-        Route53CfnProvisioner owner = new Route53CfnProvisioner(service);
+        Route53CfnProvisioner owner = provisioner(service);
         StackResource resource = trackedRecord("auth.example.com", "Z1");
         owner.provision(resource, recordProps("Z1", "login.example.com"), recordUpdateContext("auth.example.com"));
 

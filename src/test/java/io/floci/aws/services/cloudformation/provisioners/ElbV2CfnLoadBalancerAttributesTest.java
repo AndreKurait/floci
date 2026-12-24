@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -157,7 +158,7 @@ class ElbV2CfnLoadBalancerAttributesTest {
         resource.getAttributes().put(SNAPSHOT, "{\"key\":\"before\"}");
         resource.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR, "subnet-before");
         resource.setStatus("UPDATE_FAILED");
-        ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(service);
+        ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked());
         assertTrue(provisioner.requiresUpdateRecovery(resource));
         StackResource previous = new StackResource();
         previous.setAttributes(new HashMap<>());
@@ -203,7 +204,7 @@ class ElbV2CfnLoadBalancerAttributesTest {
         existing.setAvailabilityZones(List.of());
         when(service.createLoadBalancer(eq(REGION), anyString(), isNull(), isNull(), isNull(),
                 anyList(), anyList(), anyMap())).thenReturn(existing);
-        return new ElbV2CfnProvisioner(service);
+        return new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked());
     }
 
     private ProvisionContext context(boolean update) {

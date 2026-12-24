@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -186,7 +187,7 @@ class ElbV2CfnLoadBalancerSourceNatTest {
     void failedUpdateTrackingCarriesTheSnapshotForRetry() {
         resource.getAttributes().put(SNAPSHOT, "{\"previous\":\"off\"}");
         resource.setStatus("UPDATE_FAILED");
-        ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(service);
+        ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked());
         assertTrue(provisioner.requiresUpdateRecovery(resource));
         StackResource previous = new StackResource();
         previous.setAttributes(new HashMap<>());
@@ -201,7 +202,7 @@ class ElbV2CfnLoadBalancerSourceNatTest {
         existing.setAvailabilityZones(List.of());
         when(service.createLoadBalancer(eq(REGION), anyString(), isNull(), isNull(), eq("dualstack"),
                 anyList(), anyList(), anyMap())).thenReturn(existing);
-        return new ElbV2CfnProvisioner(service);
+        return new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked());
     }
 
     private ProvisionContext context(boolean update) {

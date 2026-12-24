@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53ResourceType;
 import io.floci.aws.services.route53.Route53Service;
@@ -29,6 +30,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -60,6 +62,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     static final String HOSTED_ZONE = "AWS::Route53::HostedZone";
     static final String RECORD_SET = "AWS::Route53::RecordSet";
     static final String RECORD_SET_GROUP = "AWS::Route53::RecordSetGroup";
+    static final String CHANGE_RECORDS = "route53:ChangeResourceRecordSets";
     static final String HEALTH_CHECK = "AWS::Route53::HealthCheck";
 
     private static final Set<String> ZONE_RECORD_TYPES = Set.of("NS", "SOA");
@@ -94,15 +97,23 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(Route53CfnProvisioner.class);
 
     private final Route53Service route53Service;
+    private final CfnResourceAccess access;
 
     @Inject
-    public Route53CfnProvisioner(Route53Service route53Service) {
+    public Route53CfnProvisioner(Route53Service route53Service, CfnResourceAccess access) {
         this.route53Service = route53Service;
+        this.access = access;
     }
 
     @Override
     public Set<String> resourceTypes() {
         return Set.of(HOSTED_ZONE, RECORD_SET, RECORD_SET_GROUP, HEALTH_CHECK);
+    }
+
+    /** A record's zone may be named by its domain, and a group has no identifier naming one: only the write says it. */
+    @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return RECORD_SET.equals(resourceType) || RECORD_SET_GROUP.equals(resourceType);
     }
 
     @Override
@@ -145,7 +156,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         boolean sameIdentity = isPriorIdentity(ctx, priorAttributes, zoneId, name, type, setIdentifier);
         String snapshot = ctx.isUpdate()
                 ? recordSnapshotOf(ctx, priorAttributes, zoneId, name, type, setIdentifier) : null;
-        route53Service.changeResourceRecordSets(zoneId, List.of(change(sameIdentity ? "UPSERT" : "CREATE", rrs)),
+        if (!sameIdentity) {
+            requireSupersededRemoval(ctx, priorAttributes);
+        }
+        changeRecords(zoneId, List.of(change(sameIdentity ? "UPSERT" : "CREATE", rrs)),
                 ctx.resolveOrDefault(props, "Comment",
                         "CloudFormation " + ctx.stackName() + "/" + resource.getLogicalId()));
         if (snapshot != null) {
@@ -250,10 +264,12 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             changes.add(change("DELETE", writtenRecord));
         }
         changes.add(change("UPSERT", prior));
-        route53Service.changeResourceRecordSets(priorZoneId, changes, comment);
-        if (writtenRecord != null && !sameZone) {
-            route53Service.changeResourceRecordSets(writtenZoneId, List.of(change("DELETE", writtenRecord)),
-                    comment);
+        List<Map<String, Object>> removal = writtenRecord == null || sameZone ? List.of()
+                : List.of(change("DELETE", writtenRecord));
+        requireChanges(writtenZoneId, removal);
+        changeRecords(priorZoneId, changes, comment);
+        if (!removal.isEmpty()) {
+            changeRecords(writtenZoneId, removal, comment);
         }
         restore(resource, before);
         return true;
@@ -359,8 +375,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             changes.addAll(deletionsOf(zoneId, groupRecords(resource.getAttributes())));
         }
         desired.forEach(record -> changes.add(change("CREATE", record)));
-        ChangeInfo change = route53Service.changeResourceRecordSets(zoneId, changes, ctx.resolveOrDefault(props,
-                "Comment", "CloudFormation " + ctx.stackName() + "/" + resource.getLogicalId()));
+        ChangeInfo change = changeRecords(zoneId, changes, ctx.resolveOrDefault(props, "Comment",
+                "CloudFormation " + ctx.stackName() + "/" + resource.getLogicalId()));
 
         resource.setPhysicalId(resource.getLogicalId());
         resource.getAttributes().put("Id", change.getId());
@@ -424,6 +440,38 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         return change;
     }
 
+    /** Writes {@code changes} into the zone in one batch, once the stack is allowed each of them. */
+    private ChangeInfo changeRecords(String zoneId, List<Map<String, Object>> changes, String comment) {
+        requireChanges(zoneId, changes);
+        return route53Service.changeResourceRecordSets(zoneId, changes, comment);
+    }
+
+    /** Requires what a {@code ChangeResourceRecordSets} request with {@code changes} to the zone needs. */
+    private void requireChanges(String zoneId, List<Map<String, Object>> changes) {
+        if (access.enforces()) {
+            recordRequests(zoneId, changes).forEach(request -> access.requireGlobal(CHANGE_RECORDS, request));
+        }
+    }
+
+    /**
+     * The {@code ChangeResourceRecordSets} requests to ask IAM for, one for each action, name and type of
+     * {@code changes}: "Grant permissions to allow access to a single resource record set", or to "a specific DNS record
+     * type" or "a subset of the CREATE | UPSERT | DELETE actions" alone
+     * (https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html).
+     */
+    static Set<ObjectNode> recordRequests(String zoneId, List<Map<String, Object>> changes) {
+        Set<ObjectNode> requests = new LinkedHashSet<>();
+        for (Map<String, Object> change : changes) {
+            ResourceRecordSet record = (ResourceRecordSet) change.get("rrs");
+            ObjectNode request = MAPPER.createObjectNode().put("HostedZoneId", zoneId);
+            request.putObject("ChangeBatch").putObject("Changes").putObject("Change")
+                    .put("Action", (String) change.get("action"))
+                    .putObject("ResourceRecordSet").put("Name", record.getName()).put("Type", record.getType());
+            requests.add(request);
+        }
+        return requests;
+    }
+
     /** A DELETE for each of {@code records} the zone still holds; one already gone needs none. */
     private List<Map<String, Object>> deletionsOf(String zoneId, List<ResourceRecordSet> records) {
         List<ResourceRecordSet> current = route53Service.listResourceRecordSets(zoneId, null, null, 0);
@@ -448,7 +496,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         CfnDeletes.safeDelete("Route53 record set group", logicalId, () -> {
             List<Map<String, Object>> changes = deletionsOf(zoneId, records);
             if (!changes.isEmpty()) {
-                route53Service.changeResourceRecordSets(zoneId, changes, "CloudFormation delete " + logicalId);
+                changeRecords(zoneId, changes, "CloudFormation delete " + logicalId);
             }
         }, "NoSuchHostedZone");
     }
@@ -584,8 +632,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         } else {
             List<Map<String, Object>> changes = deletionsOf(zoneId, written);
             groupRecords(prior.attributes()).forEach(record -> changes.add(change("CREATE", record)));
-            route53Service.changeResourceRecordSets(zoneId, changes,
-                    "CloudFormation rollback " + resource.getLogicalId());
+            changeRecords(zoneId, changes, "CloudFormation rollback " + resource.getLogicalId());
             restore(resource, prior);
         }
         return true;
@@ -716,6 +763,21 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                         .equals(Route53Service.normalizeRecordName(ctx.priorPhysicalId()))
                 && type.equals(priorAttributes.get(RECORD_TYPE_ATTR))
                 && Objects.equals(priorAttributes.get(RECORD_SET_ID_ATTR), setIdentifier);
+    }
+
+    /** Requires what {@link #removeSupersededRecord} needs, before the record that takes its place is written. */
+    private void requireSupersededRemoval(ProvisionContext ctx, Map<String, String> priorAttributes) {
+        String zoneId = priorAttributes.get(RECORD_ZONE_ATTR);
+        String type = priorAttributes.get(RECORD_TYPE_ATTR);
+        if (!access.enforces() || !ctx.isUpdate() || !isSet(zoneId) || !isSet(type) || !isSet(ctx.priorPhysicalId())
+                || !zoneExists(zoneId)) {
+            return;
+        }
+        ResourceRecordSet superseded = findRecord(zoneId, ctx.priorPhysicalId(), type,
+                priorAttributes.get(RECORD_SET_ID_ATTR));
+        if (superseded != null) {
+            requireChanges(zoneId, List.of(change("DELETE", superseded)));
+        }
     }
 
     /**
@@ -1409,7 +1471,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             if (existing == null) {
                 return;
             }
-            route53Service.changeResourceRecordSets(zoneId, List.of(change("DELETE", existing)), comment);
+            changeRecords(zoneId, List.of(change("DELETE", existing)), comment);
         }, tolerated);
     }
 

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
@@ -186,7 +187,7 @@ class ElbV2ServiceTest {
                 lb.getLoadBalancerArn(), legacy));
         StackResource resource = subnetRollbackResource(lb, legacy);
 
-        assertTrue(new ElbV2CfnProvisioner(service).rollbackUpdate(resource));
+        assertTrue(new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked()).rollbackUpdate(resource));
 
         assertEquals(legacy, lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
         assertFalse(resource.getAttributes().containsKey(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR));
@@ -208,7 +209,7 @@ class ElbV2ServiceTest {
         StackResource resource = subnetRollbackResource(lb, prior);
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> new ElbV2CfnProvisioner(service).rollbackUpdate(resource));
+                () -> new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked()).rollbackUpdate(resource));
 
         assertEquals(foreignVpc ? "InvalidConfigurationRequest" : "SubnetNotFound", failure.getErrorCode());
         assertEquals(ALB_SUBNETS, lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
