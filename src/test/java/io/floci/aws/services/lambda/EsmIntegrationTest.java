@@ -1371,7 +1371,7 @@ class EsmIntegrationTest {
             .post(LAMBDA_BASE + "/event-source-mappings")
         .then()
             .statusCode(400)
-            .body("message", containsString("StartingPositionTimestamp is required"));
+            .body("message", equalTo("Need to specify a timestamp"));
     }
 
     @Test

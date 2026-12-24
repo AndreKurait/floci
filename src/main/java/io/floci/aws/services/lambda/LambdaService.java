@@ -2937,8 +2937,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         Object rawTimestamp = request.get("StartingPositionTimestamp");
         if (rawTimestamp == null) {
-            throw new AwsException("InvalidParameterValueException",
-                    "StartingPositionTimestamp is required when StartingPosition is AT_TIMESTAMP", 400);
+            // As AWS's evaluation suite records it: https://github.com/aws/aws-emulator-evaluation-suite
+            throw new AwsException("InvalidParameterValueException", "Need to specify a timestamp", 400);
         }
         if (!(rawTimestamp instanceof Number timestamp)) {
             throw new AwsException("InvalidParameterValueException",
