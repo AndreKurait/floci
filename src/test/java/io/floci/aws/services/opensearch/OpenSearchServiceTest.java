@@ -152,7 +152,7 @@ class OpenSearchServiceTest {
         Domain own = service.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
         OpenSearchDomainHost ownHost = OpenSearchDomainHost.parse(OpenSearchDomainHost.of(own)).orElseThrow();
         OpenSearchDomainHost copiedFromAws = OpenSearchDomainHost
-                .parse("search-logs-u7ly3ifw6cq2367bzbf4cdly64.us-east-1.es.amazonaws.com").orElseThrow();
+                .parse("search-logs-abcdefghijklmnopqrstuvwxyz.us-east-1.es.amazonaws.com").orElseThrow();
 
         assertEquals(own.getArn(), service.findDomainByHost(ownHost).orElseThrow().getArn());
         assertEquals(own.getArn(), service.findDomainByHost(copiedFromAws).orElseThrow().getArn());
@@ -170,6 +170,7 @@ class OpenSearchServiceTest {
         foreign.setDeleted(true);
         domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
         assertEquals(own.getArn(), service.findDomainByHost(copiedFromAws).orElseThrow().getArn());
+        assertTrue(service.findDomainByHost(foreignHost).isEmpty(), "the only domain of that name is another account's");
     }
 
     @Test

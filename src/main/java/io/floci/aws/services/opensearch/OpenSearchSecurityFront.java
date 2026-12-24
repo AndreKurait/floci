@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The HTTP front of a domain whose Security plugin takes the tokens it signs, which the domain's {@code Endpoint}
@@ -38,9 +37,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class OpenSearchSecurityFront {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchSecurityFront.class);
-
-    /** The largest body a request can carry, as the node's own {@code http.max_content_length} defaults to. */
-    static final int MAX_BODY_BYTES = 100 * 1024 * 1024;
 
     private static final String SERVICE = "es";
     private static final Duration BIND_TIMEOUT = Duration.ofSeconds(10);
@@ -166,49 +162,14 @@ final class OpenSearchSecurityFront {
     }
 
     void handle(HttpServerRequest request) {
-        String declared = request.getHeader(HttpHeaders.CONTENT_LENGTH);
-        if (declared != null && tooLarge(declared)) {
-            refuseTooLarge(request);
-            return;
-        }
-        Buffer body = Buffer.buffer();
-        AtomicBoolean refused = new AtomicBoolean();
-        request.handler(chunk -> {
-            if (refused.get()) {
-                return;
-            }
-            if (body.length() + chunk.length() > maxBodyBytes) {
-                refused.set(true);
-                refuseTooLarge(request);
-                return;
-            }
-            body.appendBuffer(chunk);
-        });
-        request.endHandler(end -> {
-            if (!refused.get()) {
+        OpenSearchRequestBody.read(request, maxBodyBytes, body ->
                 vertx.executeBlocking(() -> identityToken(request, body), false)
                         .onSuccess(token -> relay(request, body, token))
                         .onFailure(e -> {
                             LOG.warnv(e, "SigV4 front of OpenSearch domain {0} could not check a request''s signature",
                                     domainName);
                             request.response().setStatusCode(500).end();
-                        });
-            }
-        });
-    }
-
-    private boolean tooLarge(String contentLength) {
-        try {
-            return Long.parseLong(contentLength.trim()) > maxBodyBytes;
-        } catch (NumberFormatException e) {
-            return false;
-        }
-    }
-
-    // As the node answers a body over its limit: 413, and the connection closed, the rest of the body unread.
-    private static void refuseTooLarge(HttpServerRequest request) {
-        request.response().setStatusCode(413).putHeader(HttpHeaders.CONNECTION, "close").end()
-                .onComplete(sent -> request.connection().close());
+                        }));
     }
 
     /**
