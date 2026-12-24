@@ -54,6 +54,7 @@ class MetadataHostsDockerIntegrationTest {
     @Inject ImageCacheService images;
 
     private final String suffix = UUID.randomUUID().toString().substring(0, 8);
+    private final List<String> roles = new ArrayList<>();
     private final List<String> containers = new ArrayList<>();
     private String labelledImage;
 
@@ -62,8 +63,10 @@ class MetadataHostsDockerIntegrationTest {
         DockerAvailability.assumeLinuxDocker(docker);
         assumeFalse(containerDetector.isRunningInContainer(), "The containers reach Floci on the bridge's address");
         images.ensureImageExists(TestImages.BUSYBOX);
-        iam.createRole("web-" + suffix, "/", MetadataHostsFixture.EC2_TRUST, null, 3600, Map.of());
-        iam.createRole("admin-" + suffix, "/", MetadataHostsFixture.EC2_TRUST, null, 3600, Map.of());
+        for (String role : List.of("web-" + suffix, "admin-" + suffix)) {
+            iam.createRole(role, "/", MetadataHostsFixture.EC2_TRUST, null, 3600, Map.of());
+            roles.add(role);
+        }
     }
 
     @AfterEach
@@ -74,8 +77,7 @@ class MetadataHostsDockerIntegrationTest {
         if (labelledImage != null) {
             docker.removeImageCmd(labelledImage).withForce(true).exec();
         }
-        iam.deleteRole("web-" + suffix);
-        iam.deleteRole("admin-" + suffix);
+        roles.forEach(iam::deleteRole);
     }
 
     @Test
