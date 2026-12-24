@@ -1354,15 +1354,14 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
 - `Account` — `ParentIds` accepts a single entry and the account is moved there after creation
   (accounts are always created under the root). Because Floci resolves a 12-digit access key id
   straight to an account, `Ref`/`Fn::GetAtt AccountId` yields an id you can immediately use as a
-  caller identity against other services. `State` mirrors `Status`, the parameter AWS is retiring
-  it in favour of; Floci does not model the `PENDING_ACTIVATION` or `CLOSED` phases that only
-  `State` can express. `RoleName` names the role the new account gets for the management account,
+  caller identity against other services. `State` mirrors `Status`, the parameter AWS is retiring it
+  in favour of; Floci does not model the `PENDING_ACTIVATION` or `CLOSED` phases that only `State`
+  can express. `RoleName` names the role the new account gets for the management account,
   `OrganizationAccountAccessRole` when it is left out. As on AWS, an update that changes `RoleName`,
-  `AccountName` or `Email` fails. An update drives the account's `Tags` to the template's through
-  `TagResource` and `UntagResource`, so a dropped `Tags` removes every tag, and moves the account
-  from the parent it is in to the one `ParentIds` names, or to the organization root when the
-  property is dropped, as AWS does. The move changes which service control policies apply to the
-  account. A stack update that fails puts the parent and the tags of an account it changed back.
+  `AccountName` or `Email` fails. An update moves the account from the parent it is in to the one
+  `ParentIds` names, or to the organization root when the property is dropped, as AWS does. The move
+  changes which service control policies apply to the account. A stack update that fails puts the
+  parent and the tags of an account it changed back.
 - `Policy` — as on AWS, an update attaches the policy to the `TargetIds` the template adds and
   detaches it from the ones it drops. It leaves the other targets as they are, so a policy that was
   attached or detached outside the template stays so. A stack update that fails puts the settings,
@@ -1375,12 +1374,13 @@ returns the management account id, while `Fn::GetAtt Org.Id` returns the organiz
   outside the template stays there, and the new policy is not attached there. A stack update that
   fails keeps the old policy with its targets and deletes the new one.
 - `ResourcePolicy` — backed by `PutResourcePolicy`, which is create-or-update but applies `Tags`
-  only when it creates the policy, so an update converges `Tags` through `TagResource` and
+  only when it creates the policy, so an update changes them through `TagResource` and
   `UntagResource` on the policy's `rp-` id. A stack update that fails puts the content and the tags
   of a policy it changed back.
 
-An update that drops the `Tags` of an OU, a policy or a resource policy removes every tag it has, as
-for an account, and a stack update that fails puts them back.
+An update of an OU, an account, a policy or a resource policy writes the `Tags` of the template and
+removes the ones the template dropped, all of them when it no longer has `Tags`. As on AWS, a tag put
+on the resource outside the template stays. A stack update that fails puts back the tags it changed.
 
 `Fn::GetAtt OrganizationalUnit.Path` and `Fn::GetAtt Account.Paths` return the organization path —
 `o-<org>/r-<root>/[ou-<ou>/…]<id>/`. An account has one parent and therefore one path, so the

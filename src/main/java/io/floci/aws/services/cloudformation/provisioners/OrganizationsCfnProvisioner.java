@@ -51,6 +51,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private static final String ATTACH = "organizations:AttachPolicy";
     private static final String DETACH = "organizations:DetachPolicy";
     private static final String SNAPSHOT = CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR;
+    /** The tag keys the last deployment gave the resource, as {@link Ec2Tags#recordKeys} writes them. */
+    private static final String TAG_KEYS = "__FlociOrganizationsTagKeys";
     /**
      * The targets the last deployment of a policy names, by the ID of the policy: the ones the stack takes it off again.
      * Beside the resource's own policy it holds each one the resource still owes a delete.
@@ -176,10 +178,10 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             String id = r.getPhysicalId();
             Map<String, String> wantedTags = wantedTags(tags, changes);
             unit = organizationsService.describeOrganizationalUnit(caller, id);
-            ObjectNode snapshot = snapshot(caller, replaced(caller, id, wantedTags)).put("name", unit.getName());
+            ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("name", unit.getName());
             updateInPlace(r, ctx, snapshot, () -> {
                 organizationsService.updateOrganizationalUnit(caller, id, name);
-                replaceTags(caller, id, wantedTags);
+                replaceTags(r, ctx, id, wantedTags);
             });
         } else {
             // No call moves a unit, so another ParentId makes a new one. The unit it replaces is deleted when the
@@ -198,6 +200,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("Arn", unit.getArn());
             r.getAttributes().put("Path", organizationsService.organizationPath(ctx.accountId(), unit.getId()));
         });
+        recordTags(r, tags);
     }
 
     // ──────────────────────────── Account ────────────────────────────
@@ -261,11 +264,12 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         // move above: the path has to name the parent the account actually ended up in.
         r.getAttributes().put("Paths",
                 organizationsService.organizationPath(ctx.accountId(), account.getId()));
+        recordTags(r, tags);
     }
 
     /**
-     * Moves a kept account to {@code parent} from the one it is in now and drives its tags to
-     * {@code tags}, each only when it differs; null leaves it as it is. What the account was is
+     * Moves a kept account to {@code parent} from the one it is in now and gives it {@code tags} for
+     * those of the previous template, each only when it differs; null leaves it as it is. What the account was is
      * recorded first, so a step that fails here, or a later resource that fails the stack update,
      * puts the parent and the tags back. The move changes which service control policies apply to
      * the account, and is made as the management account.
@@ -276,15 +280,15 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         String id = account.getId();
         String previousParent = account.getParentId();
         boolean moves = parent != null && !parent.equals(previousParent);
-        Map<String, String> previousTags = replaced(caller, id, tags);
-        boolean retags = tags != null && !tags.equals(previousTags);
+        boolean retags = tags != null && Ec2Tags.changesOwned(Ec2Tags.ownedKeys(r, TAG_KEYS, ctx), tags,
+                organizationsService.listTagsForResource(caller, id));
         if (!moves && !retags) {
             return account;
         }
         if (moves) {
             requireMove(r, account, parent, ctx);
         }
-        ObjectNode snapshot = snapshot(caller, retags ? previousTags : null);
+        ObjectNode snapshot = snapshot(r, ctx, id, retags ? tags : null);
         if (moves) {
             snapshot.put("parentId", previousParent);
         }
@@ -293,7 +297,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 organizationsService.moveAccount(caller, id, previousParent, parent);
             }
             if (retags) {
-                replaceTags(caller, id, tags);
+                replaceTags(r, ctx, id, tags);
             }
         });
         return moves ? organizationsService.describeAccount(caller, id) : account;
@@ -305,18 +309,14 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 .put("SourceParentId", account.getParentId()).put("DestinationParentId", parent));
     }
 
-    /** What {@link #restore} puts back, so far {@code tags}, those the resource has; null when it keeps them. */
-    private static ObjectNode snapshot(String caller, Map<String, String> tags) {
-        ObjectNode snapshot = MAPPER.createObjectNode().put("caller", caller);
+    /** What {@link #restore} puts back, so far the tags {@link #replaceTags} is about to change to {@code tags}. */
+    private ObjectNode snapshot(StackResource r, ProvisionContext ctx, String id, Map<String, String> tags) {
+        ObjectNode snapshot = MAPPER.createObjectNode().put("caller", ctx.accountId());
         if (tags != null) {
-            tags.forEach(snapshot.putObject("tags")::put);
+            Ec2Tags.snapshotOwned(snapshot, Ec2Tags.ownedKeys(r, TAG_KEYS, ctx), tags,
+                    organizationsService.listTagsForResource(ctx.accountId(), id), r.getAttributes().get(TAG_KEYS));
         }
         return snapshot;
-    }
-
-    /** The tags of the resource an update is about to replace with {@code tags}; null when it leaves them. */
-    private Map<String, String> replaced(String caller, String id, Map<String, String> tags) {
-        return tags == null ? null : organizationsService.listTagsForResource(caller, id);
     }
 
     /**
@@ -356,7 +356,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         };
         RuntimeException failure = null;
         for (Runnable step : Stream.concat(steps.stream(), Stream.<Runnable>of(
-                () -> restoreTags(caller, id, snapshot.get("tags")))).toList()) {
+                () -> restoreTags(r, caller, id, snapshot))).toList()) {
             try {
                 step.run();
             } catch (RuntimeException e) {
@@ -382,11 +382,10 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void restoreTags(String caller, String id, JsonNode tags) {
-        if (tags != null && tags.isObject()) {
-            Map<String, String> previous = new LinkedHashMap<>();
-            tags.properties().forEach(tag -> previous.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
-            replaceTags(caller, id, previous);
+    private void restoreTags(StackResource r, String caller, String id, JsonNode snapshot) {
+        if (snapshot.has("touched")) {
+            reconcileTags(caller, id, texts(snapshot.get("touched")), CfnRollback.snapshotTags(snapshot));
+            Ec2Tags.restoreRecord(r, TAG_KEYS, snapshot);
         }
     }
 
@@ -479,7 +478,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             TargetChange change = TargetChange.between(templateTargets(r, ctx), desiredTargets, policy.getTargets());
             requireTargets(r, change, ctx);
             Map<String, String> wantedTags = wantedTags(tags, changes);
-            ObjectNode snapshot = snapshot(caller, replaced(caller, id, wantedTags)).put("name", policy.getName())
+            ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("name", policy.getName())
                     .put("content", policy.getContent());
             if (description != null) {
                 snapshot.put("description", Objects.requireNonNullElse(policy.getDescription(), ""));
@@ -489,7 +488,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.set("templateTargets", recordedTargets(r).get(id));
             updateInPlace(r, ctx, snapshot, () -> {
                 organizationsService.updatePolicy(caller, id, name, description, content);
-                replaceTags(caller, id, wantedTags);
+                replaceTags(r, ctx, id, wantedTags);
                 changeTargets(caller, id, change);
             });
             recordTargets(r, id, MAPPER.valueToTree(desiredTargets));
@@ -518,6 +517,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Id", policy.getId());
         r.getAttributes().put("Arn", policy.getArn());
         r.getAttributes().put("AwsManaged", String.valueOf(policy.isAwsManaged()));
+        recordTags(r, tags);
     }
 
     /**
@@ -675,11 +675,11 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             policy = organizationsService.describeResourcePolicy(caller);
             String id = policy.id();
             Map<String, String> wantedTags = wantedTags(tags, ctx.changes(RESOURCE_POLICY, props));
-            ObjectNode snapshot = snapshot(caller, replaced(caller, id, wantedTags)).put("content", policy.content());
+            ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("content", policy.content());
             updateInPlace(r, ctx, snapshot, () -> {
                 // PutResourcePolicy applies Tags only when it creates the policy.
                 organizationsService.putResourcePolicy(caller, content, null);
-                replaceTags(caller, id, wantedTags);
+                replaceTags(r, ctx, id, wantedTags);
             });
         } else {
             policy = organizationsService.putResourcePolicy(ctx.accountId(), content, tags);
@@ -688,6 +688,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(policy.id());
         r.getAttributes().put("Id", policy.id());
         r.getAttributes().put("Arn", policy.arn());
+        recordTags(r, tags);
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
@@ -729,22 +730,22 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Makes the stored tags match the template on update: tag keys the template dropped are
-     * removed rather than left behind from the previous revision.
+     * Gives the resource {@code tags} for those the last deployment gave it; null leaves them. As on AWS, a tag
+     * put on the resource outside the template stays.
      */
-    private void replaceTags(String caller, String resourceId, Map<String, String> tags) {
-        if (tags == null) {
-            return;
+    private void replaceTags(StackResource r, ProvisionContext ctx, String id, Map<String, String> tags) {
+        if (tags != null) {
+            reconcileTags(ctx.accountId(), id, Ec2Tags.ownedKeys(r, TAG_KEYS, ctx), tags);
         }
-        List<String> stale = organizationsService.listTagsForResource(caller, resourceId).keySet().stream()
-                .filter(key -> !tags.containsKey(key))
-                .toList();
-        if (!stale.isEmpty()) {
-            organizationsService.untagResource(caller, resourceId, stale);
-        }
-        if (!tags.isEmpty()) {
-            organizationsService.tagResource(caller, resourceId, tags);
-        }
+    }
+
+    private void reconcileTags(String caller, String id, Collection<String> managed, Map<String, String> tags) {
+        CfnRollback.reconcileTags(managed, tags, keys -> organizationsService.untagResource(caller, id, keys),
+                values -> organizationsService.tagResource(caller, id, values));
+    }
+
+    private static void recordTags(StackResource r, Map<String, String> tags) {
+        Ec2Tags.recordKeys(r, TAG_KEYS, tags == null ? Map.of() : tags);
     }
 
     private static boolean isNotFound(AwsException e) {

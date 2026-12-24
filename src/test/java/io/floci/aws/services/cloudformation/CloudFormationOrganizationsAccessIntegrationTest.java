@@ -226,7 +226,7 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         assertEquals(List.of("kept"), tags(physicalId("Delegation")));
     }
 
-    /** An update that drops {@code Tags} takes them away, and one that fails gives them back. */
+    /** An update that drops {@code Tags} takes those away and no others, and one that fails gives them back. */
     @Test
     void droppedTagsGoAndComeBackWhenALaterResourceFails() {
         grant("organizations:*");
@@ -243,13 +243,15 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         CfnStackWaits.createStack(deployer, stack, template, "CREATE_COMPLETE");
         String id = physicalId(logicalId);
         assertEquals(List.of("kept"), tags(id), logicalId);
+        organizations.request(ACCOUNT, "TagResource", "{\"ResourceId\":\"" + id
+                + "\",\"Tags\":[{\"Key\":\"outside\",\"Value\":\"v\"}]}").post("/").then().statusCode(200);
 
         CfnStackWaits.updateStack(deployer, stack, failing(untagged, logicalId), "UPDATE_ROLLBACK_COMPLETE");
         assertReason("CREATE_FAILED", "sns:CreateTopic");
-        assertEquals(List.of("kept"), tags(id), logicalId);
+        assertEquals(Set.of("kept", "outside"), Set.copyOf(tags(id)), logicalId);
 
         CfnStackWaits.updateStack(deployer, stack, untagged, "UPDATE_COMPLETE");
-        assertEquals(List.of(), tags(id), logicalId);
+        assertEquals(List.of("outside"), tags(id), logicalId);
         assertEquals(id, physicalId(logicalId));
         CfnStackWaits.deleteStack(root, stack);
     }

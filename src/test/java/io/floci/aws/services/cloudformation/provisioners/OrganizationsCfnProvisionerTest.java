@@ -417,13 +417,14 @@ class OrganizationsCfnProvisionerTest {
     }
 
     @Test
-    void anUpdateThatDropsTheTagsRemovesEveryTagTheAccountHas() throws Exception {
+    void anUpdateThatDropsTheTagsRemovesTheTagsOfTheTemplate() throws Exception {
         when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account(ROOT_ID));
-        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1"));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                Map.of("a", "1", "b", "2", "outside", "3"));
 
         updateAccount(BASE + "," + TAGS_AB, BASE);
 
-        verify(organizations).untagResource(ACCOUNT, ACCOUNT_ID, List.of("a"));
+        verify(organizations).untagResource(ACCOUNT, ACCOUNT_ID, List.of("a", "b"));
         verify(organizations, never()).tagResource(anyString(), anyString(), any());
     }
 
@@ -441,7 +442,8 @@ class OrganizationsCfnProvisionerTest {
     @Test
     void anUpdateThatChangesTheTagsUntagsWhatWasDroppedAndTagsWhatIsDeclared() throws Exception {
         when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account(ROOT_ID));
-        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1", "b", "2"));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                Map.of("a", "1", "b", "2", "outside", "3"));
 
         updateAccount(BASE + "," + TAGS_AB, BASE + "," + TAGS_AC);
 
@@ -482,7 +484,8 @@ class OrganizationsCfnProvisionerTest {
     @Test
     void anUpdateThatChangesNothingTouchesNeitherTheTagsNorTheParent() throws Exception {
         when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account("ou-ab12-one11111"));
-        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of("a", "1", "b", "2"));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                Map.of("a", "1", "b", "2", "outside", "3"));
         String same = BASE + ",'ParentIds':['ou-ab12-one11111']," + TAGS_AB;
 
         StackResource r = updateAccount(same, same);
@@ -572,15 +575,31 @@ class OrganizationsCfnProvisionerTest {
         verifyNoInteractions(organizations);
     }
 
+    /** A key the template looks up outside the stack reads the same in both templates once it changed there. */
     @Test
-    void aFailedStackUpdatePutsTheContentAndTheTagsOfAResourcePolicyBack() {
+    void anUpdateRemovesTheTagTheLastDeploymentGaveTheAccount() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(account(ROOT_ID));
+        when(organizations.listTagsForResource(ACCOUNT, ACCOUNT_ID)).thenReturn(Map.of(), Map.of(),
+                Map.of("a", "1", "b", "2"));
+        StackResource r = updateAccount(BASE, BASE + "," + TAGS_AB);
+        clearInvocations(organizations);
+
+        String current = ("{" + BASE + "," + TAGS_AC + "}").replace('\'', '"');
+        provisioner.provision(r, ProvisionContexts.props(current), update(current));
+
+        verify(organizations).untagResource(ACCOUNT, ACCOUNT_ID, List.of("b"));
+        verify(organizations).tagResource(ACCOUNT, ACCOUNT_ID, Map.of("a", "1", "c", "3"));
+    }
+
+    @Test
+    void aFailedStackUpdatePutsTheContentAndTheTagsOfAResourcePolicyBack() throws Exception {
         stubPutResourcePolicy();
-        when(organizations.listTagsForResource(ACCOUNT, "rp-abcd1234")).thenReturn(
-                Map.of("a", "1"), Map.of("a", "1"), Map.of("b", "2"));
+        when(organizations.listTagsForResource(ACCOUNT, "rp-abcd1234")).thenReturn(Map.of("a", "1", "outside", "3"));
         StackResource r = resource("AWS::Organizations::ResourcePolicy", "Rp");
         r.setPhysicalId("rp-abcd1234");
         provisioner.provision(r, ProvisionContexts.props("""
-                {"Content": {"Version": "2012-10-17"}, "Tags": [{"Key": "b", "Value": "2"}]}"""), ctx("rp-abcd1234"));
+                {"Content": {"Version": "2012-10-17"}, "Tags": [{"Key": "b", "Value": "2"}]}"""),
+                update("rp-abcd1234", "{\"Content\": {}, \"Tags\": [{\"Key\": \"a\", \"Value\": \"1\"}]}"));
         verify(organizations).putResourcePolicy(ACCOUNT, "{\"Version\":\"2012-10-17\"}", null);
 
         assertTrue(provisioner.rollbackUpdate(r));
@@ -941,10 +960,10 @@ class OrganizationsCfnProvisionerTest {
     }
 
     @Test
-    void resourcePolicyUpdateConvergesTagsThroughTagAndUntagResource() {
+    void resourcePolicyUpdateConvergesTagsThroughTagAndUntagResource() throws Exception {
         stubPutResourcePolicy();
         when(organizations.listTagsForResource(ACCOUNT, "rp-abcd1234"))
-                .thenReturn(Map.of("env", "test", "owner", "platform"));
+                .thenReturn(Map.of("env", "test", "owner", "platform", "outside", "kept"));
 
         StackResource r = resource("AWS::Organizations::ResourcePolicy", "Rp");
         r.setPhysicalId("rp-abcd1234");
@@ -955,7 +974,9 @@ class OrganizationsCfnProvisionerTest {
                 .add(mapper.createObjectNode().put("Key", "env").put("Value", "prod"))
                 .add(mapper.createObjectNode().put("Key", "team").put("Value", "red"));
 
-        provisioner.provision(r, props, ctx("rp-abcd1234"));
+        provisioner.provision(r, props, update("rp-abcd1234", """
+                {"Content": {"Version": "2012-10-17"}, "Tags": [{"Key": "env", "Value": "test"},
+                 {"Key": "owner", "Value": "platform"}]}"""));
 
         // PutResourcePolicy applies Tags only when it creates the policy, so an update leaves them out.
         verify(organizations).putResourcePolicy(eq(ACCOUNT), anyString(), isNull());
