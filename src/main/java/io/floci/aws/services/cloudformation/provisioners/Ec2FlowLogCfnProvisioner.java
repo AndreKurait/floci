@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -49,11 +50,13 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
 
     private final FlowLogService flowLogService;
     private final Ec2Service ec2Service;
+    private final CfnResourceAccess access;
 
     @Inject
-    public Ec2FlowLogCfnProvisioner(FlowLogService flowLogService, Ec2Service ec2Service) {
+    public Ec2FlowLogCfnProvisioner(FlowLogService flowLogService, Ec2Service ec2Service, CfnResourceAccess access) {
         this.flowLogService = flowLogService;
         this.ec2Service = ec2Service;
+        this.access = access;
     }
 
     @Override
@@ -111,7 +114,8 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 ctx.resolveOptionalBoolean(options, "HiveCompatiblePartitions"),
                 ctx.resolveOptionalBoolean(options, "PerHourPartition"),
                 new FlowLogExtras(ctx.resolveOptional(props, "DeliverCrossAccountRole"),
-                        tagFieldSpecifications(props, ctx)));
+                        tagFieldSpecifications(props, ctx)),
+                (action, bucketArn) -> access.requireAllowed(action, bucketArn, Map.of(), region));
         String flowLogId = fl.getFlowLogId();
         r.setPhysicalId(flowLogId);
         r.getAttributes().put("Id", flowLogId);

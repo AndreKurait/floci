@@ -5,7 +5,6 @@ import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,7 +15,6 @@ import org.mockito.ArgumentCaptor;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -47,7 +45,7 @@ class FlowLogServiceTest {
         when(ec2Service.callerAccountId()).thenReturn(accountId);
         when(ec2Service.describeInstances(any(), any(), anyMap())).thenReturn(List.of());
         when(ec2Service.endpointNetworkInterfaces(any())).thenReturn(List.of());
-        return new FlowLogService(ec2Service, mock(S3Service.class), new InMemoryStorage<>());
+        return new FlowLogService(ec2Service, mock(FlowLogBucketAccess.class), new InMemoryStorage<>());
     }
 
     @Test
@@ -221,9 +219,9 @@ class FlowLogServiceTest {
         when(ec2Service.describeInstances(any(), any(), anyMap()))
                 .thenReturn(List.of(reservation(region)));
         when(ec2Service.endpointNetworkInterfaces(any())).thenReturn(List.of());
-        S3Service s3Service = mock(S3Service.class);
+        FlowLogBucketAccess bucketAccess = mock(FlowLogBucketAccess.class);
         FlowLogService service =
-                new FlowLogService(ec2Service, s3Service, new InMemoryStorage<>());
+                new FlowLogService(ec2Service, bucketAccess, new InMemoryStorage<>());
 
         FlowLog fl = service.createFlowLog(region, "vpc-123", "VPC", "ALL", "s3",
                 "arn:aws:s3:::flow-bucket", null, logFormat, 600);
@@ -231,9 +229,12 @@ class FlowLogServiceTest {
 
         // createFlowLog delivers once on creation, so take the file from the explicit call.
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
-        verify(s3Service, atLeastOnce()).putObject(eq("flow-bucket"), anyString(), body.capture(),
-                anyString(), any(Map.class));
+        verify(bucketAccess, atLeastOnce()).write(ofBucket("flow-bucket"), anyString(), body.capture());
         return List.of(gunzip(body.getValue()).split("\n"));
+    }
+
+    private static FlowLog ofBucket(String bucket) {
+        return argThat(log -> bucket.equals(log.getBucketName()));
     }
 
     private static Reservation reservation(String region) {
@@ -268,8 +269,8 @@ class FlowLogServiceTest {
         when(ec2Service.describeInstances(any(), any(), anyMap()))
                 .thenReturn(List.of(reservation("us-east-1")));
         when(ec2Service.endpointNetworkInterfaces(any())).thenReturn(List.of());
-        S3Service s3Service = mock(S3Service.class);
-        FlowLogService service = new FlowLogService(ec2Service, s3Service, new InMemoryStorage<>());
+        FlowLogBucketAccess bucketAccess = mock(FlowLogBucketAccess.class);
+        FlowLogService service = new FlowLogService(ec2Service, bucketAccess, new InMemoryStorage<>());
 
         FlowLog fl = service.createFlowLog("us-east-1", "vpc-123", "VPC", "ALL", null,
                 "arn:aws:s3:::bkt/archive:log-group:daily/", null, null, 600);
@@ -277,19 +278,18 @@ class FlowLogServiceTest {
         FlowLog stored = service.describeFlowLogs("us-east-1", List.of(fl.getFlowLogId())).get(0);
         assertEquals("s3", stored.getLogDestinationType());
         assertNull(stored.getLogGroupName());
-        verify(s3Service).putObject(eq("bkt"), anyString(), any(byte[].class), anyString(), any(Map.class));
+        verify(bucketAccess).write(ofBucket("bkt"), anyString(), any(byte[].class));
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void theFilesGoUnderTheFolderTheDestinationNames() {
         Ec2Service ec2Service = mock(Ec2Service.class);
         when(ec2Service.callerAccountId()).thenReturn("000000000000");
         when(ec2Service.describeInstances(any(), any(), anyMap()))
                 .thenReturn(List.of(reservation("us-east-1")));
         when(ec2Service.endpointNetworkInterfaces(any())).thenReturn(List.of());
-        S3Service s3Service = mock(S3Service.class);
-        FlowLogService service = new FlowLogService(ec2Service, s3Service, new InMemoryStorage<>());
+        FlowLogBucketAccess bucketAccess = mock(FlowLogBucketAccess.class);
+        FlowLogService service = new FlowLogService(ec2Service, bucketAccess, new InMemoryStorage<>());
 
         service.createFlowLog("us-east-1", "vpc-123", "VPC", "ALL", "s3",
                 "arn:aws:s3:::bkt/network/flows/", null, null, 600);
@@ -297,12 +297,11 @@ class FlowLogServiceTest {
                 "arn:aws:s3:::plain", null, null, 600);
 
         ArgumentCaptor<String> inFolder = ArgumentCaptor.forClass(String.class);
-        verify(s3Service).putObject(eq("bkt"), inFolder.capture(), any(byte[].class), anyString(), any(Map.class));
+        verify(bucketAccess).write(ofBucket("bkt"), inFolder.capture(), any(byte[].class));
         assertTrue(inFolder.getValue().startsWith("network/flows/AWSLogs/000000000000/vpcflowlogs/us-east-1/"),
                 inFolder.getValue());
         ArgumentCaptor<String> atTheRoot = ArgumentCaptor.forClass(String.class);
-        verify(s3Service).putObject(eq("plain"), atTheRoot.capture(), any(byte[].class), anyString(),
-                any(Map.class));
+        verify(bucketAccess).write(ofBucket("plain"), atTheRoot.capture(), any(byte[].class));
         assertTrue(atTheRoot.getValue().startsWith("AWSLogs/000000000000/vpcflowlogs/us-east-1/"),
                 atTheRoot.getValue());
     }
@@ -320,13 +319,13 @@ class FlowLogServiceTest {
         when(ec2Service.callerAccountId()).thenReturn("000000000000");
         when(ec2Service.describeInstances(any(), any(), anyMap())).thenReturn(List.of(reservation("us-east-1")));
         when(ec2Service.endpointNetworkInterfaces(any())).thenReturn(List.of());
-        S3Service s3Service = mock(S3Service.class);
+        FlowLogBucketAccess bucketAccess = mock(FlowLogBucketAccess.class);
 
-        FlowLog log = new FlowLogService(ec2Service, s3Service, new InMemoryStorage<>()).createFlowLog("us-east-1",
+        FlowLog log = new FlowLogService(ec2Service, bucketAccess, new InMemoryStorage<>()).createFlowLog("us-east-1",
                 "vpc-123", "VPC", "ALL", "s3", "arn:aws:s3:::bkt", null, null, null, 600, null, hive, perHour);
 
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
-        verify(s3Service).putObject(eq("bkt"), key.capture(), any(byte[].class), anyString(), anyMap());
+        verify(bucketAccess).write(ofBucket("bkt"), key.capture(), any(byte[].class));
         assertTrue(key.getValue().matches(folder + "000000000000_vpcflowlogs_us-east-1_" + log.getFlowLogId()
                 + "_\\d{8}T\\d{4}Z_[0-9a-f]{8}\\.log\\.gz"), key.getValue());
     }

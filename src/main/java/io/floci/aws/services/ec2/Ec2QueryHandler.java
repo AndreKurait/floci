@@ -2813,17 +2813,30 @@ public class Ec2QueryHandler {
                 .start("CreateFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("flowLogIdSet");
+        XmlBuilder unsuccessful = new XmlBuilder();
         for (String resourceId : resourceIds) {
-            FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
-                    logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
-                    fileFormat, hive, perHour, flowLogExtras);
+            FlowLog fl;
+            try {
+                fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
+                        logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
+                        fileFormat, hive, perHour, flowLogExtras);
+            } catch (FlowLogBucketAccess.LogDestinationException e) {
+                unsuccessful.start("item")
+                        .start("error")
+                        .elem("code", e.getErrorCode())
+                        .elem("message", e.getMessage())
+                        .end("error")
+                        .elem("resourceId", resourceId)
+                        .end("item");
+                continue;
+            }
             if (!flowLogTags.isEmpty()) {
                 service.createTags(region, List.of(fl.getFlowLogId()), flowLogTags);
             }
             xml.elem("item", fl.getFlowLogId());
         }
         xml.end("flowLogIdSet")
-                .start("unsuccessful").end("unsuccessful")
+                .start("unsuccessful").raw(unsuccessful.build()).end("unsuccessful")
                 .end("CreateFlowLogsResponse");
         return xmlResponse(xml.build());
     }

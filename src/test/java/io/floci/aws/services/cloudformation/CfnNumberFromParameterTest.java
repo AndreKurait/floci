@@ -75,15 +75,16 @@ class CfnNumberFromParameterTest {
         FlowLog flowLog = new FlowLog();
         flowLog.setFlowLogId("fl-1");
         when(flowLogs.createFlowLog(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
-                any(), any(), any(), any())).thenReturn(flowLog);
+                any(), any(), any(), any(), any())).thenReturn(flowLog);
 
-        new Ec2FlowLogCfnProvisioner(flowLogs, mock(Ec2Service.class)).provision(resource("AWS::EC2::FlowLog"),
+        new Ec2FlowLogCfnProvisioner(flowLogs, mock(Ec2Service.class), CfnResourceAccesses.unchecked()).provision(
+                resource("AWS::EC2::FlowLog"),
                 mapper.readTree("""
                         {"ResourceId": "vpc-1", "ResourceType": "VPC", "MaxAggregationInterval": {"Ref": "Number"}}
                         """), ctx);
 
         verify(flowLogs).createFlowLog(any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(60),
-                any(), any(), any(), any());
+                any(), any(), any(), any(), any());
     }
 
     @Test

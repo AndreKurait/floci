@@ -1068,7 +1068,7 @@ final class CfnProvisionerFixture {
                 }
             }
             if (flowLogService != null) {
-                discovered.add(new Ec2FlowLogCfnProvisioner(flowLogService, ec2Service));
+                discovered.add(new Ec2FlowLogCfnProvisioner(flowLogService, ec2Service, access));
             }
             if (privateLinkService != null) {
                 discovered.add(new Ec2VpcEndpointServiceCfnProvisioner(privateLinkService, ec2Service));

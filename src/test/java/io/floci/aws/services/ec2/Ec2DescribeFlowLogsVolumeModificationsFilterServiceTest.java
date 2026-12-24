@@ -5,7 +5,6 @@ import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeModification;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +33,8 @@ class Ec2DescribeFlowLogsVolumeModificationsFilterServiceTest {
     private static final String NO_SUCH_VALUE = "floci-no-such-value";
 
     private final Ec2Service service = Ec2ServiceFixtures.mockModeService();
-    private final FlowLogService flowLogs = new FlowLogService(service, mock(S3Service.class), new InMemoryStorage<>());
+    private final FlowLogService flowLogs = new FlowLogService(service, mock(FlowLogBucketAccess.class),
+            new InMemoryStorage<>());
 
     private FlowLog vpcLog;
     private FlowLog subnetLog;

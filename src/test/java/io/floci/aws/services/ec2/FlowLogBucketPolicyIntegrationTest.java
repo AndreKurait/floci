@@ -1,0 +1,247 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.ec2.model.FlowLog;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.query;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A VPC flow log is created, and its files are written, only where the policy of its S3 bucket lets log delivery write
+ * them, which AWS adds to that policy for a creator who may change it (Amazon VPC user guide, "Amazon S3 bucket
+ * permissions for flow logs").
+ */
+@QuarkusTest
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
+class FlowLogBucketPolicyIntegrationTest {
+
+    private static final String ACCOUNT = "661100000618";
+    private static final String BUCKET_OWNER = "661100000619";
+    private static final String EC2 = auth(ACCOUNT, "ec2");
+    private static final String REFUSED = "CreateFlowLogsResponse.unsuccessful.item.";
+    private static final String CREATED = "CreateFlowLogsResponse.flowLogIdSet.item";
+    private static final List<String> ADDED = List.of("AWSLogDeliveryAclCheck", "AWSLogDeliveryWrite");
+
+    @TestHTTPResource("/")
+    URI baseUri;
+
+    @Inject
+    FlowLogBucketAccess bucketAccess;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final String name = EnforcementFixtures.uniqueName("flow-logs-");
+    private int port;
+    private String vpc;
+
+    @BeforeEach
+    void createVpc() {
+        port = baseUri.getPort();
+        vpc = query(port, EC2, "CreateVpc", "CidrBlock", "10.0.0.0/16").statusCode(200)
+                .extract().xmlPath().getString("CreateVpcResponse.vpc.vpcId");
+        cleanup.register(() -> query(port, EC2, "DeleteVpc", "VpcId", vpc).statusCode(200));
+    }
+
+    @Test
+    void whatTheBucketsPolicyLacksIsAddedToItForWhoMayChangeIt() {
+        createBucket(ACCOUNT);
+        putPolicy(ACCOUNT, """
+                {"Version":"2012-10-17","Statement":{"Sid":"Mine","Effect":"Allow",
+                 "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}}"""
+                .formatted(ACCOUNT, name));
+
+        create(EC2, "/team/").body(CREATED, startsWith("fl-"));
+
+        JsonPath policy = policy().then().statusCode(200).extract().jsonPath();
+        assertEquals(List.of("Mine", ADDED.get(0), ADDED.get(1)), policy.getList("Statement.Sid"));
+        assertEquals("arn:aws:s3:::" + name + "/team/AWSLogs/" + ACCOUNT + "/*",
+                policy.getString("Statement[2].Resource"));
+        assertEquals("bucket-owner-full-control",
+                policy.getString("Statement[2].Condition.StringEquals.'s3:x-amz-acl'"));
+
+        create(EC2, "/team/").body(CREATED, startsWith("fl-"));
+        assertEquals(3, policy().jsonPath().getList("Statement").size());
+        create(EC2, "").body(CREATED, startsWith("fl-"));
+        assertEquals(4, policy().jsonPath().getList("Statement").size());
+    }
+
+    @Test
+    void aCreatorWhoMayNotChangeThePolicyIsRefusedUntilItLetsTheFilesIn() {
+        createBucket(ACCOUNT);
+        String creator = user(statement("Allow", "ec2:*", "*"), statement("Allow", "s3:GetBucketPolicy", "*"));
+
+        assertRefused(create(creator, ""));
+        policy().then().statusCode(404);
+
+        EnforcementFixtures.putUserPolicy(port, auth(ACCOUNT, "iam"), name, "more",
+                policyOf(statement("Allow", "s3:PutBucketPolicy", "arn:aws:s3:::" + name)));
+        create(creator, "").body(CREATED, startsWith("fl-"));
+        assertEquals(ADDED, policy().jsonPath().getList("Statement.Sid"));
+    }
+
+    @Test
+    void noPolicyWithANotActionIsAddedTo() {
+        createBucket(ACCOUNT);
+        String held = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","NotAction":"s3:*",
+                 "Resource":"arn:aws:s3:::%s/*"}]}""".formatted(name);
+        putPolicy(ACCOUNT, held);
+
+        assertRefused(create(EC2, ""));
+
+        assertEquals(held, policy().asString());
+    }
+
+    @Test
+    void anotherAccountsBucketTakesTheFilesOnlyOnceItsOwnerLetsThemIn() {
+        createBucket(BUCKET_OWNER);
+        assertRefused(create(EC2, ""));
+
+        putPolicy(BUCKET_OWNER, deliveryFrom(BUCKET_OWNER));
+        assertRefused(create(EC2, ""));
+
+        putPolicy(BUCKET_OWNER, deliveryFrom(ACCOUNT));
+        create(EC2, "").body(CREATED, startsWith("fl-"));
+    }
+
+    @Test
+    void aBucketThatDoesNotExistIsNamed() {
+        create(EC2, "").body(REFUSED + "error.code", equalTo("400"))
+                .body(REFUSED + "error.message", equalTo("LogDestination: " + name + " does not exist"));
+    }
+
+    @Test
+    void aFileIsWrittenOnlyWhileThePolicyLetsItIn() {
+        createBucket(ACCOUNT);
+        FlowLog log = new FlowLog();
+        log.setAccountId(ACCOUNT);
+        log.setRegion("us-east-1");
+        log.setLogDestination("arn:aws:s3:::" + name);
+        log.setBucketName(name);
+        String key = FlowLogService.s3Folder(log) + "a.log.gz";
+        byte[] file = "records".getBytes(StandardCharsets.UTF_8);
+
+        assertEquals("AccessDenied",
+                assertThrows(AwsException.class, () -> bucketAccess.write(log, key, file)).getErrorCode());
+        s3(ACCOUNT).get("/" + name + "/" + key).then().statusCode(404);
+
+        putPolicy(ACCOUNT, deliveryFrom(ACCOUNT));
+        assertDoesNotThrow(() -> bucketAccess.write(log, key, file));
+        s3(ACCOUNT).get("/" + name + "/" + key).then().statusCode(200);
+    }
+
+    @Test
+    void aStackChangesThePolicyAsWhoDeploysIt() {
+        createBucket(ACCOUNT);
+        String template = """
+                {"Resources":{"Log":{"Type":"AWS::EC2::FlowLog","Properties":{"ResourceId":"%s","ResourceType":"VPC",
+                 "TrafficType":"ALL","LogDestinationType":"s3","LogDestination":"arn:aws:s3:::%s"}}}}"""
+                .formatted(vpc, name);
+        String deployer = user(statement("Allow", "cloudformation:*", "*"), statement("Allow", "ec2:*", "*"),
+                statement("Allow", "s3:GetBucketPolicy", "*")).replace("/ec2/", "/cloudformation/");
+        String root = auth(ACCOUNT, "cloudformation");
+
+        deploy(deployer, name, template);
+        CfnStackWaits.awaitStatus(name, "ROLLBACK_COMPLETE", root);
+        assertTrue(CfnStackWaits.failedResourceReason(name, root).contains("Access Denied for LogDestination"));
+
+        EnforcementFixtures.putUserPolicy(port, auth(ACCOUNT, "iam"), name, "more",
+                policyOf(statement("Allow", "s3:PutBucketPolicy", "arn:aws:s3:::" + name)));
+        deploy(deployer, name + "-2", template);
+        CfnStackWaits.awaitStatus(name + "-2", "CREATE_COMPLETE", root);
+        assertEquals(ADDED, policy().jsonPath().getList("Statement.Sid"));
+    }
+
+    private void deploy(String authorization, String stack, String template) {
+        query(port, authorization, "CreateStack", "StackName", stack, "TemplateBody", template).statusCode(200);
+        cleanup.register(() -> CfnStackWaits.deleteStack(stack, auth(ACCOUNT, "cloudformation")));
+    }
+
+    /** Creates a flow log of the VPC whose files go to {@code folder} of the bucket. */
+    private ValidatableResponse create(String authorization, String folder) {
+        ValidatableResponse created = query(port, authorization, "CreateFlowLogs", "ResourceType", "VPC",
+                "ResourceId.1", vpc, "TrafficType", "ALL", "LogDestinationType", "s3",
+                "LogDestination", "arn:aws:s3:::" + name + folder).statusCode(200);
+        String id = created.extract().xmlPath().getString(CREATED);
+        if (!id.isEmpty()) {
+            cleanup.register(() -> query(port, EC2, "DeleteFlowLogs", "FlowLogId.1", id).statusCode(200));
+        }
+        return created;
+    }
+
+    private void assertRefused(ValidatableResponse created) {
+        created.body(REFUSED + "error.message", startsWith("Access Denied for LogDestination"))
+                .body(REFUSED + "resourceId", equalTo(vpc)).body(CREATED + ".size()", equalTo(0));
+        query(port, EC2, "DescribeFlowLogs", "Filter.1.Name", "resource-id", "Filter.1.Value.1", vpc)
+                .body("DescribeFlowLogsResponse.flowLogSet.item.size()", equalTo(0));
+    }
+
+    /** A user with {@code statements}, as the header of a request to EC2 it signs. */
+    private String user(String... statements) {
+        String key = EnforcementFixtures.createUser(cleanup, port, auth(ACCOUNT, "iam"), name).accessKeyId();
+        EnforcementFixtures.putUserPolicy(port, auth(ACCOUNT, "iam"), name, "own",
+                policyOf(String.join(",", statements)));
+        return auth(key, "ec2");
+    }
+
+    private void createBucket(String account) {
+        EnforcementFixtures.createBucket(cleanup, port, auth(account, "s3"), name);
+    }
+
+    private void putPolicy(String account, String policy) {
+        s3(account).body(policy).put("/" + name + "?policy").then().statusCode(200);
+    }
+
+    private Response policy() {
+        return s3(ACCOUNT).get("/" + name + "?policy");
+    }
+
+    private RequestSpecification s3(String account) {
+        return given().port(port).header("Authorization", auth(account, "s3"));
+    }
+
+    /** The bucket policy AWS documents for the flow logs of {@code account}. */
+    private String deliveryFrom(String account) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Sid":"AWSLogDeliveryWrite","Effect":"Allow","Principal":{"Service":"delivery.logs.amazonaws.com"},
+                   "Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"aws:SourceAccount":"%2$s","s3:x-amz-acl":"bucket-owner-full-control"},
+                                "ArnLike":{"aws:SourceArn":"arn:aws:logs:us-east-1:%2$s:*"}}},
+                  {"Sid":"AWSLogDeliveryAclCheck","Effect":"Allow",
+                   "Principal":{"Service":"delivery.logs.amazonaws.com"},
+                   "Action":"s3:GetBucketAcl","Resource":"arn:aws:s3:::%1$s",
+                   "Condition":{"StringEquals":{"aws:SourceAccount":"%2$s"},
+                                "ArnLike":{"aws:SourceArn":"arn:aws:logs:us-east-1:%2$s:*"}}}]}"""
+                .formatted(name, account);
+    }
+}

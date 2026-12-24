@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.FlowLogService;
@@ -64,7 +65,8 @@ class ReplacementCleanupTest {
         Ec2Service ec2 = mock(Ec2Service.class);
         CfnResourceProvisioner provisioner = switch (type) {
             case "AWS::KMS::Key" -> new KmsCfnProvisioner(kms);
-            case "AWS::EC2::FlowLog" -> new Ec2FlowLogCfnProvisioner(flowLogs, ec2);
+            case "AWS::EC2::FlowLog" -> new Ec2FlowLogCfnProvisioner(flowLogs, ec2,
+                    CfnResourceAccesses.unchecked());
             case "AWS::EC2::SecurityGroup" -> new Ec2SecurityGroupCfnProvisioner(ec2);
             default -> throw new AssertionError(type);
         };

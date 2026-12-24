@@ -2846,6 +2846,22 @@ With volume block devices on (see [Volumes](#volumes)), a snapshot keeps a copy 
 | DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `deliver-log-status`, `flow-log-id`, `log-destination-type`, `log-group-name`, `resource-id`, `traffic-type`, `tag-key` and `tag:<key>` filters are answered from the flow log, and a filter with no values matches nothing. A name AWS does not document is refused with `InvalidParameterValue` instead of listing every flow log. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
+With IAM enforcement on, a flow log's files go to its S3 bucket only where the bucket's
+policy lets `delivery.logs.amazonaws.com` read the bucket's ACL (`s3:GetBucketAcl`) and
+write them (`s3:PutObject` with the `bucket-owner-full-control` ACL), for
+`aws:SourceAccount` the flow log's account and `aws:SourceArn`
+`arn:aws:logs:<region>:<account>:*`. `CreateFlowLogs` adds what the policy lacks when the
+caller's account owns the bucket and the caller may `s3:GetBucketPolicy` and
+`s3:PutBucketPolicy` on it, unless a statement has `NotAction` or `NotPrincipal`.
+Otherwise the resource is listed under `unsuccessful` with code `400` and `Access Denied for
+LogDestination`, or `LogDestination: <bucket> does not exist` where there is no such bucket, and
+no flow log is created for it; a stack's `AWS::EC2::FlowLog` fails. Each delivery is
+checked again. See [Amazon S3 bucket permissions for flow
+logs](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html) and
+[Logs sent to Amazon
+S3](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html).
+With enforcement off nothing is checked and no policy is changed.
+
 CloudFormation `AWS::EC2::FlowLog` accepts `LogGroupName`, including a `Ref`
 to an `AWS::Logs::LogGroup`, and infers `cloud-watch-logs` when the destination
 type is omitted. A CloudWatch Logs ARN in `LogDestination` also supplies the

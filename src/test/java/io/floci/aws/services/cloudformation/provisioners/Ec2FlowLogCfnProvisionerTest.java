@@ -2,15 +2,16 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.FlowLogBucketAccess;
 import io.floci.aws.services.ec2.FlowLogService;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.FlowLogExtras;
 import io.floci.aws.services.ec2.model.FlowLogTagFieldSpecification;
 import io.floci.aws.services.ec2.model.Tag;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,7 +50,8 @@ class Ec2FlowLogCfnProvisionerTest {
 
     private final FlowLogService flowLogs = mock(FlowLogService.class);
     private final Ec2Service ec2 = mock(Ec2Service.class);
-    private final Ec2FlowLogCfnProvisioner provisioner = new Ec2FlowLogCfnProvisioner(flowLogs, ec2);
+    private final Ec2FlowLogCfnProvisioner provisioner =
+            new Ec2FlowLogCfnProvisioner(flowLogs, ec2, CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** {@code {"Ref": "TagKey"}}: a tag key the template takes from its TagKey parameter. */
     private final ObjectNode tagKeyRef = mapper.createObjectNode().put("Ref", "TagKey");
@@ -113,7 +115,8 @@ class Ec2FlowLogCfnProvisionerTest {
     void flowLogSetsPhysicalIdAndIdAttribute() {
         when(flowLogs.createFlowLog(eq("us-east-1"), eq("vpc-123"), eq("VPC"), eq("ALL"),
                 eq("cloud-watch-logs"), eq("arn:aws:logs:us-east-1:000000000000:log-group:flows"), isNull(),
-                eq("arn:aws:iam::000000000000:role/flow-logs-role"), eq("${srcaddr}"), eq(60), isNull(), isNull(), isNull(), any()))
+                eq("arn:aws:iam::000000000000:role/flow-logs-role"), eq("${srcaddr}"), eq(60),
+                isNull(), isNull(), isNull(), any(), any()))
                 .thenReturn(flowLog("fl-0abc"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode()
@@ -134,12 +137,14 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void omittedAggregationIntervalDefaultsToTenMinutes() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0def"));
 
         provisioner.provision(resource(), mapper.createObjectNode().put("ResourceId", "vpc-9"), ctx());
 
-        verify(flowLogs).createFlowLog("us-east-1", "vpc-9", null, null, null, null, null, null, null, 600, null, null, null, FlowLogExtras.NONE);
+        verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-9"), isNull(), isNull(), isNull(), isNull(),
+                isNull(), isNull(), isNull(), eq(600), isNull(), isNull(), isNull(), eq(FlowLogExtras.NONE), any());
     }
 
     @Test
@@ -158,7 +163,7 @@ class Ec2FlowLogCfnProvisionerTest {
         // A second flow log here outlives the stack: delete only knows the id recorded last.
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
         assertEquals("fl-0abc", r.getPhysicalId());
         assertEquals("fl-0abc", r.getAttributes().get("Id"));
     }
@@ -179,7 +184,7 @@ class Ec2FlowLogCfnProvisionerTest {
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     private FlowLog parquetLog() {
@@ -231,10 +236,10 @@ class Ec2FlowLogCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
         props.set("DestinationOptions", ProvisionContexts.json(options));
         when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
+                any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
         provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null));
         verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-123"), isNull(), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), eq(600), eq("parquet"), isNull(), eq(true), any());
+                isNull(), isNull(), isNull(), eq(600), eq("parquet"), isNull(), eq(true), any(), any());
 
         StackResource reused = resource();
         reused.setPhysicalId("fl-0abc");
@@ -250,10 +255,10 @@ class Ec2FlowLogCfnProvisionerTest {
         props.set("DestinationOptions", ProvisionContexts.json(
                 "{\"Fn::If\": [\"Unset\", {\"FileFormat\": \"parquet\"}, {\"Ref\": \"AWS::NoValue\"}]}"));
         when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
+                any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
         provisioner.provision(resource(), props, ProvisionContexts.standalone(null, null));
         verify(flowLogs).createFlowLog(eq("us-east-1"), eq("vpc-123"), isNull(), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), eq(600), isNull(), isNull(), isNull(), any());
+                isNull(), isNull(), isNull(), eq(600), isNull(), isNull(), isNull(), any(), any());
     }
 
     @Test
@@ -317,7 +322,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         assertEquals("fl-0abc", r.getPhysicalId());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -332,7 +337,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         assertEquals("fl-0abc", r.getPhysicalId());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -368,7 +373,7 @@ class Ec2FlowLogCfnProvisionerTest {
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     /** A context whose engine expands a list property into the text of its elements. */
@@ -414,7 +419,7 @@ class Ec2FlowLogCfnProvisionerTest {
     @Test
     void createPassesTheCrossAccountRoleAndTagFieldSpecificationsToTheService() {
         when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
-                any(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
+                any(), any(), any(), any(), any())).thenReturn(flowLog("fl-0abc"));
 
         provisioner.provision(resource(),
                 withTagFields("arn:aws:iam::111122223333:role/delivery", "network-interface", "Env", "Team"),
@@ -422,7 +427,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         ArgumentCaptor<FlowLogExtras> extras = ArgumentCaptor.forClass(FlowLogExtras.class);
         verify(flowLogs).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
-                any(), any(), any(), extras.capture());
+                any(), any(), any(), extras.capture(), any());
         assertEquals("arn:aws:iam::111122223333:role/delivery", extras.getValue().deliverCrossAccountRole());
         assertEquals(1, extras.getValue().tagFieldSpecifications().size());
         FlowLogTagFieldSpecification specification = extras.getValue().tagFieldSpecifications().get(0);
@@ -478,7 +483,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         assertEquals("fl-0abc", r.getPhysicalId());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -538,7 +543,7 @@ class Ec2FlowLogCfnProvisionerTest {
         assertEquals("ValidationError", e.getErrorCode());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -559,7 +564,7 @@ class Ec2FlowLogCfnProvisionerTest {
         assertEquals("fl-0abc", r.getPhysicalId());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -582,9 +587,9 @@ class Ec2FlowLogCfnProvisionerTest {
         // A real FlowLogService, so the update is compared against what create actually stored:
         // a CloudWatch Logs ARN with no LogDestinationType is stored as cloud-watch-logs, and the
         // compare must default the template the same way or an unchanged update is rejected.
-        FlowLogService real = new FlowLogService(mock(Ec2Service.class), mock(S3Service.class),
+        FlowLogService real = new FlowLogService(mock(Ec2Service.class), mock(FlowLogBucketAccess.class),
                 new InMemoryStorageFactory("000000000000"));
-        Ec2FlowLogCfnProvisioner p = new Ec2FlowLogCfnProvisioner(real, ec2);
+        Ec2FlowLogCfnProvisioner p = new Ec2FlowLogCfnProvisioner(real, ec2, CfnResourceAccesses.unchecked());
         ObjectNode props = mapper.createObjectNode()
                 .put("ResourceId", "vpc-123")
                 .put("LogDestination", "arn:aws:logs:us-east-1:000000000000:log-group:flows")
@@ -606,7 +611,8 @@ class Ec2FlowLogCfnProvisionerTest {
         StackResource r = resource();
         r.setPhysicalId("fl-gone");
         when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-gone"))).thenReturn(List.of());
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-new"));
 
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), ctx());
@@ -617,7 +623,8 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void createTagsTheNewFlowLog() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0abc"));
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
         props.putArray("Tags").addObject().put("Key", "team").put("Value", "core");
@@ -638,7 +645,7 @@ class Ec2FlowLogCfnProvisionerTest {
         // Tags are the one property an update changes in place, so the log is kept, not replaced.
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
         // Only the key the previous template owned goes; AWS keeps one added through EC2.
         verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("old", "gone"));
         verify(ec2).createTags(eq("us-east-1"), eq(List.of("fl-0abc")), tags("team", "core"));
@@ -713,7 +720,8 @@ class Ec2FlowLogCfnProvisionerTest {
 
     @Test
     void createRecordsTheTagKeysItWrote() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0abc"));
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode().put("ResourceId", "vpc-123");
@@ -743,7 +751,7 @@ class Ec2FlowLogCfnProvisionerTest {
 
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -755,12 +763,13 @@ class Ec2FlowLogCfnProvisionerTest {
 
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt());
         verify(flowLogs, never()).createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any());
+                any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
     void aFailedTagWriteDeletesTheNewFlowLog() {
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-0abc"));
         doThrow(new AwsException("InternalError", "tag store down", 500))
                 .when(ec2).createTags(anyString(), any(), any());
@@ -819,7 +828,8 @@ class Ec2FlowLogCfnProvisionerTest {
         r.setPhysicalId("fl-gone");
         r.getAttributes().put(Ec2FlowLogCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
         when(flowLogs.describeFlowLogs("us-east-1", List.of("fl-gone"))).thenReturn(List.of());
-        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
+        when(flowLogs.createFlowLog(anyString(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt(),
+                any(), any(), any(), any(), any()))
                 .thenReturn(flowLog("fl-new"));
         provisioner.provision(r, mapper.createObjectNode().put("ResourceId", "vpc-123"), updateCtx("fl-gone"));
         assertEquals("fl-new", r.getPhysicalId());

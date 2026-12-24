@@ -15,7 +15,6 @@ import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
@@ -125,20 +124,20 @@ public class FlowLogService {
     private final StorageBackend<String, FlowLog> flowLogs;
 
     private final Ec2Service ec2Service;
-    private final S3Service s3Service;
+    private final FlowLogBucketAccess bucketAccess;
     private ScheduledExecutorService scheduler;
 
     @Inject
-    public FlowLogService(Ec2Service ec2Service, S3Service s3Service, StorageFactory storageFactory) {
-        this(ec2Service, s3Service,
+    public FlowLogService(Ec2Service ec2Service, FlowLogBucketAccess bucketAccess, StorageFactory storageFactory) {
+        this(ec2Service, bucketAccess,
                 storageFactory.create("ec2", "ec2-flow-logs.json", new TypeReference<Map<String, FlowLog>>() {}));
     }
 
     // Package-private for hermetic tests (pass an in-memory StorageBackend directly).
-    FlowLogService(Ec2Service ec2Service, S3Service s3Service,
+    FlowLogService(Ec2Service ec2Service, FlowLogBucketAccess bucketAccess,
                    StorageBackend<String, FlowLog> flowLogs) {
         this.ec2Service = ec2Service;
-        this.s3Service = s3Service;
+        this.bucketAccess = bucketAccess;
         this.flowLogs = flowLogs;
     }
 
@@ -239,7 +238,8 @@ public class FlowLogService {
     /**
      * As above, with the members a flow log keeps only to report them back. The tag field specifications are
      * checked against the limits the TagFieldSpecification reference lists: one to three of them, each naming a
-     * resource type the list allows and one or two keys of 1 to 128 characters.
+     * resource type the list allows and one or two keys of 1 to 128 characters. Made by the caller of the request
+     * being served.
      */
     public FlowLog createFlowLog(String region, String resourceId, String resourceType,
                                  String trafficType, String logDestinationType,
@@ -248,6 +248,24 @@ public class FlowLogService {
                                  String logFormat, int maxAggregationInterval,
                                  String fileFormat, Boolean hiveCompatiblePartitions,
                                  Boolean perHourPartition, FlowLogExtras extras) {
+        return createFlowLog(region, resourceId, resourceType, trafficType, logDestinationType, logDestination,
+                logGroupName, deliverLogsPermissionArn, logFormat, maxAggregationInterval, fileFormat,
+                hiveCompatiblePartitions, perHourPartition, extras, bucketAccess::requireOfCaller);
+    }
+
+    /**
+     * As above, made by {@code creator}, who may have the policy of its bucket let the files in.
+     *
+     * @throws FlowLogBucketAccess.LogDestinationException when the bucket does not take the flow log's files
+     */
+    public FlowLog createFlowLog(String region, String resourceId, String resourceType,
+                                 String trafficType, String logDestinationType,
+                                 String logDestination, String logGroupName,
+                                 String deliverLogsPermissionArn,
+                                 String logFormat, int maxAggregationInterval,
+                                 String fileFormat, Boolean hiveCompatiblePartitions,
+                                 Boolean perHourPartition, FlowLogExtras extras,
+                                 FlowLogBucketAccess.Creator creator) {
         validateTagFieldSpecifications(extras.tagFieldSpecifications());
         String groupName = effectiveLogGroupName(logDestination, logGroupName);
         FlowLog fl = new FlowLog();
@@ -273,13 +291,17 @@ public class FlowLogService {
         }
         fl.setRegion(region);
         fl.setAccountId(ec2Service.callerAccountId());
+        boolean deliversToS3 = s3 && fl.getBucketName() != null;
+        if (deliversToS3) {
+            bucketAccess.requireDeliverable(fl, creator);
+        }
         flowLogs.put(fl.getFlowLogId(), fl);
         LOG.infov("Created flow log {0} for {1} {2} -> {3}",
                 fl.getFlowLogId(), fl.getResourceType(), resourceId, fl.getBucketName());
 
         // Deliver an initial batch right away so flows are visible without
         // waiting for the first scheduled tick.
-        if ("s3".equals(fl.getLogDestinationType()) && fl.getBucketName() != null) {
+        if (deliversToS3) {
             try {
                 generateAndDeliver(fl);
             } catch (Exception e) {
@@ -465,12 +487,11 @@ public class FlowLogService {
         byte[] gz = Gzip.compress(sb.toString().getBytes(StandardCharsets.UTF_8));
         String key = s3Key(fl, now);
         try {
-            s3Service.putObject(fl.getBucketName(), key, gz, "application/octet-stream",
-                    Map.of("content-encoding", "gzip"));
+            bucketAccess.write(fl, key, gz);
             LOG.infov("Delivered {0} flow records to s3://{1}/{2}", recordCount, fl.getBucketName(), key);
         } catch (RuntimeException e) {
-            // Bucket may not exist yet (e.g. flow log created before the bucket).
-            // Skip this delivery; the next scheduled tick will retry once it exists.
+            // Bucket may not exist yet (e.g. flow log created before the bucket), or its policy no longer let
+            // the files in. Skip this delivery; the next scheduled tick will retry.
             LOG.debugv("Flow-log delivery skipped for {0} (bucket {1}): {2}",
                     fl.getFlowLogId(), fl.getBucketName(), e.getMessage());
         }
@@ -708,9 +729,15 @@ public class FlowLogService {
 
     /** The folder of a flow log's files, ahead of their date, with its closing slash. */
     static String s3Folder(FlowLog fl) {
-        return keyPrefixFromArn(fl.getLogDestination()) + (Boolean.TRUE.equals(fl.getHiveCompatiblePartitions())
-                ? "AWSLogs/aws-account-id=%s/aws-service=vpcflowlogs/aws-region=%s/" : "AWSLogs/%s/vpcflowlogs/%s/")
-                .formatted(fl.getAccountId(), fl.getRegion());
+        return s3AccountFolder(fl) + (Boolean.TRUE.equals(fl.getHiveCompatiblePartitions())
+                ? "aws-service=vpcflowlogs/aws-region=" : "vpcflowlogs/") + fl.getRegion() + "/";
+    }
+
+    /** The folder of the log files of a flow log's account, with its closing slash. */
+    static String s3AccountFolder(FlowLog fl) {
+        return keyPrefixFromArn(fl.getLogDestination()) + "AWSLogs/"
+                + (Boolean.TRUE.equals(fl.getHiveCompatiblePartitions()) ? "aws-account-id=" : "")
+                + fl.getAccountId() + "/";
     }
 
     /**
