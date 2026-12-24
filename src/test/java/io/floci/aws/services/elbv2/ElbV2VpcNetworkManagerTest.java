@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
@@ -83,6 +84,30 @@ class ElbV2VpcNetworkManagerTest {
             throw new AssertionError("Disabled networking cannot mutate the load balancer");
         });
         verifyNoInteractions(ec2, lifecycle);
+    }
+
+    @Test
+    void aLoadBalancerHasThePrivateAddressOfEachInterfaceAsSoonAsItHasTheInterface() {
+        LoadBalancer balancer = networkLoadBalancer("a");
+        balancer.setBackendNetworkInterfaceIds(List.of("eni-b", "eni-a"));
+        assertEquals(List.of(), manager.privateAddresses(balancer), "without protected networks it has none");
+        when(firewall.enabled()).thenReturn(true);
+        when(networks.enabled()).thenReturn(true);
+        when(ec2.describeNetworkInterfaces("111111111111", "us-east-1", List.of(),
+                Map.of("network-interface-id", List.of("eni-b", "eni-a")))).thenReturn(new NetworkInterfaceListResult(
+                List.of(networkInterface("10.0.2.9"), networkInterface("10.0.1.9")), null));
+
+        assertEquals(List.of("10.0.1.9", "10.0.2.9"), manager.privateAddresses(balancer));
+
+        balancer.setBackendNetworkInterfaceIds(List.of());
+        assertEquals(List.of(), manager.privateAddresses(balancer));
+        verifyNoInteractions(lifecycle);
+    }
+
+    private static NetworkInterface networkInterface(String address) {
+        NetworkInterface eni = new NetworkInterface();
+        eni.setPrivateIpAddress(address);
+        return eni;
     }
 
     @Test

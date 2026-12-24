@@ -27,6 +27,11 @@ public final class ElbV2DnsOwnerFixture {
         when(service.findListenersForLoadBalancer(target.getLoadBalancerArn())).thenReturn(List.of(listeners));
     }
 
+    /** The interfaces a load balancer has from its creation on. */
+    public static void privateAddresses(ElbV2VpcNetworkManager networks, LoadBalancer target, List<String> addresses) {
+        doReturn(addresses).when(networks).privateAddresses(target);
+    }
+
     public static void frontendAddresses(ElbV2FrontendManager frontends, LoadBalancer target,
                                          ClientVpc owner, List<String> addresses) {
         doReturn(addresses).when(frontends).addresses(target, owner);

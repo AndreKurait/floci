@@ -185,6 +185,17 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         }
     }
 
+    /** The private address of each interface of the load balancer, which it has from its creation on. */
+    List<String> privateAddresses(LoadBalancer balancer) {
+        List<String> interfaces = List.copyOf(balancer.getBackendNetworkInterfaceIds());
+        if (!enabled() || interfaces.isEmpty()) {
+            return List.of();
+        }
+        return ec2.describeNetworkInterfaces(AwsArnUtils.parse(balancer.getLoadBalancerArn()).accountId(),
+                        balancer.getRegion(), List.of(), Map.of("network-interface-id", interfaces))
+                .networkInterfaces().stream().map(NetworkInterface::getPrivateIpAddress).sorted().toList();
+    }
+
     List<String> frontendAddresses(LoadBalancer balancer, ClientVpc origin) {
         return frontendsEnabled() ? frontends.addresses(balancer, origin) : List.of();
     }
