@@ -861,7 +861,7 @@ The bridge remains disabled by default.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API` | `false` | Enable the managed public API bridge. |
-| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HOST` | _(none)_ | Exact IPv4 front door. Unset uses the container-reachable Floci endpoint. |
+| `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HOST` | _(none)_ | Exact IPv4 front door. Unset uses the container-reachable Floci endpoint. Outside a VPC the names in `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_HOSTS` resolve to it. |
 | `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HTTP_PORT` | `80` | HTTP port for an explicit front door. |
 | `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_UPSTREAM_HTTPS_PORT` | `443` | HTTPS port for an explicit front door. |
 | `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API_NATIVE_HTTPS` | `false` | Select the distinct enabled Floci TLS listener and bridge source admission. |

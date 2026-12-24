@@ -182,6 +182,35 @@ class EmbeddedDnsPublicAwsApiTest {
         }
     }
 
+    /** Whoever configures the front door has said where the peers are, so no upstream resolver has to know them. */
+    @Test
+    void outsideTheVpcADeclaredPeerIsAtTheConfiguredFrontDoor() {
+        String frontDoor = "172.18.0.2";
+        String outside = "172.17.0.20";
+        String callback = "callback.us-east-1.amazonaws.com";
+        List<String> peers = List.of("api.peer.example", callback);
+        EmbeddedDnsServer dns = server(true, List.of(), List.of(), VPC, peers, frontDoor);
+        for (String name : List.of("api.peer.example", "API.PEER.EXAMPLE", callback)) {
+            assertEquals(List.of(frontDoor), addresses(dns, name, outside));
+            assertEquals(Optional.of(DnsAnswer.noData()), dns.planQuery(name, outside, CONTROL, 28).answer());
+            assertEquals(Optional.of(frontDoor), dns.emulatorAddress(name, null), "as the target of a CNAME");
+            assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS), addresses(dns, name, CLIENT));
+            assertEquals(Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
+                    dns.emulatorAddress(name, VPC));
+        }
+        assertEquals(List.of(CONTROL), addresses(dns, "ec2.us-east-1.amazonaws.com", outside), "Floci serves it itself");
+        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM, dns.planQuery("child.api.peer.example", outside, CONTROL, 1));
+
+        DnsRecordSource records = name -> peers.contains(name)
+                ? Optional.of(DnsAnswer.records(List.of("198.51.100.7"), 30)) : Optional.empty();
+        EmbeddedDnsServer recorded = server(true, List.of(records), List.of(), VPC, peers, frontDoor);
+        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM, server(false, List.of(), List.of(), VPC, peers, frontDoor)
+                .planQuery("api.peer.example", outside, CONTROL, 1), "without the public API's routing");
+        for (String name : peers) {
+            assertEquals(List.of("198.51.100.7"), addresses(recorded, name, outside), "a record of its own comes first");
+        }
+    }
+
     @Test
     void declaredAwsDomainPeersPreserveOwnedAnswersAndDisabledRouting() {
         String name = "callback.staging.us-east-1.amazonaws.com";
@@ -265,14 +294,26 @@ class EmbeddedDnsPublicAwsApiTest {
 
             @Override
             public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
-                DnsAnswer answer = "entered.peer.example".equals(name)
-                        ? DnsAnswer.records(List.of("198.51.100.7"), 30) : DnsAnswer.nxDomain();
+                DnsAnswer answer = switch (name) {
+                    case "entered.peer.example" -> DnsAnswer.records(List.of("198.51.100.7"), 30);
+                    case "peer.example" -> DnsAnswer.noData();
+                    default -> DnsAnswer.nxDomain();
+                };
                 return Optional.of(answer.withAuthority("peer.example", soa, 60));
             }
         };
-        EmbeddedDnsServer dns = server(true, List.of(zone), List.of(), VPC,
-                List.of("api.peer.example", "entered.peer.example"));
+        List<String> peers = List.of("peer.example", "api.peer.example", "entered.peer.example");
+        EmbeddedDnsServer dns = server(true, List.of(zone), List.of(), VPC, peers);
         String outside = "172.17.0.20";
+        assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
+                addresses(dns, "peer.example", CLIENT), "the zone's own name, where it has only SOA and NS");
+        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM, dns.planQuery("peer.example", outside, CONTROL, 1));
+        assertEquals(List.of("172.18.0.2"), addresses(server(true, List.of(zone), List.of(), VPC, peers, "172.18.0.2"),
+                "peer.example", outside));
+        for (int type : List.of(16, 28)) {
+            assertEquals("peer.example", dns.planQuery("peer.example", outside, CONTROL, type)
+                    .answer().orElseThrow().authority().name(), "the zone itself says that it has no such record");
+        }
         assertEquals(List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
                 addresses(dns, "API.peer.example", CLIENT));
         assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM, dns.planQuery("API.peer.example", outside, CONTROL, 1));

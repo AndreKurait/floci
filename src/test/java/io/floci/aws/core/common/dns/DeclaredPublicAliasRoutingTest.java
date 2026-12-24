@@ -102,6 +102,10 @@ class DeclaredPublicAliasRoutingTest {
         EmbeddedDnsServer dns = new EmbeddedDnsServer(
                 List.of(), List.of(zone), List.of(), List.of(), true, List.of(HOST));
         assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM, dns.planQuery(HOST, "172.18.0.3", CONTROL, 1));
+        EmbeddedDnsServer withFrontDoor = new EmbeddedDnsServer(
+                List.of(), List.of(zone), List.of(), List.of(), true, List.of(HOST), "172.18.0.9");
+        assertEquals(List.of("172.18.0.9"),
+                withFrontDoor.planQuery(HOST, "172.18.0.3", CONTROL, 1).answer().orElseThrow().addresses());
         for (DnsAnswer invalid : List.of(DnsAnswer.refused(), DnsAnswer.noData(), DnsAnswer.nxDomain())) {
             assertEquals(invalid, server(true, invalid)
                     .resolvePublicAliasTarget(HOST, "lb.example", "ZOWNED", 1, null).orElseThrow());

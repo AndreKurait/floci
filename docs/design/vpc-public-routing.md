@@ -193,8 +193,12 @@ Additional explicitly named public hosts may use this same destination for
 known VPC clients. Exact names may contain underscores or a single label;
 literal IP addresses are not names. Exact names do not imply suffix or wildcard matches.
 Native DNS records and forwarding rules retain precedence. Outside a VPC, exact
-declared peers use owned DNS records or the configured upstream resolvers, including
-names beneath AWS domain suffixes. Broad AWS spoofing must not replace a declared
+declared peers use owned DNS records, including names beneath AWS domain suffixes.
+Without a record they resolve to the configured upstream address itself, so no
+other resolver has to know them; when no upstream address is configured, the
+upstream resolvers answer. A hosted zone that covers a declared peer without a
+record for it does not deny the peer, also not when the peer's name is the zone's own.
+Broad AWS spoofing must not replace a declared
 peer's address with the emulator's API listener. Other AWS names retain the
 usual emulator address. This configuration supplies a transport
 destination, not an implementation of any peer protocol or authorization.
@@ -207,8 +211,9 @@ checks. Undeclared aliases, literal address records, private-zone answers and
 failed alias lookups retain their existing behavior. This configured front-door
 handoff does not implement general native Application Load Balancer frontends.
 
-Outside a VPC, the same validated public alias uses the configured upstream DNS
-resolver to reach its declared front door. Alias ownership and canonical-zone
+Outside a VPC, the same validated public alias resolves to the configured
+upstream address, or through the upstream DNS resolver when none is configured, to
+reach its declared front door. Alias ownership and canonical-zone
 validation still run first. A refused, missing, ambiguous or unsupported alias
 does not fall through to upstream DNS. The internal routing hint survives public
 zone validation without changing DNS record contents. Literal records pointing

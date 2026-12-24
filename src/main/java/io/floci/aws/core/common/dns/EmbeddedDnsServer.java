@@ -189,6 +189,8 @@ public class EmbeddedDnsServer {
 
     private boolean publicAwsApi;
     private List<String> publicApiHosts = List.of();
+    /** The front door that serves the AWS API and the declared peers in Floci's place, if one is configured. */
+    private Optional<String> publicApiFrontDoor = Optional.empty();
     private PublicApiDnsResponse publicApiDnsResponse;
 
     EmbeddedDnsServer(List<String> suffixes) {
@@ -251,7 +253,7 @@ public class EmbeddedDnsServer {
         this.publicApiHosts = publicApiHosts.stream().map(EmbeddedDnsServer::publicEndpointHost).distinct().toList();
         if (publicAwsApi) {
             this.suffixes.addAll(TlsConfigSource.awsEndpointSuffixes());
-            publicApiDnsResponse = publicUpstream == null ? null : new PublicApiDnsResponse(publicUpstream);
+            useFrontDoor(Optional.ofNullable(publicUpstream));
         }
     }
 
@@ -414,13 +416,17 @@ public class EmbeddedDnsServer {
                     && config.network().vpcRouting().publicAwsApi();
             publicApiHosts = config.network().vpcRouting().publicAwsApiHosts().orElse(List.of()).stream()
                     .map(EmbeddedDnsServer::publicEndpointHost).distinct().toList();
-            publicApiDnsResponse = publicAwsApi ? config.network().vpcRouting().publicAwsApiUpstreamHost()
-                    .map(PublicApiDnsResponse::new).orElse(null) : null;
+            useFrontDoor(publicAwsApi ? config.network().vpcRouting().publicAwsApiUpstreamHost() : Optional.empty());
         }
         if (config.dns().spoofAwsEndpoints() && shouldWarnSpoofInvisibleToTls(true,
                 TlsConfigSource.tlsEnabledVisibleToTls(), TlsConfigSource.spoofAwsEndpointsVisibleToTls())) {
             LOG.warnv("floci.dns.spoof-aws-endpoints is set in application config but the TLS certificate only reads it from FLOCI_DNS_SPOOF_AWS_ENDPOINTS or -Dfloci.dns.spoof-aws-endpoints; https:// calls to {0} will fail the handshake until it is set there.", TlsConfigSource.awsEndpointSuffixes());
         }
+    }
+
+    private void useFrontDoor(Optional<String> address) {
+        publicApiFrontDoor = address;
+        publicApiDnsResponse = address.map(PublicApiDnsResponse::new).orElse(null);
     }
 
     private void listenForContainers(Vertx vertx, String address, boolean onDockerBridge) {
@@ -809,18 +815,29 @@ public class EmbeddedDnsServer {
         }
         boolean routed = routesPublicApi(origin, clientAddress) && isUsableOrigin(origin);
         if (!matchesSuffix(name)) {
-            return routed && isDeclaredPeer(name)
-                    ? Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS) : Optional.empty();
+            return declaredPeerAddress(name, routed);
         }
         if (routed && isAwsEndpointName(name)) {
             return Optional.of(routedApiAddress(name, origin, clientAddress));
         }
-        return getServerIp();
+        return routed ? getServerIp() : declaredPeerAddress(name, false).or(this::getServerIp);
     }
 
     /** Whether {@code name} is one of the public peers that are served outside Floci. */
     private boolean isDeclaredPeer(String name) {
         return publicAwsApi && publicApiHosts.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Where a client reaches the declared public peer {@code name}: at the routed public address with a VPC's routes,
+     * and without them at the front door itself. Empty for another name, and without a configured front door, where
+     * the upstream resolvers know the peer.
+     */
+    private Optional<String> declaredPeerAddress(String name, boolean routed) {
+        if (!isDeclaredPeer(name)) {
+            return Optional.empty();
+        }
+        return routed ? Optional.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS) : publicApiFrontDoor;
     }
 
     /**
@@ -1066,7 +1083,7 @@ public class EmbeddedDnsServer {
         boolean externalPeer = !routed && isDeclaredPeer(name);
         boolean emulatorAddress = matchesSuffix(name) && (type == 1 || type == 28) && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, listenerAddress, origin,
-                emulatorAddress, clientAddress).filter(answer -> !lacksDeclaredPeer(name, answer));
+                emulatorAddress, clientAddress).filter(answer -> !lacksDeclaredPeer(name, type, answer));
         if (emulatorAddress && stored.filter(answer -> yieldsToEmulator(name, answer)).isPresent()) {
             String address = routed && isAwsEndpointName(name)
                     ? routedApiAddress(name, origin, clientAddress) : listenerAddress;
@@ -1205,7 +1222,7 @@ public class EmbeddedDnsServer {
         boolean emulatorAddress = standardQuery && matchesSuffix(name) && (type == 1 || type == 28)
                 && !externalPeer && !authoritative;
         Optional<DnsAnswer> stored = resolveFromRecordSources(name, type, true, myIp, origin, emulatorAddress, clientAddress)
-                .filter(answer -> !lacksDeclaredPeer(name, answer));
+                .filter(answer -> !lacksDeclaredPeer(name, type, answer));
         Optional<DnsAnswer> emulatorName = externalPeer || authoritative ? Optional.empty() : resolveEmulatorName(name,
                 routedApi ? routedApiAddress(name, origin, clientAddress) : myIp, type);
         if (emulatorName.isPresent() && stored.isEmpty()) {
@@ -1235,24 +1252,25 @@ public class EmbeddedDnsServer {
         }
         QueryPlan upstream = publicApiDnsResponse != null && routed ? QueryPlan.ROUTED_UPSTREAM
                 : QueryPlan.UPSTREAM;
-        return resource
-                .or(() -> routed && isDeclaredPeer(name)
-                        ? Optional.of(type == 1 ? DnsAnswer.records(
-                                List.of(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS),
-                                DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData())
-                        : Optional.empty())
-                .or(() -> ReverseLookups.answer(name, type, origin == null ? defaultRegion : origin.region())
-                        .map(answer -> standardQuery ? answer : DnsAnswer.refused()))
-                .map(answer -> answer.upstream() ? upstream : QueryPlan.answering(answer))
+        // A validated alias to a peer outside a VPC leads to the peer, as its own name does.
+        return resource.filter(answer -> !answer.upstream())
+                .or(() -> declaredPeerAddress(name, routed).map(address -> type == 1
+                        ? DnsAnswer.records(List.of(address), DnsAnswer.DEFAULT_TTL_SECONDS) : DnsAnswer.noData()))
+                .or(() -> resource.isPresent() ? Optional.empty()
+                        : ReverseLookups.answer(name, type, origin == null ? defaultRegion : origin.region())
+                                .map(answer -> standardQuery ? answer : DnsAnswer.refused()))
+                .map(QueryPlan::answering)
                 .orElse(upstream);
     }
 
     /**
      * Whether a public zone covers a declared public peer's name but holds no record for it. The peer is served outside
-     * Floci, where nobody enters its record in the zone, so the zone does not deny the name.
+     * Floci, where nobody enters its record in the zone, so the zone does not deny the name. In a zone of that very
+     * name the name exists, for the SOA and NS records, and only the address is missing.
      */
-    private boolean lacksDeclaredPeer(String name, DnsAnswer stored) {
-        return stored.responseCode() == 3 && isDeclaredPeer(name);
+    private boolean lacksDeclaredPeer(String name, int type, DnsAnswer stored) {
+        boolean missing = stored.responseCode() == 3 || type == 1 && stored.responseCode() == 0 && stored.isEmpty();
+        return missing && isDeclaredPeer(name);
     }
 
     /**

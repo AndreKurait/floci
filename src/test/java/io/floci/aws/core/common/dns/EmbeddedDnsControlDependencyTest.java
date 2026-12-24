@@ -124,8 +124,9 @@ class EmbeddedDnsControlDependencyTest {
     @Test
     void unknownClientAndDefaultProviderKeepSyntheticPublicPath() {
         EmbeddedDnsServer server = publicServer(List.of(source(PEER)));
-        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM,
-                server.planQuery(HOST, "203.0.113.2", "172.18.0.1", 1));
+        DnsAnswer unknown = answer(server, HOST, "203.0.113.2", 1);
+        assertEquals(List.of(PEER), unknown.addresses(), "the configured front door, whoever asks");
+        assertEquals(DnsAnswer.DEFAULT_TTL_SECONDS, unknown.ttlSeconds());
         DnsClientVpcSource ordinary = client -> Optional.of(VPC);
         assertEquals(List.of("192.0.2.1"), answer(publicServer(List.of(ordinary)), HOST, GUEST, 1).addresses());
     }
