@@ -29,10 +29,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Shows every instance its own use of its own size. The kernel's {@code /proc/stat}, {@code /proc/loadavg} and
- * {@code /proc/meminfo} are those of the whole Docker host, so an agent on an instance would report what all containers
- * use as the instance's. Docker therefore lays files of its own over them when it creates an instance's container, and
- * one helper container, which runs {@code ec2-usage.c}, keeps the files of all instances current from their cgroups.
+ * Shows every instance its own use of its own size. The kernel's {@code /proc/stat}, {@code /proc/loadavg},
+ * {@code /proc/meminfo} and {@code /proc/swaps} are those of the whole Docker host, so an agent on an instance would
+ * report what all containers use as the instance's. Docker therefore lays files of its own over them when it creates an
+ * instance's container, and one helper container, which runs {@code ec2-usage.c}, keeps the files of all instances
+ * current from their cgroups.
  */
 @ApplicationScoped
 public class Ec2OwnUsage implements ContainerTeardown {
@@ -54,6 +55,8 @@ public class Ec2OwnUsage implements ContainerTeardown {
     /** The helper's container, where the Docker daemon finds its directory, and the size of the Docker host. */
     private record Helper(String container, String path, int cpus, long memoryKib) {}
 
+    private record Swap(String device, long kib) {}
+
     @Inject
     public Ec2OwnUsage(DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
                        EmulatorConfig config) {
@@ -68,15 +71,19 @@ public class Ec2OwnUsage implements ContainerTeardown {
      * host, and the kernel's file that it hides. Nothing where the Docker host cannot give an instance its own numbers.
      *
      * @param type what the container is limited to, or null for the whole Docker host
+     * @param swapDevice where the instance has a volume of {@code swapGib} for its swap space, if that is above 0
      */
-    synchronized Map<String, String> files(String instanceId, CatalogInstanceType type) {
+    synchronized Map<String, String> files(String instanceId, CatalogInstanceType type, String swapDevice,
+                                           int swapGib) {
         Helper running = helper();
         if (running == null) {
             return Map.of();
         }
         try {
-            byte[] unused = type == null ? unusedInstance(instanceId, running.cpus(), running.memoryKib())
-                    : unusedInstance(instanceId, type.vcpu, type.memoryMib * 1024L);
+            // The first page of a swap space holds its header.
+            Swap swap = swapGib > 0 ? new Swap(swapDevice, swapGib * 1024L * 1024 - 4) : null;
+            byte[] unused = type == null ? unusedInstance(instanceId, running.cpus(), running.memoryKib(), swap)
+                    : unusedInstance(instanceId, type.vcpu, type.memoryMib * 1024L, swap);
             RetryingTarCopier.copyArchive(docker, running.container(), DIRECTORY, instanceId, unused);
         } catch (RuntimeException e) {
             LOG.warnv("EC2 instance {0} sees the usage of the whole Docker host as its own: {1}", instanceId,
@@ -85,7 +92,7 @@ public class Ec2OwnUsage implements ContainerTeardown {
         }
         String directory = running.path() + "/" + instanceId;
         return Map.of(directory + "/stat", "/proc/stat", directory + "/loadavg", "/proc/loadavg",
-                directory + "/meminfo", "/proc/meminfo");
+                directory + "/meminfo", "/proc/meminfo", directory + "/swaps", "/proc/swaps");
     }
 
     /**
@@ -226,7 +233,7 @@ public class Ec2OwnUsage implements ContainerTeardown {
     }
 
     /** The files of an instance that has used nothing yet, which it reads until the helper finds its container. */
-    private static byte[] unusedInstance(String instanceId, int cpus, long memoryKib) {
+    private static byte[] unusedInstance(String instanceId, int cpus, long memoryKib, Swap swap) {
         StringBuilder stat = new StringBuilder("cpu  0 0 0 0 0 0 0 0 0 0\n");
         for (int cpu = 0; cpu < cpus; cpu++) {
             stat.append("cpu").append(cpu).append(" 0 0 0 0 0 0 0 0 0 0\n");
@@ -234,7 +241,14 @@ public class Ec2OwnUsage implements ContainerTeardown {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("stat", stat.toString());
         files.put("loadavg", "0.00 0.00 0.00 1/1 1\n");
-        files.put("meminfo", "MemTotal: %1$d kB\nMemFree: %1$d kB\nMemAvailable: %1$d kB\n".formatted(memoryKib));
+        files.put("meminfo", ("MemTotal: %1$d kB\nMemFree: %1$d kB\nMemAvailable: %1$d kB\nSwapTotal: %2$d kB\n"
+                + "SwapFree: %2$d kB\n").formatted(memoryKib, swap == null ? 0 : swap.kib()));
+        files.put("swaps", "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+                + (swap == null ? "" : "%-40spartition\t%d\t\t0\t\t-2\n".formatted(swap.device(), swap.kib())));
+        if (swap != null) {
+            // For the helper, which has the use from the container's cgroup.
+            files.put("swap", swap.device() + " " + swap.kib());
+        }
         ByteArrayOutputStream archive = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive)) {
             tar.putArchiveEntry(new TarArchiveEntry(instanceId + "/"));
