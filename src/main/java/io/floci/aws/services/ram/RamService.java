@@ -53,6 +53,9 @@ import java.util.regex.Pattern;
  * is used by GetResourceShares, ListResources, and ListPrincipals so filtering one operation
  * cannot leak metadata through another.
  *
+ * <p>A share that doesn't allow external principals takes only those of its owner's organization, and an account
+ * outside it neither sees nor uses what it shares, whatever principals it holds.
+ *
  * <p>Mutations remain owner-only, and a non-owner gets the same UnknownResourceException a
  * never-created ARN gets.
  */
@@ -138,6 +141,7 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
+        requireAllowed(principals, allowExternalPrincipals, owningAccountId);
         String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, RamResourceType.RESOURCE_SHARE.prefix() + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
                 arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals,
@@ -515,9 +519,38 @@ public class RamService implements StoredResourceArns {
             share = share.withName(name);
         }
         if (allowExternalPrincipals != null) {
+            requireAllowed(share.getPrincipals(), allowExternalPrincipals, callerAccountId);
             share = share.withAllowExternalPrincipals(allowExternalPrincipals);
         }
         return putForOwner(share);
+    }
+
+    /**
+     * Refuses a principal outside the owner's organization on a share that doesn't allow external principals, with
+     * the error the RAM user guide lists for it.
+     */
+    private void requireAllowed(List<String> principals, boolean allowExternalPrincipals, String ownerAccountId) {
+        for (String principal : principals) {
+            if (!allowExternalPrincipals && !isInOrganizationOf(ownerAccountId, principal)) {
+                throw new AwsException("InvalidParameterException", "Principal " + principal + " is not in your AWS "
+                        + "organization. You do not have permission to add external AWS accounts to a resource share.", 400);
+            }
+        }
+    }
+
+    /**
+     * Whether a principal is the owner's account or in its organization: an account, an IAM user or role by its
+     * account, the organization or one of its OUs. An owner in no organization has only its own account. A service
+     * principal takes a share that allows sharing with anyone, so it isn't, like a principal that can't be read.
+     */
+    private boolean isInOrganizationOf(String ownerAccountId, String principal) {
+        String accountId = AwsArnUtils.isArnFor(principal, "iam") ? AwsArnUtils.parse(principal).accountId() : principal;
+        if (ACCOUNT_ID_PRINCIPAL.matcher(accountId).matches()) {
+            return accountId.equals(ownerAccountId) || isMemberOfSameOrganization(ownerAccountId, accountId);
+        }
+        String[] resource = organizationResource(principal);
+        Organization organization = resource == null ? null : findOrganizationForCaller(ownerAccountId);
+        return organization != null && organization.getId().equals(resource[1]);
     }
 
     public ResourceShare associateResourceShare(String resourceShareArn, List<String> resourceArns,
@@ -528,6 +561,7 @@ public class RamService implements StoredResourceArns {
         // would also leave an invitation on record for a principal the stored share lost.
         synchronized (this) {
             ResourceShare share = requireOwnedShare(resourceShareArn, callerAccountId, region);
+            requireAllowed(principals, share.isAllowExternalPrincipals(), callerAccountId);
             ResourceShare updated = share.withPrincipalsAndResources(
                     mergeDistinct(share.getPrincipals(), principals),
                     mergeDistinct(share.getResourceArns(), resourceArns));
@@ -835,6 +869,7 @@ public class RamService implements StoredResourceArns {
                 .filter(share -> "ACTIVE".equals(share.getStatus()))
                 .filter(share -> ownerAccountId.equals(share.getOwningAccountId()))
                 .filter(share -> share.getResourceArns().contains(resourceArn))
+                .filter(share -> isOpenTo(share, callerAccountId))
                 .anyMatch(share -> share.getPrincipals().stream().anyMatch(principal -> {
                     if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
                         return isSharingWithOrganizationEnabled(ownerAccountId)
@@ -861,8 +896,17 @@ public class RamService implements StoredResourceArns {
         if (owned) {
             return false;
         }
-        return share.getPrincipals().stream()
+        return isOpenTo(share, callerAccountId) && share.getPrincipals().stream()
                 .anyMatch(principal -> isVisibleToPrincipal(share, principal, callerAccountId));
+    }
+
+    /**
+     * Whether the share's {@code allowExternalPrincipals} lets the account in at all. Asked at each use, as an account
+     * can leave the organization after it became a principal.
+     */
+    private boolean isOpenTo(ResourceShare share, String callerAccountId) {
+        return share.isAllowExternalPrincipals()
+                || isMemberOfSameOrganization(share.getOwningAccountId(), callerAccountId);
     }
 
     private boolean isConsumableShare(ResourceShare share, String callerAccountId,
@@ -899,16 +943,8 @@ public class RamService implements StoredResourceArns {
     }
 
     private boolean isOrganizationPrincipalVisible(String principal, String callerAccountId) {
-        if (organizationsService == null) {
-            return false;
-        }
-        String[] arn = principal.split(":", 6); // partition-literal[arn-split]: reads an organization principal in any published partition
-        // Any published partition: the organization id below is what ties the ARN to the caller's.
-        if (arn.length != 6 || AwsPartitions.find(arn[1]).isEmpty() || !"organizations".equals(arn[2])) {
-            return false;
-        }
-        String[] resource = arn[5].split("/");
-        if (resource.length < 2) {
+        String[] resource = organizationResource(principal);
+        if (resource == null) {
             return false;
         }
         Organization organization = findOrganizationForCaller(callerAccountId);
@@ -918,11 +954,8 @@ public class RamService implements StoredResourceArns {
         if (!organization.getId().equals(resource[1])) {
             return false;
         }
-        if (OrganizationsResourceType.ORGANIZATION.stem().equals(resource[0])) {
-            return resource.length == 2;
-        }
-        if (!OrganizationsResourceType.ORGANIZATIONAL_UNIT.stem().equals(resource[0]) || resource.length != 3) {
-            return false;
+        if (resource.length == 2) {
+            return true;
         }
         try {
             String path = organizationsService.organizationPath(callerAccountId, callerAccountId);
@@ -930,6 +963,21 @@ public class RamService implements StoredResourceArns {
         } catch (AwsException e) {
             return false;
         }
+    }
+
+    /**
+     * {@code organization/<id>} or {@code ou/<id>/<ou id>} of an organization principal's ARN, by its parts; null for
+     * any other principal. In any published partition, as the organization id is what ties the ARN to an account's.
+     */
+    private static String[] organizationResource(String principal) {
+        String[] arn = principal.split(":", 6); // partition-literal[arn-split]: reads an organization principal in any published partition
+        if (arn.length != 6 || AwsPartitions.find(arn[1]).isEmpty() || !"organizations".equals(arn[2])) {
+            return null;
+        }
+        String[] resource = arn[5].split("/");
+        boolean known = OrganizationsResourceType.ORGANIZATION.stem().equals(resource[0]) && resource.length == 2
+                || OrganizationsResourceType.ORGANIZATIONAL_UNIT.stem().equals(resource[0]) && resource.length == 3;
+        return known ? resource : null;
     }
 
     private boolean isMemberOfSameOrganization(String ownerAccountId, String callerAccountId) {

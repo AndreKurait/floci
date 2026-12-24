@@ -2,6 +2,7 @@ package io.floci.aws.services.ram;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -339,6 +340,30 @@ class RamIntegrationTest {
 
         assertShareVisibility(ouShareArn, member, true);
         assertShareVisibility(ouShareArn, "666666666666", false);
+
+        String internal = "{\"name\":\"organization-only-share\",\"allowExternalPrincipals\":false,\"principals\":[%s]}";
+        String internalArn = ram(owner, "/createresourceshare", internal.formatted("\"" + member + "\",\"" + ouArn + "\""))
+                .statusCode(200).extract().path("resourceShare.resourceShareArn");
+        assertShareVisibility(internalArn, member, true);
+        String outsider = "\"666666666666\"";
+        assertNotInOrganization(ram(owner, "/createresourceshare", internal.formatted(outsider)));
+        assertNotInOrganization(ram(owner, "/associateresourceshare",
+                "{\"resourceShareArn\":\"" + internalArn + "\",\"principals\":[" + outsider + "]}"));
+        ram(owner, "/associateresourceshare",
+                "{\"resourceShareArn\":\"" + shareArn + "\",\"principals\":[" + outsider + "]}").statusCode(200);
+        assertNotInOrganization(ram(owner, "/updateresourceshare",
+                "{\"resourceShareArn\":\"" + shareArn + "\",\"allowExternalPrincipals\":false}"));
+    }
+
+    private static ValidatableResponse ram(String accountId, String path, String body) {
+        return given().contentType("application/json").header("Authorization", authFor(accountId)).body(body)
+                .when().post(path).then();
+    }
+
+    private static void assertNotInOrganization(ValidatableResponse refused) {
+        refused.statusCode(400).body("__type", equalTo("InvalidParameterException")).body("message", equalTo(
+                "Principal 666666666666 is not in your AWS organization. You do not have permission to add external AWS "
+                        + "accounts to a resource share."));
     }
 
     private static void assertShareVisibility(String shareArn, String caller, boolean visible) {

@@ -20,7 +20,7 @@ below for what's simplified.
 | `CreateResourceShare` | Creates a resource share with the given name, principals, and resource ARNs (`POST /createresourceshare`) |
 | `GetResourceShares` | Lists resource shares visible to the caller, `SELF` owned or `OTHER-ACCOUNTS` shared in (`POST /getresourceshares`) |
 | `DeleteResourceShare` | Marks a share `DELETED`, a soft delete matching real AWS's async-then-terminal status (`DELETE /deleteresourceshare`) |
-| `UpdateResourceShare` | Renames a share and/or toggles `allowExternalPrincipals` (`POST /updateresourceshare`) |
+| `UpdateResourceShare` | Renames a share and/or toggles `allowExternalPrincipals`, which can't be turned off while the share has a principal outside the organization (`POST /updateresourceshare`) |
 | `AssociateResourceShare` | Adds resource ARNs and/or principals to an existing share (`POST /associateresourceshare`) |
 | `DisassociateResourceShare` | Removes resource ARNs and/or principals from a share (`POST /disassociateresourceshare`) |
 | `GetResourceShareAssociations` | Lists active resource or principal associations for shares owned by the caller, with entity, share ARN, status, and pagination filters (`POST /getresourceshareassociations`) |
@@ -65,7 +65,8 @@ A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFo
 [`AWS::RAM::ResourceAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ram-resourceassociation.html) and
 [`AWS::RAM::PrincipalAssociation`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ram-principalassociation.html).
 
-- `AllowExternalPrincipals` is true when the template leaves it out, the default AWS documents.
+- `AllowExternalPrincipals` is true when the template leaves it out, the default AWS documents. When it is false, a
+  principal outside the organization fails the share, or its `AWS::RAM::PrincipalAssociation`.
 - An update changes the share where it is. Principals and resources that the template listed and no longer lists are
   taken off the share before new ones are added; those that association resources or API calls added stay. A failed
   update puts back what the share had.
@@ -103,6 +104,15 @@ A stack makes [`AWS::RAM::ResourceShare`](https://docs.aws.amazon.com/AWSCloudFo
   is deleted. `GetResourceShareInvitations` only returns invitations the caller received, not
   ones it sent, matching the API reference ("invitations that you have received"). A
   syntactically invalid ARN passed to any of the three fails with `MalformedArnException`.
+- With `allowExternalPrincipals` false, `CreateResourceShare` and `AssociateResourceShare` refuse a principal outside the
+  owner's organization, and `UpdateResourceShare` refuses to turn it off while the share has one, with
+  [`InvalidParameterException`](https://docs.aws.amazon.com/ram/latest/userguide/tshoot-sharing-outside-org.html).
+  Inside are the organization's accounts, their IAM users and roles, the organization and its OUs; an owner in no
+  organization has only its own account. Such a share takes no service principal, as AWS has you
+  [allow sharing with anyone](https://docs.aws.amazon.com/ram/latest/userguide/getting-started-terms-and-concepts.html)
+  for one. An account outside the organization neither sees the share nor uses its resources, also when it left the
+  organization later or the share was stored by a Floci version that didn't check its principals; turn
+  `allowExternalPrincipals` on to share with it.
 - Mutations are owner-only: a caller that is not the share's owning account gets
   `UnknownResourceException`, the same error an unknown ARN gets, since AWS resolves a share
   ARN within the caller's own account. Visibility above is unaffected.

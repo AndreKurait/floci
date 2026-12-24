@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.ram.model.ResourceShare;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociationType;
 
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -28,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationRamIntegrationTest {
 
     private static final String SUBNET = "arn:aws:ec2:us-east-1:000000000000:subnet/subnet-";
+    /** Principals that are not outside the organization of the stack's account, which has none: its own roles. */
+    private static final String ROLE = "arn:aws:iam::000000000000:role/";
     private static final String KEPT = """
             {"Resources": {"Kept": {"Type": "AWS::SQS::Queue"}}}""";
 
@@ -48,25 +51,34 @@ class CloudFormationRamIntegrationTest {
 
     @Test
     void aShareAndItsAssociationsFollowTheTemplate() {
-        Stack created = stack.create(template("old", listed("111111111111", "one"), "333333333333", ""));
+        Stack created = stack.create(template("old", listed("111111111111", "one"), ROLE + "old", ""));
         String share = output(created, "Share");
         assertEquals(share, output(created, "Arn"));
         assertEquals(share + "|" + SUBNET + "own", output(created, "Resource"));
-        assertEquals(share + "|333333333333", output(created, "Principal"));
+        assertEquals(share + "|" + ROLE + "old", output(created, "Principal"));
         assertEquals("ACTIVE", output(created, "Status"));
-        assertShare(share, "old", true, Set.of("111111111111", "333333333333"), Set.of("one", "own"));
+        assertShare(share, "old", true, Set.of("111111111111", ROLE + "old"), Set.of("one", "own"));
 
-        stack.update(template("new", listed("222222222222", "two"), "444444444444",
+        stack.update(template("new", listed(ROLE + "two", "two"), ROLE + "new",
                 CfnStackWaits.failingResourceAfter("Principal")), "UPDATE_ROLLBACK_COMPLETE");
-        assertShare(share, "old", true, Set.of("111111111111", "333333333333"), Set.of("one", "own"));
+        assertShare(share, "old", true, Set.of("111111111111", ROLE + "old"), Set.of("one", "own"));
 
-        Stack updated = stack.update(template("new", listed("222222222222", "two"), "444444444444", ""),
+        Stack updated = stack.update(template("new", listed(ROLE + "two", "two"), ROLE + "new", ""),
                 "UPDATE_COMPLETE");
-        assertEquals(share + "|444444444444", output(updated, "Principal"));
-        assertShare(share, "new", false, Set.of("222222222222", "444444444444"), Set.of("two", "own"));
+        assertEquals(share + "|" + ROLE + "new", output(updated, "Principal"));
+        assertShare(share, "new", false, Set.of(ROLE + "two", ROLE + "new"), Set.of("two", "own"));
 
-        stack.update(template("new", "", "444444444444", ""), "UPDATE_COMPLETE");
-        assertShare(share, "new", false, Set.of("444444444444"), Set.of("own"));
+        stack.update(template("new", "", ROLE + "new", ""), "UPDATE_COMPLETE");
+        assertShare(share, "new", false, Set.of(ROLE + "new"), Set.of("own"));
+
+        // The share allows no external principals now, for its own principals and for an association.
+        for (String template : List.of(template("new", listed("222222222222", "two"), ROLE + "new", ""),
+                template("new", "", "222222222222", ""))) {
+            stack.update(template, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack.name()),
+                    containsString("Principal 222222222222 is not in your AWS organization"));
+            assertShare(share, "new", false, Set.of(ROLE + "new"), Set.of("own"));
+        }
 
         stack.update(KEPT, "UPDATE_COMPLETE");
         assertEquals("DELETED", held(share).statusAsString());

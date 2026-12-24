@@ -1193,7 +1193,7 @@
   "ResourceShare": {
     "type": "AWS::RAM::ResourceShare",
     "a": {"Name": "one-{S}", "AllowExternalPrincipals": true, "Principals": ["111122223333"], "ResourceArns": ["arn:aws:ec2:us-east-1:000000000000:subnet/@{SubnetA}"], "PermissionArns": ["arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"Name": "two-{S}", "AllowExternalPrincipals": false, "Principals": ["444455556666"], "ResourceArns": ["arn:aws:ec2:us-east-1:000000000000:subnet/@{SubnetB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "b": {"Name": "two-{S}", "AllowExternalPrincipals": false, "Principals": ["arn:aws:iam::000000000000:role/two"], "ResourceArns": ["arn:aws:ec2:us-east-1:000000000000:subnet/@{SubnetB}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "VpcLinkV1": {
     "type": "AWS::ApiGateway::VpcLink",
