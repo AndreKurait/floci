@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
@@ -154,8 +155,9 @@ public final class ResourcePolicyProviders {
      * ({@link ResourcePolicyProvider#grantees}), on a resource whose grants allow their grantees
      * ({@link ResourcePolicyRequirements#grantsAllow}), or on none where the request names its grant itself. A grant
      * names its grantee as a policy names a principal, so the caller is matched against the grantees as a policy's
-     * {@code Principal} would match it: a grant naming the caller is {@link ResourcePolicyDecision#GRANT}, and one
-     * naming only the caller's account delegates to the account's IAM policies, as such a policy does. An explicit
+     * {@code Principal} would match it: a grant naming the caller is {@link ResourcePolicyDecision#GRANT}, one naming
+     * the caller's session itself {@link ResourcePolicyDecision#GRANT_TO_SESSION}, and one naming only the caller's
+     * account delegates to the account's IAM policies, as such a policy does. An explicit
      * Deny in the resource's policy is left as it is, which no grant overrides. So is a policy naming an IAM user of
      * the resource's own account, which allows it past its permissions boundary, as a grant does not. A setting a
      * provider keeps on the resource that refuses the caller's account ({@link ResourcePolicyProvider#refuses}) is an
@@ -207,8 +209,13 @@ public final class ResourcePolicyProviders {
         }
         ResourcePolicyDecision granted = switch (evaluator.evaluateResourcePolicyFor(
                 List.of(granteesAllowed(grantees, action, resourceArn)), principal, action, resourceArn, context)) {
-            case ALLOW, ALLOW_DIRECT -> decision == ResourcePolicyDecision.ALLOW_DIRECT
-                    && sameAccount(principal, resourceArn) ? decision : ResourcePolicyDecision.GRANT;
+            case ALLOW, ALLOW_DIRECT -> {
+                if (decision == ResourcePolicyDecision.ALLOW_DIRECT && sameAccount(principal, resourceArn)) {
+                    yield decision;
+                }
+                yield namesSession(grantees, principal)
+                        ? ResourcePolicyDecision.GRANT_TO_SESSION : ResourcePolicyDecision.GRANT;
+            }
             case ALLOW_ACCOUNT -> decision == ResourcePolicyDecision.NEUTRAL
                     || decision == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW
                     ? ResourcePolicyDecision.ALLOW_ACCOUNT : decision;
@@ -248,7 +255,14 @@ public final class ResourcePolicyProviders {
     /** Whether {@code decision} allows the request on the resource's side. */
     private static boolean allows(ResourcePolicyDecision decision) {
         return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
-                || decision == ResourcePolicyDecision.ALLOW_ACCOUNT || decision == ResourcePolicyDecision.GRANT;
+                || decision == ResourcePolicyDecision.ALLOW_ACCOUNT || decision.isGrant();
+    }
+
+    /** Whether {@code principal} is a session that {@code grantees} name by its own ARN, not only by its role's. */
+    private static boolean namesSession(List<String> grantees, RequestPrincipal principal) {
+        return AwsArnUtils.isArn(principal.arn())
+                && AwsArnShapes.isSessionPrincipal(AwsArnUtils.parse(principal.arn()))
+                && grantees.contains(principal.arn());
     }
 
     /** Whether {@code principal} is of the account {@code resourceArn} is in. */

@@ -348,6 +348,35 @@ class IamPolicyEvaluatorTest {
     }
 
     @Test
+    void aKmsGrantToTheSessionItselfPassesTheImplicitDeniesThatLimitOneToItsRole() {
+        // IAM User Guide, "Session policies", on a policy that names the session: "The resource-based policy
+        // permissions are not limited by the session policy", and "a permissions boundary does not limit permissions
+        // granted by a resource-based policy that specifies the ARN of the resulting session".
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        String objectsOnly = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}";
+        String deny = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Action\":\"kms:GenerateDataKey\",\"Resource\":\"*\"}]}";
+        List<CallerContext> limited = List.of(new CallerContext(List.of(objectsOnly), objectsOnly, null),
+                new CallerContext(List.of(objectsOnly), null, objectsOnly));
+        List<CallerContext> denied = List.of(new CallerContext(List.of(deny), null, null),
+                new CallerContext(List.of(), deny, null), new CallerContext(List.of(), null, deny));
+        for (ResourceAccountRelationship relationship : ResourceAccountRelationship.values()) {
+            for (CallerContext session : limited) {
+                assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(session,
+                        ResourcePolicyDecision.GRANT_TO_SESSION, relationship, "kms:GenerateDataKey", key, null));
+                assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(session,
+                        ResourcePolicyDecision.GRANT, relationship, "kms:GenerateDataKey", key, null));
+            }
+            for (CallerContext session : denied) {
+                assertEquals(IamPolicyEvaluator.Outcome.EXPLICIT_DENY, evaluator.explain(session,
+                        ResourcePolicyDecision.GRANT_TO_SESSION, relationship, "kms:GenerateDataKey", key, null)
+                        .refusal().outcome());
+            }
+        }
+    }
+
+    @Test
     void aGrantToTheCallersAccountIsTheOwnersHalfOfACrossAccountGrant() {
         assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of(ALLOW_ALL)),
                 ResourcePolicyDecision.ALLOW_ACCOUNT, ResourceAccountRelationship.CROSS_ACCOUNT,
