@@ -90,7 +90,7 @@ class CodeDeployRestartTest {
                 {"Resources":[{"fn":{"Properties":{"Name":"fn","Alias":"live","CurrentVersion":"1","TargetVersion":"2"}}}]}
                 """), null);
         stopFirst = () -> stopAndAwait(first.service, id);
-        await().until(() -> !events(first.service, id).isEmpty());
+        await().until(() -> storedEvents(id).contains("AllowTraffic:InProgress"));
 
         Floci second = restart();
 
@@ -249,7 +249,7 @@ class CodeDeployRestartTest {
                 "LoadBalancerInfo":{"ContainerName":"app","ContainerPort":80}}}}],"Hooks":[{"%s":"hook"}]}
                 """.formatted(hook)), null);
         stopFirst = () -> stopAndAwait(first.service, id);
-        await().until(() -> events(first.service, id).contains(hook + ":InProgress"));
+        await().until(() -> storedEvents(id).contains(hook + ":InProgress"));
         return id;
     }
 
@@ -290,6 +290,14 @@ class CodeDeployRestartTest {
                 .map(event -> event.get("lifecycleEventName") + ":" + event.get("status")).toList();
     }
 
+    /**
+     * The events that a restart would find now. The running deployment shows an event a moment before it is stored, so
+     * a restart made on that could miss it.
+     */
+    private List<String> storedEvents(String id) {
+        return events(copied("first", "look-" + storages.size()).service, id);
+    }
+
     private static Map<String, Object> appSpec(String content) {
         return Map.of("revisionType", "AppSpecContent", "appSpecContent", Map.of("content", content));
     }
@@ -309,6 +317,14 @@ class CodeDeployRestartTest {
     }
 
     private Floci started(String from, String to, Consumer<Floci> beforeItStarts) {
+        Floci floci = copied(from, to);
+        beforeItStarts.accept(floci);
+        floci.service.endInterruptedDeployments();
+        return floci;
+    }
+
+    /** Floci over a copy of the files, before it ends the deployments that were interrupted. */
+    private Floci copied(String from, String to) {
         Path copy = directory.resolve(to);
         try (Stream<Path> files = Files.list(directory.resolve(from))) {
             Files.createDirectories(copy);
@@ -318,10 +334,7 @@ class CodeDeployRestartTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        Floci floci = new Floci(copy);
-        beforeItStarts.accept(floci);
-        floci.service.endInterruptedDeployments();
-        return floci;
+        return new Floci(copy);
     }
 
     private final class Floci {
