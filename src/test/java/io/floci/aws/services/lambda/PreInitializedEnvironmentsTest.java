@@ -74,6 +74,7 @@ class PreInitializedEnvironmentsTest {
         when(lambda.preInitializedFunctions()).thenReturn(Optional.of(List.of(functions)));
         when(launcher.isAlive(any())).thenReturn(true);
         pool = new WarmPool(new EnvironmentKeyCheckedLauncher(launcher, keys), config, clock);
+        pool.evictions = Runnable::run;
     }
 
     private static LambdaFunction function(String name) {

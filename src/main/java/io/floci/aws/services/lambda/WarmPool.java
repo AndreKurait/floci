@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
@@ -126,6 +127,8 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     private final Object capLock = new Object();
     private final ScheduledExecutorService evictionScheduler = Executors.newSingleThreadScheduledExecutor(
             r -> { Thread t = new Thread(r, "warm-pool-evictor"); t.setDaemon(true); return t; });
+    /** Stops what the pool has no room for: the call that has just ended does not wait with its answer. */
+    Executor evictions = task -> Thread.ofVirtual().name("warm-pool-evict").start(task);
 
     private static final class LifecycleState {
         private boolean draining;
@@ -1015,7 +1018,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         for (ContainerHandle victim : evicted) {
             LOG.infov("Warm pool global cap {0} reached; stopping least-recently-used container {1} for function {2}",
                     maxIdleTotal, victim.getContainerId(), victim.getFunctionName());
-            stopQuietly(victim);
+            evictions.execute(() -> stopQuietly(victim));
         }
         if (stale) {
             LOG.debugv("Pool was invalidated while container {0} was busy; stopping it",
@@ -1025,7 +1028,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             LOG.debugv("Released container back to pool for function: {0}", handle.getFunctionName());
         } else {
             LOG.debugv("Pool full for function {0}, stopping excess container", handle.getFunctionName());
-            stopQuietly(handle);
+            evictions.execute(() -> stopQuietly(handle));
         }
     }
 
