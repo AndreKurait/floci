@@ -51,7 +51,6 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
-import io.floci.aws.services.s3.S3Service;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
@@ -124,7 +123,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     VpcResources vpcResources;
     /** The RDB files SnapshotArns name; set by CDI. */
     @Inject
-    S3Service s3Service;
+    SnapshotSeedFiles seedFiles;
     private final AccountAwareStorageBackend<ElastiCacheSnapshot> snapshots;
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
@@ -2046,7 +2045,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     + ".", 400);
         }
         String snapshotArn = request.snapshotArns().getFirst();
-        return new SnapshotSeed(snapshotArn, readRdbFromS3(snapshotArn));
+        return new SnapshotSeed(snapshotArn, readRdbFromS3(snapshotArn, regionResolver.getRegion()));
     }
 
     /**
@@ -2067,22 +2066,23 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                     + request.replicationGroupId() + " must name one RDB file, not " + snapshotArns.size() + ".", 400);
         }
         String snapshotArn = snapshotArns.getFirst();
-        return createReplicationGroup(request, new SnapshotSeed(snapshotArn, readRdbFromS3(snapshotArn)));
+        return createReplicationGroup(request, new SnapshotSeed(snapshotArn,
+                readRdbFromS3(snapshotArn, request.region())));
     }
 
     /**
-     * The RDB file an S3 object ARN names, base64 encoded like the archives of floci's own snapshots.
-     * An ARN that is not an S3 object ARN, a bucket or a key that does not exist and an empty file are all
-     * refused before anything is created.
+     * The RDB file an S3 object ARN names, base64 encoded like the archives of floci's own snapshots, read for a
+     * cache in {@code region}. An ARN that is not an S3 object ARN, a bucket or a key that does not exist, a file
+     * whose bucket does not let ElastiCache read it and an empty one are all refused before anything is created.
      */
-    private String readRdbFromS3(String snapshotArn) {
+    private String readRdbFromS3(String snapshotArn, String region) {
         AwsArnUtils.S3ObjectRef object = AwsArnUtils.parseS3ObjectArn(snapshotArn);
         if (object == null || object.key().contains(",")) {
             throw new AwsException("InvalidARN", "The ARN " + snapshotArn + " is not a valid S3 object ARN.", 400);
         }
         byte[] data;
         try {
-            data = s3Service.getObject(object.bucket(), object.key()).getData();
+            data = seedFiles.read(object.bucket(), object.key(), region);
         } catch (AwsException e) {
             if ("NoSuchBucket".equals(e.getErrorCode()) || "NoSuchKey".equals(e.getErrorCode())) {
                 throw new AwsException("InvalidARN", "The ARN " + snapshotArn

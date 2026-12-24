@@ -481,6 +481,14 @@ must be one of that group's members. `CreateSnapshot` keeps its `Tags`, which
 snapshot's ARN. `DescribeSnapshots` returns snapshots in name order, `MaxRecords` (20 to 50, default
 50) at a time, with a `Marker` for the next page.
 
+`SnapshotArns` seeds a cluster-mode-disabled group or a standalone cluster with one RDB file of S3. With IAM
+enforcement on, the file is read as ElastiCache reads it, as `<region>.elasticache-snapshot.amazonaws.com` for the
+cache's Region: the bucket's policy has to allow that principal `s3:GetObject`, `s3:ListBucket` and `s3:GetBucketAcl`,
+and the policy of the KMS key of an SSE-KMS file `kms:Decrypt`, as
+[Tutorial: Seeding a new node-based cluster with an externally created backup](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/backups-seeding-redis.html)
+gives the grants. A file it may not read fails the create with `InvalidSnapshotState` before anything is created. With
+enforcement off, which is the default, any file is read.
+
 Snapshots outlive the cache they were taken from, as on AWS. They are taken of cluster-mode-disabled
 replication groups and of standalone Redis and Valkey cache clusters. A cluster-mode-enabled group and
 a cache without a running backend are refused, as is seeding a cluster-mode-enabled group. A Memcached
