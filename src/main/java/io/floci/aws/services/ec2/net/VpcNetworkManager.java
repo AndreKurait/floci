@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateNetworkCmd;
 import com.github.dockerjava.api.command.CreateNetworkResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.DockerObjectAccessor;
@@ -121,6 +122,9 @@ public class VpcNetworkManager implements AccountPurgeable {
      * past it the network, gateway and broadcast addresses are most of the block.
      */
     static final int MAX_ALLOCATABLE_PREFIX = 28;
+
+    /** The range of an isolated VPC's bridge when Floci chooses it, as large as the smaller of Docker's own default pools. */
+    private static final int TRANSPORT_PREFIX = 20;
 
     private final EmulatorConfig config;
     private final DockerClient dockerClient;
@@ -384,7 +388,8 @@ public class VpcNetworkManager implements AccountPurgeable {
             effective = declared.orElseThrow();
         }
         else {
-            effective = allocateFromFallbackPool(accountId, region, vpcId, declared.map(Cidr4::prefix).orElse(null));
+            effective = allocateFromFallbackPool(accountId, region, vpcId, declared.map(Cidr4::prefix).orElse(null),
+                    List.of());
             if (effective == null) {
                 LOG.warnv("VPC {0} in {1}: declared CIDR {2} is unusable ({3}) and the fallback pool {4} "
                                 + "is exhausted. This VPC gets no Docker network; its instances keep "
@@ -526,7 +531,8 @@ public class VpcNetworkManager implements AccountPurgeable {
         return null;
     }
 
-    private Cidr4 allocateFromFallbackPool(String accountId, String region, String vpcId, Integer declaredPrefix) {
+    private Cidr4 allocateFromFallbackPool(String accountId, String region, String vpcId, Integer declaredPrefix,
+                                           Collection<Cidr4> refused) {
         EmulatorConfig.VpcNetworksConfig cfg = config.services().ec2().vpcNetworks();
         Optional<Cidr4> pool = Cidr4.parse(cfg.fallbackPool());
         if (pool.isEmpty() || !pool.get().isRfc1918()) {
@@ -541,6 +547,7 @@ public class VpcNetworkManager implements AccountPurgeable {
             prefix = Math.min(declaredPrefix, MAX_ALLOCATABLE_PREFIX);
         }
         List<Cidr4> taken = new ArrayList<>(dockerNetworkSubnets(accountId, region, vpcId));
+        taken.addAll(refused);
         bindings.values().stream().map(b -> b.effective).filter(c -> c != null).forEach(taken::add);
         return allocateSubBlock(pool.get(), prefix, taken);
     }
@@ -1731,28 +1738,13 @@ public class VpcNetworkManager implements AccountPurgeable {
                 }
             }
             try {
-                CreateNetworkCmd create = dockerClient.createNetworkCmd()
-                        .withName(vpc.networkName)
-                        .withDriver(config.services().ec2().vpcNetworks().driver())
-                        .withInternal(config.services().ec2().vpcNetworks().internal())
-                        .withLabels(networkLabels(vpc));
                 if (isolatesAddressSpaces()) {
-                    create.withEnableIpv6(false).withOptions(Map.of(
-                            "com.docker.network.enable_ipv4", "true",
-                            "com.docker.network.bridge.enable_icc", "true",
-                            "com.docker.network.bridge.enable_ip_masquerade", "false"));
+                    validateNativeNetwork(vpc, createNativeNetwork(vpc));
                 } else {
-                    create.withIpam(new Network.Ipam().withConfig(
-                            new Network.Ipam.Config().withSubnet(vpc.effective.toString())));
+                    createNetwork(vpc, vpc.effective);
                 }
-                CreateNetworkResponse response = create.exec();
                 // Its containers' first connections to Floci's bridge-side listeners need no read of Docker's networks.
                 registerOwner(vpc, DockerNetworkSubnets.PROCESS.registerCreated(dockerClient, vpc.networkName));
-                if (isolatesAddressSpaces()) {
-                    vpc.createdNetworkId = response == null ? null : response.getId();
-                    validateNativeNetwork(vpc,
-                            dockerClient.inspectNetworkCmd().withNetworkId(vpc.networkName).exec());
-                }
                 vpc.created = true;
                 attachCurrentContainer(vpc, null);
                 LOG.infov("Created Docker network {0} for VPC {1} ({2}){3}",
@@ -1771,6 +1763,71 @@ public class VpcNetworkManager implements AccountPurgeable {
                 return null;
             }
         }
+    }
+
+    /**
+     * Creates the bridge of a VPC with an address space of its own. Docker chooses the range of the bridge, from its
+     * default address pools. Those it has without any configuration hold 172.31.0.0/16, the range of every default VPC,
+     * and end after thirty networks. A bridge that would get the VPC's own range, or none at all, takes a block of the
+     * fallback pool instead, which lies outside them.
+     */
+    private Network createNativeNetwork(VpcBinding vpc) {
+        String refusal;
+        try {
+            Network chosen = createAndInspect(vpc, null);
+            if (ipamSubnets(chosen).stream().noneMatch(vpc.effective::overlaps)) {
+                return chosen;
+            }
+            dockerClient.removeNetworkCmd(chosen.getId()).exec();
+            refusal = "Docker chose " + ipamSubnets(chosen) + ", which overlaps the VPC's own range";
+        } catch (DockerException noPoolLeft) {
+            refusal = noPoolLeft.getMessage();
+        }
+        List<Cidr4> refused = new ArrayList<>();
+        while (true) {
+            Cidr4 block = allocateFromFallbackPool(vpc.accountId, vpc.region, vpc.vpcId, TRANSPORT_PREFIX, refused);
+            if (block == null) {
+                throw new IllegalStateException(refusal + "; the fallback pool has no free range either");
+            }
+            try {
+                Network created = createAndInspect(vpc, block);
+                LOG.infov("The Docker network of VPC {0} ({1}) takes {2} from the fallback pool: {3}",
+                        vpc.vpcId, vpc.effective, block, refusal);
+                return created;
+            } catch (DockerException failure) {
+                // Another network may have got the block since Docker listed its networks; any other failure would repeat.
+                if (!String.valueOf(failure.getMessage()).contains("overlaps")) {
+                    throw failure;
+                }
+                refused.add(block);
+            }
+        }
+    }
+
+    private Network createAndInspect(VpcBinding vpc, Cidr4 range) {
+        vpc.createdNetworkId = null;
+        CreateNetworkResponse response = createNetwork(vpc, range);
+        vpc.createdNetworkId = response == null ? null : response.getId();
+        return dockerClient.inspectNetworkCmd().withNetworkId(vpc.networkName).exec();
+    }
+
+    /** One create call; a null {@code range} leaves the range to Docker. */
+    private CreateNetworkResponse createNetwork(VpcBinding vpc, Cidr4 range) {
+        CreateNetworkCmd create = dockerClient.createNetworkCmd()
+                .withName(vpc.networkName)
+                .withDriver(config.services().ec2().vpcNetworks().driver())
+                .withInternal(config.services().ec2().vpcNetworks().internal())
+                .withLabels(networkLabels(vpc));
+        if (isolatesAddressSpaces()) {
+            create.withEnableIpv6(false).withOptions(Map.of(
+                    "com.docker.network.enable_ipv4", "true",
+                    "com.docker.network.bridge.enable_icc", "true",
+                    "com.docker.network.bridge.enable_ip_masquerade", "false"));
+        }
+        if (range != null) {
+            create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(range.toString())));
+        }
+        return create.exec();
     }
 
     private void attachCurrentContainer(VpcBinding vpc, Network network) {

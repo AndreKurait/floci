@@ -330,10 +330,11 @@ The mode requires protected namespaces, faithful private addresses and
 `vpc-networks.internal=false`. Namespace filters own isolation: Docker internal
 bridges reject addresses outside their transport pool. It refuses overlap with
 the selected Docker transport, foreign helpers and incompatible retained
-bridges. Docker's configured default address pools must have capacity for the
-selected VPCs; the emulator does not modify daemon address pools or host
-firewall rules. IPv6 is disabled and no temporary transport address remains on
-the native interface before workload admission.
+bridges. When Docker's default address pools have no range left, or offer the
+VPC's own, the bridge takes one from the `fallback-pool` of the VPC networks;
+the emulator does not modify daemon address pools or host firewall rules. IPv6
+is disabled and no temporary transport address remains on the native interface
+before workload admission.
 
 `ElbOverlappingVpcPacketIntegrationTest` repeats the protected frontend and NAT
 cases with this mode enabled. Its Lambda caller and backend belong to different

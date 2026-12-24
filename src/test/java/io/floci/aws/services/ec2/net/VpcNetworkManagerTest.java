@@ -55,7 +55,9 @@ import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -84,6 +86,7 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -436,6 +439,128 @@ class VpcNetworkManagerTest {
                     "com.docker.network.bridge.enable_ip_masquerade", "false"));
             return response;
         }).when(create).exec();
+    }
+
+    private static final String NO_POOL_LEFT = "refused: could not find an available, non-overlapping IPv4 address pool "
+            + "among the defaults to assign to the network";
+    private static final String TAKEN = "refused: Pool overlaps with other one on this address space";
+
+    static Stream<Arguments> bridgesOfADefaultVpc() {
+        return Stream.of(
+                Arguments.of("Docker's choice serves", List.of("172.30.0.0/16"), List.of("any")),
+                Arguments.of("Docker chooses the VPC's own range", List.of("172.31.0.0/16", "ok"),
+                        List.of("any", "10.240.0.0/20")),
+                Arguments.of("Docker chooses a part of the VPC's range", List.of("172.31.16.0/20", "ok"),
+                        List.of("any", "10.240.0.0/20")),
+                Arguments.of("Docker 25's pools are used up", List.of(NO_POOL_LEFT, "ok"), List.of("any", "10.240.0.0/20")),
+                Arguments.of("Docker 28's pools are used up",
+                        List.of("refused: all predefined address pools have been fully subnetted", "ok"),
+                        List.of("any", "10.240.0.0/20")),
+                Arguments.of("another network gets the block first", List.of(NO_POOL_LEFT, TAKEN, "ok"),
+                        List.of("any", "10.240.0.0/20", "10.240.16.0/20")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("bridgesOfADefaultVpc")
+    void theBridgeOfAnIsolatedVpcGetsARangeThatIsNotTheVpcsOwn(String when, List<String> answers, List<String> asked) {
+        List<String> named = dockerAnswers(answers.toArray(String[]::new));
+        enableAddressSpaceIsolation();
+        manager.declareVpc("111111111111", REGION, "vpc-default", "172.31.0.0/16");
+
+        manager.attachContainerHoldingAddress("111111111111", REGION, "vpc-default", "helper");
+
+        assertEquals(asked, named);
+        assertEquals(1, existingNetworks.size());
+        String range = existingNetworks.getFirst().getIpam().getConfig().getFirst().getSubnet();
+        assertFalse(Cidr4.parse(range).orElseThrow().overlaps(Cidr4.parse("172.31.0.0/16").orElseThrow()), range);
+    }
+
+    @Test
+    void aBridgeOfTheFallbackPoolLeavesTheRangesOfOtherNetworksAndVpcs() {
+        List<String> named = dockerAnswers(NO_POOL_LEFT, "ok");
+        enableAddressSpaceIsolation();
+        existingNetwork("somebody-elses", "10.240.0.0/20", Map.of());
+        manager.declareVpc("111111111111", REGION, "vpc-a", "10.240.16.0/20");
+
+        manager.attachContainerHoldingAddress("111111111111", REGION, "vpc-a", "helper");
+
+        assertEquals(List.of("any", "10.240.32.0/20"), named);
+    }
+
+    @Test
+    void aBridgeThatNoRangeServesFailsWithBothReasonsAndLeavesNothing() {
+        when(config.services().ec2().vpcNetworks().fallbackPool()).thenReturn("10.240.0.0/20");
+        List<String> named = dockerAnswers("172.31.0.0/16", TAKEN);
+        enableAddressSpaceIsolation();
+        manager.declareVpc("111111111111", REGION, "vpc-default", "172.31.0.0/16");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.attachContainerHoldingAddress("111111111111", REGION, "vpc-default", "helper"));
+
+        assertTrue(failure.getMessage().contains("Docker chose [172.31.0.0/16], which overlaps the VPC's own range; "
+                + "the fallback pool has no free range either"), failure.getMessage());
+        assertEquals(List.of("any", "10.240.0.0/20"), named);
+        assertTrue(existingNetworks.isEmpty());
+    }
+
+    @Test
+    void aFailureThatEveryBlockWouldRepeatIsToldAtOnce() {
+        List<String> named = dockerAnswers(NO_POOL_LEFT, "refused: cannot program address");
+        enableAddressSpaceIsolation();
+        manager.declareVpc("111111111111", REGION, "vpc-a", "10.0.0.0/16");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+                () -> manager.attachContainerHoldingAddress("111111111111", REGION, "vpc-a", "helper"));
+
+        assertTrue(failure.getMessage().contains("cannot program address"), failure.getMessage());
+        assertEquals(List.of("any", "10.240.0.0/20"), named);
+    }
+
+    /**
+     * Docker, which answers one creation after the other: with the range it chooses, with {@code ok} to a named range, or
+     * with a refusal. Returns the ranges that the creations name, {@code any} where one leaves it to Docker.
+     */
+    private List<String> dockerAnswers(String... answers) {
+        List<String> named = new ArrayList<>();
+        CreateNetworkCmd create = docker.createNetworkCmd();
+        String[] request = new String[2];
+        Map<String, String> labels = new LinkedHashMap<>();
+        doAnswer(call -> {
+            request[0] = call.getArgument(0);
+            request[1] = "any";
+            return create;
+        }).when(create).withName(anyString());
+        doAnswer(call -> {
+            labels.putAll(call.getArgument(0));
+            return create;
+        }).when(create).withLabels(any());
+        doAnswer(call -> {
+            request[1] = call.getArgument(0, Network.Ipam.class).getConfig().getFirst().getSubnet();
+            return create;
+        }).when(create).withIpam(any());
+        doAnswer(call -> {
+            String answer = answers[named.size()];
+            named.add(request[1]);
+            if (answer.startsWith("refused: ")) {
+                throw new DockerException(answer.substring("refused: ".length()), 403);
+            }
+            existingNetwork(request[0], "ok".equals(answer) ? request[1] : answer, labels);
+            Network made = existingNetworks.getLast();
+            String id = "id-" + named.size();
+            when(made.getId()).thenReturn(id);
+            when(made.getDriver()).thenReturn("bridge");
+            when(made.getOptions()).thenReturn(Map.of(
+                    "com.docker.network.bridge.enable_icc", "true",
+                    "com.docker.network.bridge.enable_ip_masquerade", "false"));
+            CreateNetworkResponse response = mock(CreateNetworkResponse.class);
+            when(response.getId()).thenReturn(id);
+            return response;
+        }).when(create).exec();
+        doAnswer(call -> {
+            existingNetworks.removeIf(network -> network.getId().equals(call.getArgument(0)));
+            return mock(RemoveNetworkCmd.class, RETURNS_SELF);
+        }).when(docker).removeNetworkCmd(anyString());
+        return named;
     }
 
     @Test
