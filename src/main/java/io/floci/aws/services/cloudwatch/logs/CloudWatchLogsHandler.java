@@ -57,6 +57,9 @@ public class CloudWatchLogsHandler {
     CloudWatchLogsExportHandler exportHandler;
 
     @Inject
+    CloudWatchLogsAnomalyDetectorHandler anomalyDetectorHandler;
+
+    @Inject
     public CloudWatchLogsHandler(CloudWatchLogsService logsService,
                                  CloudWatchLogsCrossAccountService crossAccountService,
                                  CloudWatchLogsMetricFilterService metricFilterService,
@@ -158,6 +161,9 @@ public class CloudWatchLogsHandler {
             case "StopQuery" -> handleStopQuery(request, region);
             case "PutQueryDefinition", "DescribeQueryDefinitions", "DeleteQueryDefinition" ->
                     queryDefinitionHandler.handle(action, request, region);
+            case "CreateLogAnomalyDetector", "GetLogAnomalyDetector", "UpdateLogAnomalyDetector",
+                    "DeleteLogAnomalyDetector", "ListLogAnomalyDetectors", "ListAnomalies" ->
+                    anomalyDetectorHandler.handle(action, request, region, caller);
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
                     .build();
@@ -882,6 +888,9 @@ public class CloudWatchLogsHandler {
             response.set("tags", objectMapper.valueToTree(deliveryService.listTags(resourceArn, region)));
             return Response.ok(response).build();
         }
+        if (CloudWatchLogsAnomalyDetectorService.isAnomalyDetectorArn(resourceArn)) {
+            return anomalyDetectorHandler.listTags(resourceArn, region);
+        }
         if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(resourceArn)) {
             ObjectNode response = objectMapper.createObjectNode();
             response.set("tags", objectMapper.valueToTree(crossAccountService.listDestinationTags(resourceArn, region)));
@@ -904,6 +913,9 @@ public class CloudWatchLogsHandler {
             deliveryService.tag(resourceArn, tags, region);
             return Response.ok(objectMapper.createObjectNode()).build();
         }
+        if (CloudWatchLogsAnomalyDetectorService.isAnomalyDetectorArn(resourceArn)) {
+            return anomalyDetectorHandler.tag(resourceArn, tags, region);
+        }
         if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(resourceArn)) {
             crossAccountService.tagDestination(resourceArn, tags, region);
             return Response.ok(objectMapper.createObjectNode()).build();
@@ -920,6 +932,9 @@ public class CloudWatchLogsHandler {
         if (deliveryService.isDeliveryArn(resourceArn, region)) {
             deliveryService.untag(resourceArn, tagKeys, region);
             return Response.ok(objectMapper.createObjectNode()).build();
+        }
+        if (CloudWatchLogsAnomalyDetectorService.isAnomalyDetectorArn(resourceArn)) {
+            return anomalyDetectorHandler.untag(resourceArn, tagKeys, region);
         }
         if (CloudWatchLogsCrossAccountService.isCrossAccountDestinationArn(resourceArn)) {
             crossAccountService.untagDestination(resourceArn, tagKeys, region);

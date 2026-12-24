@@ -2189,6 +2189,12 @@
     "a": {"Configuration": {"MetricTimeZone": "UTC", "ExcludedTimeRanges": [{"StartTime": "2026-07-01T00:00:00", "EndTime": "2026-07-01T23:59:59"}], "AdaptationSpeed": "FAST", "OutlierFilteringStrength": "STRICT"}},
     "b": {"Configuration": {"MetricTimeZone": "Europe/Berlin", "ExcludedTimeRanges": [{"StartTime": "2026-08-01T00:00:00", "EndTime": "2026-08-02T00:00:00"}], "AdaptationSpeed": "SLOW", "OutlierFilteringStrength": "MINIMAL"}}
   },
+  "LogsAnomalyDetector": {
+    "type": "AWS::Logs::LogAnomalyDetector",
+    "fixed": {},
+    "a": {"DetectorName": "audit-a-{S}", "LogGroupArnList": ["@{LogAArn}"], "EvaluationFrequency": "FIVE_MIN", "FilterPattern": "ERROR", "AnomalyVisibilityTime": 14},
+    "b": {"DetectorName": "audit-b-{S}", "LogGroupArnList": ["@{LogBArn}"], "EvaluationFrequency": "ONE_HOUR", "FilterPattern": "WARN", "AnomalyVisibilityTime": 30}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

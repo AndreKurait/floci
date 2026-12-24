@@ -30,6 +30,7 @@ import io.floci.aws.services.cloudformation.CloudFormationDriftService;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTestRoute;
 import io.floci.aws.services.cloudfront.CloudFrontResourceType;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsAnomalyDetectorService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsCrossAccountService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
@@ -935,8 +936,9 @@ public class ResourceArnBuilder {
         }
         if (LogGroupTagTarget.supports(action)) {
             String resourceArn = JsonNodes.asText(body.path("resourceArn"));
-            // A delivery source, destination or delivery is tagged through the same operations.
-            if (CloudWatchLogsDeliveryService.isDeliveryResourceArn(resourceArn)) {
+            // Deliveries, their sources and destinations and anomaly detectors are tagged through the same operations.
+            if (CloudWatchLogsDeliveryService.isDeliveryResourceArn(resourceArn)
+                    || CloudWatchLogsAnomalyDetectorService.isAnomalyDetectorArn(resourceArn)) {
                 return List.of(resourceArn);
             }
             return List.of(LogGroupTagTarget.resolve(resourceArn, region, accountId, partition).arn());

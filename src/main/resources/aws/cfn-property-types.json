@@ -207,6 +207,7 @@
     "AWS::Lightsail::Instance": "AWS::Lightsail::Instance",
     "AWS::Lightsail::KeyPair": "AWS::Lightsail::KeyPair",
     "AWS::Lightsail::StaticIp": "AWS::Lightsail::StaticIp",
+    "AWS::Logs::LogAnomalyDetector": "AWS::Logs::LogAnomalyDetector",
     "AWS::Logs::Transformer": "AWS::Logs::Transformer",
     "AWS::MSK::BatchScramSecret": "AWS::MSK::BatchScramSecret",
     "AWS::MSK::Cluster": "AWS::MSK::Cluster",
@@ -23216,6 +23217,40 @@
       "required": [
         "StaticIpName"
       ]
+    },
+    "AWS::Logs::LogAnomalyDetector": {
+      "type": "structure",
+      "members": {
+        "AccountId": "String",
+        "KmsKeyId": "AWS::Logs::LogAnomalyDetector.KmsKeyId",
+        "DetectorName": "String",
+        "LogGroupArnList": "AWS::Logs::LogAnomalyDetector.LogGroupArnList",
+        "EvaluationFrequency": "String",
+        "FilterPattern": "AWS::Logs::LogAnomalyDetector.FilterPattern",
+        "AnomalyDetectorStatus": "String",
+        "AnomalyVisibilityTime": "Double",
+        "CreationTimeStamp": "Double",
+        "LastModifiedTimeStamp": "Double",
+        "AnomalyDetectorArn": "String"
+      }
+    },
+    "AWS::Logs::LogAnomalyDetector.FilterPattern": {
+      "type": "string",
+      "pattern": ""
+    },
+    "AWS::Logs::LogAnomalyDetector.KmsKeyId": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::Logs::LogAnomalyDetector.LogGroupArnList": {
+      "type": "list",
+      "member": "AWS::Logs::LogAnomalyDetector.LogGroupArnList[]",
+      "uniqueItems": true
+    },
+    "AWS::Logs::LogAnomalyDetector.LogGroupArnList[]": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
     },
     "AWS::Logs::Transformer": {
       "type": "structure",

@@ -1932,6 +1932,7 @@
   "AWS::Logs::Destination": [
     "DestinationName"
   ],
+  "AWS::Logs::LogAnomalyDetector": [],
   "AWS::Logs::LogGroup": [
     "LogGroupName"
   ],

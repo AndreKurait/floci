@@ -903,6 +903,7 @@ public class CloudControlService {
             case "AWS::BedrockAgentCore::ApiKeyCredentialProvider",
                  "AWS::BedrockAgentCore::OAuth2CredentialProvider" -> "CredentialProviderArn";
             case "AWS::CloudWatch::AnomalyDetector" -> "AnomalyDetectorId";
+            case "AWS::Logs::LogAnomalyDetector" -> "AnomalyDetectorArn";
             default -> "Id";
         };
     }

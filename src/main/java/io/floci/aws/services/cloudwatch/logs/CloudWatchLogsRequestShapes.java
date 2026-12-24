@@ -14,7 +14,7 @@ import java.util.List;
 /**
  * Checks delivery and saved-query requests, and reads event/query limits, from the constraints
  * vendored in {@code aws/logs-delivery-request-shapes.json} by {@code tools/aws/regen_logs_delivery_shapes.py},
- * answering {@code InvalidParameterException} for saved queries and {@code ValidationException}
+ * answering {@code InvalidParameterException} for saved queries and anomaly detectors and {@code ValidationException}
  * for deliveries, in the shared constraint-message form:
  * {@code 1 validation error detected: Value at 'limit' failed to satisfy constraint: Member must have
  * value less than or equal to 50}. An element of a list is reported at the list, with every
@@ -60,7 +60,10 @@ public final class CloudWatchLogsRequestShapes {
     private static AwsException violation(String path, String constraint) {
         String operation = path.contains(".") ? path.substring(0, path.indexOf('.')) : path;
         String errorCode = switch (operation) {
-            case "PutQueryDefinition", "DescribeQueryDefinitions", "DeleteQueryDefinition" -> "InvalidParameterException";
+            case "PutQueryDefinition", "DescribeQueryDefinitions", "DeleteQueryDefinition",
+                    "CreateLogAnomalyDetector", "GetLogAnomalyDetector", "UpdateLogAnomalyDetector",
+                    "DeleteLogAnomalyDetector", "ListLogAnomalyDetectors", "ListAnomalies" ->
+                    "InvalidParameterException";
             default -> "ValidationException";
         };
         String member = path.contains(".") ? path.substring(path.indexOf('.') + 1) : path;

@@ -4592,8 +4592,14 @@ def _matching(document: dict, patterns: list[str]) -> list[str]:
     return sorted(found)
 
 
+# The operation that gives a log anomaly detector its customer managed key, and the CloudFormation type it makes. "If a
+# key is assigned, the anomalies found and the model used by this detector are encrypted at rest with the key":
+# https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogAnomalyDetector.html
+LOGS_DETECTOR = ("CreateLogAnomalyDetector", "AWS::Logs::LogAnomalyDetector")
+
+
 def logs_forwarded(documents: list[dict], source: dict,
-                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None, handlers: dict | None = None
                    ) -> dict[str, dict[str, list[dict]]]:
     """The AWS KMS requests a CloudWatch Logs operation has CloudWatch Logs make as the caller on the customer managed
     key of its log group, from the vendored pages (`source`, `load_logs_kms_permissions`).
@@ -4608,6 +4614,11 @@ def logs_forwarded(documents: list[dict], source: dict,
       operation takes the data's encryption context, as the alternatives its need is among. A caller allowed none of
       them can't write, whichever CloudWatch Logs asks for; the page says no more, so a caller lacking only some is not
       known to be refused. kms:ReEncrypt* is no alternative: AWS KMS's ReEncrypt takes ciphertext, never log data.
+
+    `LOGS_DETECTOR` needs the AWS KMS actions the create handler of its CloudFormation type does (`handlers`, the
+    vendored registry permissions). The guide's page on a detector's key gives no caller's, but allows CloudWatch Logs
+    the same ones, under the context key a log group's data has with the ARN of the detector in place of the group's:
+    https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html
 
     Each carries, as `forwarded`'s do, the key it acts on, its `ViaService` key, which the page gives the value
     `logs.region.amazonaws.com`, naming CloudWatch Logs' endpoint, the principal the CalledVia keys name CloudWatch
@@ -4657,9 +4668,18 @@ def logs_forwarded(documents: list[dict], source: dict,
         found[name] = [each for each in map(use, additional if writes else reading) if "context" in each]
         if not found[name]:
             raise ValueError(f"botocore gives no AWS KMS action logs:{name} needs an encryption context")
-    unlisted = sorted(set(found) - {operation.get("Name") for operation in logs.get("Operations") or []})
+    listed_operations = {operation.get("Name") for operation in logs.get("Operations") or []}
+    unlisted = sorted(set(found) - listed_operations)
     if unlisted:
         raise ValueError(f"the CloudWatch Logs guide names {unlisted}, which the Service Reference does not list")
+    detecting, detector = LOGS_DETECTOR
+    if detecting in listed_operations:
+        if handlers is None:
+            handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+        needed = [action for action in handlers[detector]["handlers"]["create"] if action.startswith("kms:")]
+        if not needed:
+            raise ValueError(f"the create handler of {detector} needs no AWS KMS action any more")
+        found[detecting] = [use(action) for action in needed]
     return {"logs": dict(sorted(found.items()))}
 
 

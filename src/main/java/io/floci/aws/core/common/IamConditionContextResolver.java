@@ -15,6 +15,7 @@ import io.floci.aws.services.cloudformation.CloudFormationDriftService;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTestRoute;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTesting;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsAnomalyDetectorService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -1582,9 +1583,10 @@ public class IamConditionContextResolver {
         }
         String taggedArn = JsonNodes.asText(body.path("resourceArn"));
         if (direct && (CloudWatchLogsDeliveryService.isDeliveryResourceArn(taggedArn)
+                || CloudWatchLogsAnomalyDetectorService.isAnomalyDetectorArn(taggedArn)
                 || AwsArnUtils.isArnFor(taggedArn, "logs")
                 && AwsArnUtils.parse(taggedArn).resource().startsWith(CloudWatchLogsResourceType.DESTINATION.prefix()))) {
-            // A destination or delivery resource is not a log group; its own table-backed tags apply.
+            // A destination, delivery resource or anomaly detector is no log group; its own table-backed tags apply.
             return conditions.isEmpty() ? null : conditions;
         }
         String group = direct ? logsService.get().resolveTagTarget(JsonNodes.asText(body.path("resourceArn")), region).name()

@@ -8113,6 +8113,20 @@ def test_an_id_a_start_answers_names_the_types_of_the_action_through_the_service
     assert r.with_answered_id([], results, ["log-group"], {"logs": logs}) == []
 
 
+def test_a_list_of_log_anomaly_detectors_is_checked_on_every_one_of_them():
+    every = {"type": "anomaly-detector", "fill": {}}
+    named = {"types": ["anomaly-detector"], "arn": "anomalyDetectorArn"}
+
+    assert r.with_every_log_anomaly_detector([{"types": ["anomaly-detector"], "arn": "filterLogGroupArn"}],
+                                             "logs:ListLogAnomalyDetectors", ["anomaly-detector"]) == [every]
+    assert r.with_every_log_anomaly_detector(
+        [named, dict(every, when={"anomalyDetectorArn": [None]}, default=True)],
+        "logs:ListAnomalies", ["anomaly-detector"]) == [named, dict(every, when={"anomalyDetectorArn": [None]})]
+    assert r.with_every_log_anomaly_detector([named], "logs:GetLogAnomalyDetector", ["anomaly-detector"]) == [named]
+    with pytest.raises(ValueError):
+        r.with_every_log_anomaly_detector([], "logs:ListAnomalies", ["log-group"])
+
+
 def test_a_logs_request_names_its_log_group_by_every_member_it_may_name_it_with():
     group = {"type": "log-group", "fill": {"LogGroupName": "logGroupName"}}
     members = {name: name for name in ("logGroupName", "logGroupIdentifier", "resourceIdentifier")}

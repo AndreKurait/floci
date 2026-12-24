@@ -25,6 +25,8 @@ import java.util.List;
  * needs {@code kms:Decrypt}, the one CloudWatch Logs reads with. A write is refused where the caller is allowed none of
  * the set, which refuses it whichever CloudWatch Logs asks for.
  *
+ * <p>The key of a log anomaly detector is checked where it is given ({@link #requireAssignable}).
+ *
  * <p>A key KMS does not hold or no longer uses refuses an association or a read with IAM enforcement on or off.
  */
 @ApplicationScoped
@@ -159,6 +161,31 @@ public class LogGroupKeyAuthorizer {
             case Decision.Refused refused -> refuse(refused.message());
             case Decision.NoSuchKey missing -> throw noSuchKey;
         }
+    }
+
+    /**
+     * The key {@code key}, once both {@code caller} and CloudWatch Logs may use it for the log anomaly detector
+     * {@code detectorArn}, whose ARN takes the place a log group's has in the encryption context. The guide's key
+     * policy for a detector gives CloudWatch Logs the same actions, for requests with the detector as their source:
+     * <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html">Encrypt an
+     * anomaly detector</a>.
+     *
+     * @param key the ARN of a key
+     * @throws AwsException as {@link #requireAssociable} does
+     */
+    String requireAssignable(Caller caller, String key, String detectorArn) {
+        AwsArnUtils.Arn detector = AwsArnUtils.parse(detectorArn);
+        if (!detector.region().equals(AwsArnUtils.parse(key).region())) {
+            throw unusable();
+        }
+        List<IamAuthorizedActions.Forwarded> uses = uses("CreateLogAnomalyDetector");
+        requireAllowed(forwarded.decide(caller, uses, key, detectorArn), unusable());
+        if (kms.dataKeyRefusal(key, detector.accountId(), detector.region()).isPresent()) {
+            throw unusable();
+        }
+        requireAllowed(forwarded.decide(Caller.service(SERVICE, detectorArn, detector.accountId()), uses, key,
+                detectorArn), unusable());
+        return key;
     }
 
     /** What {@code operation} asks of KMS; a table giving one of these operations nothing would leave it unchecked. */

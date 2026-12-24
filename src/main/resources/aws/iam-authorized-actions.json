@@ -5075,6 +5075,51 @@
           "calledVia": "logs.amazonaws.com"
         }
       ],
+      "CreateLogAnomalyDetector": [
+        {
+          "action": "kms:Encrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:logs:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "logs",
+          "calledVia": "logs.amazonaws.com"
+        }
+      ],
       "CreateLogGroup": [
         {
           "action": "kms:DescribeKey",

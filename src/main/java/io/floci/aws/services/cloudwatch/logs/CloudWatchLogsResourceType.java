@@ -10,7 +10,8 @@ public enum CloudWatchLogsResourceType implements ArnResourcePrefix {
     DESTINATION("destination:"),
     DELIVERY_SOURCE("delivery-source:"),
     DELIVERY_DESTINATION("delivery-destination:"),
-    DELIVERY("delivery:");
+    DELIVERY("delivery:"),
+    ANOMALY_DETECTOR("anomaly-detector:");
 
     private final String prefix;
 

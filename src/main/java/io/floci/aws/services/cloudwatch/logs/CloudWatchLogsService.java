@@ -974,6 +974,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
+    /** Checks that the log group exists and has the log class {@code feature} is there for. */
+    void requireStandardLogGroup(String name, String region, String feature) {
+        if (!"STANDARD".equals(requireNamedLogGroup(region, name).getLogGroupClass())) {
+            throw invalid(feature + " require a STANDARD log group.");
+        }
+    }
+
     private LogGroup requireNamedLogGroup(String region, String name) {
         return requireLogGroupForAccount(null, region, name);
     }

@@ -23711,6 +23711,41 @@
         ]
       }
     },
+    "AWS::Logs::LogAnomalyDetector": {
+      "identifier": [
+        "AnomalyDetectorArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "logs:CreateLogAnomalyDetector",
+            "call": "logs:CreateLogAnomalyDetector",
+            "members": {
+              "logGroupArnList[]": "LogGroupArnList"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "logs:UpdateLogAnomalyDetector",
+            "call": "logs:UpdateLogAnomalyDetector",
+            "members": {
+              "anomalyDetectorArn": "AnomalyDetectorArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "logs:DeleteLogAnomalyDetector",
+            "call": "logs:DeleteLogAnomalyDetector",
+            "members": {
+              "anomalyDetectorArn": "AnomalyDetectorArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::Logs::LogGroup": {
       "identifier": [
         "LogGroupName"

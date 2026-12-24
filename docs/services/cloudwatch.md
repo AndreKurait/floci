@@ -49,9 +49,9 @@ retain their separate authorization path.
 | `TagLogGroup` | Tag a log group |
 | `UntagLogGroup` | Remove tags |
 | `ListTagsLogGroup` | List tags |
-| `TagResource` | Tag a log group, cross-account destination, delivery source, delivery destination or delivery by ARN |
-| `UntagResource` | Remove tags from a log group, cross-account destination, delivery source, delivery destination or delivery by ARN |
-| `ListTagsForResource` | List tags for a log group, cross-account destination, delivery source, delivery destination or delivery ARN |
+| `TagResource` | Tag a log group, cross-account destination, delivery source, delivery destination, delivery or anomaly detector by ARN |
+| `UntagResource` | Remove tags from a log group, cross-account destination, delivery source, delivery destination, delivery or anomaly detector by ARN |
+| `ListTagsForResource` | List tags for a log group, cross-account destination, delivery source, delivery destination, delivery or anomaly detector ARN |
 | `PutSubscriptionFilter` | Create or update a subscription filter (see [Subscription filters](#subscription-filters)) |
 | `DescribeSubscriptionFilters` | List subscription filters on a log group |
 | `DeleteSubscriptionFilter` | Delete a subscription filter |
@@ -89,6 +89,12 @@ retain their separate authorization path.
 | `UpdateDeliveryConfiguration` | Change a delivery's record fields, delimiter or S3 configuration |
 | `DeleteDelivery` | Delete a delivery |
 | `DescribeDeliveries` | List deliveries, optionally only those from given delivery sources |
+| `CreateLogAnomalyDetector` | Create an anomaly detector on a log group (see [Log anomaly detectors](#log-anomaly-detectors)) |
+| `GetLogAnomalyDetector` | Return an anomaly detector |
+| `UpdateLogAnomalyDetector` | Change an anomaly detector, pause or restart it |
+| `DeleteLogAnomalyDetector` | Delete an anomaly detector |
+| `ListLogAnomalyDetectors` | List anomaly detectors, optionally only those of a log group |
+| `ListAnomalies` | Return an empty list, as no log is analyzed |
 
 ### S3 export tasks
 
@@ -216,6 +222,28 @@ first as `AccessDeniedException`.
 Not checked: `GetQueryResults`, which returns what `StartQuery` was checked for; the role of a service writing to the log
 group for a function, a container or a rule; and the caller of a CloudFormation stack for the `KmsKeyId` of its
 [log groups](cloudformation.md#cloudwatch-logs-log-groups). `AssociateKmsKey` for query results is not supported.
+
+### Log anomaly detectors {#log-anomaly-detectors}
+
+`CreateLogAnomalyDetector` keeps a detector on one `STANDARD` log group of the account and Region, and
+`AWS::Logs::LogAnomalyDetector` makes one in a stack. Floci trains no model and analyzes no log: a detector's status is
+`TRAINING`, or `PAUSED` once `UpdateLogAnomalyDetector` disables it, and `ListAnomalies` returns nothing. `UpdateAnomaly`
+is not supported. `anomalyVisibilityTime` is 21 days unless given.
+
+The API takes a log group's ARN without `:*`, as its model has it. A stack may give it with the `:*` that `Fn::GetAtt`
+ends it with. A detector stays when its log group is deleted.
+
+`kmsKeyId` is the ARN of a symmetric encryption key in the same Region; one that KMS does not have or that is disabled is
+an `InvalidParameterException`. With IAM enforcement enabled, the caller needs the permissions AWS lists for the create
+handler of the CloudFormation type, `kms:Encrypt`, `kms:Decrypt`, `kms:GenerateDataKey` and `kms:DescribeKey`, and the
+key policy must allow `logs.<Region>.amazonaws.com` the same for the detector, as the
+[user guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html) gives it: the
+detector's ARN is `aws:SourceArn` and `kms:EncryptionContext:aws:logs:arn`, and its account is `aws:SourceAccount`. Without
+them the request is an `AccessDeniedException`. Reading, changing or deleting a detector asks nothing of its key.
+
+In a stack every property changes in place. A property the template drops stays as it is, since the API has no request to
+take one away. Another log group also needs `logs:CreateLogAnomalyDetector`. `KmsKeyId` cannot change: "After a key has
+been associated with an anomaly detector, you can't update the key". `AccountId` must be the stack's account.
 
 ### Saved query definitions
 

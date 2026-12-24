@@ -243,6 +243,7 @@ import io.floci.aws.services.cloudformation.provisioners.LambdaVersionAliasCfnPr
 import io.floci.aws.services.cloudformation.provisioners.LambdaWebCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LightsailCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsAccountPolicyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.LogsAnomalyDetectorCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsDeliveryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LogsDestinationCfnProvisioner;
@@ -347,6 +348,7 @@ import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsAnomalyDetectorService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsCrossAccountService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
@@ -928,6 +930,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new LogsCfnProvisioner(logsService, mock(LogGroupKeyAuthorizer.class)));
                 discovered.add(new LogsLogStreamCfnProvisioner(logsService));
                 discovered.add(new LogsTransformerCfnProvisioner(logsService, CfnResourceAccesses.unchecked()));
+                discovered.add(new LogsAnomalyDetectorCfnProvisioner(
+                        mock(CloudWatchLogsAnomalyDetectorService.class), mock(CfnOperationCaller.class)));
                 discovered.add(new LogsDeliveryCfnProvisioner(mock(CloudWatchLogsDeliveryService.class)));
                 discovered.add(new LogsDestinationCfnProvisioner(mock(CloudWatchLogsCrossAccountService.class),
                         CfnResourceAccesses.unchecked()));

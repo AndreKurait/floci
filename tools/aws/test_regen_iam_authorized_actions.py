@@ -6261,6 +6261,22 @@ def test_a_logs_operation_the_reference_does_not_list_or_a_read_with_no_context_
         r.logs_forwarded(logs_documents(), source, {"kms": {}})
 
 
+def test_a_log_anomaly_detectors_key_needs_what_its_create_handler_does() -> None:
+    source = r.load_logs_kms_permissions()
+    documents = logs_documents()
+    documents[0]["Operations"].append({"Name": "CreateLogAnomalyDetector"})
+    handlers = {"AWS::Logs::LogAnomalyDetector": {"handlers": {"create": [
+        "logs:CreateLogAnomalyDetector", "kms:Encrypt", "kms:DescribeKey"]}}}
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "logs", "calledVia": "logs.amazonaws.com"}
+    context = {"context": {"member": "EncryptionContext", "key": "aws:logs:arn", "arn": "resource"}}
+    found = r.logs_forwarded(documents, source, LOGS_KMS_REQUESTS, handlers)["logs"]
+    assert found["CreateLogAnomalyDetector"] == [{"action": "kms:Encrypt", **use, **context},
+                                                 {"action": "kms:DescribeKey", **use}]
+    handlers["AWS::Logs::LogAnomalyDetector"]["handlers"]["create"] = ["logs:CreateLogAnomalyDetector"]
+    with pytest.raises(ValueError, match="needs no AWS KMS action any more"):
+        r.logs_forwarded(documents, source, LOGS_KMS_REQUESTS, handlers)
+
+
 def dynamodb_documents(**changed: dict) -> list[dict]:
     """The Service Reference's DynamoDB operations of each kind and the AWS KMS actions the guide lists."""
     def action(name: str, kind: str, data: bool) -> dict:

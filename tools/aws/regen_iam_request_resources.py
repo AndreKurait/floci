@@ -6368,6 +6368,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = with_listed(resources, operation, types, formats)
     resources = with_logs_delivery_source(resources, operation, types, formats, members)
     resources = with_logs_group_members(resources, operation, members)
+    resources = with_every_log_anomaly_detector(resources, operation, types)
     resources = with_sso_provisioned_accounts(resources, operation, types, formats, models)
     resources = with_appconfig_resource_reads(resources, operation, types, formats, members, models)
     resources = with_remediated_rules(resources, operation, types, models)
@@ -6811,6 +6812,20 @@ def with_logs_delivery_source(resources: list[dict], operation: str, types: list
             or resources != [{"types": ["delivery-destination"], "through": "name"}]:
         raise ValueError("DeleteDeliverySource metadata changed; review the source-scoped deletion correction")
     return [source]
+
+
+def with_every_log_anomaly_detector(resources: list[dict], operation: str, types: list[str]) -> list[dict]:
+    """Checks a list request naming no log anomaly detector on every one of the account's, their id left open.
+    ListLogAnomalyDetectors filters by a log group's ARN (`filterLogGroupArn`), which is no detector's, and
+    ListAnomalies lists what every detector found when `anomalyDetectorArn` is left out."""
+    if operation not in ("logs:ListLogAnomalyDetectors", "logs:ListAnomalies"):
+        return resources
+    if types != ["anomaly-detector"]:
+        raise ValueError(f"{operation} acts on {types}; review the resources a list of log anomaly detectors reads")
+    every = {"type": "anomaly-detector", "fill": {}}
+    if operation == "logs:ListLogAnomalyDetectors":
+        return [every]
+    return [row for row in resources if "arn" in row] + [dict(every, when={"anomalyDetectorArn": [None]})]
 
 
 # The members of CloudWatch Logs' requests a caller may name a log group with instead of `logGroupName`. All but

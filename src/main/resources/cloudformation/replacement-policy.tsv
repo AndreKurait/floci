@@ -417,6 +417,7 @@ AWS::Logs::Delivery	engine
 AWS::Logs::DeliveryDestination	engine
 AWS::Logs::DeliverySource	engine
 AWS::Logs::Destination	engine
+AWS::Logs::LogAnomalyDetector	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
 AWS::Logs::MetricFilter	unchecked:not read yet

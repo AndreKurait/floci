@@ -256,6 +256,7 @@ RESOURCE_TYPES = [
     'AWS::Lightsail::Instance',
     'AWS::Lightsail::KeyPair',
     'AWS::Lightsail::StaticIp',
+    'AWS::Logs::LogAnomalyDetector',
     'AWS::Logs::Transformer',
     'AWS::MSK::BatchScramSecret',
     'AWS::MSK::Cluster',

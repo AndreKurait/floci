@@ -407,6 +407,7 @@ notes:
   AWS::EC2::PrefixList: 'updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails'
   AWS::Logs::Transformer: '`Ref` returns the `LogGroupIdentifier`; one `ParseJSON` processor is supported, as by `PutTransformer`, and any other configuration fails'
   AWS::SSM::ServiceSetting: '`Ref` returns the ARN; takes over the value the setting has, and a delete resets it to the default'
+  AWS::Logs::LogAnomalyDetector: '`Ref` returns the ARN; every change is in place, but `KmsKeyId` cannot change; no model is trained, so it stays `TRAINING`'
   AWS::Logs::AccountPolicy: 'another `PolicyName` or `PolicyType` replaces it, the earlier policy going first, as an account can have a single one of most types; a `RETENTION_POLICY` fails'
   AWS::Logs::Delivery: 'another source or destination replaces it; an update that drops a delivery setting leaves it, as `UpdateDeliveryConfiguration` does'
   AWS::Logs::DeliveryDestination: '`Tags` update in place, every other change replaces it; `DeliveryDestinationPolicy` is accepted and ignored'
