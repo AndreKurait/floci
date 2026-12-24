@@ -35,12 +35,16 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -166,10 +170,74 @@ class EcsServiceAwaitStableTest {
     }
 
     @Test
+    void awaitServiceStable_rollingUpdateWhoseTasksStartSlowly_countsThemOnceTheyRun() {
+        AtomicInteger polls = new AtomicInteger();
+        EcsService.WaitTimer timer = new EcsService.WaitTimer() {
+            @Override
+            public long nanoTime() {
+                return System.nanoTime();
+            }
+
+            @Override
+            public void sleepMillis(long millis) throws InterruptedException {
+                polls.incrementAndGet();
+                Thread.sleep(millis);
+            }
+        };
+        // Each start outlasts the wait's own passes, if they went on beside it, and no tick follows them here.
+        EcsService service = dockerModeService(dockerContainerManager(task -> {
+            int before = polls.get();
+            await().atMost(Duration.ofSeconds(10)).until(() -> polls.get() > before + 5);
+        }), timer);
+        service.createCluster("slow-roll-cluster", REGION);
+        registerTaskDef(service, "slow-roll-fam", "app:1");
+        EcsServiceModel svc = service.createService("slow-roll-cluster", "slow-roll-svc", "slow-roll-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        service.awaitServiceStable(svc, GENEROUS);
+        TaskDefinition rev2 = registerTaskDef(service, "slow-roll-fam", "app:2");
+
+        EcsServiceModel updated = service.updateService("slow-roll-cluster", "slow-roll-svc",
+                rev2.getTaskDefinitionArn(), 1, null, REGION);
+        service.awaitServiceStable(updated, GENEROUS);
+
+        assertEquals(List.of(rev2.getTaskDefinitionArn()),
+                runningTasks(service).stream().map(EcsTask::getTaskDefinitionArn).toList());
+        assertEquals(1, describe(service, "slow-roll-cluster", "slow-roll-svc").getRunningCount());
+    }
+
+    @Test
+    void awaitServiceStable_tasksOfTwoServices_startAtTheSameTime() {
+        CyclicBarrier bothStarting = new CyclicBarrier(2);
+        EcsService service = dockerModeService(dockerContainerManager(task -> {
+            try {
+                bothStarting.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException | BrokenBarrierException | TimeoutException e) {
+                throw new IllegalStateException("the other service's task did not start beside this one", e);
+            }
+        }));
+        service.createCluster("pair-cluster", REGION);
+        registerTaskDef(service, "pair-fam", "app:1");
+        EcsServiceModel first = service.createService("pair-cluster", "first-svc", "pair-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+        EcsServiceModel second = service.createService("pair-cluster", "second-svc", "pair-fam", 1,
+                LaunchType.FARGATE, List.of(), null, REGION);
+
+        service.awaitServiceStable(first, GENEROUS);
+        service.awaitServiceStable(second, GENEROUS);
+
+        assertEquals(2, runningTasks(service).size());
+    }
+
+    @Test
     void awaitServiceStable_reconcilesOnTheReconcilerThreadNotTheCallers() {
-        List<String> launchThreads = Collections.synchronizedList(new ArrayList<>());
-        EcsService service = dockerModeService(dockerContainerManager(
-                task -> launchThreads.add(Thread.currentThread().getName())));
+        List<String> passThreads = Collections.synchronizedList(new ArrayList<>());
+        EcsContainerManager containerManager = dockerContainerManager(task -> { });
+        // A pass attaches the network of a task before it hands the task to the launcher.
+        doAnswer(invocation -> {
+            passThreads.add(Thread.currentThread().getName());
+            return null;
+        }).when(containerManager).attachTaskNetwork(any(), any(), anyString());
+        EcsService service = dockerModeService(containerManager);
         service.createCluster("thread-cluster", REGION);
         registerTaskDef(service, "thread-fam", "app:1");
         EcsServiceModel svc = service.createService("thread-cluster", "thread-svc", "thread-fam", 1,
@@ -177,7 +245,7 @@ class EcsServiceAwaitStableTest {
 
         service.awaitServiceStable(svc, GENEROUS);
 
-        assertEquals(List.of("ecs-reconciler"), launchThreads,
+        assertEquals(List.of("ecs-reconciler"), passThreads,
                 "the pass runs on the single reconciler thread, so it never overlaps a scheduled tick");
     }
 

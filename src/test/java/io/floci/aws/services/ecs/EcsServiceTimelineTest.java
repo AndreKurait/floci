@@ -188,7 +188,8 @@ class EcsServiceTimelineTest {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         EcsService service = new EcsService(new RegionResolver(REGION, ACCOUNT), containerManager,
                 config, mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory(ACCOUNT), null,
-                new EcsExecSessionRegistry(), null, null, clock);
+                new EcsExecSessionRegistry(), null, null, clock,
+                EcsTestExecutors.inlineExecutor(), EcsService.newTaskStopper());
         service.initializeStorage();
         created.add(service);
         return service;

@@ -16,21 +16,25 @@ final class EcsTestExecutors {
     private EcsTestExecutors() {
     }
 
-    static ExecutorService queuedExecutor(Queue<Runnable> queue) throws InterruptedException {
+    static ExecutorService queuedExecutor(Queue<Runnable> queue) {
         return executor(queue::add);
     }
 
-    static ExecutorService inlineExecutor() throws InterruptedException {
+    static ExecutorService inlineExecutor() {
         return executor(Runnable::run);
     }
 
-    private static ExecutorService executor(Consumer<Runnable> schedule) throws InterruptedException {
+    private static ExecutorService executor(Consumer<Runnable> schedule) {
         ExecutorService executor = mock(ExecutorService.class);
         doAnswer(invocation -> {
             schedule.accept(invocation.getArgument(0));
             return null;
         }).when(executor).execute(any(Runnable.class));
-        when(executor.awaitTermination(anyLong(), any(TimeUnit.class))).thenReturn(true);
+        try {
+            when(executor.awaitTermination(anyLong(), any(TimeUnit.class))).thenReturn(true);
+        } catch (InterruptedException e) {
+            throw new AssertionError("a mock does not wait", e);
+        }
         return executor;
     }
 }
