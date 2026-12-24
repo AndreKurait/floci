@@ -4749,6 +4749,14 @@ def test_a_member_documented_as_a_name_or_an_arn_of_another_type_may_give_that_t
         dict(service, arnOf={"cluster": "cluster"}), cluster]
     # A pattern taking the ARN says so of the resource's own type too.
     assert r.with_arn_of([cluster], CLUSTERS, {"cluster": "cluster"}) == [dict(cluster, arnOf={"cluster": "cluster"})]
+    # An ARN of a type of several variables is read as the one the member fills, and as none when it fills another.
+    formats = dict(CLUSTERS, **{"task-set": "arn:${Partition}:svc:${Region}:${Account}:task-set/${ClusterName}/"
+                                            "${ServiceName}/${TaskSetId}"})
+    task_set = {"type": "task-set", "fill": {"ClusterName": "cluster", "ServiceName": "service", "TaskSetId": "id"}}
+    documented = {"cluster": "cluster", "service": "service"}
+    assert r.with_arn_of([task_set], formats, {}, documented) == [dict(task_set, arnOf=documented)]
+    unnamed = dict(task_set, fill={"TaskSetId": "service"})
+    assert r.with_arn_of([unnamed], formats, {}, {"service": "service"}) == [unnamed]
 
 
 def test_each_elements_id_whose_target_type_is_one_type_fills_that_types_last_variable():

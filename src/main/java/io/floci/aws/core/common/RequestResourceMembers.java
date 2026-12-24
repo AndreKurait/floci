@@ -303,6 +303,18 @@ final class RequestResourceMembers {
         }
 
         /**
+         * The value an ARN of the format gives {@code variable}, for a format of one variable that one, whatever its
+         * name.
+         */
+        String given(String arn, String variable) {
+            return hasOneVariable() ? variable(arn) : variable(arn, variable);
+        }
+
+        private boolean hasOneVariable() {
+            return ONE_VARIABLE.matcher(format.split(":", 6)[5]).matches(); // partition-literal[arn-split]: a format template with ${Partition} placeholders, not an ARN; see the class comment
+        }
+
+        /**
          * The value an ARN of the format gives the one variable its resource holds ({@code DocumentName} in
          * {@code document/${DocumentName}}); null for a format holding several, or an ARN not of the format.
          */
@@ -344,9 +356,9 @@ final class RequestResourceMembers {
      * one for the member absent or given a JSON null, in the account an {@code account} member gives (ECR's
      * {@code registryId}), or else the request's. With {@code accountOnly}, the account member names the resource's
      * owner exclusively, so no caller-account alternative is checked. A member in {@code arnOf} may give an ARN
-     * of the type named for it
-     * instead of its name, read as that type's one variable, the resource then in the ARN's account and Region, or the
-     * caller's and the request's where the ARN leaves them empty. A member filling a variable may be a field of each
+     * of the type named for it instead of its name, read as that type's one variable, or as the one the member
+     * fills for a type of several ({@code ServiceName} of an ECS service, for a task set), the resource then in the
+     * ARN's account and Region, or the caller's and the request's where the ARN leaves them empty. A member filling a variable may be a field of each
      * of a list's structures ({@code Entries[].EventBusName}), which names one resource for each structure, in the
      * account and Region of the ARN that structure gives, if any; a member is in {@code arnOf} only when it fills a
      * variable. A member filling a variable may also be a field of a structure ({@code pipeline.name}). A variable no
@@ -2058,10 +2070,14 @@ final class RequestResourceMembers {
         Map<String, String> arnOf = new LinkedHashMap<>();
         resource.path("arnOf").properties().forEach(member -> {
             ArnFormat named = formats.get(JsonNodes.asText(member.getValue(), ""));
+            boolean fillsOneOfItsOwn = named != null && fill.entrySet().stream()
+                    .anyMatch(variable -> variable.getValue().path().equals(member.getKey())
+                            && named.format().contains("${" + variable.getKey() + "}"));
             if (!readAsOne(operation, member.getKey(), filled) || named == null
-                    || !ONE_VARIABLE.matcher(named.format().split(":", 6)[5]).matches()) { // partition-literal[arn-split]: a format template with ${Partition} placeholders, not an ARN; see the class comment
+                    || !named.hasOneVariable() && !fillsOneOfItsOwn) {
                 throw new IllegalStateException(RESOURCE_NAME + " reads " + member.getKey() + " for " + operation
-                        + " as an ARN of " + member.getValue() + ", no type named by one variable");
+                        + " as an ARN of " + member.getValue()
+                        + ", no type named by one variable or by the one it fills");
             }
             arnOf.put(member.getKey(), JsonNodes.asText(member.getValue()));
         });

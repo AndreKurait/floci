@@ -2260,16 +2260,19 @@ public final class RequestResources {
     }
 
     /**
-     * The values a request gives a member, and, for a member that may give an ARN of a type instead of its name, that
-     * type's one variable of such an ARN.
+     * The values a request gives a member, and, for a member that may give an ARN of a type instead of its name, what
+     * such an ARN gives the variable the member fills, or the type's one variable.
      */
     private static List<String> given(RequestResourceMembers.Resource resource, Map<String, String> form,
                                       JsonNode body, RequestResourceMembers.Member member,
                                       Map<String, RequestResourceMembers.ArnFormat> formats) {
         RequestResourceMembers.ArnFormat named = arnOf(resource, member.path(), formats);
         List<String> values = values(form, body, member);
+        String filled = resource.fill().entrySet().stream()
+                .filter(variable -> variable.getValue().path().equals(member.path()))
+                .map(Map.Entry::getKey).findFirst().orElse(null);
         return named == null ? values : values.stream()
-                .map(value -> named.pattern().matcher(value).matches() ? named.variable(value) : value).toList();
+                .map(value -> isArnOf(named, value) ? named.given(value, filled) : value).toList();
     }
 
     /** The values of a member, a JSON null, or one in an element of a list, giving none. */
@@ -2426,7 +2429,8 @@ public final class RequestResources {
                     // its value too, beside what the request's other members fill: a handler may read the one or the
                     // other (an ECS service ARN of another cluster than the request's).
                     next.add(isArnOf(named, value)
-                            ? filling.with(variable.getKey(), named.variable(value), AwsArnUtils.parse(value))
+                            ? filling.with(variable.getKey(), named.given(value, variable.getKey()),
+                                    AwsArnUtils.parse(value))
                             : asArns.contains(value)
                             ? filling.with(variable.getKey(), format.variable(value, variable.getKey()),
                                     AwsArnUtils.parse(value))

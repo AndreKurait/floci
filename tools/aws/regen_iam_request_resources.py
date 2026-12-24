@@ -4031,6 +4031,15 @@ def named_by(word: str, formats: dict[str, str]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+def named_among(word: str, filled: list[str], formats: dict[str, str]) -> str | None:
+    """The type whose ARN format's resource is the word and several variables, the last of them the one filled
+    (`service/${ClusterName}/${ServiceName}` for `ServiceName`)."""
+    found = [kind for kind, arn in formats.items()
+             if re.fullmatch(r"arn:\$\{Partition}:[^:]*:[^:]*:[^:]*:" + re.escape(word) + r"[:/](?:\$\{\w+}/)+\$\{("
+                             + "|".join(map(re.escape, filled)) + ")}", arn)] if filled else []
+    return found[0] if len(found) == 1 else None
+
+
 def with_named_arn_parent(resources: list[dict], models: dict[str, dict], operation: str) -> list[dict]:
     """A resource named by an optional parent member, also reached through a member documented as accepting a name or
     ARN and requiring that parent only for a name. GetTemplate's ChangeSetName requires StackName for a short name;
@@ -4066,14 +4075,19 @@ def with_arn_of(resources: list[dict], formats: dict[str, str], members: dict[st
                 documented: dict[str, str] | None = None) -> list[dict]:
     """The resources, each a type named by its variables reading a member that may give an ARN of a type instead of
     its name, as that type's one variable: one whose pattern takes it, or one whose documentation says so of another
-    type than the resource's (an ECS service's `cluster`), an ARN of its own type naming it already."""
+    type than the resource's (an ECS service's `cluster`), an ARN of its own type naming it already. An ARN of a type
+    of several variables is read as the one the member fills (an ECS task set's `service`)."""
     found = []
     for resource in resources:
         read = {path.removesuffix("[]") for path in resource.get("fill", {}).values()} | set(resource.get("when", {})) \
             | set(resource.get("unless", {}))
         arn_of = {member: named_by(members[member], formats) for member in sorted(read) if member in members}
         arn_of |= {member: kind for member in sorted(read) if member in (documented or {}) and member not in arn_of
-                   for kind in [named_by(documented[member], formats)] if kind != resource.get("type")}
+                   for kind in [named_by(documented[member], formats)
+                                or named_among(documented[member], [variable for variable, path
+                                                                    in resource.get("fill", {}).items()
+                                                                    if path == member], formats)]
+                   if kind != resource.get("type")}
         arn_of = {member: kind for member, kind in arn_of.items() if kind is not None}
         found.append(dict(resource, arnOf={**resource.get("arnOf", {}), **arn_of})
                      if "fill" in resource and "default" not in resource and arn_of else resource)
@@ -11322,9 +11336,12 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     arn_of = resource.get("arnOf", {})
     if not isinstance(arn_of, dict) or not all(
             _read_as_one(path, fill) and isinstance(kind, str)
-            and len(set(VARIABLE_RE.findall(formats.get(kind, ""))) - KNOWN_VARIABLES) == 1
-            and formats[kind].endswith("}") for path, kind in arn_of.items()):
-        return [f"{operation} reads {arn_of!r} as ARNs of types, which are no members or types of one variable"]
+            and (len(variables) == 1 or len(variables) > 1
+                 and any(filled == path and variable in variables for variable, filled in fill.items()))
+            and formats[kind].endswith("}") for path, kind in arn_of.items()
+            for variables in [set(VARIABLE_RE.findall(formats.get(kind, ""))) - KNOWN_VARIABLES]):
+        return [f"{operation} reads {arn_of!r} as ARNs of types, which are no members or types of one variable or of "
+                f"the one the member fills"]
     defaults = resource.get("defaults", {})
     if not isinstance(defaults, dict) or ("defaults" in resource and not defaults) or not all(
             isinstance(kind, str) and kind in formats and variable in fill and fill[variable] == path

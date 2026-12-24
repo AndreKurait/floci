@@ -2913,6 +2913,14 @@ class RequestResourcesTest {
         // A cluster given by ARN however the documentation words it ("The ARN or short name of the cluster").
         assertEquals(List.of(prefix + "cluster/blue", prefix + "task/blue/t-1"), of("ecs:ExecuteCommand",
                 json("{\"cluster\":\"" + prefix + "cluster/blue\",\"task\":\"t-1\",\"command\":\"ls\"}"), ecs));
+        // So may the service of a task set be, whose name its ARN gives after the cluster's.
+        for (String service : List.of("api", prefix + "service/blue/api")) {
+            assertEquals(List.of(prefix + "task-set/blue/api/ecs-svc/1"), of("ecs:UpdateTaskSet",
+                    json("{\"cluster\":\"blue\",\"service\":\"" + service + "\",\"taskSet\":\"ecs-svc/1\"}"), ecs));
+            assertEquals(List.of(prefix + "task-set/blue/api/ecs-svc/1"), of("ecs:DescribeTaskSets",
+                    json("{\"cluster\":\"" + prefix + "cluster/blue\",\"service\":\"" + service
+                            + "\",\"taskSets\":[\"ecs-svc/1\"]}"), ecs));
+        }
         // Each attribute is on the container instance its targetId names.
         assertEquals(List.of(prefix + "container-instance/blue/i-1", prefix + "container-instance/blue/i-2"),
                 of("ecs:PutAttributes", json("{\"cluster\":\"blue\",\"attributes\":[{\"name\":\"a\",\"targetId\":\"i-1\"},"
