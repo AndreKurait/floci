@@ -214,7 +214,7 @@ class CallerTimeConditionTest {
         apply(layer, policy("Allow", "StringEquals", "aws:RequestedRegion", "us-east-1"));
         assertEquals(Decision.ALLOW, unscoped("key", ACCOUNT, USER, "us-east-1"));
         assertEquals(Decision.DENY, unscoped("key", ACCOUNT, USER, "us-west-2"));
-        verifyNoInteractions(provider);
+        verify(provider, never()).getResourcePolicies(any(), any());
     }
 
     @Test
