@@ -950,7 +950,8 @@ prefix. `GetMetricStatistics` takes `Statistics` and `ExtendedStatistics` in one
 datapoint then has both; the current API refuses that combination.
 The console target accepts scalar values, statistic sets, and `Values` with optional `Counts`
 for `PutMetricData`. Weighted samples use the same validation and storage as the standard
-protocol; an invalid datum rejects the entire request. A datum may also have a `StorageResolution`
+protocol, with up to 5,000 `Values` in one datum in place of 150; an invalid datum rejects the
+entire request. A datum may also have a `StorageResolution`
 of 1 or 60 and a `Namespace` that repeats the request's. Unsupported datum fields, including
 another `Namespace` and nonempty `Timestamps` and `OffsetTimestamps`, remain rejected.
 Unknown legacy operation names return HTTP 404 `UnknownOperationException` before

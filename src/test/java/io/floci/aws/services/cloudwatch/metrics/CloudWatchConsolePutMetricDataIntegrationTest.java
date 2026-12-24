@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.cloudwatch.model.Statistic;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.config;
 import static io.restassured.RestAssured.given;
@@ -113,6 +114,30 @@ class CloudWatchConsolePutMetricDataIntegrationTest {
                 .body("Datapoints.Minimum", hasItem(2f))
                 .body("Datapoints.Maximum", hasItem(4f))
                 .body("Datapoints.SampleCount", hasItem(2f));
+    }
+
+    private static String valued(String namespace, long timestamp, int values) {
+        return """
+                {"Namespace":"%s","MetricData":[{"MetricName":"Latency","Timestamp":%d,"Values":%s}]}
+                """.formatted(namespace, timestamp, IntStream.rangeClosed(1, values).boxed().toList());
+    }
+
+    @Test
+    void aDatumMayHaveMoreValuesThanThroughTheStandardProtocol() {
+        String namespace = namespace();
+        long timestamp = Instant.now().getEpochSecond();
+        put().body(valued(namespace, timestamp, 5_001))
+                .when().post("/")
+                .then().statusCode(400).body("message", equalTo("Values must contain 1 to 5000 numbers."));
+        request("GraniteServiceVersion20100801.PutMetricData").body(valued(namespace, timestamp, 151))
+                .when().post("/")
+                .then().statusCode(400).body("message", equalTo("Values must contain 1 to 150 numbers."));
+        assertEmpty(namespace);
+
+        put().body(valued(namespace, timestamp, 5_000))
+                .when().post("/")
+                .then().statusCode(200);
+        assertStatistics(namespace, "Latency", timestamp, 12_502_500, 5_000, 2_500.5);
     }
 
     @Test

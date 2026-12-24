@@ -128,7 +128,7 @@ public class CloudWatchMetricsJsonHandler {
             return anomalyDetectors.json(normalizedAction, request, region);
         }
         return switch (normalizedAction) {
-            case "PutMetricData" -> handlePutMetricData(request, region);
+            case "PutMetricData" -> handlePutMetricData(request, MetricValues.MAX_VALUES, region);
             case "ListMetrics" -> handleListMetrics(request, region);
             case "GetMetricStatistics" -> handleGetMetricStatistics(request, false, region);
             case "PutMetricAlarm" -> handlePutMetricAlarm(request, region);
@@ -182,7 +182,8 @@ public class CloudWatchMetricsJsonHandler {
      * to a value other than {@code null} or {@code false}, is refused rather than answered as if it
      * were unset, and a top-level {@code null} member is dropped. {@code PutMetricData} also checks
      * each datum against {@code CONSOLE_METRIC_DATUM_MEMBERS} before storing any metrics;
-     * {@code Values} and {@code Counts} use the shared weighted-sample parser and validation. A datum there
+     * {@code Values} and {@code Counts} use the shared weighted-sample parser and validation, with more
+     * samples in one datum ({@code MetricValues.MAX_CONSOLE_VALUES}). A datum there
      * can name its own {@code Namespace}, which is served when it repeats the request's. Other
      * nested members are passed on unchecked, nulls included. {@code GetMetricStatistics} may name
      * {@code Statistics} and {@code ExtendedStatistics} in one request, which the current API
@@ -219,6 +220,7 @@ public class CloudWatchMetricsJsonHandler {
                     return unsupportedWithConsoleTarget("PutMetricData datum shape");
                 }
             }
+            return handlePutMetricData(served, MetricValues.MAX_CONSOLE_VALUES, region);
         }
         Response response = "GetMetricStatistics".equals(action)
                 ? handleGetMetricStatistics(served, true, region) : handle(action, served, region);
@@ -312,7 +314,7 @@ public class CloudWatchMetricsJsonHandler {
                 .build();
     }
 
-    private Response handlePutMetricData(JsonNode request, String region) {
+    private Response handlePutMetricData(JsonNode request, int maxValues, String region) {
         SortedMap<Integer, Integer> entityDatums = new TreeMap<>();
         int position = 0;
         for (JsonNode entityMetricData : request.path("EntityMetricData")) {
@@ -322,12 +324,12 @@ public class CloudWatchMetricsJsonHandler {
         String namespace = JsonNodes.asText(request.path("Namespace"), null);
         PutMetricDataChecks.check(datumCount(request.path("MetricData")), entityDatums,
                 request.hasNonNull("StrictEntityValidation"), namespace);
-        List<MetricDatum> datums = parseMetricDataJson(request.path("MetricData"), "MetricData");
+        List<MetricDatum> datums = parseMetricDataJson(request.path("MetricData"), "MetricData", maxValues);
         int entityIndex = 0;
         for (JsonNode entityMetricData : request.path("EntityMetricData")) {
             entityIndex++;
             datums.addAll(parseMetricDataJson(entityMetricData.path("MetricData"),
-                    "EntityMetricData.member." + entityIndex + ".MetricData"));
+                    "EntityMetricData.member." + entityIndex + ".MetricData", maxValues));
         }
         LOG.debugv("JSON PutMetricData parsed {0} datums for namespace {1}", datums.size(), namespace);
         metricsService.putMetricData(namespace, datums, region);
@@ -1257,7 +1259,7 @@ public class CloudWatchMetricsJsonHandler {
         return node.isArray() ? node.size() : 0;
     }
 
-    private List<MetricDatum> parseMetricDataJson(JsonNode node, String listPath) {
+    private List<MetricDatum> parseMetricDataJson(JsonNode node, String listPath, int maxValues) {
         List<MetricDatum> datums = new ArrayList<>();
         if (!node.isArray()) return datums;
         int index = 0;
@@ -1296,7 +1298,7 @@ public class CloudWatchMetricsJsonHandler {
                 datum.setMaximum(MetricNumberValidation.parse(statsValues.path("Maximum"), statsPath + ".Maximum"));
             }
 
-            datums.addAll(MetricValues.fromJson(item, memberPath, datum));
+            datums.addAll(MetricValues.fromJson(item, memberPath, datum, maxValues));
         }
         return datums;
     }

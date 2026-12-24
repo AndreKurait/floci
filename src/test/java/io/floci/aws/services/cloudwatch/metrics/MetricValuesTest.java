@@ -49,7 +49,7 @@ class MetricValuesTest {
     void largeCountsDoNotExpandTheStoredSamples() throws Exception {
         List<MetricDatum> samples = MetricValues.fromJson(
                 MAPPER.readTree("{\"Values\":[2,5],\"Counts\":[1000000000,2]}"),
-                "MetricData.member.1", MetricDatum.of("Latency", "Milliseconds", 0, List.of(), 123));
+                MetricDatum.of("Latency", "Milliseconds", 0, List.of(), 123));
         assertEquals(1, samples.size());
         assertEquals(2, samples.getFirst().getSampleValues().length);
         samples = samples.stream().flatMap(MetricValues::expand).toList();
@@ -71,7 +71,7 @@ class MetricValuesTest {
     }, delimiter = '|')
     void invalidSamplesAreRejected(String json, String code, String field) {
         AwsException error = assertThrows(AwsException.class,
-                () -> MetricValues.fromJson(MAPPER.readTree(json), "MetricData.member.1", new MetricDatum()));
+                () -> MetricValues.fromJson(MAPPER.readTree(json), new MetricDatum()));
         assertEquals(code, error.getErrorCode());
         assertTrue(error.getMessage().contains(field));
     }

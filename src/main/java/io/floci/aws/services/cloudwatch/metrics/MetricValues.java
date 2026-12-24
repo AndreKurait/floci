@@ -15,18 +15,20 @@ import java.util.stream.Stream;
 /** Preserve weighted samples without expanding their counts; services choose packed or per-value storage. */
 final class MetricValues {
     static final int MAX_VALUES = 150;
+    /** More through the console's API, whose clients send all samples of a minute in one datum. */
+    static final int MAX_CONSOLE_VALUES = 5_000;
     private static final double MAX_VALUE = Math.scalb(1.0, 360);
 
     private MetricValues() {
     }
 
     static List<MetricDatum> fromJson(JsonNode input, MetricDatum datum) {
-        return fromJson(input, "MetricData.member.1", datum);
+        return fromJson(input, "MetricData.member.1", datum, MAX_VALUES);
     }
 
-    static List<MetricDatum> fromJson(JsonNode input, String memberPath, MetricDatum datum) {
-        List<Double> values = jsonNumbers(input.get("Values"), "Values");
-        List<Double> counts = jsonNumbers(input.get("Counts"), "Counts");
+    static List<MetricDatum> fromJson(JsonNode input, String memberPath, MetricDatum datum, int maxValues) {
+        List<Double> values = jsonNumbers(input.get("Values"), "Values", maxValues);
+        List<Double> counts = jsonNumbers(input.get("Counts"), "Counts", maxValues);
         return normalize(datum, memberPath + ".", values, counts,
                 input.hasNonNull("Value"));
     }
@@ -39,12 +41,13 @@ final class MetricValues {
         return normalize(datum, prefix, values, counts, otherFormat);
     }
 
-    private static List<Double> jsonNumbers(JsonNode input, String field) {
+    private static List<Double> jsonNumbers(JsonNode input, String field, int maxValues) {
         if (input == null || input.isNull()) {
             return null;
         }
-        if (!input.isArray() || input.isEmpty() || input.size() > MAX_VALUES) {
-            throw CloudWatchMetricsException.invalidParameterValue(field + " must contain 1 to 150 numbers.");
+        if (!input.isArray() || input.isEmpty() || input.size() > maxValues) {
+            throw CloudWatchMetricsException.invalidParameterValue(
+                    field + " must contain 1 to " + maxValues + " numbers.");
         }
         List<Double> numbers = new ArrayList<>(input.size());
         for (JsonNode value : input) {
