@@ -21,14 +21,19 @@ public class IotStoredResourceArns implements StoredResourceArns {
     private final IotAuthorizerService authorizers;
     private final IotDomainConfigurationService domainConfigurations;
     private final IotPackageService packages;
+    private final IotCommandService commands;
+    private final IotJobTemplateService jobTemplates;
 
     @Inject
     public IotStoredResourceArns(IotService iot, IotAuthorizerService authorizers,
-                                 IotDomainConfigurationService domainConfigurations, IotPackageService packages) {
+                                 IotDomainConfigurationService domainConfigurations, IotPackageService packages,
+                                 IotCommandService commands, IotJobTemplateService jobTemplates) {
         this.iot = iot;
         this.authorizers = authorizers;
         this.domainConfigurations = domainConfigurations;
         this.packages = packages;
+        this.commands = commands;
+        this.jobTemplates = jobTemplates;
     }
 
     @Override
@@ -57,6 +62,12 @@ public class IotStoredResourceArns implements StoredResourceArns {
         }
         if (tags.isEmpty()) {
             tags = packages.storedTags(arn);
+        }
+        if (tags.isEmpty()) {
+            tags = commands.storedTags(arn);
+        }
+        if (tags.isEmpty()) {
+            tags = jobTemplates.storedTags(arn);
         }
         return StoredResourceArns.withEmptyValues(tags);
     }

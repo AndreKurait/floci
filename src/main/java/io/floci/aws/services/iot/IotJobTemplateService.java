@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotJob;
 import io.floci.aws.services.iot.model.IotJobTemplate;
@@ -20,8 +21,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.iot.IotRequestBody.requireObject;
@@ -105,6 +108,7 @@ public class IotJobTemplateService {
         if (documentSource != null && (documentSource.isEmpty() || documentSource.length() > 1350)) {
             throw invalid("documentSource must be 1 to 1350 characters");
         }
+        Map<String, String> tags = IotService.requestTags(request);
         ObjectNode settings = JsonNodeFactory.instance.objectNode();
         SETTINGS.forEach((member, shape) -> {
             if (request.hasNonNull(member)) {
@@ -118,10 +122,51 @@ public class IotJobTemplateService {
             }
             IotJobTemplate created = new IotJobTemplate(jobTemplateId,
                     regionResolver.buildArn("iot", region, RESOURCE_PREFIX + jobTemplateId), description, document,
-                    documentSource, Instant.now(), settings);
+                    documentSource, Instant.now(), settings, tags);
             store.put(key(region, jobTemplateId), created);
             return created;
         }
+    }
+
+    /** Whether an ARN names a job template. */
+    static boolean isJobTemplateArn(String arn) {
+        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith(RESOURCE_PREFIX);
+    }
+
+    public Map<String, String> listTagsForResource(String arn) {
+        return byArn(arn).tags();
+    }
+
+    private IotJobTemplate byArn(String arn) {
+        return store.get(keyOf(arn)).filter(template -> template.jobTemplateArn().equals(arn))
+                .orElseThrow(() -> notFound("Resource " + arn + " not found"));
+    }
+
+    private static String keyOf(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return key(parsed.region(), parsed.resource().substring(RESOURCE_PREFIX.length()));
+    }
+
+    /** Gives the job template {@code arn} names the tags {@code change} makes of its own. */
+    void retag(String arn, UnaryOperator<Map<String, String>> change) {
+        synchronized (lock) {
+            IotJobTemplate template = byArn(arn);
+            store.put(keyOf(arn), template.withTags(change.apply(template.tags())));
+        }
+    }
+
+    /**
+     * The tags of the job template {@code arn} names, read in place in the ARN's account and Region, which IAM's
+     * {@code aws:ResourceTag} keys take; empty for any other ARN.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot") || !isJobTemplateArn(arn)) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(store, AwsArnUtils.parse(arn).accountId(), keyOf(arn))
+                .filter(template -> arn.equals(template.jobTemplateArn()))
+                .<Map<String, String>>map(template -> new LinkedHashMap<>(template.tags()))
+                .orElse(Map.of());
     }
 
     public IotJobTemplate describeJobTemplate(String jobTemplateId, String region) {

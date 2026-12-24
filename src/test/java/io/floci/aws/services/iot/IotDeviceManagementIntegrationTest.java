@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.iot.model.InvalidQueryException;
 import software.amazon.awssdk.services.iot.model.InvalidRequestException;
 import software.amazon.awssdk.services.iot.model.JobTemplateSummary;
 import software.amazon.awssdk.services.iot.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.iot.model.Tag;
 import software.amazon.awssdk.services.iot.model.ThingIndexingMode;
 import software.amazon.awssdk.services.iot.model.VersionConflictException;
 
@@ -135,6 +136,43 @@ class IotDeviceManagementIntegrationTest {
             assertThrows(ResourceNotFoundException.class, () -> iot.describeJobTemplate(r -> r.jobTemplateId("copy")));
             assertThrows(ResourceNotFoundException.class, () -> iot.createJob(r -> r.jobId("late").targets(groupArn)
                     .jobTemplateArn(templateArn.replace("configure", "copy"))));
+        }
+    }
+
+    @Test
+    void groupsTypesCommandsAndJobTemplatesKeepTheirTags() {
+        try (IotClient iot = client("111100000306")) {
+            enableIndexing(iot);
+            Tag team = Tag.builder().key("team").value("a").build();
+            List<String> arns = List.of(
+                    iot.createThingGroup(r -> r.thingGroupName("fixed").tags(team)).thingGroupArn(),
+                    iot.createDynamicThingGroup(r -> r.thingGroupName("moving").queryString("thingName:*").tags(team))
+                            .thingGroupArn(),
+                    iot.createThingType(r -> r.thingTypeName("meter").tags(team)).thingTypeArn(),
+                    iot.createCommand(r -> r.commandId("restart").payloadTemplate("{}").tags(team)).commandArn(),
+                    iot.createJobTemplate(r -> r.jobTemplateId("push").description("d").document("{}").tags(team))
+                            .jobTemplateArn());
+
+            for (String arn : arns) {
+                assertEquals(List.of(team), iot.listTagsForResource(r -> r.resourceArn(arn)).tags(), arn);
+                Tag stage = Tag.builder().key("stage").value("test").build();
+                iot.tagResource(r -> r.resourceArn(arn).tags(stage));
+                iot.untagResource(r -> r.resourceArn(arn).tagKeys("team"));
+                assertEquals(List.of(stage), iot.listTagsForResource(r -> r.resourceArn(arn)).tags(), arn);
+            }
+        }
+    }
+
+    @Test
+    void theDeprecationOfAThingTypeCanBeTakenBack() {
+        try (IotClient iot = client("111100000307")) {
+            iot.createThingType(r -> r.thingTypeName("meter"));
+            iot.deprecateThingType(r -> r.thingTypeName("meter"));
+            assertEquals(true, iot.describeThingType(r -> r.thingTypeName("meter")).thingTypeMetadata().deprecated());
+
+            iot.deprecateThingType(r -> r.thingTypeName("meter").undoDeprecate(true));
+
+            assertEquals(false, iot.describeThingType(r -> r.thingTypeName("meter")).thingTypeMetadata().deprecated());
         }
     }
 

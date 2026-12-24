@@ -138,6 +138,7 @@ public class IotService {
 
     /** One lock for every thing group write, and for an indexing change that depends on which groups exist. */
     private final Object thingGroupWriteLock = new Object();
+    private final Object thingTypeWriteLock = new Object();
 
     /** certificateId to the partition and key it was last found under; see {@link #findRegisteredCertificate}. */
     private final Map<String, CertificateLocation> certificateLocations = new ConcurrentHashMap<>();
@@ -413,7 +414,7 @@ public class IotService {
     }
 
     /**
-     * Gives the thing, certificate, policy or topic rule the ARN names the tags {@code change} makes of its own, under
+     * Gives the resource the ARN names, of a kind this service keeps, the tags {@code change} makes of its own, under
      * the lock the resource's other writers take, the resource read again under it. If the store refuses the write
      * the resource is given its old tags back.
      */
@@ -440,6 +441,12 @@ public class IotService {
         }
         if (resource.startsWith(IotResourceType.RULE.prefix())) {
             return topicRuleWriteLock;
+        }
+        if (resource.startsWith(IotResourceType.THING_TYPE.prefix())) {
+            return thingTypeWriteLock;
+        }
+        if (resource.startsWith(IotResourceType.THING_GROUP.prefix())) {
+            return thingGroupWriteLock;
         }
         return new Object();
     }
@@ -777,9 +784,9 @@ public class IotService {
     }
 
     /**
-     * The tags IoT keeps on the policy or topic rule an ARN names, read in place in the ARN's account and Region, which
-     * IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT does not hold. The Service Reference
-     * gives no such key to a thing or a certificate.
+     * The tags IoT keeps on the policy, topic rule, thing type or thing group an ARN names, read in place in the ARN's
+     * account and Region, which IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT does not
+     * hold. The Service Reference gives no such key to a thing or a certificate.
      */
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "iot")) {
@@ -802,6 +809,14 @@ public class IotService {
             case RULE -> AccountAwareStorageBackend.readInAccount(topicRuleStore, account, topicRuleKey(region, id))
                     .filter(rule -> arn.equals(rule.getRuleArn()))
                     .map(IotTopicRule::getTags);
+            case THING_TYPE -> AccountAwareStorageBackend.readInAccount(thingTypeStore, account,
+                            thingTypeKey(region, id))
+                    .filter(type -> arn.equals(type.getThingTypeArn()))
+                    .map(IotThingType::getTags);
+            case THING_GROUP -> AccountAwareStorageBackend.readInAccount(thingGroupStore, account,
+                            thingGroupKey(region, id))
+                    .filter(group -> arn.equals(group.getThingGroupArn()))
+                    .map(IotThingGroup::getTags);
             case null, default -> Optional.empty();
         };
         return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
@@ -1404,23 +1419,36 @@ public class IotService {
     }
 
     public IotThingType createThingType(String thingTypeName, JsonNode properties, String region) {
-        String key = thingTypeKey(region, thingTypeName);
-        IotThingType existing = thingTypeStore.get(key).orElse(null);
-        if (existing != null) {
-            if (Objects.equals(existing.getDescription(), JsonNodes.asText(properties.path("thingTypeDescription"), null))
-                    && existing.getSearchableAttributes().equals(stringList(properties.path("searchableAttributes")))) {
-                return existing;
+        return createThingType(thingTypeName, properties, Map.of(), region);
+    }
+
+    public IotThingType createThingType(String thingTypeName, JsonNode properties, Map<String, String> tags,
+                                        String region) {
+        requireTagLimit(tags);
+        synchronized (thingTypeWriteLock) {
+            String key = thingTypeKey(region, thingTypeName);
+            IotThingType existing = thingTypeStore.get(key).orElse(null);
+            if (existing != null) {
+                if (Objects.equals(existing.getDescription(),
+                                JsonNodes.asText(properties.path("thingTypeDescription"), null))
+                        && existing.getSearchableAttributes()
+                                .equals(stringList(properties.path("searchableAttributes")))) {
+                    return existing;
+                }
+                throw new AwsException("ResourceAlreadyExistsException",
+                        "Thing type already exists: " + thingTypeName, 409);
             }
-            throw new AwsException("ResourceAlreadyExistsException", "Thing type already exists: " + thingTypeName, 409);
+            IotThingType type = new IotThingType();
+            type.setThingTypeName(thingTypeName);
+            type.setThingTypeArn(regionResolver.buildArn("iot", region,
+                    IotResourceType.THING_TYPE.resource(thingTypeName)));
+            type.setThingTypeId(UUID.randomUUID().toString());
+            updateThingTypeProperties(type, properties);
+            type.setCreationDate(Instant.now());
+            type.setTags(tags);
+            thingTypeStore.put(key, type);
+            return type;
         }
-        IotThingType type = new IotThingType();
-        type.setThingTypeName(thingTypeName);
-        type.setThingTypeArn(regionResolver.buildArn("iot", region, IotResourceType.THING_TYPE.resource(thingTypeName)));
-        type.setThingTypeId(UUID.randomUUID().toString());
-        updateThingTypeProperties(type, properties);
-        type.setCreationDate(Instant.now());
-        thingTypeStore.put(key, type);
-        return type;
     }
 
     public IotThingType describeThingType(String thingTypeName, String region) {
@@ -1435,29 +1463,48 @@ public class IotService {
     }
 
     public IotThingType updateThingType(String thingTypeName, JsonNode properties, String region) {
-        IotThingType type = describeThingType(thingTypeName, region);
-        updateThingTypeProperties(type, properties);
-        thingTypeStore.put(thingTypeKey(region, thingTypeName), type);
-        return type;
+        synchronized (thingTypeWriteLock) {
+            IotThingType type = describeThingType(thingTypeName, region);
+            updateThingTypeProperties(type, properties);
+            thingTypeStore.put(thingTypeKey(region, thingTypeName), type);
+            return type;
+        }
     }
 
     public void deprecateThingType(String thingTypeName, String region) {
-        IotThingType type = describeThingType(thingTypeName, region);
-        type.setDeprecated(true);
-        type.setDeprecatedDate(Instant.now());
-        thingTypeStore.put(thingTypeKey(region, thingTypeName), type);
+        deprecateThingType(thingTypeName, false, region);
+    }
+
+    /** Deprecates the thing type or, with {@code undo}, takes that back. */
+    public void deprecateThingType(String thingTypeName, boolean undo, String region) {
+        synchronized (thingTypeWriteLock) {
+            IotThingType type = describeThingType(thingTypeName, region);
+            type.setDeprecated(!undo);
+            type.setDeprecatedDate(undo ? null : Instant.now());
+            thingTypeStore.put(thingTypeKey(region, thingTypeName), type);
+        }
     }
 
     public void deleteThingType(String thingTypeName, String region) {
-        describeThingType(thingTypeName, region);
-        boolean inUse = listThings(region).stream().anyMatch(thing -> thingTypeName.equals(thing.getThingTypeName()));
-        if (inUse) {
-            throw new AwsException("InvalidRequestException", "Cannot delete thing type with associated things", 400);
+        synchronized (thingTypeWriteLock) {
+            describeThingType(thingTypeName, region);
+            boolean inUse = listThings(region).stream()
+                    .anyMatch(thing -> thingTypeName.equals(thing.getThingTypeName()));
+            if (inUse) {
+                throw new AwsException("InvalidRequestException",
+                        "Cannot delete thing type with associated things", 400);
+            }
+            thingTypeStore.delete(thingTypeKey(region, thingTypeName));
         }
-        thingTypeStore.delete(thingTypeKey(region, thingTypeName));
     }
 
     public IotThingGroup createThingGroup(String thingGroupName, JsonNode properties, String region) {
+        return createThingGroup(thingGroupName, properties, Map.of(), region);
+    }
+
+    public IotThingGroup createThingGroup(String thingGroupName, JsonNode properties, Map<String, String> tags,
+                                          String region) {
+        requireTagLimit(tags);
         synchronized (thingGroupWriteLock) {
             String key = thingGroupKey(region, thingGroupName);
             IotThingGroup existing = thingGroupStore.get(key).orElse(null);
@@ -1476,6 +1523,7 @@ public class IotService {
             group.setThingGroupId(UUID.randomUUID().toString());
             group.setCreationDate(Instant.now());
             updateThingGroupProperties(group, properties);
+            group.setTags(tags);
             thingGroupStore.put(key, group);
             return group;
         }
@@ -1493,6 +1541,7 @@ public class IotService {
     }
 
     public IotThingGroup createDynamicThingGroup(String thingGroupName, JsonNode request, String region) {
+        Map<String, String> tags = requestTags(request);
         synchronized (thingGroupWriteLock) {
             if (!THING_NAME_PATTERN.matcher(thingGroupName).matches()) {
                 throw new AwsException("InvalidRequestException", "Invalid thing group name: " + thingGroupName, 400);
@@ -1521,6 +1570,7 @@ public class IotService {
             group.setThingGroupArn(regionResolver.buildArn("iot", region, IotResourceType.THING_GROUP.resource(thingGroupName)));
             group.setThingGroupId(UUID.randomUUID().toString());
             group.setCreationDate(Instant.now());
+            group.setTags(tags);
             thingGroupStore.put(key, group);
             return group;
         }
@@ -1888,12 +1938,23 @@ public class IotService {
         return createTopicRule(ruleName, payload, Map.of(), region);
     }
 
-    /** A rule created with the tags its request gives it, no more than IoT keeps on a resource. */
-    public IotTopicRule createTopicRule(String ruleName, JsonNode payload, Map<String, String> tags, String region) {
+    /** The tags the {@code tags} list of a create request gives, no more than IoT keeps on a resource. */
+    static Map<String, String> requestTags(JsonNode request) {
+        Map<String, String> tags = IotDomainConfigurationService.parseTags(request.path("tags"));
+        requireTagLimit(tags);
+        return tags;
+    }
+
+    private static void requireTagLimit(Map<String, String> tags) {
         if (tags.size() > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("InvalidRequestException",
                     "A resource can have at most " + MAX_TAGS_PER_RESOURCE + " tags, not " + tags.size() + ".", 400);
         }
+    }
+
+    /** A rule created with the tags its request gives it, no more than IoT keeps on a resource. */
+    public IotTopicRule createTopicRule(String ruleName, JsonNode payload, Map<String, String> tags, String region) {
+        requireTagLimit(tags);
         synchronized (topicRuleWriteLock) {
             if (topicRuleStore.get(topicRuleKey(region, ruleName)).isPresent()) {
                 throw new AwsException("ResourceAlreadyExistsException", "Topic rule already exists: " + ruleName, 409);
@@ -2661,6 +2722,18 @@ public class IotService {
             IotTopicRule rule = getTopicRule(ruleName, region);
             return new TaggableResource(rule.getTags(), rule::setTags,
                     () -> topicRuleStore.put(topicRuleKey(region, ruleName), rule));
+        }
+        if (resource.startsWith(IotResourceType.THING_TYPE.prefix())) {
+            String typeName = resource.substring(IotResourceType.THING_TYPE.prefix().length());
+            IotThingType type = describeThingType(typeName, region);
+            return new TaggableResource(type.getTags(), type::setTags,
+                    () -> thingTypeStore.put(thingTypeKey(region, typeName), type));
+        }
+        if (resource.startsWith(IotResourceType.THING_GROUP.prefix())) {
+            String groupName = resource.substring(IotResourceType.THING_GROUP.prefix().length());
+            IotThingGroup group = describeThingGroup(groupName, region);
+            return new TaggableResource(group.getTags(), group::setTags,
+                    () -> thingGroupStore.put(thingGroupKey(region, groupName), group));
         }
         throw new AwsException("InvalidRequestException", "Invalid resource ARN: " + resourceArn, 400);
     }

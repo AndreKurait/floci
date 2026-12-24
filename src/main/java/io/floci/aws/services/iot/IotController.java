@@ -516,7 +516,9 @@ public class IotController {
     public Response createThingType(@Context HttpHeaders headers,
                                     @PathParam("thingTypeName") String thingTypeName,
                                     String body) {
-        IotThingType type = iotService.createThingType(thingTypeName, parseProperties(body, "thingTypeProperties"), regionResolver.resolveRegion(headers));
+        JsonNode request = parseRequest(body);
+        IotThingType type = iotService.createThingType(thingTypeName, request.path("thingTypeProperties"),
+                IotService.requestTags(request), regionResolver.resolveRegion(headers));
         return Response.ok(buildThingTypeCreateResponse(type)).build();
     }
 
@@ -555,8 +557,9 @@ public class IotController {
     @Path("/thing-types/{thingTypeName}/deprecate")
     @Consumes(MediaType.WILDCARD)
     public Response deprecateThingType(@Context HttpHeaders headers,
-                                       @PathParam("thingTypeName") String thingTypeName) {
-        iotService.deprecateThingType(thingTypeName, regionResolver.resolveRegion(headers));
+                                       @PathParam("thingTypeName") String thingTypeName, String body) {
+        boolean undo = JsonNodes.asBoolean(parseRequest(body).path("undoDeprecate"), false);
+        iotService.deprecateThingType(thingTypeName, undo, regionResolver.resolveRegion(headers));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -574,7 +577,9 @@ public class IotController {
     public Response createThingGroup(@Context HttpHeaders headers,
                                      @PathParam("thingGroupName") String thingGroupName,
                                      String body) {
-        IotThingGroup group = iotService.createThingGroup(thingGroupName, parseProperties(body, "thingGroupProperties"), regionResolver.resolveRegion(headers));
+        JsonNode request = parseRequest(body);
+        IotThingGroup group = iotService.createThingGroup(thingGroupName, request.path("thingGroupProperties"),
+                IotService.requestTags(request), regionResolver.resolveRegion(headers));
         return Response.ok(buildThingGroupCreateResponse(group)).build();
     }
 
@@ -973,9 +978,12 @@ public class IotController {
     }
 
     private JsonNode parseProperties(String body, String field) {
+        return parseRequest(body).path(field);
+    }
+
+    private JsonNode parseRequest(String body) {
         try {
-            JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            return request.path(field);
+            return objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
         } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }

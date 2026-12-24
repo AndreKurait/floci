@@ -12,7 +12,7 @@ Supported MVP 1 behavior:
 - Certificate basics: `CreateKeysAndCertificate`, `CreateCertificateFromCsr`, `DescribeCertificate`, `ListCertificates`, `UpdateCertificate`, and `DeleteCertificate` with active/attached delete constraints. `CreateKeysAndCertificate` returns a real X.509 client certificate issued by Floci's local CA (`GET /_floci/ca.pem`) with a fresh RSA 2048 key pair, valid until 2049-12-31T23:59:59Z as on AWS, and `certificateId` is the SHA-256 of the certificate's DER encoding as on AWS. `DescribeCertificate` reports `validity` and `certificateMode`. `CreateCertificateFromCsr` signs the request's public key (RSA of at least 2048 bits, or EC on P-256, P-384 or P-521) with the same CA and, as on AWS, returns no private key. `RegisterCertificateWithoutCA` registers a certificate from any issuer, as on AWS: no CA is checked, the status defaults to `INACTIVE`, `DescribeCertificate` reports `certificateMode` `SNI_ONLY`, a certificate already registered is `ResourceAlreadyExistsException`, and a PEM that does not parse is `CertificateValidationException`.
 - Policy basics: `CreatePolicy`, `GetPolicy`, `ListPolicies`, `DeletePolicy`, policy version lifecycle, `AttachPolicy`, `DetachPolicy`, `ListAttachedPolicies`, and `ListTargetsForPolicy`.
 - Thing principal basics: `AttachThingPrincipal`, `DetachThingPrincipal`, `ListThingPrincipals`, `ListPrincipalThings`, and the paginated `ListThingPrincipalsV2` and `ListPrincipalThingsV2`. Exclusive attachment is not modelled, so the V2 lists report every attachment as `NON_EXCLUSIVE_THING`, and a `thingPrincipalType` filter of `EXCLUSIVE_THING` returns none.
-- Tags for things, certificates, policies, and topic rules.
+- Tags for things, thing types, thing groups, certificates, policies, topic rules, commands and job templates.
 - IoT Data retained messages: retained `Publish`, `GetRetainedMessage`, and paginated `ListRetainedMessages`. Both read actions report `lastModifiedTime` as integer epoch milliseconds, as required by the IoT Data API.
 - Shadow null-delete and version-conflict behavior for HTTP and shared service paths.
 - Topic rule duplicate/delete/replace semantics, plus `republish`, `sqs`, `sns`, `s3`, `dynamoDBv2`, `kinesis`, `lambda`, `firehose`, and `cloudwatchLogs` action dispatch.
@@ -203,11 +203,11 @@ Limitations: artifacts are not read from S3, `clientToken` is not used for idemp
 - Membership is evaluated when it is read: `ListThingsInThingGroup`, `ListThingGroupsForThing` and `CreateJob` targeting the group see the things that match at that moment. A `SNAPSHOT` or `CONTINUOUS` job gets executions only for the members it had when it was created.
 - `DescribeThingGroup` reports `queryString`, `indexName`, `queryVersion` and `status` `ACTIVE`.
 - `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `UpdateThingGroup` and `DeleteThingGroup` are refused on a dynamic group.
-- A `thingGroupNames` term, in `SearchIndex` or in a dynamic group query, matches static groups only. Tags on dynamic groups are not stored.
+- A `thingGroupNames` term, in `SearchIndex` or in a dynamic group query, matches static groups only.
 
 ## Job Templates
 
-`CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and `DeleteJobTemplate` are served. A template takes its document from `document`, `documentSource` or the job named by `jobArn`. `CreateJob` with `jobTemplateArn` takes the template's document unless the request has its own, and the template's description unless the request has one. Rollout, abort, timeout, retry, maintenance window, presigned URL and destination package version settings are stored and returned by `DescribeJobTemplate` but not applied to jobs. Template tags and AWS managed templates are not supported.
+`CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and `DeleteJobTemplate` are served. A template takes its document from `document`, `documentSource` or the job named by `jobArn`. `CreateJob` with `jobTemplateArn` takes the template's document unless the request has its own, and the template's description unless the request has one. Rollout, abort, timeout, retry, maintenance window, presigned URL and destination package version settings are stored and returned by `DescribeJobTemplate` but not applied to jobs. AWS managed templates are not supported.
 
 Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot`: other requests on those paths are left to S3.
 
@@ -220,7 +220,7 @@ Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot
 - **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT` with the reason code `$NO_RESPONSE_FROM_DEVICE`. As only a device report completes an execution, `completedAt` is never set. As AWS deletes only an execution its device ended, `DeleteCommandExecution` refuses every stored one.
 - `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is deprecated and `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
 - `ListCommandExecutions` needs `startedTimeFilter`, read against the creation time, or `completedTimeFilter`, which matches nothing here.
-- Value conditions are not evaluated, `payloadTemplate` is not substituted, and command tags are not stored.
+- Value conditions are not evaluated and `payloadTemplate` is not substituted.
 
 Requests on `/commands` and `/command-executions` must be signed for IoT: other requests on those paths are left to S3.
 
@@ -496,9 +496,9 @@ topic rule, a job, a thing group, a thing type, an authorizer or a package by th
 domain configuration named by its name alone on the ARN Floci minted for it. A request naming a role passes it to IoT
 and needs `iam:PassRole` on it (a topic rule action's `roleArn`, a role alias, a job's presigned URL configuration, the
 logging options), a create carrying tags needs `iot:TagResource`, and an `aws:ResourceTag` condition reads the tags
-Floci holds on a policy, a topic rule, an authorizer, a domain configuration, a package or a package version. A topic
-rule's payload sent wrapped under `topicRulePayload`, which Floci also takes, is checked as the body AWS's wire form
-sends.
+Floci holds on a policy, a topic rule, a thing group, a thing type, a command, a job template, an authorizer, a domain
+configuration, a package or a package version. A topic rule's payload sent wrapped under `topicRulePayload`, which Floci
+also takes, is checked as the body AWS's wire form sends.
 
 The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is
 checked under the namespace the Service Authorization Reference lists its actions in: the IoT Data plane's requests as

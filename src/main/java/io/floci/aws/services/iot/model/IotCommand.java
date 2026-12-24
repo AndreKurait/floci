@@ -4,6 +4,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * An AWS IoT command. {@code definition} holds payload, payloadTemplate, preprocessor,
@@ -24,6 +26,7 @@ public class IotCommand {
     private Instant deletesAt;
     private Instant createdAt;
     private Instant lastUpdatedAt;
+    private Map<String, String> tags = new TreeMap<>();
 
     public String getCommandId() { return commandId; }
     public void setCommandId(String commandId) { this.commandId = commandId; }
@@ -57,4 +60,7 @@ public class IotCommand {
 
     public Instant getLastUpdatedAt() { return lastUpdatedAt; }
     public void setLastUpdatedAt(Instant lastUpdatedAt) { this.lastUpdatedAt = lastUpdatedAt; }
+
+    public Map<String, String> getTags() { return tags == null ? Map.of() : tags; }
+    public void setTags(Map<String, String> tags) { this.tags = tags == null ? new TreeMap<>() : new TreeMap<>(tags); }
 }

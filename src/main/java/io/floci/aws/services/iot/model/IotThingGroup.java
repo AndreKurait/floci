@@ -5,6 +5,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.TreeMap;
 
 @RegisterForReflection
 public class IotThingGroup {
@@ -20,6 +21,7 @@ public class IotThingGroup {
     private String queryString;
     private String indexName;
     private String queryVersion;
+    private Map<String, String> tags = new TreeMap<>();
 
     public String getThingGroupName() { return thingGroupName; }
     public void setThingGroupName(String thingGroupName) { this.thingGroupName = thingGroupName; }
@@ -50,6 +52,9 @@ public class IotThingGroup {
 
     public String getQueryVersion() { return queryVersion; }
     public void setQueryVersion(String queryVersion) { this.queryVersion = queryVersion; }
+
+    public Map<String, String> getTags() { return tags == null ? Map.of() : tags; }
+    public void setTags(Map<String, String> tags) { this.tags = tags == null ? new TreeMap<>() : new TreeMap<>(tags); }
 
     /** Not a bean getter, so it is not persisted. */
     public boolean dynamic() { return queryString != null; }

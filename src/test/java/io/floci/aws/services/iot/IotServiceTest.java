@@ -198,13 +198,13 @@ class IotServiceTest {
     }
 
     /**
-     * IAM reads the tags IoT keeps on a policy or a topic rule by its ARN, in the ARN's account, for its
-     * {@code aws:ResourceTag} keys: a policy saved before stores kept accounts apart included, read where it sits and
-     * left there, and nothing for another account, a policy IoT does not hold, a thing, which the Service Reference
-     * gives no such key, or an ARN of another service.
+     * IAM reads the tags IoT keeps on a policy, a topic rule, a thing group or a thing type by its ARN, in the ARN's
+     * account, for its {@code aws:ResourceTag} keys: a policy saved before stores kept accounts apart included, read
+     * where it sits and left there, and nothing for another account, a policy IoT does not hold, a thing, which the
+     * Service Reference gives no such key, or an ARN of another service.
      */
     @Test
-    void iamReadsTheTagsIotKeepsOnAPolicyOrARuleInPlace() throws Exception {
+    void iamReadsTheTagsIotKeepsOnAResourceInPlace() throws Exception {
         String policy = service.createPolicy("tagged", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", REGION)
                 .getPolicyArn();
         service.tagResource(policy, Map.of("team", "data"));
@@ -212,9 +212,14 @@ class IotServiceTest {
                 REGION).getRuleArn();
         service.tagResource(rule, Map.of("team", "web"));
         String thing = service.createThing("tagged", Map.of(), REGION).getThingArn();
+        String group = service.createThingGroup("tagged", json("{}"), Map.of("team", "field"), REGION)
+                .getThingGroupArn();
+        String type = service.createThingType("tagged", json("{}"), Map.of("team", "lab"), REGION).getThingTypeArn();
 
         assertEquals(Map.of("team", "data"), service.storedTags(policy));
         assertEquals(Map.of("team", "web"), service.storedTags(rule));
+        assertEquals(Map.of("team", "field"), service.storedTags(group));
+        assertEquals(Map.of("team", "lab"), service.storedTags(type));
         assertEquals(Map.of(), service.storedTags(thing));
 
         String stored = policyEntries.keys().stream().filter(key -> key.endsWith(":tagged")).findFirst()

@@ -6,7 +6,9 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iot.model.IotCommand;
 import io.floci.aws.services.iot.model.IotCommandExecution;
 import io.floci.core.storage.StorageBackend;
@@ -26,11 +28,13 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.iot.IotRequestBody.requireObject;
@@ -97,6 +101,7 @@ public class IotCommandService {
         String displayName = label(request, "displayName", 64);
         String description = label(request, "description", 2028);
         validateDefinition(request, namespace);
+        Map<String, String> tags = IotService.requestTags(request);
         ObjectNode definition = JsonNodeFactory.instance.objectNode();
         DEFINITION.stream()
                 .filter(request::hasNonNull)
@@ -115,9 +120,49 @@ public class IotCommandService {
             command.setDefinition(definition);
             command.setCreatedAt(now);
             command.setLastUpdatedAt(now);
+            command.setTags(tags);
             commandStore.put(commandKey(region, commandId), command);
             return command;
         }
+    }
+
+    /** Whether an ARN names a command. */
+    static boolean isCommandArn(String arn) {
+        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith(IotResourceType.COMMAND.prefix());
+    }
+
+    public Map<String, String> listTagsForResource(String arn) {
+        return findCommand(commandId(arn), AwsArnUtils.parse(arn).region())
+                .filter(command -> command.getCommandArn().equals(arn))
+                .orElseThrow(() -> notFound("Resource " + arn + " not found"))
+                .getTags();
+    }
+
+    /** Gives the command {@code arn} names the tags {@code change} makes of its own. */
+    void retag(String arn, UnaryOperator<Map<String, String>> change) {
+        synchronized (lock) {
+            Map<String, String> previous = listTagsForResource(arn);
+            String key = commandKey(AwsArnUtils.parse(arn).region(), commandId(arn));
+            IotCommand command = commandStore.get(key).orElseThrow();
+            command.setTags(change.apply(previous));
+            TagCommits.commit(() -> commandStore.put(key, command), previous, command::setTags);
+        }
+    }
+
+    /**
+     * The tags of the command {@code arn} names, read in place in the ARN's account and Region, which IAM's
+     * {@code aws:ResourceTag} keys take; empty for any other ARN.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot") || !isCommandArn(arn)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return AccountAwareStorageBackend.readInAccount(commandStore, parsed.accountId(),
+                        commandKey(parsed.region(), commandId(arn)))
+                .filter(command -> arn.equals(command.getCommandArn()))
+                .<Map<String, String>>map(command -> new LinkedHashMap<>(command.getTags()))
+                .orElse(Map.of());
     }
 
     public IotCommand getCommand(String commandId, String region) {

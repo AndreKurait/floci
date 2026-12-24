@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -106,6 +107,18 @@ class IotCommandServiceTest {
         String id = service.startCommandExecution(json("{\"commandArn\":\"" + command
                 + "\",\"targetArn\":\"" + target + "\"}"), ACCOUNT, region);
         assertEquals("CREATED", service.status(service.getCommandExecution(id, target, region)));
+    }
+
+    @Test
+    void iamReadsTheTagsOfACommandByItsArn() throws Exception {
+        String arn = service.createCommand("tagged", json("""
+                {"payload": {"content": "e30="}, "tags": [{"Key": "team", "Value": "field"}]}"""), REGION)
+                .getCommandArn();
+
+        assertEquals(Map.of("team", "field"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace("command/tagged", "command/absent")));
+        assertEquals(Map.of(), service.storedTags(arn.replace("command/", "thing/")));
+        assertEquals(Map.of(), service.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
     }
 
     private String createCommand(String commandId) throws Exception {
