@@ -92,7 +92,8 @@ class IamOpenIDConnectProviderIntegrationTest {
         .then()
             .statusCode(200)
             .body("ListOpenIDConnectProvidersResponse.ListOpenIDConnectProvidersResult"
-                    + ".OpenIDConnectProviderList.member.Arn", equalTo(providerArn));
+                    + ".OpenIDConnectProviderList.member.findAll { it.Arn == '" + providerArn + "' }.size()",
+                    equalTo(1));
     }
 
     @Test

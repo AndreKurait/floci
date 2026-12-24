@@ -19,9 +19,10 @@ import static org.hamcrest.Matchers.equalTo;
 @QuarkusTest
 class IamTagValidationIntegrationTest {
 
+    /** An account of this class's own: the identity providers it leaves would show in other classes' lists. */
+    private static final String ACCOUNT = "731000000206";
     private static final String IAM_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request";
-    private static final String ACCOUNT = "000000000000";
+            "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260227/us-east-1/iam/aws4_request";
     private static final String TRUST_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
     private static final String POLICY_DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
