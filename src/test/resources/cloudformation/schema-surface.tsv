@@ -1,5 +1,10 @@
 AWS::ACMPCA::CertificateAuthority	Arn,CertificateSigningRequest	CsrExtensions,KeyAlgorithm,KeyStorageSecurityStandard,RevocationConfiguration,ServiceAffiliation,SigningAlgorithm,Subject,Tags,Type,UsageMode
 AWS::ACMPCA::Permission		Actions,CertificateAuthorityArn,Principal,SourceAccount
+AWS::APS::AnomalyDetector	Arn	Alias,Configuration,EvaluationIntervalInSeconds,Labels,MissingDataAction,Tags,Workspace
+AWS::APS::ResourcePolicy		PolicyDocument,WorkspaceArn
+AWS::APS::RuleGroupsNamespace	Arn	Data,Name,Tags,Workspace
+AWS::APS::Scraper	Arn,RoleArn,ScraperId	Alias,Destination,RoleConfiguration,ScrapeConfiguration,ScraperLoggingConfiguration,Source,Tags	iam:PassRole
+AWS::APS::Workspace	Arn,PrometheusEndpoint,WorkspaceId	AlertManagerDefinition,Alias,KmsKeyArn,LoggingConfiguration,QueryLoggingConfiguration,Tags,WorkspaceConfiguration
 AWS::AccessAnalyzer::Analyzer	Arn	AnalyzerConfiguration,AnalyzerName,ArchiveRules,Tags,Type
 AWS::AmazonMQ::Broker	AmqpEndpoints,Arn,ConfigurationId,ConfigurationRevision,ConsoleURLs,EngineVersionCurrent,Id,IpAddresses,MqttEndpoints,OpenWireEndpoints,StompEndpoints,WssEndpoints	AuthenticationStrategy,AutoMinorVersionUpgrade,BrokerName,Configuration,DataReplicationMode,DataReplicationPrimaryBrokerArn,DeploymentMode,EncryptionOptions,EngineType,EngineVersion,HostInstanceType,LdapServerMetadata,Logs,MaintenanceWindowStartTime,PubliclyAccessible,ResourceShareArns,SecurityGroups,StorageSize,StorageType,SubnetIds,Tags,Users
 AWS::AmazonMQ::Configuration	Arn,Id,Revision	AuthenticationStrategy,Data,Description,EngineType,EngineVersion,Name,Tags

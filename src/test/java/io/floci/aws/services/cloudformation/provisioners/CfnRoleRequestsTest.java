@@ -65,6 +65,7 @@ class CfnRoleRequestsTest {
      * with the service it goes to. "profile" is an instance profile that holds the role "launched".
      */
     private static final String SAMPLES = """
+            AWS::APS::Scraper | {"RoleConfiguration":{"SourceRoleArn":"@a","TargetRoleArn":"@b"}} | a>aps
             AWS::ApiGateway::Account | {"CloudWatchRoleArn":"@a"} | a>apigateway
             AWS::ApiGateway::Authorizer | {"AuthorizerCredentials":"@a"} | a>apigateway
             AWS::ApiGateway::Method | {"Integration":{"Type":"AWS","Credentials":"@a"}} | a>apigateway

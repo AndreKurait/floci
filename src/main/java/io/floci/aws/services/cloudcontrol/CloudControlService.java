@@ -781,6 +781,9 @@ public class CloudControlService {
             case "AWS::DMS::ReplicationInstance" -> "ReplicationInstanceArn";
             case "AWS::DMS::ReplicationSubnetGroup" -> "ReplicationSubnetGroupIdentifier";
             case "AWS::DMS::ReplicationTask" -> "ReplicationTaskArn";
+            case "AWS::APS::AnomalyDetector", "AWS::APS::RuleGroupsNamespace", "AWS::APS::Scraper",
+                    "AWS::APS::Workspace" -> "Arn";
+            case "AWS::APS::ResourcePolicy" -> "WorkspaceArn";
             default -> "Id";
         };
     }

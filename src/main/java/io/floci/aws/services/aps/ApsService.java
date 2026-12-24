@@ -88,7 +88,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
     private static final String CREATION_FAILED = "CREATION_FAILED";
     private static final String UPDATE_FAILED = "UPDATE_FAILED";
     /** The revision ID PutResourcePolicy takes for a workspace that has no resource policy yet. */
-    private static final String NO_POLICY = "NO_POLICY";
+    public static final String NO_POLICY = "NO_POLICY";
     private static final String UPDATE_LOGGING = "UpdateLoggingConfiguration";
     private static final String DELETE_LOGGING = "DeleteLoggingConfiguration";
     private static final String UPDATE_QUERY_LOGGING = "UpdateQueryLoggingConfiguration";

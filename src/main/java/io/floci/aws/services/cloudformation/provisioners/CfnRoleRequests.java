@@ -48,6 +48,7 @@ final class CfnRoleRequests {
     }
 
     private static final Map<String, Roles> BY_TYPE = Map.ofEntries(
+            entry("AWS::APS::Scraper", lower("aps:CreateScraper", "RoleConfiguration")),
             entry("AWS::ApiGateway::Account", new Roles(List.of("CloudWatchRoleArn"), CfnRoleRequests::account)),
             entry("AWS::ApiGateway::Authorizer", lower("apigateway:CreateAuthorizer", "AuthorizerCredentials")),
             entry("AWS::ApiGateway::Method", lowerIn("Integration", "apigateway:PutIntegration")),

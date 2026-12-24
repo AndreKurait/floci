@@ -6,6 +6,11 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::APS::AnomalyDetector": "AWS::APS::AnomalyDetector",
+    "AWS::APS::ResourcePolicy": "AWS::APS::ResourcePolicy",
+    "AWS::APS::RuleGroupsNamespace": "AWS::APS::RuleGroupsNamespace",
+    "AWS::APS::Scraper": "AWS::APS::Scraper",
+    "AWS::APS::Workspace": "AWS::APS::Workspace",
     "AWS::AccessAnalyzer::Analyzer": "AWS::AccessAnalyzer::Analyzer",
     "AWS::AmazonMQ::Broker": "AWS::AmazonMQ::Broker",
     "AWS::AmazonMQ::Configuration": "AWS::AmazonMQ::Configuration",
@@ -157,6 +162,609 @@
     "AWS::XRay::SamplingRule": "AWS::XRay::SamplingRule"
   },
   "shapes": {
+    "AWS::APS::AnomalyDetector": {
+      "type": "structure",
+      "members": {
+        "Workspace": "AWS::APS::AnomalyDetector.Workspace",
+        "Alias": "AWS::APS::AnomalyDetector.Alias",
+        "EvaluationIntervalInSeconds": "Integer",
+        "Arn": "AWS::APS::AnomalyDetector.Arn",
+        "Labels": "AWS::APS::AnomalyDetector.Labels",
+        "MissingDataAction": "AWS::APS::AnomalyDetector/MissingDataAction",
+        "Configuration": "AWS::APS::AnomalyDetector/AnomalyDetectorConfiguration",
+        "Tags": "AWS::APS::AnomalyDetector.Tags"
+      },
+      "required": [
+        "Workspace",
+        "Configuration",
+        "Alias"
+      ]
+    },
+    "AWS::APS::AnomalyDetector.Alias": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::APS::AnomalyDetector.Arn": {
+      "type": "string",
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):aps:[a-z0-9-]+:[0-9]+:anomalydetector/[a-zA-Z0-9-]+/[0-9A-Za-z][-.0-9A-Z_a-z]*$"
+    },
+    "AWS::APS::AnomalyDetector.Labels": {
+      "type": "list",
+      "member": "AWS::APS::AnomalyDetector/Label",
+      "uniqueItems": true
+    },
+    "AWS::APS::AnomalyDetector.Tags": {
+      "type": "list",
+      "member": "AWS::APS::AnomalyDetector/Tag",
+      "uniqueItems": true
+    },
+    "AWS::APS::AnomalyDetector.Workspace": {
+      "type": "string",
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):aps:[a-z0-9-]+:[0-9]+:workspace/[a-zA-Z0-9-]+$"
+    },
+    "AWS::APS::AnomalyDetector/AnomalyDetectorConfiguration": {
+      "type": "structure",
+      "members": {
+        "RandomCutForest": "AWS::APS::AnomalyDetector/RandomCutForestConfiguration"
+      },
+      "required": [
+        "RandomCutForest"
+      ]
+    },
+    "AWS::APS::AnomalyDetector/IgnoreNearExpected": {
+      "type": "structure",
+      "members": {
+        "Amount": "Double",
+        "Ratio": "Double"
+      }
+    },
+    "AWS::APS::AnomalyDetector/Label": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::APS::AnomalyDetector/Label.Key",
+        "Value": "AWS::APS::AnomalyDetector/Label.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::APS::AnomalyDetector/Label.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::APS::AnomalyDetector/Label.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::APS::AnomalyDetector/MissingDataAction": {
+      "type": "structure",
+      "members": {
+        "MarkAsAnomaly": "Boolean",
+        "Skip": "Boolean"
+      }
+    },
+    "AWS::APS::AnomalyDetector/RandomCutForestConfiguration": {
+      "type": "structure",
+      "members": {
+        "Query": "AWS::APS::AnomalyDetector/RandomCutForestConfiguration.Query",
+        "ShingleSize": "Integer",
+        "SampleSize": "Integer",
+        "IgnoreNearExpectedFromAbove": "AWS::APS::AnomalyDetector/IgnoreNearExpected",
+        "IgnoreNearExpectedFromBelow": "AWS::APS::AnomalyDetector/IgnoreNearExpected"
+      },
+      "required": [
+        "Query"
+      ]
+    },
+    "AWS::APS::AnomalyDetector/RandomCutForestConfiguration.Query": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::APS::AnomalyDetector/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::APS::AnomalyDetector/Tag.Key",
+        "Value": "AWS::APS::AnomalyDetector/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::APS::AnomalyDetector/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::APS::AnomalyDetector/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::APS::ResourcePolicy": {
+      "type": "structure",
+      "members": {
+        "WorkspaceArn": "AWS::APS::ResourcePolicy.WorkspaceArn",
+        "PolicyDocument": "String"
+      },
+      "required": [
+        "WorkspaceArn",
+        "PolicyDocument"
+      ]
+    },
+    "AWS::APS::ResourcePolicy.WorkspaceArn": {
+      "type": "string",
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):aps:[a-z0-9-]+:[0-9]+:workspace/[a-zA-Z0-9-]+$"
+    },
+    "AWS::APS::RuleGroupsNamespace": {
+      "type": "structure",
+      "members": {
+        "Workspace": "AWS::APS::RuleGroupsNamespace.Workspace",
+        "Name": "AWS::APS::RuleGroupsNamespace.Name",
+        "Data": "String",
+        "Arn": "AWS::APS::RuleGroupsNamespace.Arn",
+        "Tags": "AWS::APS::RuleGroupsNamespace.Tags"
+      },
+      "required": [
+        "Workspace",
+        "Data",
+        "Name"
+      ]
+    },
+    "AWS::APS::RuleGroupsNamespace.Arn": {
+      "type": "string",
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):aps:[a-z0-9-]+:[0-9]+:rulegroupsnamespace/[a-zA-Z0-9-]+/[0-9A-Za-z][-.0-9A-Z_a-z]*$"
+    },
+    "AWS::APS::RuleGroupsNamespace.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::APS::RuleGroupsNamespace.Tags": {
+      "type": "list",
+      "member": "AWS::APS::RuleGroupsNamespace/Tag",
+      "uniqueItems": true
+    },
+    "AWS::APS::RuleGroupsNamespace.Workspace": {
+      "type": "string",
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):aps:[a-z0-9-]+:[0-9]+:workspace/[a-zA-Z0-9-]+$"
+    },
+    "AWS::APS::RuleGroupsNamespace/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::APS::RuleGroupsNamespace/Tag.Key",
+        "Value": "AWS::APS::RuleGroupsNamespace/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::APS::RuleGroupsNamespace/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::APS::RuleGroupsNamespace/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::APS::Scraper": {
+      "type": "structure",
+      "members": {
+        "ScraperId": "AWS::APS::Scraper.ScraperId",
+        "Alias": "AWS::APS::Scraper.Alias",
+        "Arn": "AWS::APS::Scraper.Arn",
+        "RoleArn": "AWS::APS::Scraper.RoleArn",
+        "ScraperLoggingConfiguration": "AWS::APS::Scraper/ScraperLoggingConfiguration",
+        "ScrapeConfiguration": "AWS::APS::Scraper/ScrapeConfiguration",
+        "RoleConfiguration": "AWS::APS::Scraper/RoleConfiguration",
+        "Source": "AWS::APS::Scraper/Source",
+        "Destination": "AWS::APS::Scraper/Destination",
+        "Tags": "AWS::APS::Scraper.Tags"
+      },
+      "required": [
+        "ScrapeConfiguration",
+        "Source",
+        "Destination"
+      ]
+    },
+    "AWS::APS::Scraper.Alias": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[0-9A-Za-z][-.0-9A-Z_a-z]*$"
+    },
+    "AWS::APS::Scraper.Arn": {
+      "type": "string",
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):aps:[a-z0-9-]+:[0-9]+:scraper/s-[a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12}$"
+    },
+    "AWS::APS::Scraper.RoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/[a-zA-Z0-9-]+$"
+    },
+    "AWS::APS::Scraper.ScraperId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^s-[a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12}$"
+    },
+    "AWS::APS::Scraper.Tags": {
+      "type": "list",
+      "member": "AWS::APS::Scraper/Tag",
+      "uniqueItems": true
+    },
+    "AWS::APS::Scraper/CloudWatchLogDestination": {
+      "type": "structure",
+      "members": {
+        "LogGroupArn": "AWS::APS::Scraper/CloudWatchLogDestination.LogGroupArn"
+      }
+    },
+    "AWS::APS::Scraper/CloudWatchLogDestination.LogGroupArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 512
+    },
+    "AWS::APS::Scraper/ComponentConfig": {
+      "type": "structure",
+      "members": {
+        "Options": "AWS::APS::Scraper/ComponentConfig.Options"
+      }
+    },
+    "AWS::APS::Scraper/ComponentConfig.Options": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::APS::Scraper/Destination": {
+      "type": "structure",
+      "members": {
+        "AmpConfiguration": "AWS::APS::Scraper/Destination.AmpConfiguration",
+        "CloudWatchConfiguration": "AWS::APS::Scraper/Destination.CloudWatchConfiguration"
+      }
+    },
+    "AWS::APS::Scraper/Destination.AmpConfiguration": {
+      "type": "structure",
+      "members": {
+        "WorkspaceArn": "AWS::APS::Scraper/Destination.AmpConfiguration.WorkspaceArn"
+      },
+      "required": [
+        "WorkspaceArn"
+      ]
+    },
+    "AWS::APS::Scraper/Destination.AmpConfiguration.WorkspaceArn": {
+      "type": "string",
+      "pattern": "^arn:aws[-a-z]*:aps:[-a-z0-9]+:[0-9]{12}:workspace/.+$"
+    },
+    "AWS::APS::Scraper/Destination.CloudWatchConfiguration": {
+      "type": "structure",
+      "members": {
+        "DatasetArn": "AWS::APS::Scraper/Destination.CloudWatchConfiguration.DatasetArn"
+      },
+      "required": [
+        "DatasetArn"
+      ]
+    },
+    "AWS::APS::Scraper/Destination.CloudWatchConfiguration.DatasetArn": {
+      "type": "string",
+      "pattern": "^arn:aws[-a-z]*:cloudwatch:[-a-z0-9]+:[0-9]{12}:dataset\\/.+$"
+    },
+    "AWS::APS::Scraper/RoleConfiguration": {
+      "type": "structure",
+      "members": {
+        "SourceRoleArn": "String",
+        "TargetRoleArn": "String"
+      }
+    },
+    "AWS::APS::Scraper/ScrapeConfiguration": {
+      "type": "structure",
+      "members": {
+        "ConfigurationBlob": "String"
+      }
+    },
+    "AWS::APS::Scraper/ScraperComponent": {
+      "type": "structure",
+      "members": {
+        "Type": "AWS::APS::Scraper/ScraperComponentType",
+        "Config": "AWS::APS::Scraper/ComponentConfig"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::APS::Scraper/ScraperComponentType": {
+      "type": "string"
+    },
+    "AWS::APS::Scraper/ScraperLoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "ScraperComponents": "AWS::APS::Scraper/ScraperLoggingConfiguration.ScraperComponents",
+        "LoggingDestination": "AWS::APS::Scraper/ScraperLoggingDestination"
+      },
+      "required": [
+        "ScraperComponents",
+        "LoggingDestination"
+      ]
+    },
+    "AWS::APS::Scraper/ScraperLoggingConfiguration.ScraperComponents": {
+      "type": "list",
+      "member": "AWS::APS::Scraper/ScraperComponent",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "AWS::APS::Scraper/ScraperLoggingDestination": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogs": "AWS::APS::Scraper/CloudWatchLogDestination"
+      }
+    },
+    "AWS::APS::Scraper/SecurityGroupId": {
+      "type": "string",
+      "pattern": "^sg-[0-9a-z]+$"
+    },
+    "AWS::APS::Scraper/Source": {
+      "type": "structure",
+      "members": {
+        "EksConfiguration": "AWS::APS::Scraper/Source.EksConfiguration",
+        "VpcConfiguration": "AWS::APS::Scraper/Source.VpcConfiguration"
+      }
+    },
+    "AWS::APS::Scraper/Source.EksConfiguration": {
+      "type": "structure",
+      "members": {
+        "ClusterArn": "AWS::APS::Scraper/Source.EksConfiguration.ClusterArn",
+        "SecurityGroupIds": "AWS::APS::Scraper/Source.EksConfiguration.SecurityGroupIds",
+        "SubnetIds": "AWS::APS::Scraper/Source.EksConfiguration.SubnetIds"
+      },
+      "required": [
+        "ClusterArn",
+        "SubnetIds"
+      ]
+    },
+    "AWS::APS::Scraper/Source.EksConfiguration.ClusterArn": {
+      "type": "string",
+      "pattern": "^arn:aws[-a-z]*:eks:[-a-z0-9]+:[0-9]{12}:cluster/.+$"
+    },
+    "AWS::APS::Scraper/Source.EksConfiguration.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::APS::Scraper/SecurityGroupId"
+    },
+    "AWS::APS::Scraper/Source.EksConfiguration.SubnetIds": {
+      "type": "list",
+      "member": "AWS::APS::Scraper/SubnetId"
+    },
+    "AWS::APS::Scraper/Source.VpcConfiguration": {
+      "type": "structure",
+      "members": {
+        "SecurityGroupIds": "AWS::APS::Scraper/Source.VpcConfiguration.SecurityGroupIds",
+        "SubnetIds": "AWS::APS::Scraper/Source.VpcConfiguration.SubnetIds"
+      },
+      "required": [
+        "SecurityGroupIds",
+        "SubnetIds"
+      ]
+    },
+    "AWS::APS::Scraper/Source.VpcConfiguration.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::APS::Scraper/SecurityGroupId"
+    },
+    "AWS::APS::Scraper/Source.VpcConfiguration.SubnetIds": {
+      "type": "list",
+      "member": "AWS::APS::Scraper/SubnetId"
+    },
+    "AWS::APS::Scraper/SubnetId": {
+      "type": "string",
+      "pattern": "^subnet-[0-9a-z]+$"
+    },
+    "AWS::APS::Scraper/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::APS::Scraper/Tag.Key",
+        "Value": "AWS::APS::Scraper/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::APS::Scraper/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::APS::Scraper/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::APS::Workspace": {
+      "type": "structure",
+      "members": {
+        "WorkspaceId": "AWS::APS::Workspace.WorkspaceId",
+        "Alias": "AWS::APS::Workspace.Alias",
+        "Arn": "AWS::APS::Workspace.Arn",
+        "AlertManagerDefinition": "String",
+        "PrometheusEndpoint": "String",
+        "LoggingConfiguration": "AWS::APS::Workspace/LoggingConfiguration",
+        "WorkspaceConfiguration": "AWS::APS::Workspace/WorkspaceConfiguration",
+        "QueryLoggingConfiguration": "AWS::APS::Workspace/QueryLoggingConfiguration",
+        "KmsKeyArn": "AWS::APS::Workspace.KmsKeyArn",
+        "Tags": "AWS::APS::Workspace.Tags"
+      }
+    },
+    "AWS::APS::Workspace.Alias": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 100
+    },
+    "AWS::APS::Workspace.Arn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^arn:(aws|aws-us-gov|aws-cn):aps:[a-z0-9-]+:[0-9]+:workspace/[a-zA-Z0-9-]+$"
+    },
+    "AWS::APS::Workspace.KmsKeyArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:aws[-a-z]*:kms:[-a-z0-9]+:[0-9]{12}:key/.+$"
+    },
+    "AWS::APS::Workspace.Tags": {
+      "type": "list",
+      "member": "AWS::APS::Workspace/Tag",
+      "uniqueItems": true
+    },
+    "AWS::APS::Workspace.WorkspaceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,99}$"
+    },
+    "AWS::APS::Workspace/CloudWatchLogDestination": {
+      "type": "structure",
+      "members": {
+        "LogGroupArn": "AWS::APS::Workspace/CloudWatchLogDestination.LogGroupArn"
+      },
+      "required": [
+        "LogGroupArn"
+      ]
+    },
+    "AWS::APS::Workspace/CloudWatchLogDestination.LogGroupArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 512
+    },
+    "AWS::APS::Workspace/Label": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::APS::Workspace/Label.Name",
+        "Value": "AWS::APS::Workspace/Label.Value"
+      },
+      "required": [
+        "Name",
+        "Value"
+      ]
+    },
+    "AWS::APS::Workspace/Label.Name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+    },
+    "AWS::APS::Workspace/Label.Value": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::APS::Workspace/LimitsPerLabelSet": {
+      "type": "structure",
+      "members": {
+        "Limits": "AWS::APS::Workspace/LimitsPerLabelSetEntry",
+        "LabelSet": "AWS::APS::Workspace/LimitsPerLabelSet.LabelSet"
+      },
+      "required": [
+        "Limits",
+        "LabelSet"
+      ]
+    },
+    "AWS::APS::Workspace/LimitsPerLabelSet.LabelSet": {
+      "type": "list",
+      "member": "AWS::APS::Workspace/Label",
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "AWS::APS::Workspace/LimitsPerLabelSetEntry": {
+      "type": "structure",
+      "members": {
+        "MaxSeries": "Integer"
+      }
+    },
+    "AWS::APS::Workspace/LoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogGroupArn": "AWS::APS::Workspace/LoggingConfiguration.LogGroupArn"
+      }
+    },
+    "AWS::APS::Workspace/LoggingConfiguration.LogGroupArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 512
+    },
+    "AWS::APS::Workspace/LoggingDestination": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogs": "AWS::APS::Workspace/CloudWatchLogDestination",
+        "Filters": "AWS::APS::Workspace/LoggingFilter"
+      },
+      "required": [
+        "CloudWatchLogs",
+        "Filters"
+      ]
+    },
+    "AWS::APS::Workspace/LoggingFilter": {
+      "type": "structure",
+      "members": {
+        "QspThreshold": "Integer"
+      },
+      "required": [
+        "QspThreshold"
+      ]
+    },
+    "AWS::APS::Workspace/QueryLoggingConfiguration": {
+      "type": "structure",
+      "members": {
+        "Destinations": "AWS::APS::Workspace/QueryLoggingConfiguration.Destinations"
+      },
+      "required": [
+        "Destinations"
+      ]
+    },
+    "AWS::APS::Workspace/QueryLoggingConfiguration.Destinations": {
+      "type": "list",
+      "member": "AWS::APS::Workspace/LoggingDestination",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::APS::Workspace/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::APS::Workspace/Tag.Key",
+        "Value": "AWS::APS::Workspace/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::APS::Workspace/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::APS::Workspace/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::APS::Workspace/WorkspaceConfiguration": {
+      "type": "structure",
+      "members": {
+        "RetentionPeriodInDays": "Integer",
+        "LimitsPerLabelSets": "AWS::APS::Workspace/WorkspaceConfiguration.LimitsPerLabelSets",
+        "OutOfOrderTimeWindowInSeconds": "Integer",
+        "RuleQueryOffsetInSeconds": "Integer"
+      }
+    },
+    "AWS::APS::Workspace/WorkspaceConfiguration.LimitsPerLabelSets": {
+      "type": "list",
+      "member": "AWS::APS::Workspace/LimitsPerLabelSet",
+      "minItems": 0,
+      "uniqueItems": true
+    },
     "AWS::AccessAnalyzer::Analyzer": {
       "type": "structure",
       "members": {

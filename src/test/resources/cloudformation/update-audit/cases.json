@@ -1373,6 +1373,32 @@
     "a": {"ReplicationTaskIdentifier": "{S}-a", "TableMappings": "{\"rules\": [{\"rule-type\": \"selection\", \"rule-id\": \"1\", \"rule-name\": \"1\", \"object-locator\": {\"schema-name\": \"s\", \"table-name\": \"a\"}, \"rule-action\": \"include\"}]}", "ReplicationTaskSettings": "{\"Logging\":{\"EnableLogging\":false}}", "CdcStartPosition": "2030-01-01T00:00:00", "CdcStopPosition": "server_time:2030-02-09T12:12:12", "TaskData": "{}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"ReplicationTaskIdentifier": "{S}-b", "TableMappings": "{\"rules\": [{\"rule-type\": \"selection\", \"rule-id\": \"1\", \"rule-name\": \"1\", \"object-locator\": {\"schema-name\": \"s\", \"table-name\": \"b\"}, \"rule-action\": \"include\"}]}", "ReplicationTaskSettings": "{\"Logging\":{\"EnableLogging\":true}}", "CdcStartPosition": "2030-01-02T00:00:00", "CdcStopPosition": "server_time:2030-03-09T12:12:12", "TaskData": "{\"a\":1}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "PrometheusResourcePolicy": {
+    "type": "AWS::APS::ResourcePolicy",
+    "extra": {"W": {"Type": "AWS::APS::Workspace", "Properties": {"Alias": "{S}"}}},
+    "fixed": {"WorkspaceArn": {"Ref": "W"}},
+    "a": {"PolicyDocument": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"aps:QueryMetrics\",\"Resource\":\"*\"}]}"},
+    "b": {"PolicyDocument": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"aps:RemoteWrite\",\"Resource\":\"*\"}]}"}
+  },
+  "PrometheusRuleGroupsNamespace": {
+    "type": "AWS::APS::RuleGroupsNamespace",
+    "extra": {"W": {"Type": "AWS::APS::Workspace", "Properties": {"Alias": "{S}"}}},
+    "fixed": {"Name": "rules", "Workspace": {"Ref": "W"}},
+    "a": {"Data": "groups:\n- name: g\n  rules:\n  - record: a\n    expr: sum(up)\n", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Data": "groups:\n- name: g\n  rules:\n  - record: b\n    expr: sum(up)\n", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "PrometheusScraper": {
+    "type": "AWS::APS::Scraper",
+    "extra": {"W": {"Type": "AWS::APS::Workspace", "Properties": {"Alias": "{S}"}}, "E": {"Type": "AWS::EKS::Cluster", "Properties": {"Name": "{S}", "RoleArn": "@{RoleAArn}", "ResourcesVpcConfig": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}}},
+    "fixed": {"Source": {"EksConfiguration": {"ClusterArn": {"Fn::GetAtt": ["E", "Arn"]}, "SubnetIds": ["@{SubnetA}", "@{SubnetB}"]}}, "Destination": {"AmpConfiguration": {"WorkspaceArn": {"Ref": "W"}}}},
+    "a": {"Alias": "{S}-a", "ScrapeConfiguration": {"ConfigurationBlob": "Z2xvYmFsOgogIHNjcmFwZV9pbnRlcnZhbDogMzBzCnNjcmFwZV9jb25maWdzOiBbXQo="}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Alias": "{S}-b", "ScrapeConfiguration": {"ConfigurationBlob": "Z2xvYmFsOgogIHNjcmFwZV9pbnRlcnZhbDogNjBzCnNjcmFwZV9jb25maWdzOiBbXQo="}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "PrometheusWorkspace": {
+    "type": "AWS::APS::Workspace",
+    "a": {"Alias": "{S}-a", "AlertManagerDefinition": "alertmanager_config: |\n  route:\n    receiver: one\n  receivers:\n    - name: one\n", "LoggingConfiguration": {"LogGroupArn": "@{LogAArn}"}, "WorkspaceConfiguration": {"RetentionPeriodInDays": 30, "LimitsPerLabelSets": [{"Limits": {"MaxSeries": 100}, "LabelSet": [{"Name": "team", "Value": "a"}]}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Alias": "{S}-b", "AlertManagerDefinition": "alertmanager_config: |\n  route:\n    receiver: two\n  receivers:\n    - name: two\n", "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": "@{LogBArn}"}, "Filters": {"QspThreshold": 10}}]}, "WorkspaceConfiguration": {"RetentionPeriodInDays": 60, "LimitsPerLabelSets": [{"Limits": {"MaxSeries": 200}, "LabelSet": [{"Name": "team", "Value": "b"}]}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

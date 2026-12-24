@@ -15,6 +15,23 @@
     "Principal",
     "SourceAccount"
   ],
+  "AWS::APS::AnomalyDetector": [
+    "Alias",
+    "Workspace"
+  ],
+  "AWS::APS::ResourcePolicy": [
+    "WorkspaceArn"
+  ],
+  "AWS::APS::RuleGroupsNamespace": [
+    "Name",
+    "Workspace"
+  ],
+  "AWS::APS::Scraper": [
+    "Source"
+  ],
+  "AWS::APS::Workspace": [
+    "KmsKeyArn"
+  ],
   "AWS::AccessAnalyzer::Analyzer": [
     "AnalyzerName",
     "Type"

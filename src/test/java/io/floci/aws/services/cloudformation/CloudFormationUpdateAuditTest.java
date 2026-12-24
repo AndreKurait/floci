@@ -101,6 +101,7 @@ class CloudFormationUpdateAuditTest {
     static {
         GENERATED.put(Pattern.compile("\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(Z|[+-]\\d\\d:?\\d\\d)?"), "<time>");
         GENERATED.put(Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<uuid>");
+        GENERATED.put(Pattern.compile("(?<=AWSServiceRoleForAmazonPrometheusScraper_)[0-9a-f-]+"), "<id>");
         GENERATED.put(Pattern.compile("\\b(vpc|subnet|sg|sgr|eni|rtb|rtbassoc|igw|nat|eipalloc|eipassoc|vpce|vpce-svc|lt|pl|acl|"
                 + "fl|i|vol|ami|asg|key)-[0-9a-f]{8,}\\b"), "<id>");
         GENERATED.put(Pattern.compile("(?<=\\.amazonaws\\.com/id/)[0-9A-F]{32}\\b"), "<issuer id>");

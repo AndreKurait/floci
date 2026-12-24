@@ -1,5 +1,10 @@
 AWS::ACMPCA::CertificateAuthority	provisioner
 AWS::ACMPCA::Permission	engine
+AWS::APS::AnomalyDetector	engine
+AWS::APS::ResourcePolicy	engine
+AWS::APS::RuleGroupsNamespace	engine
+AWS::APS::Scraper	engine
+AWS::APS::Workspace	engine
 AWS::AccessAnalyzer::Analyzer	engine
 AWS::AmazonMQ::Broker	engine
 AWS::AmazonMQ::Configuration	engine

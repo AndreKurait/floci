@@ -147,7 +147,8 @@ public class CfnResourceAccess {
      *
      * @throws AwsException {@code AccessDenied} when it may not be made
      */
-    Caller.Session requireAllowed(String action, String resource, Map<String, List<String>> keys, String region) {
+    public Caller.Session requireAllowed(String action, String resource, Map<String, List<String>> keys,
+                                         String region) {
         Caller.Session caller = caller(AwsRegions.partitionFor(region));
         refuse(roleAccess.sessionRefusal(caller.policies(), caller.session(), action, resource, region,
                 asCalled(keys), null));

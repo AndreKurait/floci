@@ -1,5 +1,10 @@
 AWS::ACMPCA::CertificateAuthority	own
 AWS::ACMPCA::Permission	own
+AWS::APS::AnomalyDetector	own
+AWS::APS::ResourcePolicy	own
+AWS::APS::RuleGroupsNamespace	own
+AWS::APS::Scraper	own
+AWS::APS::Workspace	own
 AWS::AccessAnalyzer::Analyzer	own
 AWS::AmazonMQ::Broker	own
 AWS::AmazonMQ::Configuration	own

@@ -1,5 +1,6 @@
 AWS::ACMPCA::CertificateAuthority
 AWS::ACMPCA::Permission
+AWS::APS::AnomalyDetector
 AWS::ApiGateway::Account
 AWS::ApiGateway::GatewayResponse
 AWS::ApiGateway::RequestValidator

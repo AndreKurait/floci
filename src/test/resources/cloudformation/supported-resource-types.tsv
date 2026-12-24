@@ -1,5 +1,10 @@
 AWS::ACMPCA::CertificateAuthority	AcmPcaCfnProvisioner
 AWS::ACMPCA::Permission	AcmPcaPermissionCfnProvisioner
+AWS::APS::AnomalyDetector	PrometheusCfnProvisioner
+AWS::APS::ResourcePolicy	PrometheusCfnProvisioner
+AWS::APS::RuleGroupsNamespace	PrometheusCfnProvisioner
+AWS::APS::Scraper	PrometheusScraperCfnProvisioner
+AWS::APS::Workspace	PrometheusCfnProvisioner
 AWS::AccessAnalyzer::Analyzer	AccessAnalyzerCfnProvisioner
 AWS::AmazonMQ::Broker	AmazonMqCfnProvisioner
 AWS::AmazonMQ::Configuration	AmazonMqCfnProvisioner

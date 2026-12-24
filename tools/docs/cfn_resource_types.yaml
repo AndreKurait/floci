@@ -16,6 +16,7 @@ order:
   - AWS::S3Vectors
   - AWS::SQS
   - AWS::AmazonMQ
+  - AWS::APS
   - AWS::MSK
   - AWS::SNS
   - AWS::SES
@@ -230,6 +231,7 @@ service_labels:
   AWS::NetworkFirewall: Network Firewall
   AWS::SageMaker: SageMaker
   AWS::DMS: Database Migration Service
+  AWS::APS: Managed Service for Prometheus
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -263,6 +265,11 @@ notes:
   AWS::CodeArtifact::Domain: '`Ref` returns the ARN; a dropped policy is removed'
   AWS::CodeArtifact::PackageGroup: '`Ref` returns the ARN; the pattern `/*` takes over the domain''s root group, which still needs `codeartifact:CreatePackageGroup`, the action AWS lists for the type''s create, and stays when the stack is deleted; a `DomainOwner` other than the stack''s account fails'
   AWS::CodeArtifact::Repository: '`Ref` returns the ARN; an update takes away the upstreams, external connection and policy that the template drops and leaves a dropped `Description`; a `DomainOwner` other than the stack''s account fails'
+  AWS::APS::AnomalyDetector: '`Ref` returns the ARN; the stack waits until the first evaluation, which runs in containers, succeeds'
+  AWS::APS::ResourcePolicy: '`Ref` returns the ARN of the workspace; it fails when the workspace has a policy already'
+  AWS::APS::RuleGroupsNamespace: '`Ref` returns the ARN; `Workspace` takes the ARN of a workspace in the stack''s account and Region'
+  AWS::APS::Scraper: '`Ref` returns the ARN; starts a real collector, and the stack waits until it runs'
+  AWS::APS::Workspace: '`Ref` returns the ARN; an update removes the alias, the alert manager definition and the logging configurations that the template drops, and keeps a dropped `WorkspaceConfiguration`'
   AWS::AmazonMQ::Broker: '`Ref` returns the ID; the stack waits until the broker is `RUNNING`; only RabbitMQ in one instance; an update leaves the administrator in `Users` and what the template drops'
   AWS::AmazonMQ::Configuration: '`Ref` returns the ID; other `Data` is another revision, and `Description` is kept with it; an update leaves the data that the template drops'
   AWS::MSK::BatchScramSecret: '`Ref` returns the cluster''s ARN; an update leaves the cluster exactly the secrets in `SecretArnList`, and a delete none'

@@ -16,6 +16,7 @@ import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -60,9 +61,6 @@ import java.util.Map;
 @Consumes(MediaType.APPLICATION_JSON)
 public class ApsController {
 
-    /** The operation whose request names a workspace's customer managed key. */
-    private static final String CREATE_WORKSPACE = "CreateWorkspace";
-
     private final ApsService service;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
@@ -95,7 +93,7 @@ public class ApsController {
         Map<String, String> tags = asStringMap(body.get("tags"), "tags");
         String clientToken = asString(body.get("clientToken"), "clientToken");
         // The model's constraints, so a kmsKeyArn given is a KMS key's ARN.
-        ApsRequestShapes.check(CREATE_WORKSPACE, objectMapper.valueToTree(body));
+        ApsRequestShapes.check(ApsWorkspaceKeys.CREATE_WORKSPACE, objectMapper.valueToTree(body));
         // The Region the request's credential names, signed in its Authorization header or its query string.
         String region = regionResolver.getRegion();
 
@@ -105,10 +103,7 @@ public class ApsController {
         String authorization = IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
         PrometheusWorkspace workspace = service.createWorkspace(region, alias, tags, kmsKeyArn, clientToken,
-                workspaceArn -> {
-                    keys.authorize(CREATE_WORKSPACE, kmsKeyArn, workspaceArn, authorization);
-                    return keys.make(CREATE_WORKSPACE, kmsKeyArn, workspaceArn);
-                });
+                workspaceArn -> keys.create(kmsKeyArn, workspaceArn, Caller.signer(authorization)));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("workspaceId", workspace.getWorkspaceId());

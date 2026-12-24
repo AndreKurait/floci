@@ -15,6 +15,10 @@ import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.appsync.AppSyncService;
+import io.floci.aws.services.aps.ApsAnomalyDetectorService;
+import io.floci.aws.services.aps.ApsScraperService;
+import io.floci.aws.services.aps.ApsService;
+import io.floci.aws.services.aps.ApsWorkspaceKeys;
 import io.floci.aws.services.athena.AthenaJsonHandler;
 import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.athena.AthenaService;
@@ -210,6 +214,8 @@ import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelem
 import io.floci.aws.services.cloudformation.provisioners.OpenSearchCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.PrometheusCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.PrometheusScraperCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RamCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RdsDbClusterEndpointCfnProvisioner;
@@ -730,6 +736,9 @@ final class CfnProvisionerFixture {
             discovered.add(new NetworkFirewallCfnProvisioner(mock(NetworkFirewallService.class)));
             discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class)));
             discovered.add(new DmsCfnProvisioner(mock(DmsService.class)));
+            discovered.add(new PrometheusCfnProvisioner(mock(ApsService.class), mock(ApsAnomalyDetectorService.class),
+                    mock(ApsWorkspaceKeys.class), mock(CfnOperationCaller.class), mock(CfnResourceAccess.class)));
+            discovered.add(new PrometheusScraperCfnProvisioner(mock(ApsScraperService.class), mock(ApsService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

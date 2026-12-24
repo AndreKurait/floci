@@ -882,6 +882,30 @@ the workspace's ARN and `aws:SourceAccount` its account:
   principals the guide has a topic's owner name when the workspace and the topic are in Regions on
   either side of an opt-in Region are not used.
 
+## CloudFormation
+
+Floci provisions these resource types. `Ref` of each returns the ARN, and `Ref` of a resource policy the ARN of its
+workspace.
+
+- `AWS::APS::Workspace`: `Alias`, `AlertManagerDefinition`, `LoggingConfiguration`, `QueryLoggingConfiguration`,
+  `WorkspaceConfiguration` and `Tags` change in place; another `KmsKeyArn` replaces the workspace. An update removes
+  the alias, the alert manager definition and the logging configurations that the template no longer has.
+  `UpdateWorkspaceConfiguration` can set the workspace's configuration and not remove it, so a dropped
+  `WorkspaceConfiguration` stays. A log group that does not exist fails the stack.
+- `AWS::APS::RuleGroupsNamespace`: `Data` and `Tags` change in place.
+- `AWS::APS::AnomalyDetector`: everything but `Alias` and `Workspace` changes in place, and a setting that the template
+  no longer has gets its default. The stack waits for the detector's first evaluation and fails when that fails.
+- `AWS::APS::ResourcePolicy`: a workspace has one policy, so the resource fails when the workspace has one already.
+- `AWS::APS::Scraper`: everything but `Source` changes in place. The stack waits until the scraper's collector runs, or
+  until it is gone when the stack deletes the scraper. A dropped `ScraperLoggingConfiguration` is removed, and a dropped
+  `Alias` stays.
+
+`Workspace` and `WorkspaceArn` take the ARN of a workspace in the stack's account and Region.
+
+With IAM enforcement on, the stack's role, or who runs the stack operation without one, needs what the direct requests
+need for a workspace's `KmsKeyArn`, for the `logs:` delivery action of each logging configuration, for a scraper's
+`SourceRoleArn` (`iam:PassRole`), and `aps:PutResourcePolicy` and `aps:DeleteResourcePolicy` for a resource policy.
+
 ## Supported Operations
 
 | Operation | Method and path | Description |

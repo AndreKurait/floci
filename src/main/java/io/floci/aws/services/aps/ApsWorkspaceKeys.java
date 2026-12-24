@@ -22,7 +22,10 @@ import java.util.Map;
  * ({@link IamAuthorizedActions#forwarded}); only the key is the workspace's to name.
  */
 @ApplicationScoped
-class ApsWorkspaceKeys {
+public class ApsWorkspaceKeys {
+
+    /** The operation whose request names a workspace's customer managed key. */
+    static final String CREATE_WORKSPACE = "CreateWorkspace";
 
     private final CallerKeyRequests requests;
     private final KmsService kms;
@@ -31,6 +34,15 @@ class ApsWorkspaceKeys {
     ApsWorkspaceKeys(CallerKeyRequests requests, KmsService kms) {
         this.requests = requests;
         this.kms = kms;
+    }
+
+    /**
+     * {@link #authorize}, then {@link #make}, for the workspace {@code workspaceArn} that {@code caller} creates with
+     * the key {@code keyArn}. A null {@code caller} is one nobody checks, with IAM enforcement off.
+     */
+    public Runnable create(String keyArn, String workspaceArn, Caller caller) {
+        authorize(CREATE_WORKSPACE, keyArn, workspaceArn, caller);
+        return make(CREATE_WORKSPACE, keyArn, workspaceArn);
     }
 
     /**
@@ -46,10 +58,14 @@ class ApsWorkspaceKeys {
      *         not enabled
      */
     void authorize(String operation, String keyArn, String workspaceArn, String authorization) {
+        authorize(operation, keyArn, workspaceArn, Caller.signer(authorization));
+    }
+
+    private void authorize(String operation, String keyArn, String workspaceArn, Caller caller) {
         if (keyArn == null) {
             return;
         }
-        requests.authorize(namespaced(operation), Caller.signer(authorization), keyArn, workspaceArn, Map.of(),
+        requests.authorize(namespaced(operation), caller, keyArn, workspaceArn, Map.of(),
                 ApsWorkspaceKeys::unusable);
         AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
         kms.dataKeyRefusal(keyArn, key.accountId(), key.region()).ifPresent(refusal -> {
