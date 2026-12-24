@@ -2384,8 +2384,8 @@ class ResourceArnBuilderTest {
 
     /**
      * An ElastiCache request is checked on the cluster, replication group or parameter group its identifier names, as
-     * {@code <type>:<name>} in the request's Region, the ARN ElastiCache mints; a tag call names its resource in
-     * {@code ResourceName}, which the table does not read, so it is checked on {@code *}.
+     * {@code <type>:<name>} in the request's Region, the ARN ElastiCache mints; a tag call is checked on the ARN its
+     * {@code ResourceName} gives.
      */
     @Test
     void elastiCacheChecksTheResourceItsIdentifierNames() {
@@ -2400,8 +2400,9 @@ class ResourceArnBuilderTest {
                         ACCOUNT, "aws"));
         setFormBody("Action=ListTagsForResource&Version=2015-02-02"
                 + "&ResourceName=arn%3Aaws%3Aelasticache%3Aus-west-2%3A000000000000%3Acluster%3Acache-1");
-        assertEquals(List.of("*"), builder.buildResources("elasticache", "elasticache:ListTagsForResource", ctx,
-                "us-west-2", ACCOUNT, "aws"));
+        assertEquals(List.of("arn:aws:elasticache:us-west-2:000000000000:cluster:cache-1"),
+                builder.buildResources("elasticache", "elasticache:ListTagsForResource", ctx, "us-west-2", ACCOUNT,
+                        "aws"));
         setFormBody("Action=DescribeCacheClusters&Version=2015-02-02");
         assertEquals(List.of("*"), builder.buildResources("elasticache", "elasticache:DescribeCacheClusters", ctx,
                 "us-west-2", ACCOUNT, "aws"));

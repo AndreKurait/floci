@@ -14955,13 +14955,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "ClusterName"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "ClusterName"
+            }
           }
         ]
       },
@@ -15023,13 +15029,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "CacheParameterGroupName"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "CacheParameterGroupName"
+            }
           }
         ]
       }
@@ -15120,13 +15132,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "ReplicationGroupId"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "ReplicationGroupId"
+            }
           }
         ]
       },
@@ -15196,13 +15214,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "ServerlessCacheName"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "ServerlessCacheName"
+            }
           }
         ]
       }
@@ -15236,13 +15260,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "Arn"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "Arn"
+            }
           }
         ]
       }
@@ -15283,13 +15313,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "CacheSubnetGroupName"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "CacheSubnetGroupName"
+            }
           }
         ]
       }
@@ -15330,13 +15366,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "UserId"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "UserId"
+            }
           }
         ]
       }
@@ -15378,13 +15420,19 @@
         "tag": [
           {
             "action": "elasticache:AddTagsToResource",
-            "call": "elasticache:AddTagsToResource"
+            "call": "elasticache:AddTagsToResource",
+            "members": {
+              "ResourceName": "UserGroupId"
+            }
           }
         ],
         "untag": [
           {
             "action": "elasticache:RemoveTagsFromResource",
-            "call": "elasticache:RemoveTagsFromResource"
+            "call": "elasticache:RemoveTagsFromResource",
+            "members": {
+              "ResourceName": "UserGroupId"
+            }
           }
         ]
       }

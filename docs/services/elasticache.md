@@ -162,8 +162,8 @@ to one VPC. Names, settings, tags, owner account and runtime identity use the ex
 storage mode. Restart recovery reserves proxy ports and restores authentication and endpoints;
 the cache keyspace itself comes back empty, as for the other local cache runtimes.
 
-Tags on a serverless cache are set at creation and are not editable afterwards, because
-`AddTagsToResource` and `RemoveTagsFromResource` are not implemented for ElastiCache.
+Tags on a serverless cache are set at creation and changed with `AddTagsToResource` and
+`RemoveTagsFromResource`.
 
 Local serverless caches have fixed capacity and plaintext TCP endpoints. Usage limits, subnet and
 security-group placement, KMS encryption and snapshot schedules are metadata; they do not enable
@@ -366,8 +366,8 @@ subnet group by its `CacheSubnetGroupName`, a snapshot by its `SnapshotName`, a 
 a user group by its `UserGroupId` (and, for `ModifyUserGroup`, each user its `UserIdsToAdd` and
 `UserIdsToRemove` name) and a serverless cache by its `ServerlessCacheName`, each as
 `arn:aws:elasticache:<region>:<account>:<type>:<name>`, the ARN ElastiCache mints. The tagging
-calls name their resource in `ResourceName`, which is not read, so they are checked on `*`, as is a
-Describe action naming no resource.
+calls are checked on the resource whose ARN their `ResourceName` gives. A Describe action naming no
+resource is checked on `*`.
 
 A user whose authentication mode is IAM signs in only when the credential that signed its token may
 connect, as the ElastiCache guide says: "The IAM identity needs an associated policy to grant the

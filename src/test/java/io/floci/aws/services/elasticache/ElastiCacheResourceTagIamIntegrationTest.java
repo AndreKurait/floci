@@ -7,17 +7,22 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A condition on {@code aws:ResourceTag} reads the tags ElastiCache keeps on a user and a parameter group, types the
@@ -137,6 +142,52 @@ class ElastiCacheResourceTagIamIntegrationTest {
                 .then().statusCode(403).body(containsString("not authorized to perform: elasticache:DeleteUserGroup"));
         query("DeleteUserGroup", caller).formParam("UserGroupId", ids[0].toUpperCase(Locale.ROOT)).when().post("/")
                 .then().statusCode(200);
+    }
+
+    /** The tag calls name their resource by its ARN alone, so a Deny on that ARN or on its tags holds for each. */
+    @Test
+    void aTagCallIsCheckedOnTheResourceItNames() {
+        String admin = auth(ACCOUNT, REGION, "elasticache");
+        List<String> arns = new ArrayList<>();
+        for (String team : List.of("blue", "red", "green")) {
+            String name = team + "-" + suffix();
+            query("CreateCacheParameterGroup", admin).formParam("CacheParameterGroupName", name)
+                    .formParam("CacheParameterGroupFamily", "redis7").formParam("Description", "tags")
+                    .formParam("Tags.Tag.1.Key", "team").formParam("Tags.Tag.1.Value", team)
+                    .when().post("/").then().statusCode(200);
+            cleanup.register(() -> query("DeleteCacheParameterGroup", admin)
+                    .formParam("CacheParameterGroupName", name).when().post("/"));
+            arns.add("arn:aws:elasticache:" + REGION + ":" + ACCOUNT + ":parametergroup:" + name);
+        }
+        String name = "tags-" + suffix();
+        String iam = auth(ACCOUNT, REGION, "iam");
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iam, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, name, "not-red-or-green", """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"elasticache:*","Resource":"*"},
+                {"Effect":"Deny","Action":"elasticache:*","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/team":"red"}}},
+                {"Effect":"Deny","Action":"elasticache:*","Resource":"%s"}]}""".formatted(arns.get(2)));
+        String caller = auth(user.accessKeyId(), REGION, "elasticache");
+
+        for (String action : List.of("AddTagsToResource", "ListTagsForResource", "RemoveTagsFromResource")) {
+            assertEquals(List.of(200, 403, 403), arns.stream()
+                    .map(arn -> tagCall(action, caller, arn).statusCode()).toList(), action);
+        }
+        for (String arn : arns.subList(1, 3)) {
+            tagCall("ListTagsForResource", admin, arn).then().statusCode(200)
+                    .body(containsString("<Key>team</Key>")).body(not(containsString("<Key>added</Key>")));
+        }
+    }
+
+    private Response tagCall(String action, String authorization, String arn) {
+        RequestSpecification request = query(action, authorization).formParam("ResourceName", arn);
+        return switch (action) {
+            case "AddTagsToResource" -> request.formParam("Tags.Tag.1.Key", "added")
+                    .formParam("Tags.Tag.1.Value", "1").when().post("/");
+            case "RemoveTagsFromResource" -> request.formParam("TagKeys.member.1", "team").when().post("/");
+            default -> request.when().post("/");
+        };
     }
 
     private UserCredentials blueOnly(String action) {

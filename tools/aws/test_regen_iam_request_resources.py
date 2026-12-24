@@ -2754,6 +2754,10 @@ def test_the_vendored_file_is_well_formed():
     assert "elasticache" in document["namespaces"] and "elasticache" not in document["notCovered"]
     assert operations["elasticache:DeleteCacheCluster"]["resources"][0] == {
         "type": "cluster", "fill": {"CacheClusterId": "CacheClusterId"}}
+    # Its tag calls name a resource of any type by the ARN in ResourceName.
+    for tag_call in ("AddTagsToResource", "RemoveTagsFromResource", "ListTagsForResource"):
+        entry = operations["elasticache:" + tag_call]
+        assert without_apis(entry["resources"]) == [{"types": entry["types"], "arn": "ResourceName"}]
     # MemoryDB's DeleteCluster is checked on the cluster its ClusterName names, CreateCluster on the multi-Region
     # cluster its MultiRegionClusterName names.
     assert {"type": "cluster", "fill": {"ClusterName": "ClusterName"}} in \
@@ -5267,6 +5271,9 @@ def test_eip_operations_read_scalar_targets_from_models(operation, members, kind
     ("<p>The resource to tag. Its parent is an Amazon Resource Name (ARN).</p>", False),
     ("<p>The identifier. For resource-type entities, this is the Amazon Resource Name (ARN) of the resource.</p>", True),
     ("<p>The identifier. For linked entities, this is the Amazon Resource Name (ARN) of the link.</p>", False),
+    ("<p>The Amazon Resource Name (ARN) of the resource to which the tags are to be added.</p>", True),
+    ("<p>The Amazon Resource Name (ARN) of the resource for which you want the list of tags.</p>", True),
+    ("<p>The Amazon Resource Name (ARN) of the link for which you want the list of tags.</p>", False),
 ])
 def test_an_explicit_arn_value_sentence_identifies_the_request_resource(documentation, expected):
     modeled = model({"AddTagsToResource": {"ResourceName": "String"}}, protocol="query")

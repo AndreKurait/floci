@@ -2916,7 +2916,8 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
     """The resources, completed from what botocore's shapes and documentation say each member names.
 
     - A member whose documentation's head noun is an ARN of a type the action acts on (or of whatever it acts on)
-      holds one: Redshift's `ResourceName`, 'The Amazon Resource Name (ARN) to which you want to add the tag'; not
+      holds one: Redshift's `ResourceName`, 'The Amazon Resource Name (ARN) to which you want to add the tag', and
+      ElastiCache's, 'The Amazon Resource Name (ARN) of the resource to which the tags are to be added'; not
       one documented as a name, an id or a spelled form or that ARN ('The family and revision (family:revision) or
       full ARN of the task definition').
     - A type of two variables no member fills is found by its service (`find`) by the one member whose
@@ -2957,7 +2958,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         head, of = doc_head(fact["lead"])
         if re.search(r"(?:arns?|amazon resource names? \(arns?\))$", head) \
                 and not re.search(r"(?:\b(?:name|id|identifier)s?|\)) or\b", head) and (
-                (of is None and stem(path).startswith("resource"))
+                (of in (None, "resource") and stem(path).startswith("resource"))
                 or (of is not None and any(doc_names("the name of the " + part.strip(), kind, formats)
                                            or worded_as(part, kind)
                                            for part in re.split(r",| or ", of) for kind in kinds))):
