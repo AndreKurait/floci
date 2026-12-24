@@ -2286,7 +2286,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Those of {@link #allowedServices} that may be names Floci serves. Whoever gets such a key can sign for Floci,
-         * too, as the session, for that day, Region and service.
+         * too, as the session, for that day and Region. That reaches every service: Floci does not compare the signing
+         * name of a request that is signed in its headers with the service it reaches.
          */
         Optional<List<String>> allowedServedServices();
 
