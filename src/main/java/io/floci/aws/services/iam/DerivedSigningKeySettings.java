@@ -42,7 +42,8 @@ record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, 
 
     /**
      * @param servedByFloci whether Floci itself serves a signing name; such a name is refused,
-     *                      because a derived key plus the session token could forge requests to it
+     *                      because a derived key plus the session token could forge requests to it,
+     *                      unless {@code allowed-served-services} accepts that for this name
      */
     static DerivedSigningKeySettings from(EmulatorConfig.DerivedSigningKeysConfig config, boolean iamEnabled,
                                           Predicate<String> servedByFloci) {
@@ -66,9 +67,14 @@ record DerivedSigningKeySettings(String callerAccessKeyId, String callerSecret, 
                 "must list known regions");
         Set<String> services = exactSet("allowed-services", config.allowedServices().orElse(List.of()),
                 value -> SIGNING_NAME.matcher(value).matches(), "must list SigV4 signing names");
+        List<String> served = config.allowedServedServices().orElse(List.of());
+        if (!services.containsAll(served)) {
+            throw invalid("allowed-served-services", "must list only names of allowed-services");
+        }
         for (String service : services) {
-            if (servedByFloci.test(service)) {
-                throw invalid("allowed-services", "must not list a signing name Floci itself serves");
+            if (servedByFloci.test(service) && !served.contains(service)) {
+                throw invalid("allowed-services", "must not list a signing name Floci itself serves,"
+                        + " unless allowed-served-services lists it, too");
             }
         }
         Set<String> levels = exactSet("allowed-levels", config.allowedLevels(),
