@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -447,7 +448,26 @@ class StepFunctionsDataTaskIamIntegrationTest {
         assertFailed(refused, error);
     }
 
-    private static Map<String, Object> getItemTask(String integration, String table, String key) {
+    /** A table named by a number is the one of that name, whose partition key a request's leading keys are read by. */
+    @Test
+    void aTableNamedByANumberGivesItsLeadingKeys() throws Exception {
+        long number = ThreadLocalRandom.current().nextLong(1_000_000_000L, Long.MAX_VALUE);
+        String table = table(Long.toString(number));
+        putItem(table, "mine");
+        putItem(table, "theirs");
+        String role = role(STATES_TRUST, MAPPER.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", List.of(
+                Map.of("Effect", "Allow", "Action", "dynamodb:GetItem", "Resource", tableArn(table)),
+                Map.of("Effect", "Deny", "Action", "dynamodb:GetItem", "Resource", tableArn(table), "Condition",
+                        Map.of("ForAnyValue:StringEquals", Map.of("dynamodb:LeadingKeys", List.of("theirs"))))))));
+
+        Response allowed = terminal(start(machine(getItemTask("dynamodb:getItem", number, "mine"), role), "{}"));
+        Response refused = terminal(start(machine(getItemTask("dynamodb:getItem", number, "theirs"), role), "{}"));
+
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertFailed(refused, "DynamoDB.AccessDeniedException");
+    }
+
+    private static Map<String, Object> getItemTask(String integration, Object table, String key) {
         return Map.of("Type", "Task", "Resource", "arn:aws:states:::" + integration,
                 "Parameters", Map.of("TableName", table, "Key", Map.of("pk", Map.of("S", key))), "End", true);
     }
@@ -966,7 +986,10 @@ class StepFunctionsDataTaskIamIntegrationTest {
     }
 
     private String table() {
-        String name = "sfn-iam-" + UUID.randomUUID();
+        return table("sfn-iam-" + UUID.randomUUID());
+    }
+
+    private String table(String name) {
         dynamoDb("CreateTable", Map.of("TableName", name, "BillingMode", "PAY_PER_REQUEST",
                 "AttributeDefinitions", List.of(Map.of("AttributeName", "pk", "AttributeType", "S")),
                 "KeySchema", List.of(Map.of("AttributeName", "pk", "KeyType", "HASH"))));

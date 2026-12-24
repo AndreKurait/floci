@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.StepFunctionsTestClient.LAMBDA_TRUST;
@@ -89,6 +90,23 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         String cause = completed.jsonPath().getString("cause");
         assertTrue(cause.contains("sqs:SendMessage"), cause);
         assertTrue(cause.contains(queue.arn()), cause);
+        assertEquals(0, queue.receive().size());
+    }
+
+    /** A queue named by a number is the one of that name, and the send is checked on it. */
+    @ParameterizedTest
+    @CsvSource({"sqs:sendMessage,SQS.AccessDeniedException", "aws-sdk:sqs:sendMessage,Sqs.AccessDeniedException"})
+    void aQueueNamedByANumberIsCheckedOnTheOneOfThatName(String integration, String error) throws Exception {
+        long number = ThreadLocalRandom.current().nextLong(1_000_000_000L, Long.MAX_VALUE);
+        SqsTestQueue queue = SqsTestQueue.named(sqsService, ACCOUNT, REGION, Long.toString(number));
+        cleanup.register(queue::delete);
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::" + integration,
+                "Parameters", Map.of("QueueUrl", number, "MessageBody", "hello"), "End", true);
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, READ_ONLY)), "{}"));
+
+        assertFailed(refused, error);
+        assertTrue(refused.jsonPath().getString("cause").contains(queue.arn()), refused.asString());
         assertEquals(0, queue.receive().size());
     }
 

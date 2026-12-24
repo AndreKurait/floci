@@ -228,13 +228,13 @@ public class LambdaTaskAuthorizer {
     }
 
     /**
-     * The sets of condition keys the same JSON request for {@code operation} made directly gives {@code check}, one of
+     * The sets of condition keys the same request for {@code operation} made directly gives {@code check}, one of
      * its checks, its resource's aside ({@link RoleResourceAccessAuthorizer#checkContexts}): such as
      * {@code ecs:cluster} on an {@code ecs:RunTask}, read in {@code region} of {@code accountId}.
      */
-    List<Map<String, List<String>>> checkContexts(String operation, JsonNode request, String region, String accountId,
-                                                  RequestChecks.Check check) {
-        return access.checkContexts(operation, SentRequest.json(request), region, accountId, check);
+    List<Map<String, List<String>>> checkContexts(String operation, SentRequest request, String region,
+                                                  String accountId, RequestChecks.Check check) {
+        return access.checkContexts(operation, request, region, accountId, check);
     }
 
     /**

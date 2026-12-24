@@ -39,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -347,6 +348,54 @@ class StepFunctionsControlTaskIamIntegrationTest {
         assertEquals("data", described.xmlPath()
                 .getString("**.find { it.name() == 'Tags' }.member.find { it.Key == 'team' }.Value"),
                 described.asString());
+    }
+
+    /**
+     * A stack's tags need {@code cloudformation:TagResource} however the task spells the members naming them, as the
+     * Query form the task sends is what is checked.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Tags.member.1.Key\":\"team\",\"Tags.member.1.Value\":\"data\"}",
+            "{\"Tags.member\":{\"1\":{\"Key\":\"team\",\"Value\":\"data\"}}}"})
+    void aStacksTagsAreCheckedAsTheTaskSendsThem(String tags) throws Exception {
+        Target target = target("aws-sdk:cloudformation:createStack");
+        Map<String, Object> arguments = new LinkedHashMap<>(target.arguments());
+        MAPPER.readTree(tags).properties()
+                .forEach(tag -> arguments.put(tag.getKey(), MAPPER.convertValue(tag.getValue(), Object.class)));
+        Map<String, Object> task = Map.of("Type", "Task", "Resource", "arn:aws:states:::" + target.integration(),
+                "Parameters", arguments, "End", true);
+
+        Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
+                role(STATES_TRUST, target.grant())), "{}"));
+
+        assertFailed(refused, target.error());
+        assertTrue(refused.jsonPath().getString("cause").contains("cloudformation:TagResource"), refused.asString());
+        target.notReached().check();
+    }
+
+    /** A schedule named by a number is the one of that name, and its call is checked on it. */
+    @Test
+    void aScheduleNamedByANumberIsCheckedOnTheOneOfThatName() throws Exception {
+        long number = ThreadLocalRandom.current().nextLong(1_000_000_000L, Long.MAX_VALUE);
+        String name = Long.toString(number);
+        cleanup.register(() -> scheduler("DELETE", name, null));
+        Map<String, Object> arguments = new LinkedHashMap<>(scheduleRequest(name, "rate(1 hour)"));
+        arguments.put("Name", number);
+        Map<String, Object> task = Map.of("Type", "Task",
+                "Resource", "arn:aws:states:::aws-sdk:scheduler:createSchedule", "Parameters", arguments, "End", true);
+        Map<String, Object> pass = Map.of("Effect", "Allow", "Action", "iam:PassRole", "Resource", scheduleRole());
+
+        Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
+                role(STATES_TRUST, policy(List.of(pass)))), "{}"));
+        assertFailed(refused, "Scheduler.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains(scheduleArn(name)), refused.asString());
+        assertEquals(404, scheduler("GET", name, null).statusCode());
+
+        Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
+                role(STATES_TRUST, policy(List.of(pass, Map.of("Effect", "Allow", "Action", "scheduler:CreateSchedule",
+                        "Resource", scheduleArn(name)))))), "{}"));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(200, scheduler("GET", name, null).statusCode());
     }
 
     /**

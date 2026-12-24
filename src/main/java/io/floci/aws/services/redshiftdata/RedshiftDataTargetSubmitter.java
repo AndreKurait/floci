@@ -146,9 +146,9 @@ public class RedshiftDataTargetSubmitter {
             if (AwsArnUtils.isArn(secret)) {
                 permissions.add(new Permission(GET_SECRET_VALUE, secret));
             }
-        } else if (request.has("WorkgroupName")) {
+        } else if (hasText(request, "WorkgroupName")) {
             permissions.add(new Permission("redshift-serverless:GetCredentials", target));
-        } else if (request.has("ClusterIdentifier") && !JsonNodes.asText(request.path("DbUser"), "").isBlank()) {
+        } else if (hasText(request, "ClusterIdentifier") && hasText(request, "DbUser")) {
             String cluster = JsonNodes.asText(request.path("ClusterIdentifier"));
             permissions.add(new Permission("redshift:GetClusterCredentials",
                     AwsArnUtils.Arn.of("redshift", region, account,
@@ -159,6 +159,10 @@ public class RedshiftDataTargetSubmitter {
                             RedshiftResourceType.DB_NAME.prefix() + cluster + "/" + JsonNodes.asText(request.path("Database"))).toString()));
         }
         return permissions;
+    }
+
+    private static boolean hasText(JsonNode request, String field) {
+        return !JsonNodes.asText(request.path(field), "").isBlank();
     }
 
     private static void putIfPresent(ObjectNode request, String field, String value) {

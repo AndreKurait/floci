@@ -86,10 +86,18 @@ class TaskPermissionsTest {
 
     /** SQS answers these with its own validation error once the role has passed. */
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"QueueUrl\":\"  \"}", "{\"QueueUrl\":7}"})
+    @ValueSource(strings = {"{}", "{\"QueueUrl\":\"  \"}", "{\"QueueUrl\":{\"Name\":\"orders\"}}"})
     void aRequestNamingNoQueueNeedsNoPermission(String request) throws Exception {
         assertEquals(new TaskPermissions("SQS.AccessDeniedException", List.of()),
                 TaskPermissions.of(integration("sqs:sendMessage"), MAPPER.readTree(request), machine("aws")).orElseThrow());
+    }
+
+    /** A queue may be named {@code 7}, and a number is read as the name it is written as, as the call reads it. */
+    @Test
+    void aNumberNamesTheQueueOfThatName() throws Exception {
+        assertEquals(List.of(new Permission("sqs:SendMessage", "arn:aws:sqs:eu-west-1:" + ACCOUNT + ":7")),
+                TaskPermissions.of(integration("sqs:sendMessage"), MAPPER.readTree("{\"QueueUrl\":7}"), machine("aws"))
+                        .orElseThrow().permissions());
     }
 
     @ParameterizedTest
@@ -507,7 +515,7 @@ class TaskPermissionsTest {
     void eachCheckOfAnS3PutTakesTheKeysTheSameRequestGivesIt() throws Exception {
         List<String> asked = new ArrayList<>();
         TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
-            asked.add(operation + " " + check.action() + " " + request.path("Bucket").asText() + " " + region + " "
+            asked.add(operation + " " + check.action() + " " + request.body().path("Bucket").asText() + " " + region + " "
                     + accountId);
             return List.of(Map.of("s3:x-amz-acl", List.of("public-read")));
         };
@@ -605,6 +613,19 @@ class TaskPermissionsTest {
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", workgroup),
                 new Permission("redshift-serverless:GetCredentials", workgroup)),
                 redshiftPermissions("executeStatement", "{\"WorkgroupName\":\"analytics\"}", stored));
+    }
+
+    /** The Data API ignores a blank value, so a blank workgroup beside a cluster is a call on the cluster. */
+    @Test
+    void aRedshiftDataCallWithABlankWorkgroupNeedsTheClustersCredentials() throws Exception {
+        String request = "{\"ClusterIdentifier\":\"c\",\"Database\":\"d\",\"DbUser\":\"u\"%s}";
+
+        List<Permission> permissions = redshiftPermissions("executeStatement",
+                request.formatted(",\"WorkgroupName\":\" \""), null);
+
+        assertEquals(redshiftPermissions("executeStatement", request.formatted(""), null), permissions);
+        assertTrue(permissions.stream().anyMatch(needed -> "redshift:GetClusterCredentials".equals(needed.action())),
+                permissions::toString);
     }
 
     @Test
@@ -764,7 +785,7 @@ class TaskPermissionsTest {
     void anAddStepIsReadAsTheRequestTheIntegrationSends() throws Exception {
         List<JsonNode> read = new ArrayList<>();
         TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
-            read.add(request);
+            read.add(request.body());
             return List.of(check.context());
         };
         String role = "\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/runtime\"";
@@ -983,7 +1004,7 @@ class TaskPermissionsTest {
     void eachCheckTakesEverySetOfKeysTheSameRequestGivesIt() throws Exception {
         List<String> asked = new ArrayList<>();
         TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
-            asked.add(operation + " " + request.path("taskDefinition").asText() + " " + region + " " + accountId);
+            asked.add(operation + " " + request.body().path("taskDefinition").asText() + " " + region + " " + accountId);
             if (!"ecs:RunTask".equals(check.action())) {
                 return List.of(check.context());
             }

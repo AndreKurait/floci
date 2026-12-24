@@ -9,6 +9,7 @@ import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.dynamodb.DynamoDbConditionKeys;
 import io.floci.aws.services.dynamodb.DynamoDbStoredResourceArns;
@@ -23,6 +24,7 @@ import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.LambdaTaskAuthorizer.Permission;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -154,7 +156,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
          * characters, gives the check its own keys alone, as {@link TaskPermissions#dynamoDbTable} reads such a name as
          * naming no table: the integration answers the call.
          */
-        List<Map<String, List<String>>> contexts(String operation, JsonNode request, AwsArnUtils.Arn owner,
+        List<Map<String, List<String>>> contexts(String operation, SentRequest request, AwsArnUtils.Arn owner,
                                                  RequestChecks.Check check) {
             if (keys == null) {
                 return List.of(check.context());
@@ -169,13 +171,13 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The sets of condition keys the same JSON request for {@code operation} made directly gives {@code check}, one of
+     * The sets of condition keys the same request for {@code operation} made directly gives {@code check}, one of
      * its checks, in {@code region} of {@code accountId}: the keys the request carries for it and its own, its
      * resource's aside.
      */
     @FunctionalInterface
     interface CheckKeys {
-        List<Map<String, List<String>>> of(String operation, JsonNode request, String region, String accountId,
+        List<Map<String, List<String>>> of(String operation, SentRequest request, String region, String accountId,
                                            RequestChecks.Check check);
     }
 
@@ -324,14 +326,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     private static TaskPermissions sqsSendMessage(String errorPrefix, JsonNode input, StateMachine machine) {
-        JsonNode queueUrl = input.path("QueueUrl");
-        if (!queueUrl.isString() || JsonNodes.asText(queueUrl).isBlank()) {
+        String queueUrl = named(input.path("QueueUrl"));
+        if (queueUrl == null) {
             return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of());
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of(new Permission(
                 IamAuthorizedActions.actionFor("sqs", "SendMessage"),
-                SqsService.queueArn(JsonNodes.asText(queueUrl), owner.partition(), owner.region(), owner.accountId()))));
+                SqsService.queueArn(queueUrl, owner.partition(), owner.region(), owner.accountId()))));
     }
 
     /**
@@ -425,7 +427,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     /** The table a name or an ARN in {@code region} names; null when it names none DynamoDB has. */
     private static TableDefinition dynamoDbTable(JsonNode reference, String region, RequestLookups lookups) {
-        String name = text(reference);
+        String name = named(reference);
         if (name == null) {
             return null;
         }
@@ -649,6 +651,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static List<Permission> requestChecks(String operation, JsonNode request, StateMachine machine,
                                                   StoredResourceArns stored, RequestLookups lookups) {
+        return requestChecks(operation, SentRequest.json(request), machine, stored, lookups);
+    }
+
+    /** The same checks of a JSON request or a Query request's form. */
+    private static List<Permission> requestChecks(String operation, SentRequest request, StateMachine machine,
+                                                  StoredResourceArns stored, RequestLookups lookups) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
         return RequestChecks.of(operation, request, owner.partition(), owner.region(), owner.accountId(), stored,
                         lookups.roles(), null, lookups.spelling(operation)).stream()
@@ -768,7 +776,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
      */
     private static TaskPermissions scheduler(String api, JsonNode input, StateMachine machine,
                                              StoredResourceArns stored, RequestLookups lookups) {
-        if (text(input.path("Name")) == null) {
+        if (named(input.path("Name")) == null) {
             return accessDenied(SCHEDULER_PREFIX, List.of());
         }
         return accessDenied(SCHEDULER_PREFIX, requestChecks("scheduler:" + AslExecutor.capitalizeFirst(api), input,
@@ -784,12 +792,13 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
     }
 
     /**
-     * The checks the same call made directly gets ({@link #requestChecks}), {@code stored} finding the stack or the
-     * stack set a name names; on any resource when the request names none, whatever its input is, as a direct request
-     * naming none is checked. The service role a stack operation names and a StackSet's administration role need
-     * {@code iam:PassRole}, and the tags a stack or stack set operation sends need {@code cloudformation:TagResource},
-     * the operation itself being checked with them, as they do made directly. An input that is no object names
-     * nothing, and is checked on any resource alone.
+     * The checks the same call made directly gets ({@link #requestChecks}), read from the Query form the integration
+     * sends ({@link AslExecutor#queryParams}), {@code stored} finding the stack or the stack set a name names; on any
+     * resource when the request names none, whatever its input is, as a direct request naming none is checked. The
+     * service role a stack operation names and a StackSet's administration role need {@code iam:PassRole}, and the
+     * tags a stack or stack set operation sends need {@code cloudformation:TagResource}, the operation itself being
+     * checked with them, as they do made directly. An input that is no object names nothing, and is checked on any
+     * resource alone.
      */
     private static TaskPermissions cloudFormation(String operation, JsonNode input, StateMachine machine,
                                                   StoredResourceArns stored, RequestLookups lookups) {
@@ -797,8 +806,10 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             return accessDenied(CLOUDFORMATION_PREFIX, List.of(new Permission(
                     IamAuthorizedActions.actionFor("cloudformation", operation), ANY_RESOURCE)));
         }
-        return accessDenied(CLOUDFORMATION_PREFIX, requestChecks("cloudformation:" + operation, input, machine, stored,
-                lookups));
+        MultivaluedMap<String, String> sent = AslExecutor.queryParams(input);
+        sent.putSingle("Action", operation);
+        return accessDenied(CLOUDFORMATION_PREFIX, requestChecks("cloudformation:" + operation,
+                SentRequest.form(sent), machine, stored, lookups));
     }
 
     /**
@@ -894,6 +905,15 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             LOG.debugv("The {0} request names no task: {1}", operation, expected.getMessage());
             return List.of();
         }
+    }
+
+    /**
+     * The name a value gives a service that reads it as text, whatever scalar it is, such as a schedule named by a
+     * number; null for none, or a blank one, which the service refuses.
+     */
+    private static String named(JsonNode value) {
+        String name = JsonNodes.asText(value, null);
+        return name == null || name.isBlank() ? null : name;
     }
 
     /** The value when it is the non-blank string an id has to be, as the integrations require of one. */

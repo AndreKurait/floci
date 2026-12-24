@@ -2249,8 +2249,7 @@ public class AslExecutor {
      */
     private JsonNode invokeAwsSdkCloudFormation(String camelAction, JsonNode input, String region, String roleArn) {
         String pascalAction = capitalizeFirst(camelAction);
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        flattenQueryParams(input, "", params);
+        MultivaluedMap<String, String> params = queryParams(input);
 
         Response response;
         try {
@@ -2326,8 +2325,15 @@ public class AslExecutor {
         }
     }
 
+    /** The Query parameters a task's input is sent as, which its role is checked on too ({@link TaskPermissions}). */
+    static MultivaluedMap<String, String> queryParams(JsonNode input) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        flattenQueryParams(input, "", params);
+        return params;
+    }
+
     /** Flattens a JSON object into AWS Query parameters (lists → {@code key.member.N}). */
-    private void flattenQueryParams(JsonNode node, String prefix, MultivaluedMap<String, String> out) {
+    private static void flattenQueryParams(JsonNode node, String prefix, MultivaluedMap<String, String> out) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return;
         }
