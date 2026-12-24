@@ -124,12 +124,13 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         registerLegacyOwners();
     }
 
-    /** A cluster or configuration saved before accounts goes to the account its ARN names, and to no other. */
+    /**
+     * A cluster saved before accounts goes to the account its ARN names, and to no other. The configuration store
+     * did not exist then.
+     */
     private void registerLegacyOwners() {
         AccountAwareStorageBackend.registerLegacyOwner(storage,
                 cluster -> AwsArnUtils.accountOrDefault(cluster.getClusterArn(), null));
-        AccountAwareStorageBackend.registerLegacyOwner(configurationStorage,
-                configuration -> AwsArnUtils.accountOrDefault(configuration.getArn(), null));
     }
 
     @PostConstruct
