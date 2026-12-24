@@ -34,7 +34,8 @@ import java.util.regex.Pattern;
 
 /**
  * Grows the HTTPS server certificate's SAN list at runtime so a custom domain created through
- * API Gateway, IoT or Cognito is served under its exact name in the same call.
+ * API Gateway, IoT or Cognito is served under its exact name in the same call. A name of its customer that a service has
+ * a certificate for is presented with that one instead ({@link ServerNameTls}).
  *
  * <p>A reissue keeps the key pair: only the SAN extension and the serial change, and the same
  * local CA signs it, so anyone who trusts {@code floci-root-ca.crt} keeps validating. The key
@@ -66,6 +67,7 @@ public class TlsCertificateManager implements Resettable {
     private final FlociCertificateAuthority ca;
     private final TlsConfigurationRegistry registry;
     private final Event<CertificateUpdatedEvent> certificateUpdated;
+    private final ServerNameTls serverNames;
     private final TlsCertificateGenerator generator = new TlsCertificateGenerator();
     private final Object lock = new Object();
 
@@ -80,11 +82,13 @@ public class TlsCertificateManager implements Resettable {
 
     @Inject
     public TlsCertificateManager(EmulatorConfig config, FlociCertificateAuthority ca,
-                                 TlsConfigurationRegistry registry, Event<CertificateUpdatedEvent> certificateUpdated) {
+                                 TlsConfigurationRegistry registry, Event<CertificateUpdatedEvent> certificateUpdated,
+                                 ServerNameTls serverNames) {
         this.config = config;
         this.ca = ca;
         this.registry = registry;
         this.certificateUpdated = certificateUpdated;
+        this.serverNames = serverNames;
     }
 
     /**
@@ -257,7 +261,7 @@ public class TlsCertificateManager implements Resettable {
             throw new IllegalStateException(
                     "the TLS registry could not reload the server certificate; the next call retries");
         }
-        certificateUpdated.fire(new CertificateUpdatedEvent(TlsConfig.DEFAULT_NAME, cfg));
+        certificateUpdated.fire(new CertificateUpdatedEvent(TlsConfig.DEFAULT_NAME, serverNames.presenting(cfg)));
     }
 
     private static boolean covers(Set<String> sans, String name) {

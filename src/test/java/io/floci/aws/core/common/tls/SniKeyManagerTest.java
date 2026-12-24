@@ -1,7 +1,7 @@
-package io.floci.aws.services.elbv2;
+package io.floci.aws.core.common.tls;
 
+import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.Pem;
-import io.floci.aws.core.common.tls.ReloadingKeyManager;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
@@ -33,6 +33,9 @@ import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Isolated("Temporarily configures JSSE client session tickets")
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
-class ElbV2TlsKeyManagerTest {
+class SniKeyManagerTest {
 
     private static final String HOST = "refresh.example.test";
 
@@ -61,7 +64,7 @@ class ElbV2TlsKeyManagerTest {
         CountDownLatch release = new CountDownLatch(1);
         HttpServer server = null;
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
-            ReloadingKeyManager manager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx, pem(first)));
+            ReloadingKeyManager manager = new ReloadingKeyManager(new SniKeyManager(vertx, pem(first)));
             server = server(vertx, manager);
             assertEquals(Pem.parseCertificate(first.certificatePem()), handshake(server.actualPort(), HOST, first, second));
 
@@ -84,7 +87,7 @@ class ElbV2TlsKeyManagerTest {
                     return replacement.keyManagerFactoryMapper(runtime);
                 }
             };
-            Future<?> update = executor.submit(() -> manager.reload(new ElbV2TlsKeyManager(vertx, paused)));
+            Future<?> update = executor.submit(() -> manager.reload(new SniKeyManager(vertx, paused)));
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS), "replacement key loading did not start");
                 assertFalse(update.isDone());
@@ -109,13 +112,13 @@ class ElbV2TlsKeyManagerTest {
         Vertx vertx = Vertx.vertx();
         HttpServer server = null;
         try {
-            ReloadingKeyManager manager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx, pem(first)));
+            ReloadingKeyManager manager = new ReloadingKeyManager(new SniKeyManager(vertx, pem(first)));
             server = server(vertx, manager);
             PemKeyCertOptions invalid = new PemKeyCertOptions().addCertValue(Buffer.buffer("invalid"))
                     .addKeyValue(Buffer.buffer("invalid"));
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.reload(new ElbV2TlsKeyManager(vertx, invalid)));
+                    () -> manager.reload(new SniKeyManager(vertx, invalid)));
 
             assertEquals(Pem.parseCertificate(first.certificatePem()), handshake(server.actualPort(), HOST, first));
         } finally {
@@ -130,14 +133,14 @@ class ElbV2TlsKeyManagerTest {
         Vertx vertx = Vertx.vertx();
         HttpServer server = null;
         try {
-            ReloadingKeyManager manager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx, pem(first)));
+            ReloadingKeyManager manager = new ReloadingKeyManager(new SniKeyManager(vertx, pem(first)));
             server = server(vertx, manager);
-            manager.reload(new ElbV2TlsKeyManager(vertx, pem(first, additional)));
+            manager.reload(new SniKeyManager(vertx, pem(first, additional)));
             assertEquals(Pem.parseCertificate(additional.certificatePem()),
                     handshake(server.actualPort(), "additional.example.test", first, additional));
             assertEquals(Pem.parseCertificate(first.certificatePem()), handshake(server.actualPort(), HOST, first, additional));
 
-            manager.reload(new ElbV2TlsKeyManager(vertx, pem(first)));
+            manager.reload(new SniKeyManager(vertx, pem(first)));
             int port = server.actualPort();
             assertThrows(SSLHandshakeException.class,
                     () -> handshake(port, "additional.example.test", first, additional));
@@ -154,7 +157,7 @@ class ElbV2TlsKeyManagerTest {
         Vertx vertx = Vertx.vertx();
         HttpServer server = null;
         try {
-            ReloadingKeyManager manager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx, pem(defaultCertificate, wildcard)));
+            ReloadingKeyManager manager = new ReloadingKeyManager(new SniKeyManager(vertx, pem(defaultCertificate, wildcard)));
             server = server(vertx, manager);
             assertEquals(Pem.parseCertificate(wildcard.certificatePem()),
                     handshake(server.actualPort(), HOST, true, defaultCertificate, wildcard));
@@ -175,7 +178,7 @@ class ElbV2TlsKeyManagerTest {
         HttpServer server = null;
         try {
             ReloadingKeyManager manager = new ReloadingKeyManager(
-                    new ElbV2TlsKeyManager(vertx, pem(first)));
+                    new SniKeyManager(vertx, pem(first)));
             server = server(vertx, manager);
             int port = server.actualPort();
             SSLContext client = clientContextWithSessionTickets(sessionTickets, defaultCertificate, first, replacement);
@@ -187,7 +190,7 @@ class ElbV2TlsKeyManagerTest {
             SSLSession beforeReplacement = handshake(port, HOST, true, client);
             assertArrayEquals(initial.getId(), beforeReplacement.getId());
 
-            manager.reload(new ElbV2TlsKeyManager(vertx, pem(replacement)));
+            manager.reload(new SniKeyManager(vertx, pem(replacement)));
             SSLSession afterReplacement = handshake(port, HOST, true, client);
             assertEquals(!sessionTickets, Arrays.equals(initial.getId(), afterReplacement.getId()));
             CertificateGenerator.GeneratedCertificate expected = sessionTickets ? replacement : first;
@@ -197,7 +200,7 @@ class ElbV2TlsKeyManagerTest {
             assertEquals(Pem.parseCertificate(replacement.certificatePem()),
                     handshake(port, HOST, defaultCertificate, first, replacement));
 
-            manager.reload(new ElbV2TlsKeyManager(vertx, pem(defaultCertificate)));
+            manager.reload(new SniKeyManager(vertx, pem(defaultCertificate)));
             if (!sessionTickets) {
                 SSLSession afterRemoval = handshake(port, HOST, true, client);
                 assertArrayEquals(initial.getId(), afterRemoval.getId());
@@ -210,6 +213,45 @@ class ElbV2TlsKeyManagerTest {
         } finally {
             close(server, vertx);
         }
+    }
+
+    @Test
+    void aServicesCertificateIsServedForItsNameAsItIsNow() throws Exception {
+        CertificateGenerator.GeneratedCertificate own = certificate("own.example.test");
+        CertificateGenerator.GeneratedCertificate first = certificate(HOST);
+        CertificateGenerator.GeneratedCertificate renewed = certificate(HOST);
+        Map<String, CertificateMaterial> held = new ConcurrentHashMap<>(Map.of(
+                "own.example.test", material(first), HOST, material(first)));
+        ServerNameCertificates broken = host -> {
+            throw new IllegalStateException("no such service");
+        };
+        Vertx vertx = Vertx.vertx();
+        HttpServer server = null;
+        try {
+            NamedKeyManagers named = new NamedKeyManagers(vertx,
+                    List.of(broken, host -> Optional.ofNullable(held.get(host))));
+            server = server(vertx, new ReloadingKeyManager(new SniKeyManager(vertx, pem(own), named)));
+            int port = server.actualPort();
+            assertEquals(Pem.parseCertificate(first.certificatePem()), handshake(port, HOST, own, first));
+            assertEquals(Pem.parseCertificate(own.certificatePem()), handshake(port, "own.example.test", own, first),
+                    "a name that the listener's own certificate covers keeps it");
+
+            held.put(HOST, material(renewed));
+            assertEquals(Pem.parseCertificate(renewed.certificatePem()), handshake(port, HOST, renewed));
+
+            held.put(HOST, new CertificateMaterial("arn", first.certificatePem(), "", null));
+            assertThrows(SSLHandshakeException.class, () -> handshake(port, HOST, own, first, renewed),
+                    "without its key the listener's default is served");
+            held.remove(HOST);
+            assertThrows(SSLHandshakeException.class, () -> handshake(port, HOST, own, first, renewed));
+            assertEquals(Pem.parseCertificate(own.certificatePem()), handshake(port, "own.example.test", own));
+        } finally {
+            close(server, vertx);
+        }
+    }
+
+    private static CertificateMaterial material(CertificateGenerator.GeneratedCertificate certificate) {
+        return new CertificateMaterial("arn", certificate.certificatePem(), certificate.privateKeyPem(), null);
     }
 
     private static CertificateGenerator.GeneratedCertificate certificate(String host) {

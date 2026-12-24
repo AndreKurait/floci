@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.AdditionalAnswers.returnsFirstArg;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -47,6 +49,8 @@ abstract class TlsCertificateManagerFixture {
     TlsConfiguration defaultTls;
     @SuppressWarnings("unchecked")
     final Event<CertificateUpdatedEvent> events = mock(Event.class);
+    /** Hands on the configuration it is given; {@code ServerNameTlsTest} has the certificates it adds. */
+    final ServerNameTls serverNames = mock(ServerNameTls.class);
 
     @BeforeAll
     static void bouncyCastle() {
@@ -78,10 +82,11 @@ abstract class TlsCertificateManagerFixture {
         defaultTls = mock(TlsConfiguration.class);
         when(registry.getDefault()).thenReturn(Optional.of(defaultTls));
         when(defaultTls.reload()).thenReturn(true);
+        when(serverNames.presenting(any())).thenAnswer(returnsFirstArg());
     }
 
     TlsCertificateManager manager() {
-        return new TlsCertificateManager(config, ca, registry, events);
+        return new TlsCertificateManager(config, ca, registry, events, serverNames);
     }
 
     /**
