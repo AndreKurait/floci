@@ -63,8 +63,8 @@ gets a new generated name, while a group with an explicit `DeploymentGroupName`
 needs a new name for the update to succeed, as on AWS. Any other change
 rewrites the group's configuration in place, and a property the template drops
 is cleared. Tags added outside the stack are kept. A failed stack update
-restores the previous configuration and tags. `Deployment` and `Ec2DeploymentOptions` are accepted
-and ignored: the stack does not run a first deployment.
+restores the previous configuration and tags. `Deployment` is refused: the stack does not run a first
+deployment.
 
 With IAM enforcement enabled, `CreateDeploymentGroup`, and `UpdateDeploymentGroup` when it names a
 role, refuse a service role CodeDeploy cannot assume with `InvalidRoleException` (400) and the message
@@ -207,6 +207,12 @@ revision and its file handling policy; the original result remains visible.
 Per-deployment rollback settings override the group's settings. Successful
 revision history persists across restarts and is scoped to the account, Region
 and group ID. Automatic alarm and request-stop policy triggers remain unsupported.
+
+`ec2DeploymentOptions.autoScalingGroupProcessesToSuspend` names the processes that a deployment suspends in the
+group's Auto Scaling groups: `Terminate`, `AZRebalance`, `InstanceRefresh` and `ScheduledActions`. They are suspended
+before an instance is updated, and resumed when the deployment ends. It fails when the service role may not do that, or
+when a group is gone. The deployments that Floci starts for a new instance, below, suspend nothing. In
+`CreateDeployment` the option is refused.
 
 ### Auto Scaling launch deployments
 

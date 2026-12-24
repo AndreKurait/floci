@@ -19,10 +19,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** The CodeDeploy service role owns the launch hooks attached to its deployment group. */
+/**
+ * What CodeDeploy does to the Auto Scaling groups of a deployment group with the group's service role: its launch hooks,
+ * and the processes that a deployment suspends.
+ */
 @ApplicationScoped
 public class CodeDeployLaunchHooks {
     private static final int LAUNCH_HEARTBEAT_TIMEOUT_SECONDS = 600;
+    private static final Set<String> SUSPENDABLE =
+            Set.of("Terminate", "AZRebalance", "InstanceRefresh", "ScheduledActions");
     private final AutoScalingService scaling;
     private final ServiceRoleCallAuthorizer authorizer;
     private final RegionResolver regionResolver;
@@ -134,6 +139,59 @@ public class CodeDeployLaunchHooks {
         AutoScalingGroup selected = requireGroup(region, scalingGroup);
         requirePermission(region, group, selected, "CompleteLifecycleAction");
         scaling.completeLifecycleAction(region, scalingGroup, hookName(group), instance, result, token);
+    }
+
+    /** The {@code autoScalingGroupProcessesToSuspend} of the group's {@code ec2DeploymentOptions}. */
+    private static List<String> processesToSuspend(DeploymentGroup group) {
+        Object processes = group.getEc2DeploymentOptions() == null ? null
+                : group.getEc2DeploymentOptions().get("autoScalingGroupProcessesToSuspend");
+        return processes instanceof List<?> list ? list.stream().map(String::valueOf).toList() : List.of();
+    }
+
+    /** Refuses processes that cannot be suspended, and any for a group whose deployments do not update Auto Scaling groups. */
+    static void requireSuspendable(DeploymentGroup group) {
+        List<String> processes = processesToSuspend(group);
+        if (!SUSPENDABLE.containsAll(processes)) {
+            throw new AwsException("InvalidAutoScalingGroupProcessToSuspendException",
+                    "The autoScalingGroupProcessesToSuspend list in ec2DeploymentOptions contains a process that is not "
+                            + "valid. Valid values are Terminate, AZRebalance, InstanceRefresh, and ScheduledActions. "
+                            + "Process names are case sensitive.", 400);
+        }
+        boolean inPlace = group.getDeploymentStyle() == null
+                || !"BLUE_GREEN".equals(group.getDeploymentStyle().get("deploymentType"));
+        if (!processes.isEmpty() && (!inPlace || groups(group).isEmpty())) {
+            throw new AwsException("InvalidAutoScalingGroupProcessToSuspendException",
+                    "autoScalingGroupProcessesToSuspend applies only to in-place deployments to Amazon EC2 instances in "
+                            + "Auto Scaling groups.", 400);
+        }
+    }
+
+    /**
+     * Suspends the processes that {@code owner} names in each of its Auto Scaling groups, as a deployment does before it
+     * reaches an instance.
+     *
+     * @return resumes them, as the deployment does when it ends
+     */
+    Runnable suspendProcesses(String region, DeploymentGroup owner) {
+        List<String> processes = processesToSuspend(owner);
+        List<AutoScalingGroup> suspended = new ArrayList<>();
+        Runnable resume = () -> suspended.forEach(group -> {
+            requirePermission(region, owner, group, "ResumeProcesses");
+            scaling.resumeProcesses(region, group.getAutoScalingGroupName(), processes);
+        });
+        // Auto Scaling takes an empty list for all processes.
+        for (String name : processes.isEmpty() ? Set.<String>of() : groupNames(owner)) {
+            try {
+                AutoScalingGroup group = requireGroup(region, name);
+                requirePermission(region, owner, group, "SuspendProcesses");
+                scaling.suspendProcesses(region, name, processes);
+                suspended.add(group);
+            } catch (RuntimeException failure) {
+                resume.run();
+                throw failure;
+            }
+        }
+        return resume;
     }
 
     private void delete(String region, DeploymentGroup group, Map<String, Object> reference) {

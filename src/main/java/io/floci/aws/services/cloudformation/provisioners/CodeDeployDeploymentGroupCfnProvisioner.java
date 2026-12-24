@@ -53,6 +53,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             Map.entry("DeploymentQueue", "deploymentQueue"),
             Map.entry("DeploymentStyle", "deploymentStyle"),
             Map.entry("ECSServices", "ecsServices"),
+            Map.entry("Ec2DeploymentOptions", "ec2DeploymentOptions"),
             Map.entry("Ec2TagFilters", "ec2TagFilters"),
             Map.entry("Ec2TagSet", "ec2TagSet"),
             Map.entry("LoadBalancerInfo", "loadBalancerInfo"),
@@ -166,11 +167,9 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         }
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         JsonNode resolved = props == null ? MAPPER.createObjectNode() : ctx.engine().resolveNodeOmittingNoValue(props);
-        for (String unsupported : List.of("Deployment", "Ec2DeploymentOptions")) {
-            if (resolved.hasNonNull(unsupported)) {
-                throw new AwsException("ValidationError", unsupported
-                        + " requires deployment execution that this CloudFormation handler does not support", 400);
-            }
+        if (resolved.hasNonNull("Deployment")) {
+            throw new AwsException("ValidationError",
+                    "Deployment requires deployment execution that this CloudFormation handler does not support", 400);
         }
         for (List<String> pair : List.of(List.of("Ec2TagFilters", "Ec2TagSet"),
                 List.of("OnPremisesInstanceTagFilters", "OnPremisesTagSet"))) {
