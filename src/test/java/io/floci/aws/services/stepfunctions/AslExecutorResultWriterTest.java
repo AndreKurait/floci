@@ -50,7 +50,7 @@ class AslExecutorResultWriterTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         s3Service = mock(S3Service.class);
-        when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), any()))
+        when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any()))
                 .thenReturn(null);
         // An exported Map run is retained through the service, so a Map state needs one to run.
         Instance<StepFunctionsService> sfnService = mock(Instance.class);
@@ -115,7 +115,7 @@ class AslExecutorResultWriterTest {
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> bodies = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service, Mockito.times(2))
-                .putObject(eq("my-bucket"), keys.capture(), bodies.capture(), anyString(), any());
+                .putObject(eq("my-bucket"), keys.capture(), bodies.capture(), anyString(), any(), any());
 
         int manifestIdx = keys.getAllValues().indexOf(manifestKey);
         assertTrue(manifestIdx >= 0, "manifest.json should have been written");
@@ -160,7 +160,7 @@ class AslExecutorResultWriterTest {
         // COMPACT keeps the original per-child array structure; no S3 Resource -> no export.
         assertEquals(results, out);
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
@@ -197,7 +197,7 @@ class AslExecutorResultWriterTest {
 
         ArgumentCaptor<byte[]> bodies = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service, Mockito.times(2))
-                .putObject(eq("my-bucket"), anyString(), bodies.capture(), anyString(), any());
+                .putObject(eq("my-bucket"), anyString(), bodies.capture(), anyString(), any(), any());
         // The records file is the JSON array write (the other write is manifest.json, an object).
         JsonNode first = mapper.readTree(bodies.getAllValues().get(0));
         JsonNode records = first.isArray() ? first : mapper.readTree(bodies.getAllValues().get(1));
@@ -265,7 +265,7 @@ class AslExecutorResultWriterTest {
 
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
         verify(s3Service, Mockito.times(2))
-                .putObject(eq("selected-bucket"), keys.capture(), any(byte[].class), anyString(), any());
+                .putObject(eq("selected-bucket"), keys.capture(), any(byte[].class), anyString(), any(), any());
         assertTrue(keys.getAllValues().stream().allMatch(key -> key.startsWith("/csvJobs//" + mapRunId + "/")));
     }
 
@@ -314,7 +314,7 @@ class AslExecutorResultWriterTest {
         assertEquals("jsonata-bucket", output.path("ResultWriterDetails").path("Bucket").asString());
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
         verify(s3Service, Mockito.times(2))
-                .putObject(eq("jsonata-bucket"), keys.capture(), any(byte[].class), anyString(), any());
+                .putObject(eq("jsonata-bucket"), keys.capture(), any(byte[].class), anyString(), any(), any());
         assertTrue(keys.getAllValues().stream().allMatch(key -> key.startsWith("exports/")));
     }
 
@@ -334,7 +334,7 @@ class AslExecutorResultWriterTest {
         assertEquals("States.QueryEvaluationError", failure.error);
         assertTrue(failure.getMessage().contains("must resolve to an object"), failure.getMessage());
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
@@ -353,7 +353,7 @@ class AslExecutorResultWriterTest {
         assertEquals("States.QueryEvaluationError", failure.error);
         assertTrue(failure.getMessage().contains("Bucket must resolve to a string"), failure.getMessage());
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
@@ -394,7 +394,7 @@ class AslExecutorResultWriterTest {
         assertTrue(nestedBucketFailure.getMessage().contains("Bucket must resolve to a string"));
 
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
@@ -415,7 +415,7 @@ class AslExecutorResultWriterTest {
         assertEquals("The JSONata expression '$states.input.missing' specified for the field "
                 + "'ResultWriter/Arguments/Prefix' returned nothing (undefined).", failure.cause);
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
@@ -435,12 +435,12 @@ class AslExecutorResultWriterTest {
         assertEquals("States.ResultWriterFailed", failure.error);
         assertTrue(failure.getMessage().contains("same AWS Region"), failure.getMessage());
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
     void s3WriteFailureRaisesCatchableResultWriterFailed() throws Exception {
-        when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), any()))
+        when(s3Service.putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any()))
                 .thenThrow(new AwsException("NoSuchBucket", "Destination bucket does not exist", 404));
         StateMachine machine = new StateMachine();
         machine.setName("orderProcessing");
@@ -500,7 +500,7 @@ class AslExecutorResultWriterTest {
 
         assertEquals("States.ResultWriterFailed", failure.error);
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
@@ -531,7 +531,7 @@ class AslExecutorResultWriterTest {
         assertEquals("States.Runtime", execution.getError());
         assertTrue(execution.getCause().contains("not supported for INLINE maps"), execution.getCause());
         verify(s3Service, Mockito.never())
-                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any());
+                .putObject(anyString(), anyString(), any(byte[].class), anyString(), any(), any());
     }
 
     @Test
@@ -551,7 +551,7 @@ class AslExecutorResultWriterTest {
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> bodies = ArgumentCaptor.forClass(byte[].class);
         verify(s3Service, Mockito.times(2))
-                .putObject(anyString(), keys.capture(), bodies.capture(), anyString(), any());
+                .putObject(anyString(), keys.capture(), bodies.capture(), anyString(), any(), any());
         for (int i = 0; i < keys.getAllValues().size(); i++) {
             if (keys.getAllValues().get(i).endsWith("SUCCEEDED_0.json")) {
                 resultKey = keys.getAllValues().get(i);

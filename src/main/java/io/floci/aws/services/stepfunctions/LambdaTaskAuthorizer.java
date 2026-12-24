@@ -12,6 +12,7 @@ import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -147,6 +148,17 @@ public class LambdaTaskAuthorizer {
      */
     void authorizeMap(StateMachine machine, String refusedError, List<Permission> permissions) {
         decide(machine, null, refusedError, permissions, true);
+    }
+
+    /**
+     * The execution role as the caller of a call the machine makes as it, for a service that asks another one as its
+     * caller, as Amazon S3 asks AWS KMS to decrypt an object. {@link #authorizeMap} decides the call itself first.
+     */
+    Caller.Session executionRoleSession(StateMachine machine) {
+        IamRole role = access.role(machine.getRoleArn()).orElseThrow(
+                () -> new AslExecutor.FailStateException("States.Permissions",
+                        "The execution role " + machine.getRoleArn() + " does not exist."));
+        return new Caller.Session(iamService.resolvePrincipalContext(role.getArn()), access.serviceSession(role));
     }
 
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,

@@ -58,6 +58,7 @@ import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.s3.JsonPutObject;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.scheduler.SchedulerService;
@@ -4818,7 +4819,7 @@ public class AslExecutor {
             String manifestKey = base + TaskPermissions.RESULT_WRITER_MANIFEST;
 
             byte[] succeededBytes = serializeResultFile(formatted, outputType);
-            s3Service.putObject(bucket, succeededKey, succeededBytes, "application/json", new HashMap<>());
+            exportMapFile(sm, bucket, succeededKey, succeededBytes);
 
             ObjectNode manifest = objectMapper.createObjectNode();
             manifest.put("DestinationBucket", bucket);
@@ -4829,7 +4830,7 @@ public class AslExecutor {
                 String failedKey = base + TaskPermissions.RESULT_WRITER_FAILED;
                 byte[] failedBytes = serializeResultFile(
                         formatFailedChildren(failedChildren, mapRun), outputType);
-                s3Service.putObject(bucket, failedKey, failedBytes, "application/json", new HashMap<>());
+                exportMapFile(sm, bucket, failedKey, failedBytes);
                 ObjectNode failedEntry = failedFiles.addObject();
                 failedEntry.put("Key", failedKey);
                 failedEntry.put("Size", failedBytes.length);
@@ -4838,8 +4839,7 @@ public class AslExecutor {
             ObjectNode succeededEntry = resultFiles.putArray("SUCCEEDED").addObject();
             succeededEntry.put("Key", succeededKey);
             succeededEntry.put("Size", succeededBytes.length);
-            s3Service.putObject(bucket, manifestKey, objectMapper.writeValueAsBytes(manifest),
-                    "application/json", new HashMap<>());
+            exportMapFile(sm, bucket, manifestKey, objectMapper.writeValueAsBytes(manifest));
 
             ObjectNode mapResult = objectMapper.createObjectNode();
             mapResult.put("MapRunArn", mapRunArn);
@@ -4854,6 +4854,22 @@ public class AslExecutor {
             throw new FailStateException("States.ResultWriterFailed",
                     "Unable to export Map Run results: " + detail);
         }
+    }
+
+    /** Writes a file of a Map run's export as the execution role, which S3 asks AWS KMS for the bucket's key as too. */
+    private void exportMapFile(StateMachine sm, String bucket, String key, byte[] data) {
+        PutObjectOptions options = new PutObjectOptions();
+        if (iamEnforcementEnabled()) {
+            options.withCallerRole(sm.getRoleArn());
+        }
+        s3Service.putObject(bucket, key, data, "application/json", new HashMap<>(), options);
+    }
+
+    /** Reads a Map's dataset as the execution role, which S3 asks AWS KMS to decrypt it as too. */
+    private S3Object readMapDataset(StateMachine sm, String bucket, String key, String versionId) {
+        return iamEnforcementEnabled()
+                ? s3Service.getObjectAs(lambdaTaskAuthorizer.executionRoleSession(sm), bucket, key, versionId)
+                : s3Service.getObject(bucket, key, versionId);
     }
 
     /** Formats a Distributed Map's child results per {@code WriterConfig.Transformation}. */
@@ -5000,7 +5016,7 @@ public class AslExecutor {
         }
 
         try {
-            S3Object object = s3Service.getObject(bucket, key, versionId);
+            S3Object object = readMapDataset(sm, bucket, key, versionId);
             if ("JSONL".equals(inputType)) {
                 return new ResolvedMapItems(applyMaxItems(maxItems, readJsonLines(object.getData())),
                         MapItemsSource.ITEM_READER_ARRAY);

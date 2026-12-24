@@ -1320,9 +1320,19 @@ children have run, as any other `ResultWriter` failure does. The keys of an expo
 so all of them are evaluated first and a refusal of any leaves nothing in the bucket.
 
 The export writes each file in a single `PutObject`, so the rest of what the guide's policy for writing grants,
-`s3:GetObject`, `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`, and the KMS actions for a bucket
-encrypted with a key, is generated from the page but not needed here. So are `states:DescribeExecution` on the
-children, which the policy for running a Map grants, and `states:RedriveExecution`, which a redrive's grants.
+`s3:GetObject`, `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`, is generated from the page but not needed
+here. So are `states:DescribeExecution` on the children, which the policy for running a Map grants, and
+`states:RedriveExecution`, which a redrive's grants.
+
+S3 asks AWS KMS for the key of an encrypted object as the execution role too: a dataset encrypted with SSE-KMS needs
+`kms:Decrypt` on its key, and an export to a bucket that encrypts with SSE-KMS needs `kms:GenerateDataKey` on the
+bucket's. The key's policy decides with the role's policies, and a refusal fails the state with the reader's or the
+writer's error, naming the KMS action. The guide's page asks for
+[`kms:Decrypt`, `kms:Encrypt` and `kms:GenerateDataKey`](https://docs.aws.amazon.com/step-functions/latest/dg/iam-policies-eg-dist-map.html)
+to export to such a bucket, as Step Functions writes with a multipart upload, "because Amazon S3 must decrypt and read
+data from the encrypted file parts before it completes the multipart upload". Floci's single `PutObject` needs only
+`kms:GenerateDataKey`. The key is asked for as each file is written, so a policy that refuses it for a later file alone
+leaves the earlier ones in the bucket.
 
 A request naming nothing it can reach has only the role checks, and is answered as it would be without them: no
 `Bucket` or `Key`, or a bucket S3 does not have once the role is allowed. The `ResultWriter` Region check comes after

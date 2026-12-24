@@ -732,8 +732,60 @@ class StepFunctionsMapS3IamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
     }
 
-    private Reader reader(String form) {
+    /** S3 asks AWS KMS to decrypt the dataset as the role that reads it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"JSON", "JSONL", "CSV"})
+    void aDatasetEncryptedWithAKeyIsReadOnlyByARoleThatMayDecryptWithIt(String form) throws Exception {
+        String key = sfn().customerManagedKey(ACCOUNT);
+        Reader reader = reader(form, key);
+        Map<String, Object> decrypt = Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key);
+
+        String refused = start(machine(readerMap(reader), role(STATES_TRUST, reader.grant())), "{}");
+        Response allowed = terminal(start(machine(readerMap(reader),
+                role(STATES_TRUST, withStatement(reader.grant(), decrypt))), "{}"));
+
+        Response completed = terminal(refused);
+        assertFailed(completed, READER_REFUSED);
+        String cause = completed.jsonPath().getString("cause");
+        assertTrue(cause.contains("kms:Decrypt") && cause.contains(key), cause);
+        assertEquals(0, eventsOfType(refused, "MapRunStarted").size());
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(reader.items(), MAPPER.readTree(allowed.jsonPath().getString("output")).size());
+    }
+
+    /** S3 asks AWS KMS for the key of the bucket exported to as the role that writes, for each file of the export. */
+    @Test
+    void anExportToABucketWithAKeyIsWrittenOnlyByARoleThatMayUseTheKey() throws Exception {
         String bucket = bucket();
+        String key = sfn().customerManagedKey(ACCOUNT);
+        encryptWith(bucket, key);
+        String write = allow("arn:aws:s3:::" + bucket + "/out/*", "s3:PutObject");
+        Map<String, Object> map = writerMap(bucket, "out", FAILING_CHILD);
+        map.put("ToleratedFailurePercentage", 100);
+        String input = "{\"items\":[{\"fail\":true},{\"fail\":false}]}";
+
+        Response refused = terminal(start(machine(map, role(STATES_TRUST, write)), input));
+        assertFailed(refused, WRITER_REFUSED);
+        String cause = refused.jsonPath().getString("cause");
+        assertTrue(cause.contains("kms:GenerateDataKey") && cause.contains(key), cause);
+        assertEquals(List.of(), keys(bucket));
+
+        Response allowed = terminal(start(machine(map, role(STATES_TRUST, withStatement(write, Map.of(
+                "Effect", "Allow", "Action", "kms:GenerateDataKey", "Resource", key)))), input));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertEquals(3, keys(bucket).size());
+    }
+
+    private Reader reader(String form) {
+        return reader(form, null);
+    }
+
+    /** The reader {@code form} names, of a bucket that encrypts with {@code kmsKey}, or as buckets do when null. */
+    private Reader reader(String form, String kmsKey) {
+        String bucket = bucket();
+        if (kmsKey != null) {
+            encryptWith(bucket, kmsKey);
+        }
         String arn = "arn:aws:s3:::" + bucket;
         return switch (form) {
             case "LIST" -> {
@@ -849,6 +901,14 @@ class StepFunctionsMapS3IamIntegrationTest {
 
     private String bucket(String account, String region) {
         return sfn().bucket(account, region, "sfn-map-");
+    }
+
+    private void encryptWith(String bucket, String kmsKey) {
+        given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3")).queryParam("encryption", "")
+                .body("<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault>"
+                        + "<SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>" + kmsKey + "</KMSMasterKeyID>"
+                        + "</ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>")
+                .put("/" + bucket).then().statusCode(200);
     }
 
     private void put(String bucket, String key, String body) {
