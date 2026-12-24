@@ -87,7 +87,18 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException(
                     "SecretsManagerCfnProvisioner received an unsupported type: " + resourceType);
         }
-        deleteSecretSafe(physicalId, region);
+        deleteSecretSafe(physicalId, region, true);
+    }
+
+    /**
+     * Deletes the secret an update replaced the way DeleteSecret does, scheduled with its recovery
+     * window and its value kept, so a rename made by mistake can still be undone with RestoreSecret.
+     * The secret a failed update created, and a stack delete, remove theirs at once as before.
+     */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return ReplacementCleanup.complete(resource,
+                (resourceType, physicalId, region) -> deleteSecretSafe(physicalId, region, false));
     }
 
     /**
@@ -99,8 +110,8 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
      * generates a new one (the registry's update handler holds {@code GetRandomPassword} for
      * exactly that), while an unchanged one leaves the value alone so a no-op update does not
      * rotate the password. A changed explicit name, or an explicit name dropped from the
-     * template, is a replacement, as on AWS: a new secret is created and the engine removes the
-     * displaced one.
+     * template, is a replacement, as on AWS: a new secret is created, and the engine schedules the
+     * displaced one for deletion once the update commits, or deletes the new one if it rolls back.
      */
     private void provisionSecret(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
@@ -143,7 +154,7 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(secret.getArn());
             if (!replicas.isEmpty()) {
                 String arn = secret.getArn();
-                CfnRollback.guarded(r, ctx, true, () -> deleteSecretSafe(arn, region), () -> { },
+                CfnRollback.guarded(r, ctx, true, () -> deleteSecretSafe(arn, region, true), () -> { },
                         () -> replicate(arn, replicas, region));
             }
         }
@@ -298,15 +309,22 @@ public class SecretsManagerCfnProvisioner implements CfnResourceProvisioner {
         return list;
     }
 
-    private void deleteSecretSafe(String secretId, String region) {
+    /**
+     * Deletes the secret, at once when {@code withoutRecovery} is set and otherwise as DeleteSecret does
+     * with the default recovery window; a secret that is already waiting out its window stays as it is.
+     */
+    private void deleteSecretSafe(String secretId, String region, boolean withoutRecovery) {
         try {
             // A secret that still has replicas cannot be deleted.
             Secret secret = secretsManagerService.describeSecret(secretId, region);
+            if (!withoutRecovery && secret.getDeletedDate() != null) {
+                return;
+            }
             if (secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty()) {
                 secretsManagerService.removeRegionsFromReplication(secretId, secret.getReplicationStatus().stream()
                         .map(Secret.ReplicaStatus::region).toList(), region);
             }
-            secretsManagerService.deleteSecret(secretId, null, true, region);
+            secretsManagerService.deleteSecret(secretId, null, withoutRecovery, region);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
