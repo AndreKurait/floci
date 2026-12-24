@@ -220,6 +220,12 @@ a string with its quotes. Inside a quoted string it is written as text:
 - When the result is not JSON, as with an object inside a string of a JSON template, no target gets it. It is not
   retried, and the dead letter holds it with the `ERROR_CODE` `INVALID_JSON`.
 
+`PutTargets` refuses a transformer with a `ValidationException` and the message EventBridge gives:
+
+- when the template is not JSON with each variable read as `null`, so text needs its quotes: `"order <id>"`;
+- when the template has a variable that is not in `InputPathsMap` and is not one of the variables below;
+- when a path does not start with `$`, or has something else in brackets than an index or `*`.
+
 Of the variables:
 
 - A path the event does not have gives an empty string: `""` as a value, nothing inside a string.

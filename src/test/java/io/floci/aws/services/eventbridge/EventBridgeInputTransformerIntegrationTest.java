@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridge;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -193,6 +195,34 @@ class EventBridgeInputTransformerIntegrationTest {
         assertEquals("\"Order o-17\"\n\"by eb-it-lines\"", receive(queueUrl).getString("Messages[0].Body"));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            $.id | order <id> | Invalid InputTemplate for target T0 : [Source: (String)"order null"; line: 1, column: 1].
+            $.id | {<id>: \\"v\\"} | Invalid InputTemplate for target T0 : [Source: (String)"{null: "v"}"; line: 1, column: 2].
+            $.id | [<id>] order | Invalid InputTemplate for target T0 : [Source: (String)"[null] order"; line: 1, column: 8].
+            $.id | {\\"who\\": <missing>} | InputTemplate for target T0 contains invalid placeholder missing.
+            $.a[-1] | {\\"id\\": <id>} | InputPath for target T0 is invalid.
+            $['k.k'] | {\\"id\\": <id>} | InputPath for target T0 is invalid.
+            detail.id | {\\"id\\": <id>} | InputPath for target T0 is invalid.
+            """)
+    void aTransformerThatCannotRenderIsRefusedAndNoTargetStored(String path, String template, String message) {
+        call("AWSEvents.PutRule", """
+                {"Name":"eb-it-refused","EventPattern":"{\\"source\\":[\\"eb-it-refused\\"]}"}
+                """);
+
+        request("AWSEvents.PutTargets", """
+                {"Rule":"eb-it-refused","Targets":[
+                 {"Id":"good","Arn":"arn:aws:sqs:us-east-1:000000000000:eb-it-refused"},
+                 {"Id":"T0","Arn":"arn:aws:sqs:us-east-1:000000000000:eb-it-refused","InputTransformer":{
+                  "InputPathsMap":{"id":"%s"},"InputTemplate":"%s"}}]}
+                """.formatted(path, template))
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
+
+        assertEquals(List.of(), call("AWSEvents.ListTargetsByRule", "{\"Rule\":\"eb-it-refused\"}").getList("Targets"));
+    }
+
     private static String attribute(JsonPath messages, String name) {
         return messages.getString("Messages[0].MessageAttributes." + name + ".StringValue");
     }
@@ -218,13 +248,16 @@ class EventBridgeInputTransformerIntegrationTest {
     }
 
     private static JsonPath call(String operation, String body) {
+        return request(operation, body).statusCode(200).extract().jsonPath();
+    }
+
+    private static ValidatableResponse request(String operation, String body) {
         return given()
             .contentType(operation.startsWith("AmazonSQS")
                     ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1")
             .header("X-Amz-Target", operation)
             .body(body)
         .when().post("/")
-        .then().statusCode(200)
-            .extract().jsonPath();
+        .then();
     }
 }

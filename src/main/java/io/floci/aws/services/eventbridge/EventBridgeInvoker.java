@@ -51,7 +51,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -84,6 +83,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.services.eventbridge.InputTransformerValidation.RESERVED_VARIABLES;
+
 @ApplicationScoped
 public class EventBridgeInvoker {
 
@@ -93,7 +94,6 @@ public class EventBridgeInvoker {
     private static final int MAX_BUS_TO_BUS_DEPTH = 1;
     private static final int MAX_IDLE_RATE_WINDOWS = 256;
     private static final String EVERY_ELEMENT = "[*]";
-    private static final String RESERVED_VARIABLES = "aws.events.";
     private static final int MAX_QUOTED_ANSWER = 1024;
     // "API destination error codes" in the EventBridge user guide, which names 429 and 5xx beside them
     private static final Set<Integer> RETRIED_CLIENT_ERRORS = Set.of(401, 407, 409);
@@ -854,12 +854,9 @@ public class EventBridgeInvoker {
         return quoted.substring(1, quoted.length() - 1);
     }
 
-    /** {@code input}, which may be several JSON values: a text template of several lines gives one string for each. */
-    private String requireJson(String input) {
-        try (JsonParser parser = objectMapper.createParser(input)) {
-            while (parser.nextToken() != null) {
-                // a value that is not JSON fails here
-            }
+    private static String requireJson(String input) {
+        try {
+            InputTransformerValidation.requireJson(input);
             return input;
         } catch (JacksonException e) {
             throw new InvalidInputException(input);
