@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
+import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
@@ -397,8 +398,7 @@ class EcsStablePortRolloutServiceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void daemonStillReplacesItsTaskAfterStoppingItWithoutHostPublishing(boolean stopDuringReconciliation)
-            throws InterruptedException {
+    void daemonStillReplacesItsTaskAfterStoppingItWithoutHostPublishing(boolean stopDuringReconciliation) {
         Queue<Runnable> stops = new ArrayDeque<>();
         ExecutorService stopper = stopDuringReconciliation ? inlineExecutor() : queuedExecutor(stops);
         try (Harness harness = new Harness(PublicationMode.PRIVATE_AWSVPC, stopper)) {
@@ -501,15 +501,10 @@ class EcsStablePortRolloutServiceTest {
                 handle.recordContainerRemoved("app");
                 return Map.of("app", 0);
             });
-            if (stopper == null) {
-                ecs = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
-                        mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory("000000000000"), null);
-            } else {
-                ecs = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
-                        mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory("000000000000"),
-                        null, null, null, null, Clock.systemUTC(),
-                        Executors.newVirtualThreadPerTaskExecutor(), stopper);
-            }
+            ecs = new EcsService(new RegionResolver(REGION, "000000000000"), manager, config,
+                    mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory("000000000000"),
+                    null, new EcsExecSessionRegistry(), null, null, Clock.systemUTC(),
+                    inlineExecutor(), stopper != null ? stopper : EcsService.newTaskStopper());
             ecs.initializeStorage();
             ecs.createCluster(CLUSTER, REGION);
             // EC2 tasks are placed on a registered container instance, as on ECS.

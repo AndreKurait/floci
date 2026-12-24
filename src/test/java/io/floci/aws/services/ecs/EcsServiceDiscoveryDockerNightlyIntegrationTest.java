@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -99,9 +100,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
 
         String taskArn = null;
         try {
-            // The reconciler is what launches a service's tasks. Driving one tick keeps the test
-            // off the five second timer rather than polling for the container to show up.
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             List<String> taskArns = ecsService.listTasks(clusterName, null, null, null, REGION);
             assertEquals(1, taskArns.size(), "the reconciler must launch the service's task");
@@ -178,7 +177,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
 
         boolean deleted = false;
         try {
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
             List<String> taskArns = ecsService.listTasks(clusterName, null, null, null, REGION);
             assertEquals(1, taskArns.size(), "the reconciler must launch the service's task");
             EcsTask task = ecsService.describeTasks(clusterName, taskArns, REGION).getFirst();
@@ -249,7 +248,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             for (String name : List.of("orders", "payments")) {
                 services.add(createAliasEndpoint(clusterName, namespaceName, name, 8080));
             }
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
             // A client-only service in the namespace: its task resolves both aliases through its proxy.
             CreateServiceRequest client = createServiceRequest(clusterName,
                     registerTaskDefinition(unique("client")), null);
@@ -257,7 +256,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
             ecsService.createService(client, REGION);
             services.add("client-svc");
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             EcsTask clientTask = runningTask(clusterName, "client-svc");
             String clientContainer = clientTask.getContainers().getFirst().getDockerId();
@@ -294,7 +293,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         List<String> services = new ArrayList<>();
         try {
             services.add(createAliasEndpoint(clusterName, namespaceName, "orders", 80));
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             ContainerDefinition clientApp = new ContainerDefinition();
             clientApp.setName(CONTAINER_NAME);
@@ -313,7 +312,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
             ecsService.createService(client, REGION);
             services.add("client-svc");
-            ecsService.reconcile();
+            startServiceTasks(clusterName);
 
             EcsTask clientTask = runningTask(clusterName, "client-svc");
             String clientContainer = clientTask.getContainers().getFirst().getDockerId();
@@ -385,6 +384,15 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
                         "clientAliases", List.of(Map.of("port", aliasPort))))));
         ecsService.createService(request, REGION);
         return name + "-svc";
+    }
+
+    /** Has the scheduler start the cluster's tasks now, not at its next tick, and waits until each runs or failed. */
+    private void startServiceTasks(String clusterName) {
+        ecsService.reconcile();
+        for (String taskArn : ecsService.listTasks(clusterName, null, null, null, REGION)) {
+            awaitLastStatus(() -> ecsService.describeTasks(clusterName, List.of(taskArn), REGION).getFirst(),
+                    EcsTask::getLastStatus, Duration.ofSeconds(60), "RUNNING", "STOPPED");
+        }
     }
 
     /** The task of service {@code serviceName}, which must be running. */

@@ -133,8 +133,7 @@ At launch, a container's `dependsOn` decides the start order, and a `COMPLETE`, 
 without one the wait lasts as long as that container runs, also while its health check fails. The task
 stops with `TaskFailedToStart` as soon as the condition cannot be met any more: the container waited
 for exited before it was healthy or with another code than `SUCCESS` needs, or has no health check. On
-AWS a task outside a service can wait on in those cases. A service's task whose containers wait like
-this is `PENDING` meanwhile, and the service scheduler goes on with its other tasks.
+AWS a task outside a service can wait on in those cases.
 
 A container with an enabled `restartPolicy` is started again when it exits, while its task keeps
 running: when its exit code is not among the `ignoredExitCodes` and it ran for
@@ -412,6 +411,10 @@ fails, on an image that cannot be pulled for example, shows in `DescribeTasks` a
 unchanged and `desiredStatus` `STOPPED`; the task then stops without its containers ever starting,
 or as soon as they have.
 
+The service scheduler starts the tasks of all services at the same time. A task whose image is still
+being pulled, or whose containers wait for each other, holds up no other one, and counts in its
+service's `pendingCount` until it runs.
+
 `ListTasks` filters by `cluster`, `family`, `desiredStatus`, `launchType`, `containerInstance`,
 `serviceName` and `startedBy`, and pages with `maxResults` and `nextToken` (100 per page by
 default). A request that names no `cluster` lists the `default` cluster's tasks. The default filter is a desired status of `RUNNING`, so a listing that has not asked for
@@ -440,7 +443,8 @@ of other tasks and services; a `DAEMON` replacement still starts only once the t
 is `STOPPED`. A failed Docker removal is retried on later reconciliation ticks, so the task is not
 reported as `STOPPED` while its container may still be serving. `StopTask` answers once its stop
 has landed, and on a task the scheduler is already stopping it waits for that stop rather than
-starting a second one.
+starting a second one. `DeleteService` answers once the service's tasks have stopped, those that were
+still starting included, so the cluster can be deleted next.
 
 In Docker mode, an essential container exiting stops the other containers in its task,
 including when it exits successfully. An omitted `essential` flag defaults to true. Floci reports
@@ -827,7 +831,6 @@ Known differences from AWS:
   Placement constraints are not evaluated. In a stack, `SchedulingStrategy` of
   `AWS::ECS::Service` selects it, and changing it replaces the service: one with a `ServiceName`
   needs a new name in the same update.
-- `pendingCount` is always `0`, matching the top-level service field.
 - `forceNewDeployment` (with an unchanged task definition) mints a new deployment `id`
   and rolls the running tasks: a replacement on the new deployment normally starts first, then
   the task from the previous deployment is drained one reconciler tick later.

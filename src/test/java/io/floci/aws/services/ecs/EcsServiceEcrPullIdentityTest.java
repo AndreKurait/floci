@@ -115,7 +115,8 @@ class EcsServiceEcrPullIdentityTest {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         EcsService service = new EcsService(new RegionResolver(REGION, ACCOUNT), manager, config,
                 mock(EcsLoadBalancerRegistrar.class), new InMemoryStorageFactory(ACCOUNT), null,
-                new EcsExecSessionRegistry(), null, null, Clock.systemUTC());
+                new EcsExecSessionRegistry(), null, null, Clock.systemUTC(),
+                EcsTestExecutors.inlineExecutor(), EcsService.newTaskStopper());
         services.add(service);
         service.initializeStorage();
         service.createCluster("cluster", REGION);

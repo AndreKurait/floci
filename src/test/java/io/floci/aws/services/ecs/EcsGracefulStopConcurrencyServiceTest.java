@@ -238,36 +238,31 @@ class EcsGracefulStopConcurrencyServiceTest {
     }
 
     @Test
-    void teardownPreparationWaitsForTaskLaunchBeforeStoppingContainers() throws Exception {
+    void teardownPreparationWaitsForThePassThatLaunchesATaskBeforeStoppingContainers() throws Exception {
         EcsService service = newService();
         createService(service, "launching", 1);
-        CountDownLatch launchEntered = new CountDownLatch(1);
-        CountDownLatch releaseLaunch = new CountDownLatch(1);
+        CountDownLatch passEntered = new CountDownLatch(1);
+        CountDownLatch releasePass = new CountDownLatch(1);
         doAnswer(invocation -> {
-            EcsTask task = invocation.getArgument(0);
-            launchEntered.countDown();
-            assertTrue(releaseLaunch.await(30, TimeUnit.SECONDS), "test must release the in-flight launch");
-            Container container = new Container();
-            container.setName("app");
-            container.setRuntimeId("launching-container");
-            task.setContainers(List.of(container));
-            return new EcsTaskHandle(task.getTaskArn(), Map.of("app", container.getRuntimeId()), Map.of());
-        }).when(containerManager).startTask(any(), any(), any(), anyString());
-        FutureTask<Void> launch = startTick(service);
+            passEntered.countDown();
+            assertTrue(releasePass.await(30, TimeUnit.SECONDS), "test must release the pass under way");
+            return null;
+        }).when(containerManager).attachTaskNetwork(any(), any(), anyString());
+        FutureTask<Void> pass = startTick(service);
         FutureTask<Void> preparation = new FutureTask<>(service::beginTeardown, null);
         Thread preparationThread = new Thread(preparation, "test-ecs-teardown-preparation");
         preparationThread.setDaemon(true);
         try {
-            assertTrue(launchEntered.await(5, TimeUnit.SECONDS), "the task launch must be in flight");
+            assertTrue(passEntered.await(5, TimeUnit.SECONDS), "the pass must be under way");
             preparationThread.start();
             Thread.State state = ThreadStates.awaitState(preparationThread,
                     EnumSet.of(Thread.State.TIMED_WAITING, Thread.State.TERMINATED), TICK_BUDGET,
                     "teardown preparation");
-            assertEquals(Thread.State.TIMED_WAITING, state, "preparation must wait for the admitted task launch");
+            assertEquals(Thread.State.TIMED_WAITING, state, "preparation must wait for the pass under way");
         } finally {
-            releaseLaunch.countDown();
+            releasePass.countDown();
         }
-        launch.get(TICK_BUDGET.toMillis(), TimeUnit.MILLISECONDS);
+        pass.get(TICK_BUDGET.toMillis(), TimeUnit.MILLISECONDS);
         preparation.get(TICK_BUDGET.toMillis(), TimeUnit.MILLISECONDS);
         EcsTask launched = onlyRunningTask(service, "launching");
         service.stopManagedContainers();
@@ -485,7 +480,7 @@ class EcsGracefulStopConcurrencyServiceTest {
     }
 
     @Test
-    void preparationInterruptsTheScheduledPullBeforeWaitingForItsPass() throws Exception {
+    void preparationInterruptsTheScheduledPullAndWaitsForItsEnd() throws Exception {
         EcsService service = newService(true);
         CountDownLatch pullEntered = new CountDownLatch(1);
         CountDownLatch releasePull = new CountDownLatch(1);
@@ -509,7 +504,7 @@ class EcsGracefulStopConcurrencyServiceTest {
             assertTrue(pullEntered.await(10, TimeUnit.SECONDS), "the real scheduler must enter its pull");
             thread.start();
             preparation.get(TICK_BUDGET.toMillis(), TimeUnit.MILLISECONDS);
-            assertEquals(0, interrupted.getCount(), "preparation interrupts the scheduler's inline pull");
+            assertEquals(0, interrupted.getCount(), "preparation interrupts the pull of the scheduler's task");
             List<EcsTask> tasks = allTasks(service, "scheduled-pull");
             assertEquals(1, tasks.size());
             assertEquals("STOPPED", tasks.getFirst().getLastStatus());
@@ -523,55 +518,12 @@ class EcsGracefulStopConcurrencyServiceTest {
         }
     }
 
-    @Test
-    void preparationReturnsWhileTheScheduledPullIgnoresInterruption() throws Exception {
-        EcsService service = newService(true);
-        CountDownLatch pullEntered = new CountDownLatch(1);
-        CountDownLatch interrupted = new CountDownLatch(1);
-        CountDownLatch releasePull = new CountDownLatch(1);
-        CountDownLatch pullFinished = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            pullEntered.countDown();
-            try {
-                boolean released = false;
-                while (!released) {
-                    try {
-                        released = releasePull.await(10, TimeUnit.SECONDS);
-                        assertTrue(released, "test must release the uncooperative pull");
-                    } catch (InterruptedException e) {
-                        interrupted.countDown();
-                    }
-                }
-                throw new IllegalStateException("test released the uncooperative pull");
-            } finally {
-                pullFinished.countDown();
-            }
-        }).when(containerManager).startTask(any(), any(), any(), anyString());
-        createService(service, "uncooperative-pull", 1);
-        FutureTask<Void> preparation = new FutureTask<>(service::beginTeardown, null);
-        Thread thread = new Thread(preparation, "test-ecs-uncooperative-pull-teardown");
-        thread.setDaemon(true);
-        try {
-            assertTrue(pullEntered.await(10, TimeUnit.SECONDS), "the real scheduler must enter its pull");
-            thread.start();
-            assertTrue(interrupted.await(5, TimeUnit.SECONDS), "preparation must interrupt the pull");
-            preparation.get(TICK_BUDGET.toMillis(), TimeUnit.MILLISECONDS);
-            assertEquals(1, pullFinished.getCount(), "preparation returns while the pull is still blocked");
-            assertTrue(service.isReconcilerShutdown());
-        } finally {
-            releasePull.countDown();
-            assertTrue(pullFinished.await(5, TimeUnit.SECONDS), "the test pull must finish");
-            if (thread.getState() != Thread.State.NEW) {
-                preparation.get(TICK_BUDGET.toMillis(), TimeUnit.MILLISECONDS);
-            }
-        }
-    }
-
-    
-
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    /** One full reconcile tick, on a thread of its own, so a tick stuck behind a stop fails rather than hangs. */
+    /**
+     * One full reconcile tick, on a thread of its own, so a tick stuck behind a stop fails rather than hangs. Ends when
+     * the launches that it began have.
+     */
     private static void tick(EcsService service) throws Exception {
         FutureTask<Void> pass = startTick(service);
         try {
@@ -579,6 +531,9 @@ class EcsGracefulStopConcurrencyServiceTest {
         } catch (TimeoutException e) {
             fail("a reconcile tick waited for another task's graceful stop");
         }
+        await("the tick's launches to end").atMost(TICK_BUDGET).until(() ->
+                EcsServiceFixtures.tasks(service, "RUNNING", REGION).stream()
+                        .noneMatch(task -> TaskStatus.PENDING.name().equals(task.getLastStatus())));
     }
 
     private static FutureTask<Void> startTick(EcsService service) {
