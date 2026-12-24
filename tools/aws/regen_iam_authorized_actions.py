@@ -487,10 +487,13 @@ LAMBDA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-kms-permissions.j
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
 APS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/aps-kms-permissions.json"
-# The Amazon MWAA user guide's statement on the customer managed key for an administrator creating and managing
-# environments, its grants Amazon MWAA attaches to the key and the API reference's member naming the key, as
+# What the principal creating an MWAA environment with a customer managed key needs, the grants MWAA attaches to the key
+# and the name it sends its requests from: the MWAA user guide's and the AWS KMS developer guide's pages, as
 # tools/aws/fetch_mwaa_kms_permissions.py copies them.
 MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
+# The permissions each CloudFormation resource type's handlers need, which its registry schema gives and
+# regen_cfn_handler_permissions.py vendors.
+CFN_HANDLER_PERMISSIONS = REPO_ROOT / "src/main/resources/aws/cfn-handler-permissions.json"
 # The Systems Manager user guide's and the Amazon ECS developer guide's sentences on a parameter referencing a Secrets
 # Manager secret: tools/aws/fetch_ssm_secret_references.py copies them.
 SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.json"
@@ -1797,9 +1800,9 @@ def load_aps_kms_permissions(source: Path = APS_KMS_PERMISSIONS) -> dict:
 
 
 def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
-    """The vendored Amazon MWAA guides' statement on the customer managed key for an administrator creating and managing
-    environments, the grants Amazon MWAA attaches to the key and the member naming it. The file is required: without
-    it an environment created with a customer managed key would need nothing of its caller on the key."""
+    """The vendored MWAA user guide's sentences, policy and grants on a customer managed key, and MWAA's kms:ViaService
+    name. The file is required: without it an environment created with a customer managed key would need nothing beside
+    its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -5353,6 +5356,110 @@ def aps_forwarded(documents: list[dict], source: dict, model: dict | None = None
     return {"aps": {name: uses for name in operations}}
 
 
+# The guide's words for the key an environment is created with, and its placeholder in a grant's name.
+MWAA_KEY_MEMBER_RE = re.compile(r"^When you create an Amazon MWAA (?P<resource>[a-z]+) and specify a customer-managed "
+                                r"(?P<member>KMS key), ")
+
+
+def mwaa_forwarded(documents: list[dict], source: dict, handlers: dict | None = None, model: dict | None = None,
+                   kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an MWAA operation naming a customer managed key has MWAA make as the caller, from the MWAA
+    user guide (`source`, `load_mwaa_kms_permissions`): "To use a customer managed key, the IAM principal must have
+    permission to access AWS KMS resources using the key stored in your account", beside a policy to create and manage
+    environments, and "When you create an Amazon MWAA environment and specify a customer-managed KMS key, Amazon MWAA
+    attaches the grant policies to your customer-managed KMS key".
+
+    The operation is the one of botocore's model (`model`, MWAA's unless given) making that resource whose request has
+    the member the sentence names (`KmsKey`). Its actions are those of the policy that the create handler of the
+    CloudFormation type of the resource needs on AWS KMS too (`handlers`, the vendored registry permissions), in the
+    policy's order: the policy's others manage the key's grants and data, which no creation does. Each carries, as
+    `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService` key and the
+    model's endpoint prefix, which the AWS KMS developer guide's name for MWAA has to be.
+
+    The action making a grant is one request for each the guide gives, with its members as botocore's AWS KMS model
+    (`kms_model`) names them: a principal that is MWAA in the Region with that Region written `<Region>`, the
+    environment's name as the operation's member holding it (`<Name>`), which the service gives, and each operation, by
+    the names of the model's enum the guide's `kms:ReEncrypt*` covers. Anything the sources give otherwise, another
+    operation taking the key included, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "airflow" not in by_name:
+        return {}
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "mwaa"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint = model["metadata"]["endpointPrefix"]
+    if source["viaService"]["viaService"] != f"{endpoint}.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS developer guide has MWAA send its requests from "
+                         f"{source['viaService']['viaService']}, not the {endpoint} endpoint in the Region")
+    said = MWAA_KEY_MEMBER_RE.match(source["grants"]["sentence"])
+    if said is None:
+        raise ValueError("the MWAA user guide no longer names the key an environment is created with")
+    resource, wanted = said.group("resource"), said.group("member").replace(" ", "").lower()
+
+    def members(of: dict, name: str) -> dict:
+        shape = (of["operations"].get(name, {}).get("input") or {}).get("shape")
+        return of["shapes"].get(shape, {}).get("members") or {}
+
+    having = [name for name in model["operations"] if any(member.lower() == wanted for member in members(model, name))]
+    operations = [name for name in having if name.lower() == f"create{resource}"]
+    types = [entry for name, entry in handlers.items() if name.split("::")[1:] == ["MWAA", resource.capitalize()]]
+    if len(operations) != 1 or len(types) != 1:
+        raise ValueError(f"the MWAA user guide creates an {resource} with a {said.group('member')}, which {operations} "
+                         f"of botocore's model and {len(types)} CloudFormation types do, not one of each")
+    listed_operations = {each.get("Name") for each in by_name["airflow"].get("Operations") or []}
+    if having != operations or operations[0] not in listed_operations:
+        raise ValueError(f"botocore's model has {having} take a {said.group('member')} and the Service Reference has to "
+                         f"list the one that does, {operations[0]}, for MWAA")
+    created_by = types[0]["handlers"]["create"]
+    actions = [action for action in source["caller"]["actions"] if action in created_by]
+    if not actions:
+        raise ValueError("the MWAA user guide's policy for a customer managed key and the CloudFormation create "
+                         "handler have no AWS KMS action in common")
+    named = [member for member in members(model, operations[0]) if member.lower() == "name"]
+    uses = []
+    for action in actions:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"MWAA makes {action} as the caller, an action the Service Reference does not give a key "
+                             f"alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        if "viaService" not in use:
+            raise ValueError(f"MWAA makes {action} as the caller, which the Service Reference gives no kms:ViaService")
+        request_members = members(kms_model, action.split(":", 1)[1])
+        grants = [grant for grant in source["grants"]["grants"] if set(grant) <= set(request_members)]
+        uses += [{**use, "request": _mwaa_grant(grant, kms_model, request_members, endpoint, resource, named)}
+                 for grant in grants] or [use]
+    if sum("request" in use for use in uses) != len(source["grants"]["grants"]):
+        raise ValueError("the MWAA user guide gives grants no one action MWAA makes as the caller has the members of")
+    return {"airflow": {operations[0]: uses}}
+
+
+def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, resource: str, named: list[str]) -> dict:
+    """The request making a grant the MWAA user guide gives, as `mwaa_forwarded` says."""
+    request = {}
+    for member, value in grant.items():
+        if isinstance(value, list):
+            shape = kms_model["shapes"][members[member]["shape"]]
+            known = kms_model["shapes"][shape["member"]["shape"]]["enum"]
+            covered = [[each for each in known if fnmatch.fnmatchcase(f"kms:{each}", pattern)] for pattern in value]
+            if not all(covered):
+                raise ValueError(f"the MWAA user guide's grant {grant['Name']} allows {value}, not all grant "
+                                 f"operations of botocore's AWS KMS model")
+            request[member] = list(dict.fromkeys(each for names in covered for each in names))
+        elif re.fullmatch(rf"{re.escape(endpoint)}\.[a-z]{{2}}(?:-[a-z]+)+-\d\.amazonaws\.com", value):
+            request[member] = f"{endpoint}.<Region>.amazonaws.com"
+        elif value.endswith(f"-{resource} name") and len(named) == 1:
+            request[member] = value.removesuffix(f"{resource} name") + f"<{named[0]}>"
+        else:
+            raise ValueError(f"the MWAA user guide's grant {grant['Name']} has the {member} {value}, neither MWAA's "
+                             f"endpoint in a Region nor a name ending with the {resource}'s")
+    return request
+
+
 def _aps_kms_request(kms_model: dict, action: str, parameters: dict, via: str) -> dict:
     """The parameters of the request AMP sends for `action`, under the member botocore's AWS KMS model gives each, a
     value naming AMP's endpoint in the Region written with `<Region>`."""
@@ -5366,118 +5473,6 @@ def _aps_kms_request(kms_model: dict, action: str, parameters: dict, via: str) -
                              f"has no member for or which no caller's request carries")
         request[by_lower[name.lower()]] = via.replace(".region.", ".<Region>.") if value == via else value
     return request
-
-
-MWAA_VIA_SERVICE_NAME = "Amazon Managed Workflows for Apache Airflow (MWAA)"
-
-# The two actions of the Amazon MWAA user guide's policy for "create, and manage, your Amazon MWAA environments using a
-# customer managed key" that an environment's creation asks AWS KMS for as the caller: DescribeKey to check the key, and
-# CreateGrant for each of the four grants the guide's "Using customer managed keys" page says it creates. No page ties
-# an action of that statement to an operation, so these two are named here, as the task asked for, and the generator
-# checks each against the statement, the Service Reference and the grants. The statement's other six actions
-# (ListGrants, RevokeGrant, Decrypt, Encrypt, GenerateDataKey*, ReEncrypt*) are not asked for here: no page says
-# CreateEnvironment needs them.
-MWAA_CALLER_ACTIONS = ("kms:DescribeKey", "kms:CreateGrant")
-
-
-def _mwaa_grant_operations(kms_model: dict, listed: list[str]) -> list[str]:
-    """The AWS KMS grant operations the Amazon MWAA user guide lists for a grant as `kms:<Operation>`, a trailing `*`
-    standing for each operation of botocore's AWS KMS `GrantOperation` that starts so, in the model's order, once
-    each. An operation the model does not give a grant fails."""
-    known = kms_model["shapes"]["GrantOperation"]["enum"]
-    found: list[str] = []
-    for each in listed:
-        if not each.startswith("kms:"):
-            raise ValueError(f"the Amazon MWAA user guide lists the grant operation {each}, which is not an AWS KMS "
-                             f"action")
-        name = each[len("kms:"):]
-        matching = [operation for operation in known if operation.startswith(name[:-1])] if name.endswith("*") \
-            else [name]
-        if not matching or any(operation not in known for operation in matching):
-            raise ValueError(f"the Amazon MWAA user guide lists the grant operation {each}, which botocore's AWS KMS "
-                             f"model does not give a grant")
-        found.extend(operation for operation in matching if operation not in found)
-    return found
-
-
-def mwaa_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None,
-                   kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
-    """The AWS KMS requests an Amazon MWAA environment's creation with a customer managed key has MWAA make as the
-    caller, from the Amazon MWAA user guide (`source`, `load_mwaa_kms_permissions`): "To use a customer managed key, the
-    IAM principal must have permission to access AWS KMS resources using the key", with the eight actions of its policy
-    statement, and the four grants "Amazon MWAA creates" on the key, each for the service principal of its Region's
-    endpoint. The environment's creation is the one operation of botocore's model (`model`, Amazon MWAA's unless given)
-    whose request has the member the API reference names the key by (`KmsKey`), the one `keyMember` names.
-
-    It asks AWS KMS, as `MWAA_CALLER_ACTIONS` names, for DescribeKey and then CreateGrant, once for each grant. Each
-    carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService` key
-    and the model's endpoint prefix, which the AWS KMS guide gives the value `airflow.<Region>.amazonaws.com`
-    (`via_services`, `load_via_services`). A grant's use carries, as `request`, under the member botocore's AWS KMS
-    model (`kms_model`) gives each in a CreateGrant request, the operations the grant lists, the principal it is for and
-    the principal that may retire it, each service principal's Region written `<Region>`. None carries `calledVia`: no
-    page names the principal Amazon MWAA makes the request as.
-
-    An action of `MWAA_CALLER_ACTIONS` the guide's statement does not list, or the reference does not give a key alone
-    or its `ViaService` key, a grant whose principal is not the endpoint in the guide's Region, an operation the model
-    gives a grant no such value, a CreateGrant member the model's request does not have, an operation other than the
-    one the API reference names that has the key member, or one the reference does not list for Amazon MWAA fails
-    rather than dropping a check."""
-    by_name = {document.get("Name"): document for document in documents}
-    airflow = by_name.get("airflow")
-    if airflow is None or "kms" not in by_name:
-        return {}
-    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
-    if model is None:
-        model = load_model(latest_model_dir(data, "mwaa"))
-    if kms_model is None:
-        kms_model = load_model(latest_model_dir(data, "kms"))
-    endpoint = model["metadata"]["endpointPrefix"]
-    via = via_services.get(MWAA_VIA_SERVICE_NAME)
-    if via != f"{endpoint}.AWS_region.amazonaws.com":
-        raise ValueError(f"the AWS KMS guide gives {MWAA_VIA_SERVICE_NAME} the ViaService value {via}, not its "
-                         f"{endpoint} endpoint in the Region")
-    stated = source["callers"]["actions"]
-    unlisted = [action for action in MWAA_CALLER_ACTIONS if action not in stated]
-    if unlisted:
-        raise ValueError(f"the Amazon MWAA user guide's policy statement for a customer managed key {stated} does not "
-                         f"list {unlisted}")
-    key = source["keyMember"]
-    having = sorted(name for name, operation in model["operations"].items()
-                    if key["member"] in (model["shapes"].get((operation.get("input") or {}).get("shape"), {})
-                                         .get("members") or {}))
-    if having != [key["operation"]]:
-        raise ValueError(f"the Amazon MWAA API reference names the customer managed key {key['member']} for "
-                         f"{key['operation']}, and botocore's model has it as a member of {having}")
-    if key["operation"] not in {operation.get("Name") for operation in airflow.get("Operations") or []}:
-        raise ValueError(f"the Amazon MWAA API reference names {key['operation']}, which the Service Reference does "
-                         f"not list for Amazon MWAA")
-    uses = []
-    for action in MWAA_CALLER_ACTIONS:
-        listed, kinds = _action_and_types(by_name, action)
-        if listed is None or kinds != ["key"]:
-            raise ValueError(f"Amazon MWAA asks for {action}, which the Service Reference does not give a key alone")
-        use = _forwarded_use(action, listed, kinds[0], endpoint)
-        if "viaService" not in use:
-            raise ValueError(f"Amazon MWAA asks for {action} as the caller, which the Service Reference gives no "
-                             f"kms:ViaService key")
-        if action != "kms:CreateGrant":
-            uses.append(use)
-            continue
-        members = kms_model["shapes"]["CreateGrantRequest"]["members"]
-        region = source["grants"]["region"]
-        principal = f"{endpoint}.{region}.amazonaws.com"
-        for grant in source["grants"]["grants"]:
-            if grant["granteePrincipal"] != principal or grant["retiringPrincipal"] != principal:
-                raise ValueError(f"the Amazon MWAA user guide's grant {grant['name']} is for "
-                                 f"{grant['granteePrincipal']}, not the {endpoint} endpoint in {region}")
-            request = {"Operations": _mwaa_grant_operations(kms_model, grant["operations"]),
-                       "GranteePrincipal": principal.replace(f".{region}.", ".<Region>."),
-                       "RetiringPrincipal": principal.replace(f".{region}.", ".<Region>.")}
-            absent = [name for name in request if name not in members]
-            if absent:
-                raise ValueError(f"botocore's AWS KMS CreateGrant request has no member {absent}")
-            uses.append({**use, "request": request})
-    return {"airflow": {key["operation"]: uses}}
 
 
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
@@ -7311,7 +7306,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                       **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services()),
                       **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services()),
                       **aps_forwarded(documents, load_aps_kms_permissions()),
-                      **mwaa_forwarded(documents, load_mwaa_kms_permissions(), load_via_services())},
+                      **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "secretReferences": secret_references(documents, load_ssm_secret_references()),
@@ -8545,6 +8540,7 @@ def main(argv: list[str] | None = None) -> int:
                           f"tools/aws/fetch_stepfunctions_kms_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_mwaa_kms_permissions
                 import fetch_rds_data_secret_permissions
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
@@ -8554,7 +8550,9 @@ def main(argv: list[str] | None = None) -> int:
                         (load_rds_data_secret_permissions(), fetch_rds_data_secret_permissions,
                          RDS_DATA_SECRET_PERMISSIONS, "Aurora user guide"),
                         (load_vended_log_delivery_permissions(), fetch_vended_log_delivery_permissions,
-                         VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides")):
+                         VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides"),
+                        (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
+                         "MWAA user guide and the AWS KMS developer guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the {authority} does (run "
                               f"tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
@@ -8567,12 +8565,6 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {APS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
                           f"{fetch_aps_kms_permissions.PAGE} does (run tools/aws/fetch_aps_kms_permissions.py)",
                           file=sys.stderr)
-                    return 1
-            if args.source_dir is None:
-                import fetch_mwaa_kms_permissions
-                if fetch_mwaa_kms_permissions.stale(load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions.fetch_all()):
-                    print(f"error: {MWAA_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon MWAA "
-                          f"guides do (run tools/aws/fetch_mwaa_kms_permissions.py)", file=sys.stderr)
                     return 1
             ssm_permissions = load_ssm_kms_permissions()
             if args.source_dir is None and ssm_permissions is not None:
@@ -8906,7 +8898,7 @@ def main(argv: list[str] | None = None) -> int:
                                   **kinesis_forwarded(documents, load_kinesis_kms_permissions(), load_via_services()),
                                   **events_forwarded(documents, load_eventbridge_kms_permissions(), load_via_services()),
                                   **aps_forwarded(documents, aps_permissions),
-                                  **mwaa_forwarded(documents, load_mwaa_kms_permissions(), load_via_services())},
+                                  **mwaa_forwarded(documents, load_mwaa_kms_permissions())},
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "secretReferences": secret_references(documents, load_ssm_secret_references()),

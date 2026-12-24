@@ -349,7 +349,7 @@ import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.msk.MskScramSecretsService;
 import io.floci.aws.services.msk.MskService;
-import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
+import io.floci.aws.services.mwaa.MwaaKmsKey;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.networkfirewall.NetworkFirewallService;
@@ -1035,7 +1035,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new ElastiCacheServerlessCfnProvisioner(elastiCacheServerlessService));
             }
             if (mwaaService != null) {
-                discovered.add(new MwaaCfnProvisioner(mwaaService, mock(MwaaEnvironmentKeys.class),
+                discovered.add(new MwaaCfnProvisioner(mwaaService, mock(MwaaKmsKey.class),
                         mock(CfnOperationCaller.class)));
             }
             if (openSearchService != null) {

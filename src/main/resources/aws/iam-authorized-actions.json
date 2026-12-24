@@ -6612,6 +6612,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
+            "Name": "mwaa-grant-for-env-mgmt-role-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -6624,9 +6627,7 @@
               "CreateGrant",
               "DescribeKey",
               "RetireGrant"
-            ],
-            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
-            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+            ]
           }
         },
         {
@@ -6635,6 +6636,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
+            "Name": "mwaa-grant-for-lambda-exec-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -6646,9 +6650,7 @@
               "GenerateDataKeyPairWithoutPlaintext",
               "DescribeKey",
               "RetireGrant"
-            ],
-            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
-            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+            ]
           }
         },
         {
@@ -6657,6 +6659,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
+            "Name": "mwaa-grant-for-cfn-mgmt-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -6667,9 +6672,7 @@
               "GenerateDataKeyPair",
               "GenerateDataKeyPairWithoutPlaintext",
               "DescribeKey"
-            ],
-            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
-            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+            ]
           }
         },
         {
@@ -6678,6 +6681,9 @@
           "viaService": "kms:ViaService",
           "endpoint": "airflow",
           "request": {
+            "Name": "mwaa-fargate-access-for-<Name>",
+            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+            "RetiringPrincipal": "airflow.<Region>.amazonaws.com",
             "Operations": [
               "Encrypt",
               "Decrypt",
@@ -6689,9 +6695,7 @@
               "GenerateDataKeyPairWithoutPlaintext",
               "DescribeKey",
               "RetireGrant"
-            ],
-            "GranteePrincipal": "airflow.<Region>.amazonaws.com",
-            "RetiringPrincipal": "airflow.<Region>.amazonaws.com"
+            ]
           }
         }
       ]

@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
+import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.kms.KmsService;
 import jakarta.ws.rs.core.Response;
@@ -46,7 +47,7 @@ class ApsWorkspaceKeysTest {
     private final ForwardedRequestAuthorizer forwarded = mock(ForwardedRequestAuthorizer.class);
     private final KmsService kms = mock(KmsService.class);
     private final KmsJsonHandler handler = mock(KmsJsonHandler.class);
-    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(forwarded, kms, handler);
+    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(new CallerKeyRequests(forwarded, kms, handler), kms);
 
     @Test
     void aRequestNamingNoKeyAsksNothingOfKms() {
@@ -64,7 +65,7 @@ class ApsWorkspaceKeysTest {
 
         ArgumentCaptor<List<Forwarded>> uses = ArgumentCaptor.captor();
         InOrder order = inOrder(forwarded, kms);
-        order.verify(forwarded).decide(eq(Caller.signer(AUTHORIZATION)), uses.capture(), eq(KEY), eq(WORKSPACE));
+        order.verify(forwarded).decide(eq(Caller.signer(AUTHORIZATION)), uses.capture(), eq(KEY), eq(WORKSPACE), eq(Map.of()));
         order.verify(kms).dataKeyRefusal(KEY, "111122223333", REGION);
         assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
                 uses.getValue().stream().map(Forwarded::action).toList());
@@ -88,7 +89,7 @@ class ApsWorkspaceKeysTest {
 
     @Test
     void aRequestNamingNoCredentialIsAskedOfTheCheckAsOneNamingNobody() {
-        when(forwarded.decide(eq(Caller.signer(null)), any(), eq(KEY), eq(WORKSPACE)))
+        when(forwarded.decide(eq(Caller.signer(null)), any(), eq(KEY), eq(WORKSPACE), eq(Map.of())))
                 .thenReturn(new Decision.Refused("The request names no caller."));
 
         AwsException refused = assertThrows(AwsException.class,
@@ -162,7 +163,7 @@ class ApsWorkspaceKeysTest {
     }
 
     private void decided(Decision decision) {
-        when(forwarded.decide(any(), any(), eq(KEY), eq(WORKSPACE))).thenReturn(decision);
+        when(forwarded.decide(any(), any(), eq(KEY), eq(WORKSPACE), eq(Map.of()))).thenReturn(decision);
     }
 
     /** A response of AWS KMS's, with {@code body}. */

@@ -35,8 +35,8 @@ class MwaaControllerTest {
     private final MwaaService service = mock(MwaaService.class);
     private final IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
     private final RequestContext request = new RequestContext();
-    private final MwaaController controller = new MwaaController(service, new ObjectMapper(), mock(IamService.class),
-            new RegionResolver("us-east-1", "000000000000"), request, mock(MwaaEnvironmentKeys.class), enforcement);
+    private final MwaaController controller = new MwaaController(service, mock(MwaaKmsKey.class), new ObjectMapper(),
+            mock(IamService.class), new RegionResolver("us-east-1", "000000000000"), request, enforcement);
 
     @BeforeEach
     void answers() {

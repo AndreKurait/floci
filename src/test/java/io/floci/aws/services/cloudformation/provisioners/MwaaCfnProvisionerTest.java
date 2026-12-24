@@ -6,7 +6,7 @@ import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.mwaa.MwaaEnvironmentKeys;
+import io.floci.aws.services.mwaa.MwaaKmsKey;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
@@ -70,7 +70,7 @@ class MwaaCfnProvisionerTest {
     private static final String KEY = "11111111-2222-3333-4444-555555555555";
 
     private final MwaaService mwaa = mock(MwaaService.class);
-    private final MwaaEnvironmentKeys keys = mock(MwaaEnvironmentKeys.class);
+    private final MwaaKmsKey keys = mock(MwaaKmsKey.class);
     private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
     private final MwaaCfnProvisioner provisioner = new MwaaCfnProvisioner(mwaa, keys, operationCaller);
 

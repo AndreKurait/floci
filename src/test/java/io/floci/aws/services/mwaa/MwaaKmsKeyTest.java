@@ -1,7 +1,11 @@
 package io.floci.aws.services.mwaa;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
+import io.floci.aws.services.kms.CallerKeyRequests;
+import io.floci.aws.services.kms.KmsJsonHandler;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -21,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
 
@@ -33,7 +38,13 @@ class MwaaKmsKeyTest {
 
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
     private final KmsService kms = new KmsService(new InMemoryStorageFactory(ACCOUNT), regionResolver);
-    private final MwaaKmsKey kmsKeys = new MwaaKmsKey(kms, regionResolver);
+    private final MwaaKmsKey kmsKeys = keysOn(kms);
+
+    private MwaaKmsKey keysOn(KmsService service) {
+        return new MwaaKmsKey(new CallerKeyRequests(Mockito.mock(ForwardedRequestAuthorizer.class), service,
+                new KmsJsonHandler(service, JacksonConfig.jsonMapper(), regionResolver, null, null, null, null)),
+                service, regionResolver);
+    }
 
     private static Environment environment(String name, String kmsKey) {
         Environment environment = new Environment();
@@ -121,12 +132,29 @@ class MwaaKmsKeyTest {
     }
 
     @Test
+    void aGrantThatCannotBeTakenOffDoesNotHideWhyTheEnvironmentFailed() {
+        KmsKey key = kms.createKey("mwaa", REGION);
+        KmsService failing = Mockito.spy(kms);
+        doThrow(new AwsException("LimitExceededException", "Too many grants", 400)).when(failing)
+                .createGrant(any(), any(), any(), any(), startsWith("mwaa-grant-for-cfn-mgmt-"), any(), any(),
+                        anyBoolean());
+        doThrow(new AwsException("KMSInternalException", "Try again", 500)).when(failing)
+                .retireGrant(any(), any(), any(), any());
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> keysOn(failing).attachGrants(environment("etl", key.getArn())));
+
+        assertEquals("LimitExceededException", failure.getErrorCode());
+    }
+
+    @Test
     void aGrantThatCannotBeMadeTakesTheOnesBeforeItOff() {
         KmsKey key = kms.createKey("mwaa", REGION);
         KmsService failing = Mockito.spy(kms);
         doThrow(new AwsException("LimitExceededException", "Too many grants", 400)).when(failing)
-                .createGrant(any(), any(), any(), any(), startsWith("mwaa-grant-for-cfn-mgmt-"), any(), any());
-        MwaaKmsKey withFailingKms = new MwaaKmsKey(failing, regionResolver);
+                .createGrant(any(), any(), any(), any(), startsWith("mwaa-grant-for-cfn-mgmt-"), any(), any(),
+                        anyBoolean());
+        MwaaKmsKey withFailingKms = keysOn(failing);
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> withFailingKms.attachGrants(environment("etl", key.getArn())));

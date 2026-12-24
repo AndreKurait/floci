@@ -3,20 +3,13 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
-import io.floci.aws.services.kms.KmsJsonHandler;
+import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.core.Response;
-import tools.jackson.databind.JsonNode;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -31,15 +24,13 @@ import java.util.Map;
 @ApplicationScoped
 class ApsWorkspaceKeys {
 
-    private final ForwardedRequestAuthorizer forwarded;
+    private final CallerKeyRequests requests;
     private final KmsService kms;
-    private final KmsJsonHandler kmsHandler;
 
     @Inject
-    ApsWorkspaceKeys(ForwardedRequestAuthorizer forwarded, KmsService kms, KmsJsonHandler kmsHandler) {
-        this.forwarded = forwarded;
+    ApsWorkspaceKeys(CallerKeyRequests requests, KmsService kms) {
+        this.requests = requests;
         this.kms = kms;
-        this.kmsHandler = kmsHandler;
     }
 
     /**
@@ -58,17 +49,12 @@ class ApsWorkspaceKeys {
         if (keyArn == null) {
             return;
         }
-        switch (forwarded.decide(Caller.signer(authorization), uses(operation), keyArn, workspaceArn)) {
-            case Decision.Allowed allowed -> {
-                AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
-                kms.dataKeyRefusal(keyArn, key.accountId(), key.region()).ifPresent(refusal -> {
-                    throw unusable(refusal.error());
-                });
-            }
-            case Decision.Refused refused -> throw new AwsException("AccessDeniedException", refused.message(), 403);
-            case Decision.NoSuchKey missing -> throw unusable(new AwsException("NotFoundException",
-                    "Key '" + missing.name() + "' does not exist", 400));
-        }
+        requests.authorize(namespaced(operation), Caller.signer(authorization), keyArn, workspaceArn, Map.of(),
+                ApsWorkspaceKeys::unusable);
+        AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
+        kms.dataKeyRefusal(keyArn, key.accountId(), key.region()).ifPresent(refusal -> {
+            throw unusable(refusal.error());
+        });
     }
 
     /**
@@ -87,29 +73,12 @@ class ApsWorkspaceKeys {
         if (keyArn == null) {
             return () -> { };
         }
-        String region = AwsArnUtils.parse(workspaceArn).region();
-        AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
-        List<String> grants = new ArrayList<>();
-        Runnable retire = () -> grants.forEach(grant -> RequestScopes.callAsService(key.accountId(), region, () -> {
-            kms.retireGrant(null, keyArn, grant, region);
-            return null;
-        }));
         try {
-            for (Forwarded use : uses(operation)) {
-                JsonNode request = KmsJsonHandler.requestForKey(kmsOperation(use), keyArn,
-                        use.request(workspaceArn, Map.of()));
-                Response made = RequestScopes.callAsService(key.accountId(), region,
-                        () -> kmsHandler.handle(kmsOperation(use), request, region));
-                // The grant a CreateGrant answers with, by the id its response gives it.
-                if (made.getEntity() instanceof JsonNode answer && answer.path("GrantId").isString()) {
-                    grants.add(answer.path("GrantId").asString());
-                }
-            }
+            List<String> grants = requests.make(namespaced(operation), keyArn, workspaceArn, Map.of());
+            return () -> requests.retire(grants, keyArn, workspaceArn);
         } catch (AwsException e) {
-            retire.run();
             throw unusable(e);
         }
-        return retire;
     }
 
     /** The error AMP answers a request with whose key AWS KMS refuses with {@code error}, as the model gives it. */
@@ -118,16 +87,7 @@ class ApsWorkspaceKeys {
                 AwsErrorMessages.relayed(error.getMessage(), "Kms", error.getHttpStatus()), 400);
     }
 
-    private static String kmsOperation(Forwarded use) {
-        return use.action().substring(use.action().indexOf(':') + 1);
-    }
-
-    /** What {@code operation} has AMP ask of AWS KMS; a table giving it nothing would leave the key unchecked. */
-    private static List<Forwarded> uses(String operation) {
-        List<Forwarded> uses = IamAuthorizedActions.forwarded(ApsService.NAMESPACE + ":" + operation);
-        if (uses.isEmpty()) {
-            throw new IllegalStateException("The generated IAM table gives " + operation + " no request to AWS KMS");
-        }
-        return uses;
+    private static String namespaced(String operation) {
+        return ApsService.NAMESPACE + ":" + operation;
     }
 }

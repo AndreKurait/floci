@@ -1199,6 +1199,21 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), IamAuthorizedActions.forwarded("aps:UpdateWorkspaceAlias"));
     }
 
+    /** A grant Amazon MWAA attaches to an environment's key is named after the environment its creation names. */
+    @Test
+    void aForwardedRequestTakesWhatTheTableLeavesToItsService() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("airflow:CreateEnvironment");
+        assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant", "kms:CreateGrant", "kms:CreateGrant",
+                "kms:CreateGrant"), uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+
+        assertEquals(Set.of("<Name>"), uses.get(1).given());
+        JsonNode sent = uses.get(1).request("arn:aws:airflow:eu-west-1:111122223333:environment/etl",
+                Map.of("<Name>", "etl$1"));
+
+        assertEquals("mwaa-grant-for-env-mgmt-role-etl$1", sent.path("Name").asString());
+        assertEquals("airflow.eu-west-1.amazonaws.com", sent.path("GranteePrincipal").asString());
+    }
+
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
     @ParameterizedTest
     @CsvSource({

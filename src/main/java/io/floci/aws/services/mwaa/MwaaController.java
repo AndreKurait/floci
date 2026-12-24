@@ -54,23 +54,23 @@ import java.util.Map;
 public class MwaaController {
 
     private final MwaaService mwaaService;
+    private final MwaaKmsKey kmsKeys;
     private final ObjectMapper objectMapper;
     private final IamService iamService;
     private final RegionResolver regionResolver;
     private final RequestContext requestContext;
-    private final MwaaEnvironmentKeys keys;
     private final IamEnforcementFilter enforcement;
 
     @Inject
-    public MwaaController(MwaaService mwaaService, ObjectMapper objectMapper, IamService iamService,
-                          RegionResolver regionResolver, RequestContext requestContext, MwaaEnvironmentKeys keys,
+    public MwaaController(MwaaService mwaaService, MwaaKmsKey kmsKeys, ObjectMapper objectMapper, IamService iamService,
+                          RegionResolver regionResolver, RequestContext requestContext,
                           IamEnforcementFilter enforcement) {
         this.mwaaService = mwaaService;
+        this.kmsKeys = kmsKeys;
         this.objectMapper = objectMapper;
         this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.requestContext = requestContext;
-        this.keys = keys;
         this.enforcement = enforcement;
     }
 
@@ -84,7 +84,7 @@ public class MwaaController {
         String authorization = IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
         Environment environment = mwaaService.createEnvironment(name, request,
-                environmentArn -> keys.authorize(request.getKmsKey(), environmentArn, authorization));
+                environmentArn -> kmsKeys.authorize(request.getKmsKey(), environmentArn, authorization));
         return Response.ok(Map.of("Arn", environment.getArn())).build();
     }
 

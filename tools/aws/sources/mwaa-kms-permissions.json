@@ -3,18 +3,15 @@
     "pages": [
       "https://docs.aws.amazon.com/mwaa/latest/userguide/access-policies.html",
       "https://docs.aws.amazon.com/mwaa/latest/userguide/custom-keys-certs.html",
-      "https://docs.aws.amazon.com/mwaa/latest/API/API_CreateEnvironment.html"
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html"
     ],
     "fetcher": "tools/aws/fetch_mwaa_kms_permissions.py",
-    "retrieved": "2026-12-23",
-    "note": "What the Amazon MWAA user guide says an administrator creating and managing environments with a customer managed key needs of the key, the grants Amazon MWAA attaches to it, and the API reference's member naming it, each sentence, action, principal and operation as they stand."
+    "retrieved": "2026-12-24",
+    "note": "The guide's sentence on what a principal needs of AWS KMS for a customer managed key with its policy's actions on the key, the grants Amazon MWAA attaches to the key when it creates an environment, and the kms:ViaService name of Amazon MWAA, copied as they stand."
   },
-  "callers": {
-    "sentence": "Use the following policy if you want to create, and manage, your Amazon MWAA environments using a customer managed key for encryption at-rest. To use a customer managed key, the IAM principal must have permission to access AWS KMS resources using the key stored in your account.",
-    "policies": [
-      "AmazonMWAAFullConsoleAccess",
-      "AmazonMWAAFullApiAccess"
-    ],
+  "caller": {
+    "page": "https://docs.aws.amazon.com/mwaa/latest/userguide/access-policies.html",
+    "sentence": "To use a customer managed key, the IAM principal must have permission to access AWS KMS resources using the key stored in your account.",
     "actions": [
       "kms:DescribeKey",
       "kms:ListGrants",
@@ -24,23 +21,18 @@
       "kms:Encrypt",
       "kms:GenerateDataKey*",
       "kms:ReEncrypt*"
-    ],
-    "resourceType": "key"
+    ]
   },
   "grants": {
-    "sentences": [
-      "Amazon MWAA uses and attaches four grant policies to your customer-managed KMS key.",
-      "When you create an Amazon MWAA environment and specify a customer-managed KMS key, Amazon MWAA attaches the grant policies to your customer-managed KMS key.",
-      "These policies allow Amazon MWAA in airflow.us-east-1.amazonaws.com to use your customer-managed KMS key to encrypt resources on your behalf that are owned by Amazon MWAA."
-    ],
-    "region": "us-east-1",
+    "page": "https://docs.aws.amazon.com/mwaa/latest/userguide/custom-keys-certs.html",
+    "sentence": "When you create an Amazon MWAA environment and specify a customer-managed KMS key, Amazon MWAA attaches the grant policies to your customer-managed KMS key.",
+    "count": "Amazon MWAA uses and attaches four grant policies to your customer-managed KMS key.",
     "grants": [
       {
-        "number": 1,
-        "name": "mwaa-grant-for-env-mgmt-role-",
-        "granteePrincipal": "airflow.us-east-1.amazonaws.com",
-        "retiringPrincipal": "airflow.us-east-1.amazonaws.com",
-        "operations": [
+        "Name": "mwaa-grant-for-env-mgmt-role-environment name",
+        "GranteePrincipal": "airflow.us-east-1.amazonaws.com",
+        "RetiringPrincipal": "airflow.us-east-1.amazonaws.com",
+        "Operations": [
           "kms:Encrypt",
           "kms:Decrypt",
           "kms:ReEncrypt*",
@@ -51,11 +43,10 @@
         ]
       },
       {
-        "number": 2,
-        "name": "mwaa-grant-for-lambda-exec-",
-        "granteePrincipal": "airflow.us-east-1.amazonaws.com",
-        "retiringPrincipal": "airflow.us-east-1.amazonaws.com",
-        "operations": [
+        "Name": "mwaa-grant-for-lambda-exec-environment name",
+        "GranteePrincipal": "airflow.us-east-1.amazonaws.com",
+        "RetiringPrincipal": "airflow.us-east-1.amazonaws.com",
+        "Operations": [
           "kms:Encrypt",
           "kms:Decrypt",
           "kms:ReEncrypt*",
@@ -65,11 +56,10 @@
         ]
       },
       {
-        "number": 3,
-        "name": "mwaa-grant-for-cfn-mgmt-",
-        "granteePrincipal": "airflow.us-east-1.amazonaws.com",
-        "retiringPrincipal": "airflow.us-east-1.amazonaws.com",
-        "operations": [
+        "Name": "mwaa-grant-for-cfn-mgmt-environment name",
+        "GranteePrincipal": "airflow.us-east-1.amazonaws.com",
+        "RetiringPrincipal": "airflow.us-east-1.amazonaws.com",
+        "Operations": [
           "kms:Encrypt",
           "kms:Decrypt",
           "kms:ReEncrypt*",
@@ -78,11 +68,10 @@
         ]
       },
       {
-        "number": 4,
-        "name": "mwaa-fargate-access-for-",
-        "granteePrincipal": "airflow.us-east-1.amazonaws.com",
-        "retiringPrincipal": "airflow.us-east-1.amazonaws.com",
-        "operations": [
+        "Name": "mwaa-fargate-access-for-environment name",
+        "GranteePrincipal": "airflow.us-east-1.amazonaws.com",
+        "RetiringPrincipal": "airflow.us-east-1.amazonaws.com",
+        "Operations": [
           "kms:Encrypt",
           "kms:Decrypt",
           "kms:ReEncrypt*",
@@ -93,9 +82,9 @@
       }
     ]
   },
-  "keyMember": {
-    "operation": "CreateEnvironment",
-    "member": "KmsKey",
-    "sentence": "The AWS Key Management Service (KMS) key to encrypt the data in your environment."
+  "viaService": {
+    "page": "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html",
+    "service": "Amazon Managed Workflows for Apache Airflow (MWAA)",
+    "viaService": "airflow.AWS_region.amazonaws.com"
   }
 }

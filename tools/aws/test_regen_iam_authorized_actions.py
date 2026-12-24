@@ -4603,127 +4603,6 @@ def test_an_amp_page_the_generator_cannot_read_fails_rather_than_dropping_a_chec
         aps_forwarded(source=source, kms_model=kms_model, documents=documents)
 
 
-# The Amazon MWAA user guide's pages, as tools/aws/fetch_mwaa_kms_permissions.py copies them.
-MWAA_PRINCIPAL = "airflow.us-east-1.amazonaws.com"
-MWAA_KMS = {
-    "callers": {"policies": ["AmazonMWAAFullConsoleAccess", "AmazonMWAAFullApiAccess"], "resourceType": "key",
-                "actions": ["kms:DescribeKey", "kms:ListGrants", "kms:CreateGrant", "kms:RevokeGrant", "kms:Decrypt",
-                            "kms:Encrypt", "kms:GenerateDataKey*", "kms:ReEncrypt*"]},
-    "grants": {"region": "us-east-1", "grants": [
-        {"number": 1, "name": "mwaa-grant-for-env-mgmt-role-", "granteePrincipal": MWAA_PRINCIPAL,
-         "retiringPrincipal": MWAA_PRINCIPAL,
-         "operations": ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:CreateGrant",
-                        "kms:DescribeKey", "kms:RetireGrant"]},
-        {"number": 2, "name": "mwaa-grant-for-cfn-mgmt-", "granteePrincipal": MWAA_PRINCIPAL,
-         "retiringPrincipal": MWAA_PRINCIPAL,
-         "operations": ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"]}]},
-    "keyMember": {"operation": "CreateEnvironment", "member": "KmsKey"}}
-MWAA_VIA_NAME = "Amazon Managed Workflows for Apache Airflow (MWAA)"
-MWAA_VIA = {MWAA_VIA_NAME: "airflow.AWS_region.amazonaws.com"}
-MWAA_MODEL = {
-    "metadata": {"endpointPrefix": "airflow"},
-    "operations": {"CreateEnvironment": {"input": {"shape": "CreateEnvironmentInput"}},
-                   "UpdateEnvironment": {"input": {"shape": "UpdateEnvironmentInput"}}},
-    "shapes": {"CreateEnvironmentInput": {"members": {"Name": {"shape": "S"}, "KmsKey": {"shape": "S"}}},
-               "UpdateEnvironmentInput": {"members": {"Name": {"shape": "S"}}}, "S": {"type": "string"}}}
-MWAA_KMS_MODEL = {
-    "operations": {"CreateGrant": {"input": {"shape": "CreateGrantRequest"}}},
-    "shapes": {"CreateGrantRequest": {"members": {name: {"shape": "S"} for name in (
-                   "KeyId", "GranteePrincipal", "RetiringPrincipal", "Operations", "Constraints")}},
-               "GrantOperation": {"type": "string", "enum": [
-                   "Decrypt", "Encrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "ReEncryptFrom",
-                   "ReEncryptTo", "Sign", "CreateGrant", "RetireGrant", "DescribeKey", "GenerateDataKeyPair",
-                   "GenerateDataKeyPairWithoutPlaintext", "GenerateMac"]}, "S": {"type": "string"}}}
-MWAA_KMS_ACTIONS = [{"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}
-                    for name in ("CreateGrant", "DescribeKey", "Decrypt")]
-MWAA_REFERENCE = [service("airflow", {"CreateEnvironment": ["airflow:CreateEnvironment"]}),
-                  {"Name": "kms", "Operations": [], "Actions": MWAA_KMS_ACTIONS}]
-
-
-def mwaa_forwarded(source=MWAA_KMS, documents=MWAA_REFERENCE, via=MWAA_VIA, model=MWAA_MODEL,
-                   kms_model=MWAA_KMS_MODEL):
-    return r.mwaa_forwarded(documents, source, via, model, kms_model)
-
-
-def test_an_environment_naming_a_customer_managed_key_has_the_caller_asked_for_describe_key_and_each_grant():
-    found = mwaa_forwarded()
-    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "airflow"}
-    # DescribeKey, then CreateGrant for each grant the guide lists, with its operations, a trailing * standing for the
-    # model's operations that start so, in the model's order.
-    assert found == {"airflow": {"CreateEnvironment": [
-        {"action": "kms:DescribeKey", **use},
-        {"action": "kms:CreateGrant", **use,
-         "request": {"Operations": ["Encrypt", "Decrypt", "ReEncryptFrom", "ReEncryptTo", "GenerateDataKey",
-                                    "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair",
-                                    "GenerateDataKeyPairWithoutPlaintext", "CreateGrant", "DescribeKey",
-                                    "RetireGrant"],
-                     "GranteePrincipal": "airflow.<Region>.amazonaws.com",
-                     "RetiringPrincipal": "airflow.<Region>.amazonaws.com"}},
-        {"action": "kms:CreateGrant", **use,
-         "request": {"Operations": ["Encrypt", "Decrypt", "DescribeKey"],
-                     "GranteePrincipal": "airflow.<Region>.amazonaws.com",
-                     "RetiringPrincipal": "airflow.<Region>.amazonaws.com"}}]}}
-    document = anchored()
-    document["forwarded"] = found
-    assert r.validate(document, []) == []
-    assert "UpdateEnvironment" not in found["airflow"]
-    assert mwaa_forwarded(documents=MWAA_REFERENCE[1:]) == {}
-
-
-def test_the_vendored_mwaa_source_is_required(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        r.load_mwaa_kms_permissions(tmp_path / "mwaa-kms-permissions.json")
-
-
-def test_the_vendored_mwaa_source_names_the_two_actions_the_generator_asks_for():
-    source = r.load_mwaa_kms_permissions()
-    assert set(r.MWAA_CALLER_ACTIONS) <= set(source["callers"]["actions"])
-    assert source["keyMember"]["operation"] == "CreateEnvironment"
-
-
-@pytest.mark.parametrize("source, via, model, kms_model, documents, message", [
-    # The AWS KMS guide naming another endpoint, and a statement without an action the generator asks for.
-    (MWAA_KMS, {MWAA_VIA_NAME: "mwaa.AWS_region.amazonaws.com"}, MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE,
-     "mwaa.AWS_region.amazonaws.com"),
-    (MWAA_KMS, {}, MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE, "ViaService value None"),
-    ({**MWAA_KMS, "callers": {**MWAA_KMS["callers"], "actions": ["kms:DescribeKey", "kms:Decrypt"]}}, MWAA_VIA,
-     MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE, r"does not list \['kms:CreateGrant'\]"),
-    # The key member on no operation, on another one, or on one the reference does not list for MWAA.
-    (MWAA_KMS, MWAA_VIA, {**MWAA_MODEL, "shapes": {**MWAA_MODEL["shapes"], "CreateEnvironmentInput": {"members": {}}}},
-     MWAA_KMS_MODEL, MWAA_REFERENCE, r"member of \[\]"),
-    (MWAA_KMS, MWAA_VIA, {**MWAA_MODEL, "shapes": {**MWAA_MODEL["shapes"], "UpdateEnvironmentInput": {
-        "members": {"KmsKey": {"shape": "S"}}}}}, MWAA_KMS_MODEL, MWAA_REFERENCE,
-     r"member of \['CreateEnvironment', 'UpdateEnvironment'\]"),
-    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL, [service("airflow", {"UpdateEnvironment": []}),
-                                                      MWAA_REFERENCE[1]], "does not list for Amazon MWAA"),
-    # An action the reference does not give a key alone, or without the ViaService key.
-    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL, [MWAA_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
-        {"Name": "CreateGrant", "Resources": [{"Name": "alias"}], "ActionConditionKeys": ["kms:ViaService"]},
-        {"Name": "DescribeKey", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}],
-     "key alone"),
-    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL, [MWAA_REFERENCE[0], {"Name": "kms", "Operations": [], "Actions": [
-        {"Name": name, "Resources": [{"Name": "key"}]} for name in ("CreateGrant", "DescribeKey")]}],
-     "no kms:ViaService key"),
-    # A grant for another principal, an operation that is not an AWS KMS action or no grant can carry, and a CreateGrant
-    # request botocore's model gives no such member.
-    ({**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "grants": [
-        {**MWAA_KMS["grants"]["grants"][0], "granteePrincipal": "airflow.eu-west-1.amazonaws.com"}]}}, MWAA_VIA,
-     MWAA_MODEL, MWAA_KMS_MODEL, MWAA_REFERENCE, "is for airflow.eu-west-1.amazonaws.com"),
-    ({**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "grants": [
-        {**MWAA_KMS["grants"]["grants"][0], "operations": ["Encrypt"]}]}}, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL,
-     MWAA_REFERENCE, "not an AWS KMS action"),
-    ({**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "grants": [
-        {**MWAA_KMS["grants"]["grants"][0], "operations": ["kms:Verify"]}]}}, MWAA_VIA, MWAA_MODEL, MWAA_KMS_MODEL,
-     MWAA_REFERENCE, "does not give a grant"),
-    (MWAA_KMS, MWAA_VIA, MWAA_MODEL, {**MWAA_KMS_MODEL, "shapes": {**MWAA_KMS_MODEL["shapes"], "CreateGrantRequest": {
-        "members": {"KeyId": {"shape": "S"}}}}}, MWAA_REFERENCE, "has no member"),
-])
-def test_an_mwaa_page_the_generator_cannot_read_fails_rather_than_dropping_a_check(source, via, model, kms_model,
-                                                                                    documents, message):
-    with pytest.raises(ValueError, match=message):
-        mwaa_forwarded(source=source, via=via, model=model, kms_model=kms_model, documents=documents)
-
-
 @pytest.mark.parametrize("request_members", [{}, [], "GranteePrincipal", {"Granted Principal": "x"},
                                              {"GranteePrincipal": ""}, {"Operations": []}, {"Operations": [1]}])
 def test_a_forwarded_request_whose_members_are_not_names_with_values_is_refused(request_members):
@@ -7251,3 +7130,77 @@ def test_a_deed_page_the_reference_or_botocore_no_longer_agrees_with_fails_the_g
                                                                                          message):
     with pytest.raises(ValueError, match=message):
         r.ses_deed_companions(documents, source, DEED_PARTITIONS, models or deed_models())
+
+
+# The MWAA user guide's and the AWS KMS developer guide's pages, as tools/aws/fetch_mwaa_kms_permissions.py copies them.
+MWAA_KMS = {
+    "caller": {"actions": ["kms:DescribeKey", "kms:ListGrants", "kms:CreateGrant", "kms:ReEncrypt*"]},
+    "grants": {"sentence": "When you create an Amazon MWAA environment and specify a customer-managed KMS key, Amazon "
+                           "MWAA attaches the grant policies to your customer-managed KMS key.",
+               "grants": [{"Name": "mwaa-grant-environment name", "GranteePrincipal": "airflow.us-east-1.amazonaws.com",
+                           "Operations": ["kms:ReEncrypt*", "kms:Decrypt"]}]},
+    "viaService": {"viaService": "airflow.AWS_region.amazonaws.com"}}
+MWAA_HANDLERS = {"AWS::MWAA::Environment": {"handlers": {"create": ["kms:CreateGrant", "kms:DescribeKey"]}},
+                 "AWS::Other::Environment": {"handlers": {"create": ["kms:ListGrants"]}}}
+MWAA_MODEL = {
+    "metadata": {"endpointPrefix": "airflow"},
+    "operations": {name: {"input": {"shape": f"{name}Input"}} for name in ("CreateEnvironment", "UpdateEnvironment")},
+    "shapes": {"CreateEnvironmentInput": {"members": {"Name": {"shape": "S"}, "KmsKey": {"shape": "S"}}},
+               "UpdateEnvironmentInput": {"members": {"Name": {"shape": "S"}}}, "S": {"type": "string"}}}
+MWAA_KMS_MODEL = {
+    "operations": APS_KMS_MODEL["operations"],
+    "shapes": {"CreateGrantRequest": {"members": {
+                   "KeyId": {"shape": "S"}, "Name": {"shape": "S"}, "GranteePrincipal": {"shape": "S"},
+                   "Operations": {"shape": "GrantOperationList"}}},
+               "GrantOperationList": {"type": "list", "member": {"shape": "GrantOperation"}},
+               "GrantOperation": {"type": "string", "enum": ["Decrypt", "ReEncryptFrom", "ReEncryptTo"]},
+               "DescribeKeyRequest": {"members": {"KeyId": {"shape": "S"}}}, "S": {"type": "string"}}}
+MWAA_REFERENCE = [service("airflow", {"CreateEnvironment": ["airflow:CreateEnvironment"]}), APS_REFERENCE[1]]
+
+
+def mwaa_forwarded(source=MWAA_KMS, documents=MWAA_REFERENCE, handlers=MWAA_HANDLERS, model=MWAA_MODEL):
+    return r.mwaa_forwarded(documents, source, handlers, model, MWAA_KMS_MODEL)
+
+
+def test_an_environment_naming_a_customer_managed_key_has_mwaa_make_the_requests_its_creation_needs():
+    found = mwaa_forwarded()
+    # In the policy's order, what the create handler needs too; a grant for each the guide gives.
+    assert found == {"airflow": {"CreateEnvironment": [
+        {"action": "kms:DescribeKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "airflow"},
+        {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "airflow",
+         "request": {"Name": "mwaa-grant-<Name>", "GranteePrincipal": "airflow.<Region>.amazonaws.com",
+                     "Operations": ["ReEncryptFrom", "ReEncryptTo", "Decrypt"]}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert mwaa_forwarded(documents=MWAA_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_mwaa_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_mwaa_kms_permissions(tmp_path / "mwaa-kms-permissions.json")
+
+
+def _granting(**members):
+    return {**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "grants": [{**MWAA_KMS["grants"]["grants"][0], **members}]}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**MWAA_KMS, "viaService": {"viaService": "mwaa.AWS_region.amazonaws.com"}}},
+     "not the airflow endpoint"),
+    ({"source": {**MWAA_KMS, "grants": {**MWAA_KMS["grants"], "sentence": "Grants."}}}, "no longer names the key"),
+    ({"source": {**MWAA_KMS, "caller": {"actions": ["kms:ListGrants"]}}}, "no AWS KMS action in common"),
+    ({"source": {**MWAA_KMS, "caller": {"actions": ["kms:DescribeKey"]}}}, "gives grants no one action"),
+    ({"source": _granting(Operations=["kms:Unknown*"])}, "not all grant operations"),
+    ({"source": _granting(GranteePrincipal="logs.us-east-1.amazonaws.com")}, "neither MWAA's endpoint"),
+    ({"handlers": {}}, "0 CloudFormation types"),
+    ({"model": {**MWAA_MODEL, "operations": {}}}, "not one of each"),
+    # Another operation taking the key, and one the reference does not list for MWAA.
+    ({"model": {**MWAA_MODEL, "shapes": {**MWAA_MODEL["shapes"], "UpdateEnvironmentInput": {
+        "members": {"KmsKey": {"shape": "S"}}}}}}, r"\['CreateEnvironment', 'UpdateEnvironment'\] take a KMS key"),
+    ({"documents": [service("airflow", {"UpdateEnvironment": []}), MWAA_REFERENCE[1]]}, "CreateEnvironment, for MWAA"),
+    ({"documents": [MWAA_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_mwaa_pages_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        mwaa_forwarded(**changed)
