@@ -151,6 +151,8 @@ AWS::Config::ConfigurationAggregator	engine
 AWS::Config::ConfigurationRecorder	engine
 AWS::Config::ConformancePack	engine
 AWS::Config::DeliveryChannel	engine
+AWS::Config::RemediationConfiguration	engine
+AWS::Config::StoredQuery	engine
 AWS::DLM::LifecyclePolicy	engine
 AWS::DMS::Certificate	engine
 AWS::DMS::Endpoint	engine

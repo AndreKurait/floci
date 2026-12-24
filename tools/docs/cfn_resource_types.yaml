@@ -519,6 +519,8 @@ notes:
   AWS::EC2::VPNConnectionRoute: '`Ref` returns `<DestinationCidrBlock>|<VpnConnectionId>`'
   AWS::EC2::VPNGateway: '`Tags` update in place, every other change replaces it'
   AWS::EC2::VPNGatewayRoutePropagation: '`Ref` returns the gateway''s ID; no route is propagated, because no tunnel of a VPN connection comes up'
+  AWS::Config::RemediationConfiguration: 'kept as the API keeps it, without running the document; `Ref` returns the rule''s name, and an update replaces every setting'
+  AWS::Config::StoredQuery: '`Ref` returns the name; a dropped `QueryDescription` stays, as `PutStoredQuery` leaves it'
   AWS::ECR::PullThroughCacheRule: 'every change replaces it, and one that keeps `EcrRepositoryPrefix` fails; `UpstreamRoleArn` is accepted and ignored'
   AWS::ECR::RegistryScanningConfiguration: 'the one scanning configuration of the registry in the stack''s Region, whatever it held before; deleting it leaves basic scanning without rules'
   AWS::ECR::ReplicationConfiguration: 'the one replication configuration of the registry in the stack''s Region, whatever it held before; deleting it removes every rule'

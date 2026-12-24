@@ -9,6 +9,7 @@ import io.floci.aws.services.configservice.ConfigServiceJsonHandler;
 import io.floci.aws.services.configservice.model.AggregationAuthorization;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
+import io.floci.aws.services.configservice.model.StoredQuery;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -28,6 +29,8 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
     private static final String AUTHORIZATION = "AWS::Config::AggregationAuthorization";
     private static final String AGGREGATOR = "AWS::Config::ConfigurationAggregator";
     private static final String CONFORMANCE_PACK = "AWS::Config::ConformancePack";
+    private static final String REMEDIATION = "AWS::Config::RemediationConfiguration";
+    private static final String STORED_QUERY = "AWS::Config::StoredQuery";
     private static final int NAME_MAX = 256;
 
     private final AwsConfigService config;
@@ -41,7 +44,8 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(RECORDER, CHANNEL, AUTHORIZATION, AGGREGATOR, CONFORMANCE_PACK);
+        return Set.of(RECORDER, CHANNEL, AUTHORIZATION, AGGREGATOR, CONFORMANCE_PACK, REMEDIATION,
+                STORED_QUERY);
     }
 
     @Override
@@ -60,6 +64,8 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
             case AUTHORIZATION -> authorization(r, values, tags, creates, ctx);
             case AGGREGATOR -> aggregator(r, values, tags, creates, ctx);
             case CONFORMANCE_PACK -> conformancePack(r, values, tags, creates, ctx);
+            case REMEDIATION -> remediation(r, values, creates, ctx);
+            case STORED_QUERY -> storedQuery(r, values, tags, creates, ctx);
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
         }
         settle(r, tags, digest);
@@ -169,6 +175,34 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
         r.getAttributes().put("Type", "CUSTOM");
     }
 
+    private void remediation(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
+        ObjectNode settings = take(values, "ConfigRuleName", "TargetType", "TargetId", "TargetVersion", "Parameters",
+                "ResourceType", "Automatic", "ExecutionControls", "MaximumAutomaticAttempts", "RetryAttemptSeconds");
+        putNamed(r, text(values, "ConfigRuleName"), inList(settings), Map.of(), creates, ctx);
+    }
+
+    private static ObjectNode inList(JsonNode remediation) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("RemediationConfigurations").add(remediation);
+        return request;
+    }
+
+    private void storedQuery(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
+                             ProvisionContext ctx) {
+        String name = text(values, "QueryName");
+        ObjectNode query = MAPPER.createObjectNode().put("QueryName", name)
+                .put("Expression", text(values, "QueryExpression"));
+        if (values.hasNonNull("QueryDescription")) {
+            query.put("Description", text(values, "QueryDescription"));
+        }
+        ObjectNode request = MAPPER.createObjectNode();
+        request.set("StoredQuery", query);
+        putNamed(r, name, request, tags, creates, ctx);
+        StoredQuery held = config.getStoredQuery(ctx.region(), name);
+        r.getAttributes().put("QueryArn", held.queryArn());
+        r.getAttributes().put("QueryId", held.queryId());
+    }
+
     /** Creates or changes a resource with {@code request}, which replaces all it had but its tags. */
     private void putNamed(StackResource r, String name, ObjectNode request, Map<String, String> tags, boolean creates,
                           ProvisionContext ctx) {
@@ -178,7 +212,8 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
             createNamed(type, name, request, tags, region);
             r.setPhysicalId(name);
         } else {
-            change(r, arn(type, name, region), tags, ctx, () -> call("Put" + entity(type), request, region));
+            String arn = REMEDIATION.equals(type) ? null : arn(type, name, region);
+            change(r, arn, tags, ctx, () -> call(put(type), request, region));
         }
     }
 
@@ -191,13 +226,18 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
             if (!gone(refused)) {
                 throw refused;
             }
-            return (JsonNode) call("Put" + entity(type), withTags(request, tags), region);
+            return (JsonNode) call(put(type), withTags(request, tags), region);
         }
         throw CfnExceptions.alreadyExists(type, name);
     }
 
+    private static String put(String type) {
+        return "Put" + entity(type) + (REMEDIATION.equals(type) ? "s" : "");
+    }
+
     private String arn(String type, String name, String region) {
-        return text(MAPPER.valueToTree(held(type, name, region)), entity(type) + "Arn");
+        return text(MAPPER.valueToTree(held(type, name, region)),
+                (STORED_QUERY.equals(type) ? "Query" : entity(type)) + "Arn");
     }
 
     private ConfigurationRecorder heldRecorder(String name, String region) {
@@ -216,7 +256,11 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
             case AUTHORIZATION -> heldAuthorization(physicalId, region);
             case AGGREGATOR -> config.describeConfigurationAggregators(region, List.of(physicalId), null, null)
                     .items().getFirst();
-            default -> config.describeConformancePacks(region, List.of(physicalId)).getFirst();
+            case CONFORMANCE_PACK -> config.describeConformancePacks(region, List.of(physicalId)).getFirst();
+            case STORED_QUERY -> config.getStoredQuery(region, physicalId);
+            default -> config.describeRemediationConfigurations(region, List.of(physicalId)).stream().findFirst()
+                    .orElseThrow(() -> new AwsException("NoSuchRemediationConfigurationException",
+                            "The rule " + physicalId + " has no remediation configuration.", 400));
         };
     }
 
@@ -241,6 +285,15 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
             case CONFORMANCE_PACK -> call("PutConformancePack", take(held, "ConformancePackName", "TemplateBody",
                     "TemplateS3Uri", "DeliveryS3Bucket", "DeliveryS3KeyPrefix", "ConformancePackInputParameters"),
                     region);
+            case REMEDIATION -> call(put(resourceType), inList(held), region);
+            case STORED_QUERY -> {
+                // A put leaves the description it is not given, so one the update added is emptied.
+                ObjectNode query = MAPPER.createObjectNode().put("Description", "");
+                query.setAll((ObjectNode) held);
+                ObjectNode request = MAPPER.createObjectNode();
+                request.set("StoredQuery", query);
+                call(put(resourceType), request, region);
+            }
             default -> { }
         }
     }
@@ -262,7 +315,8 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
 
     @Override
     boolean gone(AwsException refused) {
-        return refused.getErrorCode().startsWith("NoSuch");
+        return refused.getErrorCode().startsWith("NoSuch")
+                || "ResourceNotFoundException".equals(refused.getErrorCode());
     }
 
     @Override
@@ -272,7 +326,11 @@ public class ConfigServiceCfnProvisioner extends ApiCfnLifecycle {
             String[] target = target(physicalId);
             return request.put("AuthorizedAccountId", target[0]).put("AuthorizedAwsRegion", target[1]);
         }
-        return request.put(entity(resourceType) + "Name", physicalId);
+        return request.put(switch (resourceType) {
+            case REMEDIATION -> "ConfigRuleName";
+            case STORED_QUERY -> "QueryName";
+            default -> entity(resourceType) + "Name";
+        }, physicalId);
     }
 
     @Override

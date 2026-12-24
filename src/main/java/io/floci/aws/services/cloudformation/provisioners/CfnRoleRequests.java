@@ -97,6 +97,8 @@ final class CfnRoleRequests {
             entry("AWS::Config::ConfigurationAggregator",
                     same("config:PutConfigurationAggregator", "OrganizationAggregationSource")),
             entry("AWS::Config::ConfigurationRecorder", new Roles(List.of("RoleARN"), CfnRoleRequests::recorder)),
+            entry("AWS::Config::RemediationConfiguration",
+                    new Roles(List.of("TargetId", "TargetVersion", "Parameters"), CfnRoleRequests::remediation)),
             entry("AWS::DLM::LifecyclePolicy", same("dlm:CreateLifecyclePolicy", "ExecutionRoleArn")),
             entry("AWS::DMS::Endpoint", new Roles(List.of("DocDbSettings", "DynamoDbSettings", "ElasticsearchSettings",
                     "GcpMySQLSettings", "IbmDb2Settings", "KinesisSettings", "MicrosoftSqlServerSettings",
@@ -352,6 +354,12 @@ final class CfnRoleRequests {
         ObjectNode body = JsonNodeFactory.instance.objectNode();
         body.set("ConfigurationRecorder", lowerCamel(props));
         return List.of(new RoleRequest("config:PutConfigurationRecorder", body));
+    }
+
+    private static List<RoleRequest> remediation(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.putArray("RemediationConfigurations").add(props);
+        return List.of(new RoleRequest("config:PutRemediationConfigurations", body));
     }
 
     private static List<RoleRequest> pipeline(ObjectNode props) {

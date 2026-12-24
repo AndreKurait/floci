@@ -2107,6 +2107,19 @@
     "a": {"Name": "old-{S}", "Location": "s3://@{BucketA}/old.txt", "Activate": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
     "b": {"Name": "new-{S}", "Location": "https://s3.amazonaws.com/@{BucketB}/new.txt", "Activate": false, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "RemediationConfiguration": {
+    "type": "AWS::Config::RemediationConfiguration",
+    "extra": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {"ConfigRuleName": "r-{S}", "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"}}}},
+    "fixed": {"ConfigRuleName": {"Ref": "Rule"}, "TargetType": "SSM_DOCUMENT"},
+    "a": {"TargetId": "AWS-RestartEC2Instance", "TargetVersion": "1", "Parameters": {"AutomationAssumeRole": {"StaticValue": {"Values": ["@{RoleAArn}"]}}, "InstanceId": {"ResourceValue": {"Value": "RESOURCE_ID"}}}, "Automatic": true, "MaximumAutomaticAttempts": 3, "RetryAttemptSeconds": 60, "ResourceType": "AWS::EC2::Instance"},
+    "b": {"TargetId": "AWS-StopEC2Instance", "Parameters": {"AutomationAssumeRole": {"StaticValue": {"Values": ["@{RoleAArn}"]}}, "InstanceId": {"ResourceValue": {"Value": "RESOURCE_ID"}}}, "Automatic": false, "ExecutionControls": {"SsmControls": {"ErrorPercentage": 20, "ConcurrentExecutionRatePercentage": 30}}}
+  },
+  "StoredQuery": {
+    "type": "AWS::Config::StoredQuery",
+    "fixed": {"QueryName": "n-{S}"},
+    "a": {"QueryExpression": "SELECT resourceId", "QueryDescription": "old", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"QueryExpression": "SELECT resourceType", "QueryDescription": "new", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

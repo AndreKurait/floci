@@ -16,6 +16,8 @@ import software.amazon.awssdk.services.config.model.ConfigurationAggregator;
 import software.amazon.awssdk.services.config.model.ConfigurationRecorder;
 import software.amazon.awssdk.services.config.model.ConformancePackDetail;
 import software.amazon.awssdk.services.config.model.DeliveryChannel;
+import software.amazon.awssdk.services.config.model.RemediationConfiguration;
+import software.amazon.awssdk.services.config.model.StoredQuery;
 import software.amazon.awssdk.services.config.model.Tag;
 
 import java.util.List;
@@ -25,6 +27,7 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -122,6 +125,78 @@ class CloudFormationConfigServiceIntegrationTest {
         assertThrows(ConfigException.class, this::pack);
         assertTrue(config().describeAggregationAuthorizations().aggregationAuthorizations().stream()
                 .noneMatch(authorization -> "471100000003".equals(authorization.authorizedAccountId())));
+    }
+
+    @Test
+    void aRemediationAndAStoredQueryFollowTheTemplate() {
+        Stack created = stack.create(remedied("AWS-RestartEC2Instance", "\"Automatic\": true, "
+                + "\"MaximumAutomaticAttempts\": 5, \"RetryAttemptSeconds\": 60", ", \"QueryDescription\": \"old\"",
+                "old", ""));
+        assertEquals(stack.name(), output(created, "Remediation"));
+        assertEquals(stack.name(), output(created, "Query"));
+        RemediationConfiguration remediation = remediation();
+        StoredQuery query = query();
+        assertEquals(query.queryArn(), output(created, "QueryArn"));
+        assertEquals(query.queryId(), output(created, "QueryId"));
+        assertEquals("AWS-RestartEC2Instance", remediation.targetId());
+        assertEquals(60, remediation.retryAttemptSeconds());
+        assertEquals("RESOURCE_ID", remediation.parameters().get("InstanceId").resourceValue().valueAsString());
+        assertEquals(Map.of("stage", "old"), tags(query.queryArn()));
+
+        String controls = """
+                "ExecutionControls": {"SsmControls": {"ErrorPercentage": 20}}""";
+        stack.update(remedied("AWS-StopEC2Instance", controls, "", "new",
+                CfnStackWaits.failingResourceAfter("Query")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(remediation, remediation());
+        assertEquals(query, query());
+        assertEquals(Map.of("stage", "old"), tags(query.queryArn()));
+
+        stack.update(remedied("AWS-StopEC2Instance", controls, "", "new", ""), "UPDATE_COMPLETE");
+        assertEquals(remediation.arn(), remediation().arn());
+        assertEquals("AWS-StopEC2Instance", remediation().targetId());
+        assertNull(remediation().automatic());
+        assertEquals(20, remediation().executionControls().ssmControls().errorPercentage());
+        assertEquals("SELECT resourceId WHERE tags.tag = 'new'", query().expression());
+        assertEquals("old", query().description());
+        assertEquals(query.queryArn(), query().queryArn());
+        assertEquals(Map.of("stage", "new"), tags(query.queryArn()));
+
+        stack.update(KEPT, "UPDATE_COMPLETE");
+        assertThrows(ConfigException.class, this::query);
+        assertTrue(config().describeRemediationConfigurations(request -> request.configRuleNames(stack.name()))
+                .remediationConfigurations().isEmpty());
+    }
+
+    private String remedied(String document, String settings, String description, String stage, String more) {
+        return """
+                {"Resources": {
+                  "Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {"ConfigRuleName": "%1$s",
+                    "Source": {"Owner": "AWS", "SourceIdentifier": "EC2_STOPPED_INSTANCE"}}},
+                  "Remediation": {"Type": "AWS::Config::RemediationConfiguration", "Properties": {
+                    "ConfigRuleName": {"Ref": "Rule"}, "TargetType": "SSM_DOCUMENT", "TargetId": "%2$s", %3$s,
+                    "Parameters": {"InstanceId": {"ResourceValue": {"Value": "RESOURCE_ID"}},
+                      "AutomationAssumeRole": {"StaticValue": {"Values": ["arn:aws:iam::000000000000:role/r"]}}}}},
+                  "Query": {"Type": "AWS::Config::StoredQuery", "DependsOn": "Remediation", "Properties": {
+                    "QueryName": "%1$s", "QueryExpression": "SELECT resourceId WHERE tags.tag = '%5$s'"%4$s,
+                    "Tags": [{"Key": "stage", "Value": "%5$s"}]}}%6$s},
+                 "Outputs": {"Remediation": {"Value": {"Ref": "Remediation"}}, "Query": {"Value": {"Ref": "Query"}},
+                   "QueryArn": {"Value": {"Fn::GetAtt": ["Query", "QueryArn"]}},
+                   "QueryId": {"Value": {"Fn::GetAtt": ["Query", "QueryId"]}}}}
+                """.formatted(stack.name(), document, settings, description, stage, more);
+    }
+
+    private RemediationConfiguration remediation() {
+        return config().describeRemediationConfigurations(request -> request.configRuleNames(stack.name()))
+                .remediationConfigurations().getFirst();
+    }
+
+    private StoredQuery query() {
+        return config().getStoredQuery(request -> request.queryName(stack.name())).storedQuery();
+    }
+
+    private Map<String, String> tags(String arn) {
+        return config().listTagsForResource(request -> request.resourceArn(arn)).tags().stream()
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     /** What an update drops stays: the recording group and mode, the topic and the frequency. */

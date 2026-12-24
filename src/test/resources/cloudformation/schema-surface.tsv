@@ -150,6 +150,8 @@ AWS::Config::ConfigurationAggregator	ConfigurationAggregatorArn	AccountAggregati
 AWS::Config::ConfigurationRecorder	ResourceARN	Name,RecordingGroup,RecordingMode,RoleARN,StartedOnCreate	iam:PassRole
 AWS::Config::ConformancePack	ConformancePackArn,Type	ConformancePackInputParameters,ConformancePackName,DeliveryS3Bucket,DeliveryS3KeyPrefix,Scope,Source,Tags,TemplateBody,TemplateS3Uri,TemplateSSMDocumentDetails	iam:PassRole
 AWS::Config::DeliveryChannel		ConfigSnapshotDeliveryProperties,Name,S3BucketName,S3KeyPrefix,S3KmsKeyArn,SnsTopicARN
+AWS::Config::RemediationConfiguration		Automatic,ConfigRuleName,ExecutionControls,MaximumAutomaticAttempts,Parameters,ResourceType,RetryAttemptSeconds,TargetId,TargetType,TargetVersion	iam:PassRole
+AWS::Config::StoredQuery	QueryArn,QueryId	QueryDescription,QueryExpression,QueryName,Tags
 AWS::DLM::LifecyclePolicy	Arn,PolicyId	CopyTags,CreateInterval,CrossRegionCopyConfiguration,CrossRegionCopyTargets,DefaultPolicy,Description,Exclusions,ExecutionRoleArn,ExtendDeletion,PolicyClass,PolicyDetails,RetainInterval,State,Tags	iam:PassRole
 AWS::DMS::Certificate	CertificateArn	CertificateIdentifier,CertificatePem,CertificateWallet
 AWS::DMS::Endpoint	EndpointArn,ExternalId	CertificateArn,DatabaseName,DocDbSettings,DynamoDbSettings,ElasticsearchSettings,EndpointIdentifier,EndpointType,EngineName,ExtraConnectionAttributes,GcpMySQLSettings,IbmDb2Settings,KafkaSettings,KinesisSettings,KmsKeyId,MicrosoftSqlServerSettings,MongoDbSettings,MySqlSettings,NeptuneSettings,OracleSettings,Password,Port,PostgreSqlSettings,RedisSettings,RedshiftSettings,ResourceIdentifier,S3Settings,ServerName,SslMode,SybaseSettings,Tags,Username	iam:PassRole

@@ -231,6 +231,10 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # create has one when it makes this request, and `without` those of which it has none then. `elsewhere`: the
 # properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
 # actions of an update of which any one writes a property where no request says so, none where a part of it decides.
+STORED_QUERY = {
+    # "QueryName": "The name of the query."
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-storedquery.html",
+    "members": {"StoredQuery.QueryName": "QueryName"}}
 CACHE_CLUSTER = {
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
             "aws-resource-elasticache-cachecluster.html",
@@ -694,6 +698,8 @@ PAGES = {
     # "create or update the customer managed configuration recorder", which "CloudFormation starts" besides.
     ("AWS::Config::ConfigurationRecorder", CREATE): {
         "page": REFERENCE.format("config"), "needs": "config:PutConfigurationRecorder"},
+    ("AWS::Config::StoredQuery", CREATE): STORED_QUERY,
+    ("AWS::Config::StoredQuery", UPDATE): STORED_QUERY,
     # "The PublicKeyMaterial property is used to import a key pair. If this property is not specified, then a new key
     # pair will be created."
     ("AWS::EC2::KeyPair", CREATE): {

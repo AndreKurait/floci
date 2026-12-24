@@ -109,6 +109,8 @@ RESOURCE_TYPES = [
     'AWS::Config::ConfigurationRecorder',
     'AWS::Config::ConformancePack',
     'AWS::Config::DeliveryChannel',
+    'AWS::Config::RemediationConfiguration',
+    'AWS::Config::StoredQuery',
     'AWS::DLM::LifecyclePolicy',
     'AWS::DMS::Certificate',
     'AWS::DMS::Endpoint',

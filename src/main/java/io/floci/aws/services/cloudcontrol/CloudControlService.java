@@ -886,6 +886,8 @@ public class CloudControlService {
             case "AWS::EC2::VPNGateway" -> "VPNGatewayId";
             case "AWS::EC2::VPNConnection" -> "VpnConnectionId";
             case "AWS::Route53Resolver::FirewallConfig" -> "Arn";
+            case "AWS::Config::RemediationConfiguration" -> "ConfigRuleName";
+            case "AWS::Config::StoredQuery" -> "QueryName";
             default -> "Id";
         };
     }

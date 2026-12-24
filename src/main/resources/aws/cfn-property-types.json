@@ -60,6 +60,8 @@
     "AWS::Config::ConfigurationRecorder": "AWS::Config::ConfigurationRecorder",
     "AWS::Config::ConformancePack": "AWS::Config::ConformancePack",
     "AWS::Config::DeliveryChannel": "AWS::Config::DeliveryChannel",
+    "AWS::Config::RemediationConfiguration": "AWS::Config::RemediationConfiguration",
+    "AWS::Config::StoredQuery": "AWS::Config::StoredQuery",
     "AWS::DLM::LifecyclePolicy": "AWS::DLM::LifecyclePolicy",
     "AWS::DMS::Certificate": "AWS::DMS::Certificate",
     "AWS::DMS::Endpoint": "AWS::DMS::Endpoint",
@@ -4855,6 +4857,110 @@
       "members": {
         "DeliveryFrequency": "String"
       }
+    },
+    "AWS::Config::RemediationConfiguration": {
+      "type": "structure",
+      "members": {
+        "TargetVersion": "String",
+        "ExecutionControls": "AWS::Config::RemediationConfiguration/ExecutionControls",
+        "Parameters": "Json",
+        "TargetType": "String",
+        "ConfigRuleName": "String",
+        "ResourceType": "String",
+        "RetryAttemptSeconds": "Integer",
+        "MaximumAutomaticAttempts": "Integer",
+        "TargetId": "String",
+        "Automatic": "Boolean"
+      },
+      "required": [
+        "TargetType",
+        "ConfigRuleName",
+        "TargetId"
+      ]
+    },
+    "AWS::Config::RemediationConfiguration/ExecutionControls": {
+      "type": "structure",
+      "members": {
+        "SsmControls": "AWS::Config::RemediationConfiguration/SsmControls"
+      }
+    },
+    "AWS::Config::RemediationConfiguration/SsmControls": {
+      "type": "structure",
+      "members": {
+        "ErrorPercentage": "Integer",
+        "ConcurrentExecutionRatePercentage": "Integer"
+      }
+    },
+    "AWS::Config::StoredQuery": {
+      "type": "structure",
+      "members": {
+        "QueryArn": "AWS::Config::StoredQuery.QueryArn",
+        "QueryId": "AWS::Config::StoredQuery.QueryId",
+        "QueryName": "AWS::Config::StoredQuery.QueryName",
+        "QueryDescription": "AWS::Config::StoredQuery.QueryDescription",
+        "QueryExpression": "AWS::Config::StoredQuery.QueryExpression",
+        "Tags": "AWS::Config::StoredQuery.Tags"
+      },
+      "required": [
+        "QueryName",
+        "QueryExpression"
+      ]
+    },
+    "AWS::Config::StoredQuery.QueryArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "AWS::Config::StoredQuery.QueryDescription": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "[\\s\\S]*"
+    },
+    "AWS::Config::StoredQuery.QueryExpression": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "[\\s\\S]*"
+    },
+    "AWS::Config::StoredQuery.QueryId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 36,
+      "pattern": "^\\S+$"
+    },
+    "AWS::Config::StoredQuery.QueryName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9-_]+$"
+    },
+    "AWS::Config::StoredQuery.Tags": {
+      "type": "list",
+      "member": "AWS::Config::StoredQuery/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::Config::StoredQuery/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Config::StoredQuery/Tag.Key",
+        "Value": "AWS::Config::StoredQuery/Tag.Value"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::Config::StoredQuery/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Config::StoredQuery/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
     },
     "AWS::DLM::LifecyclePolicy": {
       "type": "structure",

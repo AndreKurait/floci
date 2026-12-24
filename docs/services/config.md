@@ -129,7 +129,7 @@ A query's expression is not checked, and nothing runs it.
 ## CloudFormation
 
 A stack makes `AWS::Config::ConfigRule`, `ConfigurationRecorder`, `DeliveryChannel`, `ConfigurationAggregator`,
-`AggregationAuthorization` and `ConformancePack`.
+`AggregationAuthorization`, `ConformancePack`, `RemediationConfiguration` and `StoredQuery`.
 
 - A recorder starts as soon as there is a delivery channel, as
   [AWS CloudFormation does](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-configurationrecorder.html),
@@ -139,6 +139,8 @@ A stack makes `AWS::Config::ConfigRule`, `ConfigurationRecorder`, `DeliveryChann
   stays as it is. For another `Name`, delete the resource in one update and add it again in the next.
 - An update of a recorder or a channel leaves a setting that the template drops.
 - A conformance pack is kept as `PutConformancePack` keeps it; the rules of its template are not made.
+- An update of a remediation replaces all its settings. One of a stored query keeps a `QueryDescription` that the
+  template drops.
 
 ## IAM enforcement
 

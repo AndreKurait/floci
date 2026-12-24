@@ -151,6 +151,8 @@ AWS::Config::ConfigurationAggregator	ConfigServiceCfnProvisioner
 AWS::Config::ConfigurationRecorder	ConfigServiceCfnProvisioner
 AWS::Config::ConformancePack	ConfigServiceCfnProvisioner
 AWS::Config::DeliveryChannel	ConfigServiceCfnProvisioner
+AWS::Config::RemediationConfiguration	ConfigServiceCfnProvisioner
+AWS::Config::StoredQuery	ConfigServiceCfnProvisioner
 AWS::DLM::LifecyclePolicy	DlmCfnProvisioner
 AWS::DMS::Certificate	DmsCfnProvisioner
 AWS::DMS::Endpoint	DmsCfnProvisioner

@@ -108,6 +108,7 @@ class CfnRoleRequestsTest {
             AWS::Cognito::UserPoolGroup | {"RoleArn":"@a"} | a
             AWS::Config::ConfigurationAggregator | {"OrganizationAggregationSource":{"RoleArn":"@a"}} | a>config
             AWS::Config::ConfigurationRecorder | {"RoleARN":"@a"} | a>config
+            AWS::Config::RemediationConfiguration | {"TargetId":"AWS-RestartEC2Instance","Parameters":{"AutomationAssumeRole":{"StaticValue":{"Values":["@a"]}}}} | a>ssm
             AWS::DLM::LifecyclePolicy | {"ExecutionRoleArn":"@a"} | a>dlm
             AWS::DMS::Endpoint | {"MySqlSettings":{"SecretsManagerAccessRoleArn":"@a"},"S3Settings":{"ServiceAccessRoleArn":"@b"}} | a>dms b>dms
             AWS::DataSync::LocationAzureBlob | {"CustomSecretConfig":{"SecretAccessRoleArn":"@a"},"FederatedIdentity":{"AwsIamRole":"@b"}} | a>datasync b>datasync

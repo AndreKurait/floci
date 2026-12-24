@@ -151,6 +151,8 @@ AWS::Config::ConfigurationAggregator	own
 AWS::Config::ConfigurationRecorder	own
 AWS::Config::ConformancePack	own
 AWS::Config::DeliveryChannel	own
+AWS::Config::RemediationConfiguration	own
+AWS::Config::StoredQuery	own
 AWS::DLM::LifecyclePolicy	own
 AWS::DMS::Certificate	own
 AWS::DMS::Endpoint	own

@@ -584,6 +584,12 @@
   "AWS::Config::DeliveryChannel": [
     "Name"
   ],
+  "AWS::Config::RemediationConfiguration": [
+    "ConfigRuleName"
+  ],
+  "AWS::Config::StoredQuery": [
+    "QueryName"
+  ],
   "AWS::DLM::LifecyclePolicy": [
     "PolicyClass"
   ],

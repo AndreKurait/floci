@@ -8039,6 +8039,93 @@
         ]
       }
     },
+    "AWS::Config::RemediationConfiguration": {
+      "identifier": [
+        "ConfigRuleName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutRemediationConfigurations",
+            "call": "config:PutRemediationConfigurations",
+            "members": {
+              "RemediationConfigurations[].ConfigRuleName": "ConfigRuleName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "config:PutRemediationConfigurations",
+            "call": "config:PutRemediationConfigurations",
+            "members": {
+              "RemediationConfigurations[].ConfigRuleName": "ConfigRuleName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteRemediationConfiguration",
+            "call": "config:DeleteRemediationConfiguration",
+            "members": {
+              "ConfigRuleName": "ConfigRuleName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Config::StoredQuery": {
+      "identifier": [
+        "QueryName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "config:PutStoredQuery",
+            "call": "config:PutStoredQuery",
+            "members": {
+              "StoredQuery.QueryName": "QueryName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "config:PutStoredQuery",
+            "call": "config:PutStoredQuery",
+            "members": {
+              "StoredQuery.QueryName": "QueryName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "config:DeleteStoredQuery",
+            "call": "config:DeleteStoredQuery",
+            "members": {
+              "QueryName": "QueryName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "config:TagResource",
+            "call": "config:TagResource",
+            "members": {
+              "ResourceArn": "QueryName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "config:UntagResource",
+            "call": "config:UntagResource",
+            "members": {
+              "ResourceArn": "QueryName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::DLM::LifecyclePolicy": {
       "identifier": [
         "PolicyId"
