@@ -976,6 +976,85 @@ class IamRoleCfnProvisionerTest {
         assertFalse(owner.rollbackUpdate(restored));
     }
 
+    /** A role tagged team=prior by its first deployment, and an update that retags it and attaches a policy. */
+    private record TaggedRole(StackResource resource, String first, String added) {
+
+        String update() {
+            return taggedRoleProps("{\"Key\":\"team\",\"Value\":\"new\"},{\"Key\":\"env\",\"Value\":\"prod\"}",
+                    inlinePolicy("fresh", MANAGED_POLICY), quoted(added));
+        }
+    }
+
+    private static String taggedRoleProps(String tags, String inline, String managed) {
+        return "{\"RoleName\":\"app-role\",\"AssumeRolePolicyDocument\":" + trustFor("lambda.amazonaws.com")
+                + ",\"Tags\":[" + tags + "],\"Policies\":[" + inline + "],\"ManagedPolicyArns\":[" + managed + "]}";
+    }
+
+    private TaggedRole roleThatWasTagged(IamService realIam, IamRoleCfnProvisioner owner) {
+        String added = policyArn(realIam, "added");
+        StackResource r = resource();
+        String first = taggedRoleProps("{\"Key\":\"team\",\"Value\":\"prior\"}", "", "");
+        owner.provision(r, props(first), ctx());
+        return new TaggedRole(r, first, added);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFailedUpdatePutsThePriorTagsBackOnlyOnceThePolicyItAttachedIsOff(boolean detachWorks) {
+        // Catches: a failed update that puts the tag values the role had back while the policy it attached is
+        // still on the role, which under ABAC lets that policy act on the old tags, and one that leaves a tag
+        // it added on the role.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        TaggedRole tagged = roleThatWasTagged(realIam, owner);
+        if (!detachWorks) {
+            failDetach(realIam, tagged.added());
+        }
+        doThrow(new AwsException("MalformedPolicyDocument", "policy refused", 400))
+                .when(realIam).putRolePolicy(eq("app-role"), eq("fresh"), anyString());
+
+        assertThrows(AwsException.class, () -> owner.provision(tagged.resource(), props(tagged.update()),
+                update(tagged.first())));
+
+        verify(realIam).untagRole("app-role", List.of("env"));
+        if (detachWorks) {
+            InOrder order = inOrder(realIam);
+            order.verify(realIam).detachRolePolicy("app-role", tagged.added());
+            order.verify(realIam).tagRole("app-role", Map.of("team", "prior"));
+            assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
+        } else {
+            verify(realIam, never()).tagRole("app-role", Map.of("team", "prior"));
+            assertEquals(Map.of("team", "new"), realIam.listRoleTags("app-role"));
+        }
+    }
+
+    @Test
+    void aRollbackPutsThePriorTagsBackOnlyOnceThePolicyTheUpdateAttachedIsOff() {
+        // Catches: a stack rollback that puts the tag values the role had back before, or without, taking off
+        // the policy the update attached, and a retry that no longer knows which tags to put back.
+        IamService realIam = spiedIam();
+        IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
+        TaggedRole tagged = roleThatWasTagged(realIam, owner);
+        owner.provision(tagged.resource(), props(tagged.update()), update(tagged.first()));
+        failDetach(realIam, tagged.added());
+
+        assertThrows(AwsException.class, () -> owner.rollbackUpdate(tagged.resource()));
+
+        verify(realIam).untagRole("app-role", List.of("env"));
+        verify(realIam, never()).tagRole("app-role", Map.of("team", "prior"));
+        assertEquals(Map.of("team", "new"), realIam.listRoleTags("app-role"));
+        assertTrue(owner.requiresUpdateRecovery(tagged.resource()));
+        clearInvocations(realIam);
+
+        assertTrue(owner.rollbackUpdate(tagged.resource()));
+
+        InOrder order = inOrder(realIam);
+        order.verify(realIam).detachRolePolicy("app-role", tagged.added());
+        order.verify(realIam).tagRole("app-role", Map.of("team", "prior"));
+        assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
+        assertFalse(owner.requiresUpdateRecovery(tagged.resource()));
+    }
+
     @Test
     void updateAppliesAChangedPermissionsBoundary() {
         StackResource r = adoptExistingRole(BOUNDARY_OLD);

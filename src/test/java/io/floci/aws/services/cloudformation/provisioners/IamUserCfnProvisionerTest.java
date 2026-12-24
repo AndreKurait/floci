@@ -1289,6 +1289,102 @@ class IamUserCfnProvisionerTest {
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
     }
 
+    /**
+     * Runs an update of an adopted user tagged keep-tag=old and drop-tag=restore-me that retags it, adds add-tag,
+     * moves it to new-group with NEW_POLICY and fails at its last step.
+     */
+    private void failUpdateOfATaggedUser() {
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        leave(existing, List.of("drop-group"), List.of(DROP_POLICY), Map.of(),
+                Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        r.getAttributes().put("__FlociGroups", "drop-group");
+        r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
+        when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
+        doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
+                .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["new-group"], "ManagedPolicyArns": ["%s"],
+                 "Tags": [{"Key": "keep-tag", "Value": "new"}, {"Key": "add-tag", "Value": "added"}],
+                 "LoginProfile": {"Password": "N3w$ecret!"}}
+                """.formatted(NEW_POLICY)), updateCtx("my-user")));
+    }
+
+    @Test
+    void aFailedUpdatePutsTheOldTagsBackOnlyWhenWhatItAddedIsOff() {
+        // Catches: a failed update that puts the old tag values back, and the group and policy the user had,
+        // while a policy it attached is still on the user, which under ABAC lets that policy act on the old tags.
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+
+        failUpdateOfATaggedUser();
+
+        verify(iam).untagUser("my-user", List.of("add-tag"));
+        verify(iam, never()).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
+    }
+
+    @Test
+    void aFailedUpdatePutsTheOldTagsBackAfterTakingOffWhatItAddedAndBeforeAddingAnything() {
+        // Catches: a failed update that retags the user before taking off the group, policy and tag it added,
+        // or that adds the group and policy the user had before the tags are back.
+        failUpdateOfATaggedUser();
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        order.verify(iam).removeUserFromGroup("new-group", "my-user");
+        order.verify(iam).untagUser("my-user", List.of("add-tag"));
+        order.verify(iam).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
+    }
+
+    /** An adopted tagged user that an update moved to new-group and NEW_POLICY, retagged and gave add-tag. */
+    private StackResource updatedTaggedUser() {
+        StackResource r = adoptExistingUser(null);
+        IamUser existing = iam.getUser("my-user");
+        leave(existing, List.of("drop-group"), List.of(DROP_POLICY), Map.of(),
+                Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        r.getAttributes().put("__FlociGroups", "drop-group");
+        r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
+        provisioner.provision(r, props("""
+                {"UserName": "my-user", "Groups": ["new-group"], "ManagedPolicyArns": ["%s"],
+                 "Tags": [{"Key": "keep-tag", "Value": "new"}, {"Key": "add-tag", "Value": "added"}]}
+                """.formatted(NEW_POLICY)), updateCtx("my-user"));
+        leave(existing, List.of("new-group"), List.of(NEW_POLICY), Map.of(),
+                Map.of("keep-tag", "new", "add-tag", "added"));
+        return r;
+    }
+
+    @Test
+    void aRollbackPutsTheOldTagsBackOnlyOnceWhatTheUpdateAddedIsOff() {
+        // Catches: a rollback that retags the user while the policy the update attached is still on it, and a
+        // retry that no longer knows which tags to put back or take off.
+        StackResource r = updatedTaggedUser();
+        IamUser existing = iam.getUser("my-user");
+        doThrow(new AwsException("ServiceFailure", "detach failed", 500))
+                .when(iam).detachUserPolicy("my-user", NEW_POLICY);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        verify(iam).untagUser("my-user", List.of("add-tag"));
+        verify(iam, never()).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        assertNotNull(r.getAttributes().get(SNAPSHOT));
+        clearInvocations(iam);
+        doNothing().when(iam).detachUserPolicy("my-user", NEW_POLICY);
+        leave(existing, List.of(), List.of(NEW_POLICY), Map.of(), Map.of("keep-tag", "new"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(iam);
+        order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
+        order.verify(iam).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
+        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        assertNull(r.getAttributes().get(SNAPSHOT));
+    }
+
     /** Runs an update that gives an adopted user without a boundary one, a group and a policy, then fails. */
     private void failUpdateOfAUserThatGotABoundary() {
         StackResource r = adoptExistingUser(null);

@@ -938,10 +938,25 @@ public final class CfnRollback {
      */
     public static void reconcileTags(Collection<String> managedKeys, Map<String, String> desired,
                                      Consumer<List<String>> untag, Consumer<Map<String, String>> tag) {
+        untagDropped(managedKeys, desired, untag);
+        tagDesired(desired, tag);
+    }
+
+    /**
+     * The removing half of {@link #reconcileTags}: the {@code managedKeys} absent from {@code desired} come off.
+     * For a principal whose tags decide what it may do, this is the part that belongs with the other removals of a
+     * rollback, and {@link #tagDesired} the part that waits until those worked.
+     */
+    public static void untagDropped(Collection<String> managedKeys, Map<String, String> desired,
+                                    Consumer<List<String>> untag) {
         List<String> dropped = managedKeys.stream().filter(key -> !desired.containsKey(key)).toList();
         if (!dropped.isEmpty()) {
             untag.accept(dropped);
         }
+    }
+
+    /** The putting half of {@link #reconcileTags}: {@code desired} is written when it holds anything. */
+    public static void tagDesired(Map<String, String> desired, Consumer<Map<String, String>> tag) {
         if (!desired.isEmpty()) {
             tag.accept(desired);
         }

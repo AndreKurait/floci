@@ -304,9 +304,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, union(previousManagedArns, canonicalPolicyArns));
             }
             // A failed update is taken apart in three stages, each only if the one before it worked.
-            // What the update added comes off first. Then what the role had before decides who may
-            // assume it and what caps it, one step after the other: a boundary it held, then its trust
-            // policy, then a boundary the update added goes. Only then do the old policies go back. The
+            // What the update added comes off first, its tags included. Then what the role had before
+            // decides who may assume it and what caps it, one step after the other: a boundary it held,
+            // then its trust policy, then a boundary the update added goes. Only then do the old tags and
+            // policies go back. The
             // role never holds a policy the update added under the trust policy or boundary it had
             // before the update, and never a trust policy or boundary of the update next to one of the
             // old: if a removal or a step fails, what is left of the update stays in place and nothing
@@ -332,6 +333,13 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                     removalsDone = false;
                 }
             }
+            // The tags the update added are part of what it added: under ABAC a leftover one grants.
+            if (ownedTags != null && !CfnRollback.attemptIamCleanup(failure,
+                    "take the tags the update added off role " + resolvedRoleName,
+                    () -> CfnRollback.untagDropped(Ec2Tags.touched(ownedTags, tags), tagsToRestore,
+                            dropped -> iam.untagRole(resolvedRoleName, dropped)))) {
+                removalsDone = false;
+            }
 
             boolean capBack = false;
             if (removalsDone) {
@@ -349,7 +357,18 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             }
             boolean cleanupSucceeded = removalsDone && capBack;
 
-            if (capBack) {
+            // The tags the role had come back with the policies, and before them: a policy never returns
+            // under the tags of the update.
+            boolean tagsBack = capBack;
+            if (capBack && ownedTags != null) {
+                tagsBack = CfnRollback.attemptIamCleanup(failure,
+                        "restore prior tags on role " + resolvedRoleName,
+                        () -> CfnRollback.tagDesired(tagsToRestore, added -> iam.tagRole(resolvedRoleName, added)));
+                if (!tagsBack) {
+                    cleanupSucceeded = false;
+                }
+            }
+            if (tagsBack) {
                 for (Map.Entry<String, Runnable> detached : detachedByThisAttempt.entrySet()) {
                     String policyArn = detached.getKey();
                     if (!CfnRollback.attemptIamCleanup(failure,
@@ -370,7 +389,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 }
             } else {
                 LOG.warnv("Not putting policies back on role {0}: what the update added was not all taken off, "
-                        + "or its trust policy or permissions boundary was not put back", resolvedRoleName);
+                        + "or its trust policy, permissions boundary or tags were not put back", resolvedRoleName);
             }
 
             if (roleUpdatedByThisAttempt) {
@@ -379,13 +398,6 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                         () -> iam.updateRole(resolvedRoleName, descriptionToRestore, durationToRestore,
                                 signinToRestore, signinToRestore == null && declaredSignin != null,
                                 roleIdToRestore))) {
-                    cleanupSucceeded = false;
-                }
-            }
-            if (ownedTags != null) {
-                if (!CfnRollback.attemptIamCleanup(failure,
-                        "restore prior tags on role " + resolvedRoleName,
-                        () -> reconcileTags(resolvedRoleName, Ec2Tags.touched(ownedTags, tags), tagsToRestore))) {
                     cleanupSucceeded = false;
                 }
             }
@@ -494,15 +506,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         String roleId = JsonNodes.asText(snapshot.path("id"));
         IllegalStateException failure = new IllegalStateException(
                 "Could not restore role " + roleName + " to the state before the update");
-        // What decides who may assume the role and what it may do comes back before its session limits and tags.
+        // What decides who may assume the role and what it may do, its tags included, comes back before
+        // its session limits.
         boolean restored = restoreConfiguration(resource, snapshot, roleName, roleId, failure);
         restored &= CfnRollback.attemptIamCleanup(failure, "restore the session settings of role " + roleName,
                 () -> restoreSessionSettings(snapshot, roleName, roleId));
-        // Tags are put back from the snapshot the update took, like the duration: the touched keys
-        // that the role had get their prior value again, and one the update added is removed.
-        restored &= CfnRollback.attemptIamCleanup(failure, "restore the tags of role " + roleName,
-                () -> reconcileTags(roleName, CfnRollback.snapshotTagKeys(snapshot),
-                        CfnRollback.snapshotTags(snapshot)));
         if (!restored) {
             throw CfnRollback.firstFailure(failure);
         }
@@ -517,21 +525,22 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back what the update wrote to the role besides its session limits and tags: the trust
-     * policy, the permissions boundary, the inline policies and the attached managed policies. Each
+     * Puts back what the update wrote to the role besides its session limits: the trust policy, the
+     * permissions boundary, the tags, the inline policies and the attached managed policies. Each
      * step is decided from the role as it is now, and a failed one does not stop the others in its
      * stage, so a retry repeats only what is left.
      *
      * <p>Three stages, each only if the one before it worked, so the role never holds a policy the
-     * update added under the trust policy or boundary it had before the update. What the update added
-     * comes off first: the inline policies it wrote or rewrote and the managed policies it attached.
-     * Then the role's own configuration comes back one step after the other, so it never ends in a mix
-     * of the update's and its own: a boundary the role had, then its trust policy, then a boundary the
-     * update added goes. Only then the policies the update took away or rewrote return. Only the names
-     * the stack tracked are taken off, which after a failed update include what that attempt added, and
-     * only the names it tracked before the update are put back, which leaves a policy somebody else
-     * attached, or took off during the update, alone. A role deleted and recreated under its name since
-     * the update is not touched at all.
+     * update added under the trust policy, boundary or tags it had before the update. What the update
+     * added comes off first: the inline policies it wrote or rewrote, the managed policies it attached
+     * and the tags it added. Then the role's own configuration comes back one step after the other, so
+     * it never ends in a mix of the update's and its own: a boundary the role had, then its trust
+     * policy, then a boundary the update added goes. Only then the tags the role had return, and after
+     * them the policies the update took away or rewrote. Only the names the stack tracked are taken
+     * off, which after a failed update include what that attempt added, and only the names it tracked
+     * before the update are put back, which leaves a policy somebody else attached, or took off during
+     * the update, alone. A role deleted and recreated under its name since the update is not touched
+     * at all.
      */
     private boolean restoreConfiguration(StackResource resource, JsonNode snapshot, String roleName, String roleId,
                                          IllegalStateException failure) {
@@ -552,6 +561,11 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         removalsDone &= CfnRollback.attemptIamCleanup(failure,
                 "detach the managed policies of the update from role " + roleName,
                 () -> detachManagedPolicies(resource, before.path("managed"), roleName, heldManaged));
+        // A tag the update added is part of what it added: under ABAC a leftover one grants.
+        removalsDone &= CfnRollback.attemptIamCleanup(failure,
+                "take the tags the update added off role " + roleName,
+                () -> CfnRollback.untagDropped(CfnRollback.snapshotTagKeys(snapshot),
+                        CfnRollback.snapshotTags(snapshot), keys -> iam.untagRole(roleName, keys)));
         boolean capBack = false;
         if (removalsDone) {
             boolean boundaryBack = boundary == null || CfnRollback.attemptIamCleanup(failure,
@@ -572,7 +586,13 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                             () -> applyPermissionsBoundary(roleName, null, roleId)));
         }
         boolean restored = removalsDone && capBack;
-        if (capBack) {
+        // The tags the role had come back before the policies: a policy never returns under the tags of the update.
+        boolean tagsBack = capBack && CfnRollback.attemptIamCleanup(failure,
+                "restore the tags of role " + roleName,
+                () -> CfnRollback.tagDesired(CfnRollback.snapshotTags(snapshot),
+                        tags -> iam.tagRole(roleName, tags)));
+        restored &= tagsBack;
+        if (tagsBack) {
             restored &= CfnRollback.attemptIamCleanup(failure, "restore the inline policies of role " + roleName,
                     () -> putBackInlinePolicies(resource, snapshot, roleName, heldInline));
             restored &= CfnRollback.attemptIamCleanup(failure, "restore the managed policies of role " + roleName,

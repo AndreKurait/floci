@@ -284,29 +284,13 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException failure) {
             boolean cleanupSucceeded = true;
 
-            if (tagMutationStarted) {
-                List<String> introducedTagKeys = new ArrayList<>(tags.keySet());
-                introducedTagKeys.removeAll(originalTags.keySet());
-                if (!introducedTagKeys.isEmpty()
-                        && !CfnRollback.attemptIamCleanup(failure,
-                        "remove newly applied tags from user " + resolvedUserName,
-                        () -> iam.untagUser(resolvedUserName, introducedTagKeys))) {
-                    cleanupSucceeded = false;
-                }
-                if (!originalTags.isEmpty()
-                        && !CfnRollback.attemptIamCleanup(failure,
-                        "restore prior tags on user " + resolvedUserName,
-                        () -> iam.tagUser(resolvedUserName, originalTags))) {
-                    cleanupSucceeded = false;
-                }
-            }
-
             // A failed update is taken apart in three stages, each only if the one before it worked.
-            // What the update added comes off first, which also keeps the user within its quotas while
-            // the old policies are still off. Then the boundary the user had comes back, or a boundary
-            // the update added goes. Only then do the old groups, attachments and policies go back. The
-            // user never holds a policy the update added under the boundary it had before the update:
-            // if a removal fails, the update's boundary stays in place and nothing is put back.
+            // What the update added comes off first, its tags included, which also keeps the user within
+            // its quotas while the old policies are still off. Then the boundary the user had comes
+            // back, or a boundary the update added goes. Only then do the old tags, groups, attachments
+            // and policies go back. The user never holds a policy the update added under the boundary or
+            // tags it had before the update: if a removal fails, the update's boundary and tags stay in
+            // place and nothing is put back.
             boolean removalsDone = true;
             for (InlinePolicyUndo undo : inlineChanges.reversed()) {
                 if (undo.added() && !CfnRollback.attemptIamCleanup(failure,
@@ -341,6 +325,18 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
+            // A tag the update added is part of what it added: under ABAC a leftover one grants.
+            if (tagMutationStarted) {
+                List<String> introducedTagKeys = new ArrayList<>(tags.keySet());
+                introducedTagKeys.removeAll(originalTags.keySet());
+                if (!introducedTagKeys.isEmpty()
+                        && !CfnRollback.attemptIamCleanup(failure,
+                        "remove newly applied tags from user " + resolvedUserName,
+                        () -> iam.untagUser(resolvedUserName, introducedTagKeys))) {
+                    removalsDone = false;
+                }
+            }
+
             boolean capBack = false;
             if (removalsDone) {
                 boolean boundaryBack = !boundaryChangedByThisAttempt || boundaryToRestore == null
@@ -358,7 +354,18 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 cleanupSucceeded = false;
             }
 
-            if (capBack) {
+            // The tags the user had come back before the groups and policies: none returns under the tags
+            // of the update.
+            boolean tagsBack = capBack;
+            if (capBack && tagMutationStarted && !originalTags.isEmpty()) {
+                tagsBack = CfnRollback.attemptIamCleanup(failure,
+                        "restore prior tags on user " + resolvedUserName,
+                        () -> iam.tagUser(resolvedUserName, originalTags));
+                if (!tagsBack) {
+                    cleanupSucceeded = false;
+                }
+            }
+            if (tagsBack) {
                 for (String groupName : groupsRemovedByThisAttempt) {
                     if (!CfnRollback.attemptIamCleanup(failure,
                             "re-add user " + resolvedUserName + " to group " + groupName,
@@ -388,7 +395,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             } else {
                 LOG.warnv("Not putting policies back on user {0}: what the update added was not all taken off, "
-                        + "or its permissions boundary was not put back", resolvedUserName);
+                        + "or its permissions boundary or tags were not put back", resolvedUserName);
             }
 
             if (pathToRestore != null) {
@@ -587,11 +594,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Three stages, each only if the one before it worked, so the user never holds a policy the update
-     * added under the boundary it had before the update. What the update added comes off first: its
-     * groups, managed attachments and inline policies, a rewritten one included. Then the boundary the
-     * user had comes back, or a boundary the update added goes. Only then do the groups, attachments and
-     * policies the update took away or rewrote return. A user deleted and recreated under its name since
-     * the update is not touched at all.
+     * added under the boundary or tags it had before the update. What the update added comes off first:
+     * its groups, managed attachments, inline policies, a rewritten one included, and tags. Then the
+     * boundary the user had comes back, or a boundary the update added goes. Only then do the tags, and
+     * after them the groups, attachments and policies the update took away or rewrote, return. A user
+     * deleted and recreated under its name since the update is not touched at all.
      */
     private boolean restoreUser(StackResource resource, JsonNode snapshot, String userName,
                                 IllegalStateException failure) {
@@ -604,10 +611,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         String boundary = CfnRollback.snapshotText(snapshot, "permissionsBoundary");
         JsonNode profile = snapshot.path("loginProfile");
         boolean restored = restoreLoginProfile(profile, userName, failure);
-        restored &= CfnRollback.attemptIamCleanup(failure, "restore tags on user " + userName,
-                () -> CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot),
-                        CfnRollback.snapshotTags(snapshot), keys -> iam.untagUser(userName, keys),
-                        tags -> iam.tagUser(userName, tags)));
         boolean removalsDone = CfnRollback.attemptIamCleanup(failure,
                 "remove user " + userName + " from the groups the update added",
                 () -> removeFromGroupsTheUpdateAdded(snapshot, userName, current));
@@ -617,6 +620,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         removalsDone &= CfnRollback.attemptIamCleanup(failure,
                 "take the inline policies the update wrote off user " + userName,
                 () -> deleteInlinePoliciesTheUpdateWrote(snapshot, userName, current));
+        // A tag the update added is part of what it added: under ABAC a leftover one grants.
+        removalsDone &= CfnRollback.attemptIamCleanup(failure,
+                "take the tags the update added off user " + userName,
+                () -> CfnRollback.untagDropped(CfnRollback.snapshotTagKeys(snapshot),
+                        CfnRollback.snapshotTags(snapshot), keys -> iam.untagUser(userName, keys)));
         boolean capBack = false;
         if (removalsDone) {
             boolean boundaryBack = boundary == null || CfnRollback.attemptIamCleanup(failure,
@@ -632,7 +640,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             capBack = boundaryBack && addedBoundaryOff;
         }
         restored &= removalsDone && capBack;
-        if (capBack) {
+        // The tags the user had come back before the groups and policies: none returns under the tags of the update.
+        boolean tagsBack = capBack && CfnRollback.attemptIamCleanup(failure,
+                "restore the tags of user " + userName,
+                () -> CfnRollback.tagDesired(CfnRollback.snapshotTags(snapshot), tags -> iam.tagUser(userName, tags)));
+        restored &= tagsBack;
+        if (tagsBack) {
             restored &= CfnRollback.attemptIamCleanup(failure,
                     "add user " + userName + " to the groups it held",
                     () -> addToGroupsTheUserHeld(snapshot, userName, current));
