@@ -970,6 +970,7 @@ public class CognitoJsonHandler {
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("AuthFlow")),
                 params,
+                JsonNodes.asText(request.path("Session"), null),
                 clientMetadata
         );
         return Response.ok(objectMapper.valueToTree(result)).build();
@@ -985,6 +986,7 @@ public class CognitoJsonHandler {
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("AuthFlow")),
                 params,
+                JsonNodes.asText(request.path("Session"), null),
                 clientMetadata
         );
         return Response.ok(objectMapper.valueToTree(result)).build();
@@ -1064,13 +1066,17 @@ public class CognitoJsonHandler {
 
     private Response handleConfirmSignUp(JsonNode request) {
         Map<String, String> clientMetadata = clientMetadata(request);
-        service.confirmSignUp(
+        String session = service.confirmSignUp(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
                 JsonNodes.asText(request.path("ConfirmationCode")),
                 clientMetadata
         );
-        return Response.ok(objectMapper.createObjectNode()).build();
+        ObjectNode response = objectMapper.createObjectNode();
+        if (session != null) {
+            response.put("Session", session);
+        }
+        return Response.ok(response).build();
     }
 
     private Response handleResendConfirmationCode(JsonNode request) {
