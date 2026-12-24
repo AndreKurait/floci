@@ -3168,7 +3168,10 @@ When a resource fails, no other starts, and those still being created are cancel
 each ends `CREATE_FAILED` with `Resource creation cancelled`, and the reason for the
 rollback names them after the one that failed. The rollback deletes them with the rest,
 dependents first. A create with rollback disabled keeps what completes meanwhile as
-`CREATE_COMPLETE`. An update provisions its changed resources one after another.
+`CREATE_COMPLETE`.
+
+An update creates the resources that are new to its stack in the same way. Its changes to resources that the
+stack holds already go one after another, beside them. AWS makes those at the same time, too.
 
 ## Nested stack tags
 

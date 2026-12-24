@@ -27,7 +27,8 @@ import java.util.Map;
  *   stack in ListStacks, and answering DescribeStacks by its stack id, for a day instead of 30
  *   seconds. {@code CloudFormationDeletedStackListingRaceTest} relies on it.</li>
  *   <li>{@code floci.services.cloudformation.max-concurrent-resources=32} creates up to that many of a
- *   stack's resources at the same time. {@code CloudFormationConcurrentCreateIntegrationTest} relies on it.</li>
+ *   stack's resources at the same time. {@code CloudFormationConcurrentCreateIntegrationTest} and
+ *   {@code CloudFormationConcurrentUpdateIntegrationTest} rely on it.</li>
  *   <li>{@code floci.services.timestream-influxdb.mock=false} backs each DB instance with an
  *   InfluxDB container, published on a host port from {@code host-port-base} to
  *   {@code host-port-max}, set here to 18186 and 18285. {@code TimestreamInfluxDbDockerIntegrationTest}
