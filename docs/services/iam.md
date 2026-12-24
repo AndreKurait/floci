@@ -6539,7 +6539,8 @@ same way by a policy pinned to its role through `aws:PrincipalArn`. One that nam
 grants through the role, and the permissions boundary and session policy limit it. A resource-based policy naming a
 federated user's ARN (`arn:aws:sts::<account>:federated-user/<name>`) grants to that session directly the same way, and
 one naming an IAM user's ARN grants to the user past an implicit deny in its identity-based policies and permissions
-boundary.
+boundary. A KMS grant naming a session's ARN grants to the session directly on a key of another account too, where a
+grant needs none of the caller's own policies ([Grant Support Scope](kms.md#grant-support-scope)).
 
 ### Example — minimal enforcement setup
 
