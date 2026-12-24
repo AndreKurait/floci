@@ -32225,39 +32225,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * GetConsoleOutput: a console log carrying the instance's SSH host keys between the markers
-     * cloud-init prints, the part clients read from it. An instance that is not running, or whose
-     * container cannot be read, has an empty log, as a just-launched one does on AWS.
+     * GetConsoleOutput: the last of what the instance has written to its console, also after its end. A guest VM has a
+     * real serial console: what its own kernel, init and cloud-init printed, host keys included. Any other instance has
+     * what its container has written, behind its SSH host keys between the markers cloud-init prints, the part clients
+     * read from it, while it runs. An instance whose container cannot be read has an empty log, as a just-launched one
+     * does on AWS.
      */
     public String getConsoleOutput(String region, String instanceId) {
         Instance instance = getRequiredInstance(region, instanceId);
+        if (instance.getLastConsoleOutput() != null) {
+            return instance.getLastConsoleOutput();
+        }
         String containerId = instance.getDockerContainerId();
-        if (containerId == null || containerId.isBlank() || instance.getState() == null
-                || !"running".equals(instance.getState().getName())) {
+        if (containerId == null || containerId.isBlank()) {
             return "";
         }
-        if (isGuestVmInstance(instance)) {
-            // A guest VM has a real serial console: what its own kernel, init and cloud-init printed, host keys included.
-            try {
-                return containerManager.readGuestConsole(containerId);
-            } catch (RuntimeException e) {
-                LOG.debugv("No console output for guest VM {0}: {1}", instanceId, e.getMessage());
-                return "";
-            }
-        }
-        String keys;
         try {
-            keys = containerManager.readSshHostKeys(containerId);
+            return isGuestVmInstance(instance) ? containerManager.readGuestConsole(containerId)
+                    : printedHostKeys(instance, containerId) + containerManager.readConsole(containerId);
         } catch (RuntimeException e) {
-            // The container stopped or went away between the state check and the read.
+            // The container went away since the instance was read.
             LOG.debugv("No console output for {0}: {1}", instanceId, e.getMessage());
             return "";
         }
-        if (keys == null || keys.isBlank()) {
+    }
+
+    private String printedHostKeys(Instance instance, String containerId) {
+        if (instance.getState() == null || !"running".equals(instance.getState().getName())) {
             return "";
         }
-        return "Cloud-init finished for " + instanceId + "\n"
-                + "-----BEGIN SSH HOST KEY KEYS-----\n" + keys.strip() + "\n-----END SSH HOST KEY KEYS-----\n";
+        try {
+            String keys = containerManager.readSshHostKeys(containerId);
+            return keys == null || keys.isBlank() ? "" : "Cloud-init finished for " + instance.getInstanceId() + "\n"
+                    + "-----BEGIN SSH HOST KEY KEYS-----\n" + keys.strip() + "\n-----END SSH HOST KEY KEYS-----\n";
+        } catch (RuntimeException e) {
+            // The container stopped since the instance was read. What it had written is still there.
+            LOG.debugv("No SSH host keys for the console output of {0}: {1}", instance.getInstanceId(), e.getMessage());
+            return "";
+        }
     }
 
 

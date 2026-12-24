@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
@@ -110,6 +111,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -160,6 +162,8 @@ public class Ec2ContainerManager {
     static final int SSH_HOST_KEYS_MAX_BYTES = 16 * 1024;
     /** GetConsoleOutput returns at most the last 64 KiB of an instance's console. */
     static final int CONSOLE_OUTPUT_MAX_BYTES = 64 * 1024;
+    // As many lines of a container's log as fill the console output if they are short.
+    private static final int CONSOLE_OUTPUT_MAX_LINES = 2_000;
     private static final int SSH_HOST_KEYS_STDERR_BYTES = 1024;
     private static final long USER_DATA_EXECUTION_TIMEOUT_MINUTES = 30;
     /** How often failed teardowns are checked for a backoff that has passed. */
@@ -4323,6 +4327,7 @@ public class Ec2ContainerManager {
         try {
             executor.execute(new WorkerTask(() -> {
                 try {
+                    keepConsole(cleanup.instance);
                     completeTerminationCleanup(cleanup);
                 } catch (RuntimeException failure) {
                     LOG.debugv(failure, "EC2 instance {0} retains unfinished termination cleanup",
@@ -4335,6 +4340,21 @@ public class Ec2ContainerManager {
             discarded.run();
             startTerminationRetries();
             throw failure;
+        }
+    }
+
+    // The container's log goes with the container, but AWS shows the console of a terminated instance, too: "buffered
+    // information that was posted shortly after an instance transition state (start, stop, reboot, and terminate)".
+    private void keepConsole(Instance instance) {
+        String containerId = instance.getDockerContainerId();
+        if (containerId == null || instance.getLastConsoleOutput() != null) {
+            return;
+        }
+        try {
+            instance.setLastConsoleOutput(isGuestVmContainer(containerId)
+                    ? readGuestConsole(containerId) : readConsole(containerId));
+        } catch (RuntimeException e) {
+            LOG.debugv("The console of EC2 instance {0} is not kept: {1}", instance.getInstanceId(), e.getMessage());
         }
     }
 
@@ -5990,19 +6010,29 @@ public class Ec2ContainerManager {
      * its launcher sends the guest's serial port; the launcher's own messages go to standard error and are left out.
      */
     public String readGuestConsole(String containerId) {
+        return readConsole(dockerClient.logContainerCmd(containerId).withStdOut(true).withStdErr(false), containerId,
+                frame -> frame.getStreamType() == StreamType.STDOUT);
+    }
+
+    /** The last {@link #CONSOLE_OUTPUT_MAX_BYTES} that the container of an instance that is no guest VM has written. */
+    public String readConsole(String containerId) {
+        return readConsole(dockerClient.logContainerCmd(containerId).withStdOut(true).withStdErr(true)
+                .withTail(CONSOLE_OUTPUT_MAX_LINES), containerId, frame -> true);
+    }
+
+    private static String readConsole(LogContainerCmd log, String containerId, Predicate<Frame> shown) {
         ConsoleTail tail = new ConsoleTail(CONSOLE_OUTPUT_MAX_BYTES);
-        try (ResultCallback.Adapter<Frame> callback = dockerClient.logContainerCmd(containerId)
-                .withStdOut(true).withStdErr(false).withTimestamps(false).withFollowStream(false)
+        try (ResultCallback.Adapter<Frame> callback = log.withTimestamps(false).withFollowStream(false)
                 .exec(new ResultCallback.Adapter<>() {
                     @Override
                     public void onNext(Frame frame) {
-                        if (frame.getStreamType() == StreamType.STDOUT) {
+                        if (shown.test(frame)) {
                             tail.append(frame.getPayload());
                         }
                     }
                 })) {
             if (!callback.awaitCompletion(15, TimeUnit.SECONDS)) {
-                LOG.debugv("Reading the console of guest VM container {0} timed out; returning what was read", containerId);
+                LOG.debugv("Reading the console of container {0} timed out; returning what was read", containerId);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

@@ -3649,6 +3649,36 @@ class Ec2ContainerManagerTest {
         }
     }
 
+    // Catches: a node that says why it ends itself, whose words went with its container.
+    @Test
+    void whatAnInstancesContainerHasWrittenIsKeptWhenItIsRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        stubDockerPing(harness.dockerClient(), false);
+        Instance instance = instance("i-console");
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        LogContainerCmd logs = mock(LogContainerCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
+        when(harness.dockerClient().logContainerCmd(TEST_CONTAINER_ID)).thenReturn(logs);
+        when(logs.exec(any())).thenAnswer(invocation -> {
+            ResultCallback<Frame> callback = invocation.getArgument(0);
+            callback.onNext(new Frame(StreamType.STDOUT, "starting\n".getBytes(StandardCharsets.UTF_8)));
+            callback.onNext(new Frame(StreamType.STDERR, "no room for the heap\n".getBytes(StandardCharsets.UTF_8)));
+            callback.onComplete();
+            return callback;
+        });
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient().removeContainerCmd(TEST_CONTAINER_ID)).thenReturn(remove);
+        AtomicBoolean gone = new AtomicBoolean(false);
+
+        harness.manager().terminate(instance, () -> gone.set(true));
+
+        awaitUntil(gone::get, Duration.ofSeconds(2));
+        assertEquals("starting\nno room for the heap\n", instance.getLastConsoleOutput());
+        InOrder order = inOrder(logs, harness.dockerClient());
+        order.verify(logs).exec(any());
+        order.verify(harness.dockerClient()).removeContainerCmd(TEST_CONTAINER_ID);
+    }
+
     @Test
     void theConsoleTailKeepsOnlyTheLastBytesWhateverItReceived() {
         Ec2ContainerManager.ConsoleTail tail = new Ec2ContainerManager.ConsoleTail(4);

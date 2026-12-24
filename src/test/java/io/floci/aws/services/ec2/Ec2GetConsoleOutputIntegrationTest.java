@@ -42,8 +42,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * GetConsoleOutput returns the guest's SSH host keys between the markers cloud-init prints, the part
- * clients read from the console log to verify the host they connect to.
+ * GetConsoleOutput returns what the instance has written, behind the guest's SSH host keys between the markers
+ * cloud-init prints, the part clients read from the console log to verify the host they connect to.
  *
  * <p>It shares the application of {@link Ec2CapturedImageReclaimIntegrationTest}, which turns EC2's
  * mock mode off, with the container manager mocked as there.
@@ -64,13 +64,15 @@ class Ec2GetConsoleOutputIntegrationTest {
      * Stubbed in full before it is installed, never after: it shares its application with classes whose restores and
      * terminations queue route programs, which call the container manager on the instance routes' own thread, and
      * Mockito keeps a stub being made on the mock until the next call on it from any thread. Tests set what
-     * {@code readSshHostKeys} and {@code readGuestConsole} answer for a container, and which containers are guest
-     * VMs, through the fields below instead.
+     * {@code readSshHostKeys}, {@code readConsole} and {@code readGuestConsole} answer for a container, and which
+     * containers are guest VMs, through the fields below instead.
      */
     Ec2ContainerManager containerManager;
 
     /** What {@code readSshHostKeys} answers for each container; null, as an unstubbed mock does, for any other. */
     private final Map<String, Answer<String>> hostKeys = new ConcurrentHashMap<>();
+    /** What {@code readConsole} answers for each container; empty, as for one that wrote nothing, for any other. */
+    private final Map<String, Answer<String>> consoles = new ConcurrentHashMap<>();
     /** What {@code readGuestConsole} answers for each container; null, as an unstubbed mock does, for any other. */
     private final Map<String, Answer<String>> guestConsoles = new ConcurrentHashMap<>();
     /** The containers {@code isGuestVmContainer} answers true for. */
@@ -83,6 +85,10 @@ class Ec2GetConsoleOutputIntegrationTest {
             Answer<String> answer = hostKeys.get(invocation.<String>getArgument(0));
             return answer == null ? null : answer.answer(invocation);
         });
+        when(containerManager.readConsole(anyString())).thenAnswer(invocation -> {
+            Answer<String> answer = consoles.get(invocation.<String>getArgument(0));
+            return answer == null ? "" : answer.answer(invocation);
+        });
         when(containerManager.readGuestConsole(anyString())).thenAnswer(invocation -> {
             Answer<String> answer = guestConsoles.get(invocation.<String>getArgument(0));
             return answer == null ? null : answer.answer(invocation);
@@ -93,10 +99,11 @@ class Ec2GetConsoleOutputIntegrationTest {
     }
 
     @Test
-    void consoleOutputCarriesTheGuestsSshHostKeys() {
+    void consoleOutputCarriesTheGuestsSshHostKeysAndWhatItsContainerHasWritten() {
         String containerId = "console-" + UUID.randomUUID();
         Instance instance = storedInstance(containerId, InstanceState.running());
         hostKeys.put(containerId, invocation -> HOST_KEY + "\n");
+        consoles.put(containerId, invocation -> "node: started\n");
         try {
             XmlPath response = ec2("GetConsoleOutput").formParam("InstanceId", instance.getInstanceId())
                     .when().post("/")
@@ -105,7 +112,7 @@ class Ec2GetConsoleOutputIntegrationTest {
                     .extract().xmlPath();
 
             String output = decode(response.getString("GetConsoleOutputResponse.output"));
-            assertTrue(output.contains(HOST_KEY_BLOCK), output);
+            assertTrue(output.endsWith(HOST_KEY_BLOCK + "node: started\n"), output);
         } finally {
             service.terminateInstances(REGION, List.of(instance.getInstanceId()));
         }
@@ -171,11 +178,37 @@ class Ec2GetConsoleOutputIntegrationTest {
     }
 
     @Test
-    void aStoppedInstanceHasAnEmptyConsoleOutputWithoutTouchingItsContainer() {
-        Instance instance = storedInstance("console-" + UUID.randomUUID(), InstanceState.stopped());
+    void aStoppedInstanceHasWhatItsContainerHadWritten() {
+        String containerId = "console-" + UUID.randomUUID();
+        Instance instance = storedInstance(containerId, InstanceState.stopped());
+        consoles.put(containerId, invocation -> "node: no room for the heap\n");
         try {
-            assertEquals("", consoleOutput(instance));
+            assertEquals("node: no room for the heap\n", decode(consoleOutput(instance)));
             verify(containerManager, never()).readSshHostKeys(anyString());
+        } finally {
+            service.terminateInstances(REGION, List.of(instance.getInstanceId()));
+        }
+    }
+
+    @Test
+    void anInstanceThatHasEndedKeepsItsConsoleOutput() {
+        Instance instance = storedInstance("console-" + UUID.randomUUID(), InstanceState.terminated());
+        instance.setLastConsoleOutput("node: no room for the heap\n");
+
+        assertEquals("node: no room for the heap\n", decode(consoleOutput(instance)));
+        verify(containerManager, never()).readConsole(anyString());
+    }
+
+    @Test
+    void anInstanceWhoseContainerStopsMeanwhileHasWhatItHadWritten() {
+        String containerId = "console-" + UUID.randomUUID();
+        Instance instance = storedInstance(containerId, InstanceState.running());
+        hostKeys.put(containerId, invocation -> {
+            throw new IllegalStateException("container is not running");
+        });
+        consoles.put(containerId, invocation -> "node: no room for the heap\n");
+        try {
+            assertEquals("node: no room for the heap\n", decode(consoleOutput(instance)));
         } finally {
             service.terminateInstances(REGION, List.of(instance.getInstanceId()));
         }
@@ -185,8 +218,8 @@ class Ec2GetConsoleOutputIntegrationTest {
     void aContainerThatCannotBeReadGivesAnEmptyConsoleOutput() {
         String containerId = "console-" + UUID.randomUUID();
         Instance instance = storedInstance(containerId, InstanceState.running());
-        hostKeys.put(containerId, invocation -> {
-            throw new IllegalStateException("container is not running");
+        consoles.put(containerId, invocation -> {
+            throw new IllegalStateException("no such container");
         });
         try {
             assertEquals("", consoleOutput(instance));
