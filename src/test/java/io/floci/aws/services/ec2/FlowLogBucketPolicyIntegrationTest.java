@@ -17,6 +17,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -142,11 +143,7 @@ class FlowLogBucketPolicyIntegrationTest {
     @Test
     void aFileIsWrittenOnlyWhileThePolicyLetsItIn() {
         createBucket(ACCOUNT);
-        FlowLog log = new FlowLog();
-        log.setAccountId(ACCOUNT);
-        log.setRegion("us-east-1");
-        log.setLogDestination("arn:aws:s3:::" + name);
-        log.setBucketName(name);
+        FlowLog log = flowLog();
         String key = FlowLogService.s3Folder(log) + "a.log.gz";
         byte[] file = "records".getBytes(StandardCharsets.UTF_8);
 
@@ -157,6 +154,37 @@ class FlowLogBucketPolicyIntegrationTest {
         putPolicy(ACCOUNT, deliveryFrom(ACCOUNT));
         assertDoesNotThrow(() -> bucketAccess.write(log, key, file));
         s3(ACCOUNT).get("/" + name + "/" + key).then().statusCode(200);
+    }
+
+    /** S3 asks AWS KMS for the key as log delivery, which "Logs sent to Amazon S3" has the key's policy let use it. */
+    @Test
+    void aFileIsWrittenWithAKeyOnlyWhileTheKeysPolicyLetsLogDeliveryUseIt() {
+        createBucket(ACCOUNT);
+        putPolicy(ACCOUNT, deliveryFrom(ACCOUNT));
+        String kms = auth(ACCOUNT, "kms");
+        String kmsKey = EnforcementFixtures.createKmsKeyNamed(port, kms, "alias/" + name);
+        encryptWith("<KMSMasterKeyID>" + kmsKey + "</KMSMasterKeyID>");
+        FlowLog log = flowLog();
+        String key = FlowLogService.s3Folder(log) + "a.log.gz";
+        byte[] file = "records".getBytes(StandardCharsets.UTF_8);
+
+        AwsException refused = assertThrows(AwsException.class, () -> bucketAccess.write(log, key, file));
+        assertEquals("AccessDenied", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("delivery.logs.amazonaws.com")
+                && refused.getMessage().contains("kms:GenerateDataKey"), refused.getMessage());
+
+        putKeyPolicy(kms, kmsKey, BUCKET_OWNER);
+        assertThrows(AwsException.class, () -> bucketAccess.write(log, key, file));
+        s3(ACCOUNT).get("/" + name + "/" + key).then().statusCode(404);
+
+        putKeyPolicy(kms, kmsKey, ACCOUNT);
+        assertDoesNotThrow(() -> bucketAccess.write(log, key, file));
+        s3(ACCOUNT).get("/" + name + "/" + key).then().statusCode(200)
+                .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(kmsKey));
+
+        encryptWith("");
+        assertThrows(AwsException.class, () -> bucketAccess.write(log, key + "2", file),
+                "the policy of an AWS managed key lets in no service");
     }
 
     @Test
@@ -179,6 +207,40 @@ class FlowLogBucketPolicyIntegrationTest {
         deploy(deployer, name + "-2", template);
         CfnStackWaits.awaitStatus(name + "-2", "CREATE_COMPLETE", root);
         assertEquals(ADDED, policy().jsonPath().getList("Statement.Sid"));
+    }
+
+    private FlowLog flowLog() {
+        FlowLog log = new FlowLog();
+        log.setAccountId(ACCOUNT);
+        log.setRegion("us-east-1");
+        log.setLogDestination("arn:aws:s3:::" + name);
+        log.setBucketName(name);
+        return log;
+    }
+
+    /** Has the bucket encrypt with SSE-KMS by default, with the key {@code key} names or else the AWS managed one. */
+    private void encryptWith(String key) {
+        s3(ACCOUNT).queryParam("encryption", "").body("<ServerSideEncryptionConfiguration><Rule>"
+                        + "<ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm>" + key
+                        + "</ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>")
+                .put("/" + name).then().statusCode(200);
+    }
+
+    /** Gives {@code key} the policy AWS documents for the logs of {@code account}, beside its own account's. */
+    private void putKeyPolicy(String authorization, String key, String account) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},
+                  {"Effect":"Allow","Principal":{"Service":["delivery.logs.amazonaws.com"]},
+                   "Action":["kms:Encrypt","kms:Decrypt","kms:ReEncrypt*","kms:GenerateDataKey*","kms:DescribeKey"],
+                   "Resource":"*","Condition":{"StringEquals":{"aws:SourceAccount":["%2$s"]},
+                                               "ArnLike":{"aws:SourceArn":["arn:aws:logs:us-east-1:%2$s:*"]}}}]}"""
+                .formatted(ACCOUNT, account);
+        given().port(port).header("Authorization", authorization).header("X-Amz-Target", "TrentService.PutKeyPolicy")
+                .contentType("application/x-amz-json-1.1")
+                .body(JsonNodeFactory.instance.objectNode().put("KeyId", key).put("PolicyName", "default")
+                        .put("Policy", policy).toString().getBytes(StandardCharsets.UTF_8))
+                .post("/").then().statusCode(200);
     }
 
     private void deploy(String authorization, String stack, String template) {

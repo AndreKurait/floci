@@ -2856,7 +2856,11 @@ caller's account owns the bucket and the caller may `s3:GetBucketPolicy` and
 Otherwise the resource is listed under `unsuccessful` with code `400` and `Access Denied for
 LogDestination`, or `LogDestination: <bucket> does not exist` where there is no such bucket, and
 no flow log is created for it; a stack's `AWS::EC2::FlowLog` fails. Each delivery is
-checked again. See [Amazon S3 bucket permissions for flow
+checked again. A bucket that encrypts by default with SSE-KMS takes the files only where the
+policy of its key lets `delivery.logs.amazonaws.com` `kms:GenerateDataKey` for the same source
+account and ARN, which AWS leaves to the key's owner to add; an AWS managed key's policy lets in
+no service, and AWS says to use a customer managed key. The flow log is created all the same, and
+delivers once the key's policy allows it. See [Amazon S3 bucket permissions for flow
 logs](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-s3-permissions.html) and
 [Logs sent to Amazon
 S3](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html).

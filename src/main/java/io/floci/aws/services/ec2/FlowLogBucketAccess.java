@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.ServiceWriter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -97,7 +98,10 @@ public class FlowLogBucketAccess {
         }
     }
 
-    /** Writes a file of {@code log}, which S3 refuses with {@code AccessDenied} where the policy does not allow it. */
+    /**
+     * Writes a file of {@code log}, which S3 refuses with {@code AccessDenied} where the bucket's policy does not allow
+     * it, or that of the AWS KMS key the bucket encrypts with.
+     */
     void write(FlowLog log, String key, byte[] file) {
         String bucket = log.getBucketName();
         RequestScopes.callAsService(log.getAccountId(), log.getRegion(), () -> {
@@ -105,7 +109,8 @@ public class FlowLogBucketAccess {
                 throw S3Service.accessDeniedException(bucket, key);
             }
             return s3.putObject(bucket, key, file, "application/octet-stream", Map.of("content-encoding", "gzip"),
-                    new PutObjectOptions().withAcl(OWNER_ACL));
+                    new PutObjectOptions().withAcl(OWNER_ACL)
+                            .withServiceWriter(new ServiceWriter(SERVICE, sourceArn(log), log.getAccountId())));
         });
     }
 
