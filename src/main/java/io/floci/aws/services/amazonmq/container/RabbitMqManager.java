@@ -336,8 +336,10 @@ public class RabbitMqManager implements ShutdownHook {
         Closeable logHandle = logStreams.remove(broker.getBrokerId());
         String containerId = broker.getContainerId();
         if (containerId != null) {
-            lifecycleManager.stopAndRemove(containerId, logHandle);
-            LOG.infov("RabbitMQ container {0} stopped and removed", containerId);
+            if (ContainerStorageHelper.stopAndRemoveRecorded(config, lifecycleManager, containerId, SERVICE,
+                    logHandle)) {
+                LOG.infov("RabbitMQ container {0} stopped and removed", containerId);
+            }
         } else {
             // No container is recorded, e.g. after a start that failed part way. Fall back to the deterministic
             // container name so an explicit DeleteBroker still removes one this Floci left running.

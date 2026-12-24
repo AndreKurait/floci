@@ -66,6 +66,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doNothing;
@@ -139,6 +140,9 @@ class RedpandaManagerTest {
         lenient().when(storage.hostPersistentPath()).thenReturn(tempDir.toAbsolutePath().toString());
 
         lenient().when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
+        // A container a cluster's record names, by its ID, is this Floci's.
+        lenient().when(lifecycleManager.ownContainerId(argThat(id -> id != null && !id.startsWith("floci-")), any()))
+                .thenAnswer(call -> Optional.of(call.getArgument(0)));
         // The real retry loop, driven by the stubbed allocate() and verified release().
         lenient().when(portAllocator.allocateAndStart(eq(9300), eq(9399), any())).thenCallRealMethod();
 
@@ -1532,6 +1536,39 @@ class RedpandaManagerTest {
         SharedDaemon.assertRefusesToStart(docker, name, () -> onSharedDaemon.startContainer(newCluster()));
         onSharedDaemon.stopContainer(newCluster());
         SharedDaemon.assertRefusesToStart(docker, name, () -> onSharedDaemon.startContainer(copied));
+    }
+
+    // Catches: a stop, a change of settings or a closed account's purge that removes the running broker or node
+    // exporter of the Floci whose state was copied to this one.
+    @Test
+    void anotherFlocisContainersThatACopiedRecordNamesStay() {
+        when(config.storage().mode()).thenReturn("memory");
+        DockerClient docker = SharedDaemon.holdingAnotherFlocis(BROKER, "msk");
+        RedpandaManager onSharedDaemon = managerOn(SharedDaemon.lifecycleOn(docker));
+        MskCluster monitored = newCluster();
+        monitored.setNodeExporterContainerId(SharedDaemon.HELD_ID);
+        MskCluster copied = newCluster();
+        copied.setContainerId(SharedDaemon.HELD_ID);
+
+        SharedDaemon.assertLeavesAlone(docker, SharedDaemon.HELD_ID, () -> onSharedDaemon.stopContainer(monitored));
+        SharedDaemon.assertLeavesAlone(docker, SharedDaemon.HELD_ID, () -> onSharedDaemon.stopContainer(copied));
+        onSharedDaemon.requireStopped(copied);
+        onSharedDaemon.purge(copied);
+
+        verify(docker, never()).stopContainerCmd(anyString());
+        verify(docker, never()).removeContainerCmd(anyString());
+    }
+
+    // Catches: settings stored for a broker that Docker did not confirm removed.
+    @Test
+    void aBrokerMustBeConfirmedRemovedBeforeItsSettingsChange() {
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+        doThrow(new IllegalStateException("Docker is busy")).doNothing()
+                .when(lifecycleManager).removeIfExistsStrict("broker-1");
+
+        assertThrows(IllegalStateException.class, () -> manager.requireStopped(cluster));
+        manager.requireStopped(cluster);
     }
 
     @Test

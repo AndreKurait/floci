@@ -694,7 +694,7 @@ public class RedpandaManager {
 
     /**
      * Removes the cluster's containers: the relay that publishes its broker first, so nothing is forwarded to a broker
-     * that is going, then its node exporter, then its broker.
+     * that is going, then its node exporter, then its broker. Another Floci's, which a copied record names, stay.
      */
     public void stopContainer(MskCluster cluster) {
         // By name, whether or not this cluster has one: finding out asks Docker about Floci's own container, which must
@@ -706,7 +706,8 @@ public class RedpandaManager {
         }
         if (cluster.getNodeExporterContainerId() != null) {
             // It lives in the broker's network namespace, so it goes first.
-            lifecycleManager.stopAndRemove(cluster.getNodeExporterContainerId(), null);
+            ContainerStorageHelper.stopAndRemoveRecorded(config, lifecycleManager,
+                    cluster.getNodeExporterContainerId(), SERVICE, null);
             cluster.setNodeExporterContainerId(null);
         }
         if (cluster.getContainerId() == null) {
@@ -716,18 +717,21 @@ public class RedpandaManager {
         // Close log stream
         Closeable logHandle = logStreams.remove(clusterIdentityKey(cluster));
 
-        lifecycleManager.stopAndRemove(cluster.getContainerId(), logHandle);
-        LOG.infov("Redpanda container {0} stopped and removed", cluster.getContainerId());
+        if (ContainerStorageHelper.stopAndRemoveRecorded(config, lifecycleManager, cluster.getContainerId(), SERVICE,
+                logHandle)) {
+            LOG.infov("Redpanda container {0} stopped and removed", cluster.getContainerId());
+        }
 
         releaseKafkaHostPort(cluster);
     }
 
     /** As {@link #stopContainer}, and fails while Docker does not confirm the broker removed. */
     public void requireStopped(MskCluster cluster) {
-        boolean started = cluster.getContainerId() != null;
         stopContainer(cluster);
-        if (started) {
-            lifecycleManager.removeIfExistsStrict(containerName(cluster));
+        if (cluster.getContainerId() != null) {
+            removeRecorded(cluster.getContainerId());
+            ContainerStorageHelper.ownContainerIds(config, lifecycleManager, containerName(cluster))
+                    .forEach(lifecycleManager::removeIfExistsStrict);
         }
     }
 
@@ -740,7 +744,9 @@ public class RedpandaManager {
                 .filter(Objects::nonNull).toList();
         stopContainer(cluster);
         // Each is gone already unless Docker failed above.
-        containers.forEach(container -> lifecycleManager.stopAndRemoveStrict(container, null));
+        containers.forEach(container ->
+                ContainerStorageHelper.recordedContainerId(config, lifecycleManager, container, SERVICE)
+                        .ifPresent(own -> lifecycleManager.stopAndRemoveStrict(own, null)));
         String hostRelay = hostRelayName(cluster);
         if (hostRelaysNotRemoved.contains(hostRelay)) {
             throw new IllegalStateException("Docker did not confirm MSK host listener relay " + hostRelay + " removed");

@@ -7,6 +7,7 @@ import io.floci.core.docker.FlociLabels;
 import io.floci.core.docker.LabelAliases;
 import org.jboss.logging.Logger;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -504,6 +505,34 @@ public final class ContainerStorageHelper {
             String service) {
         return recordedId == null ? Optional.empty()
                 : lifecycleManager.ownContainerId(recordedId, labels -> isAdoptable(config, labels, service));
+    }
+
+    /**
+     * Stops and removes the container a stored record names, by the rule of {@link #recordedContainerId}, for a stop
+     * that goes on whatever Docker answers: while Docker does not say whose the container is, it stays, which is
+     * logged. {@code logStream}, the one this process reads the container's log with if any, is closed either way.
+     *
+     * @return whether the container was there and this Floci's
+     */
+    public static boolean stopAndRemoveRecorded(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String recordedId,
+            String service,
+            Closeable logStream) {
+        Optional<String> own = Optional.empty();
+        try {
+            own = recordedContainerId(config, lifecycleManager, recordedId, service);
+        } catch (RuntimeException e) {
+            LOG.warnv("Left the container {0} in place, as Docker did not say whose it is: {1}", recordedId,
+                    e.getMessage());
+        }
+        if (own.isPresent()) {
+            lifecycleManager.stopAndRemove(own.get(), logStream);
+        } else if (logStream != null) {
+            lifecycleManager.closeLogStreamAfterContainerStop(logStream);
+        }
+        return own.isPresent();
     }
 
     /**

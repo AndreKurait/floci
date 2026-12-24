@@ -313,6 +313,7 @@ class RabbitMqManagerTest {
         copied.setContainerId(SharedDaemon.HELD_ID);
 
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.stopContainer(broker("b-1")));
+        SharedDaemon.assertLeavesAlone(docker, SharedDaemon.HELD_ID, () -> onSharedDaemon.stopContainer(copied));
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.removeBroker(broker("b-1")));
         SharedDaemon.assertLeavesAlone(docker, name, () -> onSharedDaemon.removeBrokerForReset(broker("b-1")));
         SharedDaemon.assertRefusesToStart(docker, name, () -> onSharedDaemon.startContainer(broker("b-1")));
@@ -787,10 +788,26 @@ class RabbitMqManagerTest {
     void stopContainerUsesContainerIdWhenPresent() {
         Broker broker = broker("b-1");
         broker.setContainerId("container-abc");
+        when(lifecycleManager.ownContainerId(eq("container-abc"), any())).thenReturn(Optional.of("container-abc"));
 
         manager.stopContainer(broker);
 
+        verify(lifecycleManager).ownContainerId(eq("container-abc"), any());
         verify(lifecycleManager).stopAndRemove(Mockito.eq("container-abc"), Mockito.any());
+        verifyNoMoreInteractions(lifecycleManager);
+    }
+
+    // Catches: a delete that fails, or removes a container whose owner is not known, while Docker does not answer.
+    @Test
+    void aStopLeavesTheContainerWhileDockerDoesNotSayWhoseItIs() {
+        Broker broker = broker("b-1");
+        broker.setContainerId("container-abc");
+        when(lifecycleManager.ownContainerId(eq("container-abc"), any()))
+                .thenThrow(new IllegalStateException("Failed to inspect stale container container-abc"));
+
+        manager.stopContainer(broker);
+
+        verify(lifecycleManager).ownContainerId(eq("container-abc"), any());
         verifyNoMoreInteractions(lifecycleManager);
     }
 
