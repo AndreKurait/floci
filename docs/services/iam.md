@@ -5386,6 +5386,13 @@ floci populates:
   Guide's policy allowing users "to attach, replace, and detach an IAM role to instances that have the tag
   department=test" checks the tag on that instance, and a grant of `ReplaceNetworkAclAssociation` on `network-acl/*`
   alone refuses the move, the FIS User Guide's policy granting it on `subnet/*` as well.
+  `DisassociateAddress`, `DisassociateRouteTable` and `DisassociateVpcCidrBlock` name an association by its
+  `AssociationId` alone too, and the Service Reference requires none of the types it lists for them. The table reads
+  those types `through` the association, and EC2 answers with the ones that the caller's association links: the
+  `elastic-ip` and the `network-interface` it is on, the `route-table` and the `subnet`, or the `vpc` of an IPv4 or
+  IPv6 block. The request is checked on each of them, so a deny on one holds and a grant has to cover all. An
+  association that the caller does not hold in the Region links nothing: the request is checked on `*`, and nothing
+  changes.
 - A launch from a launch template: botocore documents RunInstances' `LaunchTemplate` as "The launch template. Any
   additional parameters that you specify for the new instance overwrite the corresponding parameters included in the
   launch template.", so `RunInstances` is checked on the resources the launch takes from the template where the

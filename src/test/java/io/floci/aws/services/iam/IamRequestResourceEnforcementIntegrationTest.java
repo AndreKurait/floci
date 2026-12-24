@@ -1547,6 +1547,186 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * DisassociateAddress names the association alone, and is checked on the Elastic IP address and the network
+     * interface it links: a deny on either holds against a grant on {@code *}, and a grant on both is enough where one
+     * on the address alone, or on another's, is not. An association that is not held links nothing, so it is checked
+     * on {@code *}.
+     */
+    @Test
+    void anAddressDisassociationIsCheckedOnTheAddressAndTheInterfaceItLinks() {
+        String action = "ec2:DisassociateAddress";
+        String subnet = subnetOf(vpcOf("10.232.0.0/16"), "10.232.1.0/24");
+        String eni = networkInterface(subnet);
+        String address = elasticIp();
+        String association = associateAddress(address, eni);
+        String otherEni = networkInterface(subnet);
+        String otherAddress = elasticIp();
+        String otherAssociation = associateAddress(otherAddress, otherEni);
+        String addressArn = ec2Arn("elastic-ip/" + address);
+        String eniArn = ec2Arn("network-interface/" + eni);
+        User user = user("res-eip-association");
+
+        for (String denied : List.of(addressArn, eniArn)) {
+            user.policy(allowOn(action, "*") + "," + denyOn(action, denied));
+            refused(disassociate(user, "DisassociateAddress", association), action);
+        }
+        for (List<String> granted : List.of(List.of(addressArn), List.of(eniArn),
+                List.of(ec2Arn("elastic-ip/" + otherAddress), ec2Arn("network-interface/" + otherEni)))) {
+            user.policy(allowOn(action, granted));
+            refused(disassociate(user, "DisassociateAddress", association), action);
+        }
+        user.policy(allowOn(action, List.of(addressArn, eniArn)));
+        refused(disassociate(user, "DisassociateAddress", otherAssociation), action);
+        refused(disassociate(user, "DisassociateAddress", "eipassoc-0123456789abcdef0"), action);
+        adminEc2("DescribeAddresses").formParam("AllocationId.1", address).post("/").then().statusCode(200)
+                .body("DescribeAddressesResponse.addressesSet.item.associationId", equalTo(association));
+        disassociate(user, "DisassociateAddress", association).statusCode(200);
+        adminEc2("DescribeAddresses").formParam("AllocationId.1", address).post("/").then().statusCode(200)
+                .body(not(containsString("<associationId>")));
+
+        // A condition on tags reads those of each resource it is checked on.
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":[\"" + ec2Arn("elastic-ip/*")
+                + "\",\"" + ec2Arn("network-interface/*")
+                + "\"],\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        tag(otherAddress, "team", "data");
+        refused(disassociate(user, "DisassociateAddress", otherAssociation), action);
+        tag(otherEni, "team", "data");
+        disassociate(user, "DisassociateAddress", otherAssociation).statusCode(200);
+    }
+
+    /**
+     * DisassociateRouteTable names the association alone, and is checked on the route table and the subnet it links, as
+     * {@link #anAddressDisassociationIsCheckedOnTheAddressAndTheInterfaceItLinks} says of an address.
+     */
+    @Test
+    void aRouteTableDisassociationIsCheckedOnTheTableAndTheSubnetItLinks() {
+        String action = "ec2:DisassociateRouteTable";
+        String vpc = vpcOf("10.233.0.0/16");
+        String subnet = subnetOf(vpc, "10.233.1.0/24");
+        String table = routeTable(vpc);
+        String association = associateRouteTable(table, subnet);
+        String otherSubnet = subnetOf(vpc, "10.233.2.0/24");
+        String otherTable = routeTable(vpc);
+        String otherAssociation = associateRouteTable(otherTable, otherSubnet);
+        String tableArn = ec2Arn("route-table/" + table);
+        String subnetArn = ec2Arn("subnet/" + subnet);
+        User user = user("res-rtb-association");
+
+        for (String denied : List.of(tableArn, subnetArn)) {
+            user.policy(allowOn(action, "*") + "," + denyOn(action, denied));
+            refused(disassociate(user, "DisassociateRouteTable", association), action);
+        }
+        for (List<String> granted : List.of(List.of(tableArn), List.of(subnetArn),
+                List.of(ec2Arn("route-table/" + otherTable), ec2Arn("subnet/" + otherSubnet)))) {
+            user.policy(allowOn(action, granted));
+            refused(disassociate(user, "DisassociateRouteTable", association), action);
+        }
+        user.policy(allowOn(action, List.of(tableArn, subnetArn)));
+        refused(disassociate(user, "DisassociateRouteTable", otherAssociation), action);
+        disassociate(user, "DisassociateRouteTable", association).statusCode(200);
+        adminEc2("DescribeRouteTables").formParam("RouteTableId.1", table).post("/").then().statusCode(200)
+                .body(not(containsString(association)));
+        adminEc2("DescribeRouteTables").formParam("RouteTableId.1", otherTable).post("/").then().statusCode(200)
+                .body(containsString(otherAssociation));
+    }
+
+    /**
+     * DisassociateVpcCidrBlock names the association alone, of an IPv4 or of an IPv6 block, and is checked on the VPC
+     * whose block it is, so a deny on that VPC holds and a grant on it is enough where one on another is not.
+     */
+    @ParameterizedTest
+    @CsvSource({"CidrBlock, 10.235.0.0/16, cidrBlockAssociation",
+            "AmazonProvidedIpv6CidrBlock, true, ipv6CidrBlockAssociation"})
+    void aVpcCidrBlockDisassociationIsCheckedOnTheVpcItIsOf(String member, String value, String answered) {
+        String action = "ec2:DisassociateVpcCidrBlock";
+        String vpc = vpcOf("10.234.0.0/16");
+        String other = vpcOf("10.236.0.0/16");
+        String association = adminEc2("AssociateVpcCidrBlock").formParam("VpcId", vpc).formParam(member, value)
+                .post("/").then().statusCode(200).extract()
+                .path("AssociateVpcCidrBlockResponse." + answered + ".associationId");
+        User user = user("res-vpc-cidr");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, ec2Arn("vpc/" + vpc)));
+        refused(disassociate(user, "DisassociateVpcCidrBlock", association), action);
+        user.policy(allowOn(action, ec2Arn("vpc/" + other)));
+        refused(disassociate(user, "DisassociateVpcCidrBlock", association), action);
+        user.policy(allowOn(action, ec2Arn("vpc/" + vpc)));
+        disassociate(user, "DisassociateVpcCidrBlock", association).statusCode(200);
+        adminEc2("DescribeVpcs").formParam("VpcId.1", vpc).post("/").then().statusCode(200)
+                .body(not(containsString(association)));
+    }
+
+    private static ValidatableResponse disassociate(User user, String operation, String association) {
+        return user.query("ec2", operation).formParam("Version", "2016-11-15").formParam("AssociationId", association)
+                .post("/").then();
+    }
+
+    /** The ARN of an EC2 {@code resource} ({@code vpc/vpc-1}) of the administrator's account. */
+    private static String ec2Arn(String resource) {
+        return "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":" + resource;
+    }
+
+    private static void tag(String id, String key, String value) {
+        adminEc2("CreateTags").formParam("ResourceId.1", id).formParam("Tag.1.Key", key).formParam("Tag.1.Value", value)
+                .post("/").then().statusCode(200);
+    }
+
+    /** A VPC of {@code cidr}, which an administrator creates, deleted after the test; its id. */
+    private String vpcOf(String cidr) {
+        String vpc = adminEc2("CreateVpc").formParam("CidrBlock", cidr).post("/").then().statusCode(200).extract()
+                .path("CreateVpcResponse.vpc.vpcId");
+        cleanup.register(() -> adminEc2("DeleteVpc").formParam("VpcId", vpc).post("/").then().statusCode(200));
+        return vpc;
+    }
+
+    /** A network interface in {@code subnet}, which an administrator creates, deleted after the test; its id. */
+    private String networkInterface(String subnet) {
+        String eni = adminEc2("CreateNetworkInterface").formParam("SubnetId", subnet).post("/").then().statusCode(200)
+                .extract().path("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
+        cleanup.register(() -> adminEc2("DeleteNetworkInterface").formParam("NetworkInterfaceId", eni).post("/").then()
+                .statusCode(200));
+        return eni;
+    }
+
+    /** An Elastic IP address, which an administrator allocates, released after the test; its allocation's id. */
+    private String elasticIp() {
+        String address = adminEc2("AllocateAddress").formParam("Domain", "vpc").post("/").then().statusCode(200)
+                .extract().path("AllocateAddressResponse.allocationId");
+        cleanup.register(() -> adminEc2("ReleaseAddress").formParam("AllocationId", address).post("/").then()
+                .statusCode(200));
+        return address;
+    }
+
+    /** The association of {@code address} with {@code eni}, which an administrator makes, ended after the test. */
+    private String associateAddress(String address, String eni) {
+        String association = adminEc2("AssociateAddress").formParam("AllocationId", address)
+                .formParam("NetworkInterfaceId", eni).post("/").then().statusCode(200).extract()
+                .path("AssociateAddressResponse.associationId");
+        cleanup.register(() -> adminEc2("DisassociateAddress").formParam("AssociationId", association).post("/").then()
+                .statusCode(200));
+        return association;
+    }
+
+    /** A route table of {@code vpc}, which an administrator creates, deleted after the test; its id. */
+    private String routeTable(String vpc) {
+        String table = adminEc2("CreateRouteTable").formParam("VpcId", vpc).post("/").then().statusCode(200).extract()
+                .path("CreateRouteTableResponse.routeTable.routeTableId");
+        cleanup.register(() -> adminEc2("DeleteRouteTable").formParam("RouteTableId", table).post("/").then()
+                .statusCode(200));
+        return table;
+    }
+
+    /** The association of {@code table} with {@code subnet}, which an administrator makes, ended after the test. */
+    private String associateRouteTable(String table, String subnet) {
+        String association = adminEc2("AssociateRouteTable").formParam("RouteTableId", table)
+                .formParam("SubnetId", subnet).post("/").then().statusCode(200).extract()
+                .path("AssociateRouteTableResponse.associationId");
+        cleanup.register(() -> adminEc2("DisassociateRouteTable").formParam("AssociationId", association).post("/")
+                .then().statusCode(200));
+        return association;
+    }
+
+    /**
      * DeleteKeyPair names its key pair by its {@code KeyName}, which its ARN ends in, or by its {@code KeyPairId}, and
      * deletes the one the id names where it gives both. It is checked on that key pair either way, so a deny on its ARN
      * holds, a grant on it is enough, and a grant on another refuses it.

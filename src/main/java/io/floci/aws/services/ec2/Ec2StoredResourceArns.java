@@ -27,7 +27,8 @@ import java.util.stream.IntStream;
 
 /**
  * Resolves EC2 names, key pair ids, attachments, and IAM instance profile and network ACL associations, the VPC a
- * request reaches through the peering connection it names, and reads the tags of the resource an ARN names.
+ * request reaches through the peering connection it names and the resources it reaches through another association,
+ * and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns {
@@ -102,10 +103,14 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * ({@code VpcPeeringConnectionId}): the connection's accepter VPC, in its own Region and account, which the VPC
      * Peering Guide's policy granting acceptance "if the VPC has the tag Purpose=Peering" reads, on {@code vpc/*} in
      * the accepting account. None for a connection the caller does not see from the Region, which the handler refuses,
-     * and for another member.
+     * and for another member. And what the association a DisassociateAddress, DisassociateRouteTable or
+     * DisassociateVpcCidrBlock request names ({@code AssociationId}) links ({@link Ec2Service#associationArns}).
      */
     @Override
     public List<String> through(String member, String value, String region) {
+        if ("AssociationId".equals(member)) {
+            return ec2.associationArns(region, value);
+        }
         if (!"VpcPeeringConnectionId".equals(member)) {
             return List.of();
         }

@@ -420,7 +420,10 @@ reference type is found by that id, with the same typed caller fallback when no 
 naming a resource the reference gives no type, whose botocore
 record holds it beside members named after types the action acts on, names those through it (`through`): a Data
 API session's `SessionData` holds its `SessionId` beside the `ClusterIdentifier` or `WorkgroupName` it runs on, and
-the reader asks the service for the ARN of the caller's resource at the other end, or else names none. A member
+the reader asks the service for the ARN of the caller's resource at the other end, or else names none. So does the
+one id of an operation naming none of the types its action acts on, of which the Service Authorization Reference
+requires none, where botocore's record of that id holds the id of one of them: EC2's DisassociateRouteTable names an
+`AssociationId`, whose `RouteTableAssociation` links a route table and a subnet or a gateway. A member
 whose botocore shape takes an alias as well as the type's ARN, named for the type with a word before it
 (`IncomingKeyIdentifier`), names a resource of the type, which its service resolves. A type named by its variables takes one no member fills from the ARN of another type the action acts
 on whose format is that variable alone, given by the one top-level ARN member named after that type: a permission
@@ -4387,6 +4390,33 @@ def prefixed_record_keys(models: dict[str, dict], operation: str) -> dict[str, l
     return _found_by_one_member(found)
 
 
+def subject_record_keys(models: dict[str, dict], operation: str) -> dict[str, list[list[str]]]:
+    """Each id field of the record a string id member of the operation's request names of what the operation is about,
+    its name past the verb, which the request does not hold, looked up by that member alone: the structure named as the
+    subject and holding the id by the same name (EC2's `Address` its `AssociationId`, for `DisassociateAddress`), or
+    named as the subject and the member together and holding the id by that name (the `RouteTableAssociation` its
+    `RouteTableAssociationId`, for `DisassociateRouteTable`'s `AssociationId`). None for a create, whose record is the
+    one it makes, or for a field two such records hold."""
+    subject = re.sub(r"^[A-Z][a-z0-9]*", "", operation)
+    if not subject or CREATING_RE.match(operation):
+        return {}
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]].get("members", {})
+        for member in (name for name, ref in request.items() if _string_id(name, ref, shapes)):
+            for record, own in ((subject, member), (subject + member.removesuffix("Id"), subject + member)):
+                shape = shapes.get(record, {})
+                fields = shape.get("members", {}) if shape.get("type") == "structure" else {}
+                if own in fields:
+                    for name in _record_links(fields, request, shapes, own):
+                        found.setdefault(name, set()).add(member)
+    return _found_by_one_member(found)
+
+
 # A request or response member holding a token, not a page's: `ConfigurationToken`, not `NextToken`.
 TOKEN_RE = re.compile(r"(?<!Next)Token$")
 
@@ -4459,6 +4489,23 @@ def with_lookup_find(resources: list[dict], types: list[str], formats: dict[str,
             continue
         added.extend({"type": kind, "fill": {}, "find": paths} for paths in keys[variables[0]])
     return resources + added
+
+
+def with_linked_types(resources: list[dict], types: list[str], formats: dict[str, str],
+                      keys: dict[str, list[list[str]]]) -> list[dict]:
+    """The resources, or, for an operation whose request names none of the types its action acts on, of which AWS
+    requires none (`requires_none`), those types named through the one member of its request that the operation looks
+    one of them up by (`subject_record_keys`, `prefixed_record_keys`, `record_lookup_keys`, `lookup_keys`): the reader
+    asks the service for those the record of that id links. EC2's `DisassociateRouteTable` acts on the route table and
+    the subnet or gateway its `AssociationId` links, `DisassociateAddress` on an Elastic IP address and a network
+    interface, and `DisassociateVpcCidrBlock` on the VPC it answers with. Unlike a required type's (`with_lookup_find`),
+    none is checked with its id open: an association links some of the types."""
+    if resources:
+        return resources
+    members = {paths[0][0] for kind in types for variable in VARIABLE_RE.findall(formats.get(kind, ""))
+               if variable not in KNOWN_VARIABLES and variable in keys
+               for paths in [keys[variable]] if len(paths) == 1 and len(paths[0]) == 1}
+    return [{"types": sorted(types), "through": members.pop()}] if len(members) == 1 else resources
 
 
 def with_type_named_members(resources: list[dict], types: list[str], formats: dict[str, str],
@@ -5849,12 +5896,16 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = with_answered_token(resources, operation, types, models)
         resources = with_answered_iterator(resources, operation, types, models)
         required = required_types(upstream["action"], types)
+        name = operation.split(":", 1)[1]
         if required:
-            name = operation.split(":", 1)[1]
             resources = with_record_through(resources, formats, record_reached(models, name, types), required)
             resources = with_lookup_find(resources, types, formats,
                                          {**prefixed_record_keys(models, name), **record_lookup_keys(models, name),
                                           **lookup_keys(models, name)}, required, operation)
+        elif requires_none(upstream["action"], types):
+            resources = with_linked_types(resources, types, formats,
+                                          {**subject_record_keys(models, name), **prefixed_record_keys(models, name),
+                                           **record_lookup_keys(models, name), **lookup_keys(models, name)})
         source = load_permission_source(namespace_of(operation))
         known = {upstream["action"]: types, **(upstream.get("actions") or {})}
         if source is not None and "permissions" in source:
@@ -6761,6 +6812,15 @@ def required_types(action: str, types: list[str]) -> set[str]:
         raise ValueError(f"{action}: the Service Authorization Reference requires {sorted(required - set(types))}, "
                          f"which the Service Reference does not give it")
     return required
+
+
+def requires_none(action: str, types: list[str]) -> bool:
+    """Whether the vendored Service Authorization Reference (`REQUIRED_TYPE_SOURCE`) lists the types of the action and
+    marks none of them required; no for an action of a namespace it is not granted."""
+    if not types or required_types(action, types):
+        return False
+    namespace, name = action.split(":", 1)
+    return bool(_REQUIRED_TYPES.get(namespace, {}).get("actions", {}).get(name))
 
 
 def scenario_types(action: str, types: list[str]) -> set[str]:

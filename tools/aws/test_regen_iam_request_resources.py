@@ -1598,6 +1598,52 @@ def test_an_id_named_beside_its_records_type_finds_the_types_that_record_links(t
     assert r.prefixed_record_keys(models, "DisassociateBare") == {}
 
 
+def test_a_record_of_what_the_operation_is_about_links_the_types_no_one_of_which_is_required(tmp_path):
+    # EC2's DisassociateAddress and DisassociateRouteTable answer nothing and name an association alone, which the
+    # `Address` holds by the same name and the `RouteTableAssociation` as its `RouteTableAssociationId`.
+    service = model({"DisassociateAddress": {"AssociationId": "String", "PublicIp": "String"},
+                     "DisassociateRouteTable": {"AssociationId": "String"},
+                     "CreateAddress": {"AssociationId": "String"},
+                     "ReleaseHost": {"AssociationId": "String"}})
+    service["shapes"].update({
+        "Address": {"type": "structure", "members": {"AllocationId": {"shape": "String"},
+                                                     "AssociationId": {"shape": "String"},
+                                                     "NetworkInterfaceId": {"shape": "String"}}},
+        "RouteTableAssociation": {"type": "structure", "members": {"RouteTableAssociationId": {"shape": "String"},
+                                                                   "RouteTableId": {"shape": "String"},
+                                                                   "SubnetId": {"shape": "String"}}},
+        "Host": {"type": "structure", "members": {"HostId": {"shape": "String"}}}})
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    address = r.subject_record_keys(models, "DisassociateAddress")
+    table = r.subject_record_keys(models, "DisassociateRouteTable")
+    assert address == {"AllocationId": [["AssociationId"]], "NetworkInterfaceId": [["AssociationId"]]}
+    assert table == {"RouteTableId": [["AssociationId"]], "SubnetId": [["AssociationId"]]}
+    # A create's record is the one it makes, and a record not holding the id is not one it names.
+    assert r.subject_record_keys(models, "CreateAddress") == {}
+    assert r.subject_record_keys(models, "ReleaseHost") == {}
+    formats = {kind: "arn:${Partition}:svc:${Region}:${Account}:" + kind + "/${" + variable + "}"
+               for kind, variable in (("elastic-ip", "AllocationId"), ("network-interface", "NetworkInterfaceId"),
+                                      ("gateway", "GatewayId"))}
+    # Every type the action acts on is reached through the association, and only those it links are answered.
+    types = ["network-interface", "elastic-ip", "gateway"]
+    through = [{"types": sorted(types), "through": "AssociationId"}]
+    assert r.with_linked_types([], types, formats, address) == through
+    # A request naming a type itself, and one two members look types up by, stay as they are read.
+    named = [{"type": "gateway", "fill": {"GatewayId": "GatewayId"}}]
+    assert r.with_linked_types(named, types, formats, address) == named
+    assert r.with_linked_types([], types, formats, {**address, "GatewayId": [["AttachmentId"]]}) == []
+    assert r.with_linked_types([], ["gateway"], formats, address) == []
+
+
+def test_only_an_action_the_vendored_reference_lists_with_no_required_type_requires_none():
+    assert r.requires_none("ec2:DisassociateAddress", ["elastic-ip", "network-interface"])
+    # One type required, no type given, and a namespace the source is not granted for.
+    assert not r.requires_none("ec2:DisassociateIamInstanceProfile", ["instance"])
+    assert not r.requires_none("ec2:DescribeInstances", [])
+    assert not r.requires_none("elasticache:CreateCacheCluster", ["cluster", "parametergroup"])
+
+
 def test_the_vendored_table_finds_what_an_association_links():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     for operation in ("ec2:DisassociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation"):
@@ -1605,6 +1651,10 @@ def test_the_vendored_table_finds_what_an_association_links():
             {"type": "instance", "fill": {}, "find": ["AssociationId"], "apis": ["ec2/2016-11-15"]}]
     assert {"type": "subnet", "fill": {}, "find": ["AssociationId"], "apis": ["ec2/2016-11-15"]} in \
         table["ec2:ReplaceNetworkAclAssociation"]["resources"]
+    # Of the types of a disassociation the Service Reference requires none, so those the association links are read.
+    for operation in ("ec2:DisassociateAddress", "ec2:DisassociateRouteTable", "ec2:DisassociateVpcCidrBlock"):
+        assert table[operation]["resources"] == [
+            {"types": table[operation]["types"], "through": "AssociationId", "apis": ["ec2/2016-11-15"]}]
 
 
 def test_the_vendored_table_checks_appconfig_requests_on_the_profile_or_run_their_route_names():

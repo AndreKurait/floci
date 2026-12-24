@@ -9719,6 +9719,83 @@ class Ec2ServiceTest {
     }
 
     /**
+     * The association of an Elastic IP address, of a route table and of a VPC's IPv4 or IPv6 block reaches what it
+     * links, held in the caller's account and the request's Region, and nothing for an id not held there.
+     */
+    @Test
+    void anAssociationReachesWhatItLinksInTheCallersAccountAndRegion() {
+        String region = "us-east-1";
+        RequestContext context = new RequestContext();
+        context.setAccountId("000000000000");
+        Ec2Service service = mockedVpcNetworkService(context, Map.of(), null);
+        String vpc = service.createVpc(region, "10.95.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(region, vpc, "10.95.1.0/24", region + "a").getSubnetId();
+        String eni = service.createNetworkInterface(region, subnet, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        String onInterface = service.allocateAddress(region).getAllocationId();
+        String interfaceAssociation = service.associateAddress(region, onInterface, null, eni, null).getAssociationId();
+        String table = service.createRouteTable(region, vpc).getRouteTableId();
+        String tableAssociation = service.associateRouteTable(region, table, subnet).getRouteTableAssociationId();
+        String ipv4 = service.associateVpcCidrBlock(region, vpc, "10.96.0.0/16").getAssociationId();
+        String ipv6 = service.associateAmazonProvidedIpv6CidrBlock(region, vpc).getAssociationId();
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service, new RegionResolver(region, "000000000000"));
+        String arns = "arn:aws:ec2:us-east-1:000000000000:";
+
+        Map<String, List<String>> linked = Map.of(
+                interfaceAssociation, List.of(arns + "elastic-ip/" + onInterface, arns + "network-interface/" + eni),
+                tableAssociation, List.of(arns + "route-table/" + table, arns + "subnet/" + subnet),
+                ipv4, List.of(arns + "vpc/" + vpc), ipv6, List.of(arns + "vpc/" + vpc));
+        linked.forEach((association, resources) -> {
+            assertEquals(resources, stored.through("AssociationId", association, region));
+            assertEquals(List.of(), stored.through("AssociationId", association, "us-west-2"));
+            context.setAccountId("111122223333");
+            assertEquals(List.of(), stored.through("AssociationId", association, region));
+            context.setAccountId("000000000000");
+        });
+        assertEquals(List.of(), stored.through("AssociationId", "eipassoc-0123456789abcdef0", region));
+        service.disassociateAddress(region, interfaceAssociation);
+        assertEquals(List.of(), stored.through("AssociationId", interfaceAssociation, region));
+    }
+
+    /** An Elastic IP address associated with an instance is on the instance's primary network interface. */
+    @Test
+    void anAddressAssociatedWithAnInstanceReachesItsPrimaryInterface() {
+        String region = "us-east-1";
+        Ec2Service service = mockModeService();
+        Instance instance = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null, List.of(), null, null,
+                List.of(), null, null).getInstances().getFirst();
+        String address = service.allocateAddress(region).getAllocationId();
+        String association = service.associateAddress(region, address, instance.getInstanceId()).getAssociationId();
+        String arns = "arn:aws:ec2:us-east-1:000000000000:";
+
+        assertEquals(List.of(arns + "elastic-ip/" + address, arns + "network-interface/"
+                        + instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId()),
+                service.associationArns(region, association));
+    }
+
+    /**
+     * A Region given no default VPC yet is given it by the call itself, so the id its CIDR block's association is
+     * given names it before then, read without making it.
+     */
+    @Test
+    void theDefaultVpcsCidrAssociationReachesItBeforeItIsMade() {
+        String region = "us-east-1";
+        Vpc seeded = mockModeService().describeVpcs(region, List.of(), Map.of()).getFirst();
+        String association = seeded.getCidrBlockAssociationSet().getFirst().getAssociationId();
+        AccountAwareStorageBackend<Vpc> vpcs = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of("ec2-vpcs.json", vpcs)));
+        List<String> reached = List.of("arn:aws:ec2:us-east-1:000000000000:vpc/" + seeded.getVpcId());
+
+        assertEquals(reached, service.associationArns(region, association));
+        assertEquals(List.of(), service.associationArns(region, "vpc-cidr-assoc-0123456789abcdef0"));
+        assertTrue(vpcs.scan(key -> true).isEmpty());
+        assertEquals(seeded.getVpcId(), service.describeVpcs(region, List.of(), Map.of()).getFirst().getVpcId());
+        assertEquals(reached, service.associationArns(region, association));
+    }
+
+    /**
      * DeleteKeyPair's {@code KeyPairId} finds the ARN of the key pair the caller holds under it in the request's
      * Region, which ends in the key pair's name, and none for an id it does not hold there.
      */

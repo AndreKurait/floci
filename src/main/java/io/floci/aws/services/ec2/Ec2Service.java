@@ -11202,6 +11202,55 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .toString());
     }
 
+    /**
+     * The ARNs of what the association {@code associationId} of an Elastic IP address, of a route table or of a VPC's
+     * CIDR block links, held in the caller's account and Region: the address and the network interface it is on, the
+     * route table and the subnet it is of (Floci records no gateway on an association), or the VPC. Each is read in
+     * place without changing it, a pre-multi-account one the default account's; none for an association it does not
+     * hold, which a disassociation leaves alone. In a Region holding no VPC yet the call is given the default VPC
+     * first ({@link #ensureDefaultResources}), so the id its CIDR block's association is given names that VPC.
+     */
+    List<String> associationArns(String region, String associationId) {
+        String account = callerAccountId();
+        List<String> linked = new ArrayList<>();
+        AccountAwareStorageBackend.readAllInAccount(addresses, account, k -> true).stream()
+                .filter(address -> region.equals(address.getRegion())
+                        && associationId.equals(address.getAssociationId()))
+                .forEach(address -> {
+                    linked.add(Ec2ResourceType.ELASTIC_IP.prefix() + address.getAllocationId());
+                    if (isSet(address.getNetworkInterfaceId())) {
+                        linked.add(Ec2ResourceType.NETWORK_INTERFACE.prefix() + address.getNetworkInterfaceId());
+                    }
+                });
+        AccountAwareStorageBackend.readAllInAccount(routeTables, account, k -> true).stream()
+                .filter(table -> region.equals(table.getRegion()))
+                .forEach(table -> table.getAssociations().stream()
+                        .filter(association -> associationId.equals(association.getRouteTableAssociationId()))
+                        .forEach(association -> {
+                            linked.add(Ec2ResourceType.ROUTE_TABLE.prefix() + table.getRouteTableId());
+                            if (isSet(association.getSubnetId())) {
+                                linked.add(Ec2ResourceType.SUBNET.prefix() + association.getSubnetId());
+                            }
+                        }));
+        linked.addAll(onLaunchNetwork(region, account, unseeded -> {
+            List<Vpc> held = AccountAwareStorageBackend.readAllInAccount(vpcs, account, k -> true).stream()
+                    .filter(vpc -> region.equals(vpc.getRegion())).toList();
+            if (unseeded && held.isEmpty()) {
+                DefaultVpcIds seeded = DefaultVpcIds.derived(region, account);
+                return associationId.equals(seeded.cidrAssociation()) ? List.of(Ec2ResourceType.VPC.prefix()
+                        + seeded.vpc()) : List.<String>of();
+            }
+            return held.stream().filter(vpc -> Stream.concat(
+                            vpc.getCidrBlockAssociationSet().stream().map(VpcCidrBlockAssociation::getAssociationId),
+                            vpc.getIpv6CidrBlockAssociationSet().stream()
+                                    .map(VpcIpv6CidrBlockAssociation::getAssociationId))
+                            .anyMatch(associationId::equals))
+                    .map(vpc -> Ec2ResourceType.VPC.prefix() + vpc.getVpcId()).toList();
+        }));
+        return linked.stream().map(resource -> AwsArnUtils.Arn.of("ec2", region, account, resource).toString())
+                .toList();
+    }
+
     /** Whether {@code inst}, of {@code region}, holds a profile through the association {@code associationId}. */
     private static boolean associatedBy(Instance inst, String region, String associationId) {
         return region.equals(inst.getRegion()) && inst.getIamInstanceProfileArn() != null
