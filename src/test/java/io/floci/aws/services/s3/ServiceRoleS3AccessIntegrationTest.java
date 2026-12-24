@@ -141,6 +141,25 @@ class ServiceRoleS3AccessIntegrationTest {
         assertEquals(key.getArn(), written.getSseKmsKeyId());
     }
 
+    /** The logs of an EMR cluster among them: what names a key is never stored under other encryption in its place. */
+    @Test
+    void nothingIsWrittenWithAKeyThatIsMissingOrDisabled() {
+        KmsKey disabled = kms.createKey(name, REGION);
+        kms.disableKey(disabled.getArn(), REGION);
+        allow("*", "*", "{}");
+        Map<String, String> refusals = Map.of(disabled.getArn(), "KMS.DisabledException",
+                disabled.getArn().replaceFirst("key/.*", "key/00000000-0000-0000-0000-000000000000"),
+                "KMS.NotFoundException", "alias/none-" + name, "KMS.NotFoundException");
+
+        refusals.forEach((key, error) -> {
+            assertEquals(error, assertThrows(AwsException.class, () -> access.write(role, REGION, name,
+                    "output/stdout.gz", FIRST, "text/plain", key)).getErrorCode());
+            assertEquals(error, assertThrows(AwsException.class, () -> access.write(role, REGION, name,
+                    "output/stdout.gz", new ByteArrayInputStream(FIRST), "text/plain", key)).getErrorCode());
+        });
+        assertEquals(List.of(), s3.listObjects(name, "output/", null, 10));
+    }
+
     /** S3 reads the key a write names by its ID in the bucket's Region, and so do the policies. */
     @Test
     void aKeyNamedByItsIdIsTheOneOfTheBucketsRegion() {

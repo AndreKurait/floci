@@ -1514,8 +1514,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   destination names, the cluster's `LogEncryptionKmsKeyId` from release 5.30.0 but not on 6.0.0, or the step's
   `EncryptionKeyArn` at its own `LogUri`. Under IAM enforcement the cluster's EC2 instance profile
   [must have permission to use `kms:GenerateDataKey`](https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-plan-debugging.html)
-  on it. Logs that cannot be written, to a bucket that does not exist or with a key that is disabled say, leave the
-  step as it ended. On a cluster that runs YARN, the logs of its
+  on it. Logs that cannot be written, to a bucket that does not exist or with a key that is missing or disabled say,
+  leave the step as it ended, and are not stored without the key: only "If a value is not provided, the logs remain
+  encrypted by AES-256" ([RunJobFlow](https://docs.aws.amazon.com/emr/latest/APIReference/API_RunJobFlow.html)). AWS
+  does not document what EMR does with such a key, so `RunJobFlow` takes it and gives it back. The page on the log
+  files has the EMR role need `kms:DescribeKey` too, but not when EMR uses it nor what follows without it, so Floci
+  does not check that permission.
+  On a cluster that runs YARN, the logs of its
   applications' containers, a cluster-mode driver's output among them, go gzipped to
   `<LogUri>/<cluster-id>/containers/<application>/<container>/` when a step ends, "Application container logs. The logs
   for each YARN application are stored in these locations", but for the `launch_container.sh` that holds a container's
