@@ -1698,10 +1698,10 @@ class IamRequestResourceEnforcementIntegrationTest {
         String second = routeTableOf(vpc);
         String internet = adminEc2("CreateInternetGateway").post("/").then().statusCode(200).extract()
                 .path("CreateInternetGatewayResponse.internetGateway.internetGatewayId");
-        attachedUntilTheEnd("InternetGateway", internet, vpc);
+        heldUntilTheEnd("InternetGateway", internet, vpc);
         String vpn = adminEc2("CreateVpnGateway").formParam("Type", "ipsec.1").post("/").then().statusCode(200)
                 .extract().path("CreateVpnGatewayResponse.vpnGateway.vpnGatewayId");
-        attachedUntilTheEnd("VpnGateway", vpn, vpc);
+        heldUntilTheEnd("VpnGateway", vpn, vpc);
         User user = user("res-gateway-table");
         String tables = ec2Arn("route-table/*");
 
@@ -1726,7 +1726,10 @@ class IamRequestResourceEnforcementIntegrationTest {
         }
     }
 
-    private void attachedUntilTheEnd(String kind, String gateway, String vpc) {
+    /** Attaches the gateway, and at the end detaches and deletes it. */
+    private void heldUntilTheEnd(String kind, String gateway, String vpc) {
+        cleanup.register(() -> adminEc2("Delete" + kind).formParam(kind + "Id", gateway).post("/").then()
+                .statusCode(200));
         toVpc("Attach" + kind, kind, gateway, vpc);
         cleanup.register(() -> toVpc("Detach" + kind, kind, gateway, vpc));
     }

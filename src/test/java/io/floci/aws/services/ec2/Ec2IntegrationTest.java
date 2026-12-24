@@ -3157,8 +3157,11 @@ class Ec2IntegrationTest {
     @Test
     @Order(52)
     void describeVpnGatewaysReturnsEmptySet() {
+        // Another class's gateway in this account stays described as deleted, as on AWS.
         given()
             .formParam("Action", "DescribeVpnGateways")
+            .formParam("Filter.1.Name", "state")
+            .formParam("Filter.1.Value.1", "available")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
