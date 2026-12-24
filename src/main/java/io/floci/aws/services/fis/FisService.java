@@ -514,6 +514,19 @@ public class FisService implements TagHandler, StoredResourceArns {
         return wrap("experimentTemplate", template);
     }
 
+    /** Puts back the definition that {@code earlier} has; the template's tags and target accounts stay. */
+    public synchronized void restoreExperimentTemplate(String region, String id, JsonNode earlier) {
+        ObjectNode template = requireTemplate(region, id);
+        for (String field : UPDATE_TEMPLATE_FIELDS) {
+            template.remove(field);
+            if (earlier.hasNonNull(field)) {
+                template.set(field, earlier.get(field).deepCopy());
+            }
+        }
+        template.put("lastUpdateTime", now());
+        putTemplate(region, id, template);
+    }
+
     public synchronized ObjectNode updateSafetyLeverState(String region, String id, JsonNode request) {
         ObjectNode input = requireRequest(request);
         requireSafetyLever(region, id);
@@ -563,6 +576,14 @@ public class FisService implements TagHandler, StoredResourceArns {
         putTargetAccountConfiguration(
                 targetAccountKey(region, experimentTemplateId, accountId), configuration);
         return wrap("targetAccountConfiguration", configuration);
+    }
+
+    /** Puts back the role and the description that {@code earlier} has. */
+    public synchronized void restoreTargetAccountConfiguration(
+            String region, String experimentTemplateId, String accountId, JsonNode earlier) {
+        requireTargetAccountConfiguration(region, experimentTemplateId, accountId);
+        putTargetAccountConfiguration(targetAccountKey(region, experimentTemplateId, accountId),
+                requireRequest(earlier));
     }
 
     @Override

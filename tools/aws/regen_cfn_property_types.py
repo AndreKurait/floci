@@ -143,6 +143,8 @@ RESOURCE_TYPES = [
     'AWS::Events::Connection',
     'AWS::Events::Rule',
     'AWS::EventsV2::ResourcePolicy',
+    'AWS::FIS::ExperimentTemplate',
+    'AWS::FIS::TargetAccountConfiguration',
     'AWS::GlobalAccelerator::Accelerator',
     'AWS::GlobalAccelerator::EndpointGroup',
     'AWS::GlobalAccelerator::Listener',

@@ -75,6 +75,7 @@ order:
   - AWS::CertificateManager
   - AWS::ACMPCA
   - AWS::Events
+  - AWS::FIS
   - AWS::EventsV2
   - AWS::Scheduler
   - AWS::MWAA
@@ -238,6 +239,7 @@ service_labels:
   AWS::ElasticBeanstalk: Elastic Beanstalk
   AWS::MemoryDB: MemoryDB
   AWS::LakeFormation: Lake Formation
+  AWS::FIS: Fault Injection Service
   AWS::RDS: RDS
   AWS::Redshift: Redshift
   AWS::RedshiftServerless: Redshift Serverless
@@ -321,6 +323,8 @@ notes:
   AWS::IdentityStore::Group: '`Ref` returns `<group ID>|<identity store ID>`; an update leaves an attribute that the template drops'
   AWS::IdentityStore::GroupMembership: '`Ref` returns `<membership ID>|<identity store ID>`'
   AWS::IdentityStore::User: '`Ref` returns the ARN; an update leaves an attribute that the template drops'
+  AWS::FIS::ExperimentTemplate: '`Ref` returns the ID; another `AccountTargeting` replaces it; a dropped `LogConfiguration` or `ExperimentReportConfiguration` stays'
+  AWS::FIS::TargetAccountConfiguration: '`Ref` returns `<ExperimentTemplateId>|<AccountId>`; its template needs `AccountTargeting: multi-account`'
   AWS::GlobalAccelerator::Accelerator: '`Ref` returns the ARN; it is disabled and then deleted; Floci routes no traffic through it and writes no flow logs'
   AWS::GlobalAccelerator::EndpointGroup: '`Ref` returns the ARN; a setting that the template drops takes its documented default; an endpoint''s `AttachmentArn` is ignored, as Floci has no cross-account attachments'
   AWS::GlobalAccelerator::Listener: '`Ref` returns the ARN'

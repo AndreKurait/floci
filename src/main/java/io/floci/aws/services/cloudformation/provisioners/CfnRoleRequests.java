@@ -126,6 +126,7 @@ final class CfnRoleRequests {
             entry("AWS::EMR::Studio", same("elasticmapreduce:CreateStudio", "ServiceRole", "UserRole")),
             entry("AWS::Events::Rule", new Roles(List.of("RoleArn", "Targets"), CfnRoleRequests::rule)),
             entry("AWS::EventsV2::Subscriber", same("events:CreateSubscriber", "InvokeConfiguration")),
+            entry("AWS::FIS::ExperimentTemplate", lower("fis:CreateExperimentTemplate", "RoleArn")),
             entry("AWS::Glue::Connection", same("glue:CreateConnection", "ConnectionInput")),
             entry("AWS::Glue::Crawler", same("glue:CreateCrawler", "Role")),
             entry("AWS::Glue::DataCatalogEncryptionSettings", same("glue:PutDataCatalogEncryptionSettings", "DataCatalogEncryptionSettings")),

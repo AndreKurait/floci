@@ -258,6 +258,8 @@ AWS::Events::Rule	EventsCfnProvisioner
 AWS::EventsV2::EventBus	EventsV2CfnProvisioner
 AWS::EventsV2::ResourcePolicy	EventsV2ResourcePolicyCfnProvisioner
 AWS::EventsV2::Subscriber	EventsV2CfnProvisioner
+AWS::FIS::ExperimentTemplate	FisCfnProvisioner
+AWS::FIS::TargetAccountConfiguration	FisCfnProvisioner
 AWS::GlobalAccelerator::Accelerator	GlobalAcceleratorCfnProvisioner
 AWS::GlobalAccelerator::EndpointGroup	GlobalAcceleratorCfnProvisioner
 AWS::GlobalAccelerator::Listener	GlobalAcceleratorCfnProvisioner

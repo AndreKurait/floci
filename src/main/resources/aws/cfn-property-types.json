@@ -94,6 +94,8 @@
     "AWS::Events::Connection": "AWS::Events::Connection",
     "AWS::Events::Rule": "AWS::Events::Rule",
     "AWS::EventsV2::ResourcePolicy": "AWS::EventsV2::ResourcePolicy",
+    "AWS::FIS::ExperimentTemplate": "AWS::FIS::ExperimentTemplate",
+    "AWS::FIS::TargetAccountConfiguration": "AWS::FIS::TargetAccountConfiguration",
     "AWS::GlobalAccelerator::Accelerator": "AWS::GlobalAccelerator::Accelerator",
     "AWS::GlobalAccelerator::EndpointGroup": "AWS::GlobalAccelerator::EndpointGroup",
     "AWS::GlobalAccelerator::Listener": "AWS::GlobalAccelerator::Listener",
@@ -10852,6 +10854,343 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "AWS::FIS::ExperimentTemplate": {
+      "type": "structure",
+      "members": {
+        "Id": "AWS::FIS::ExperimentTemplate/ExperimentTemplateId",
+        "Description": "AWS::FIS::ExperimentTemplate/ExperimentTemplateDescription",
+        "Targets": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetMap",
+        "Actions": "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionMap",
+        "StopConditions": "AWS::FIS::ExperimentTemplate/ExperimentTemplateStopConditionList",
+        "LogConfiguration": "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration",
+        "RoleArn": "AWS::FIS::ExperimentTemplate/RoleArn",
+        "Tags": "AWS::FIS::ExperimentTemplate.Tags",
+        "ExperimentOptions": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentOptions",
+        "ExperimentReportConfiguration": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration"
+      },
+      "required": [
+        "Description",
+        "StopConditions",
+        "Targets",
+        "RoleArn"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate.Tags": {
+      "type": "map",
+      "value": "AWS::FIS::ExperimentTemplate.Tags.*"
+    },
+    "AWS::FIS::ExperimentTemplate.Tags.*": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::FIS::ExperimentTemplate/ActionId": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::FIS::ExperimentTemplate/CloudWatchDashboard": {
+      "type": "structure",
+      "members": {
+        "DashboardIdentifier": "AWS::FIS::ExperimentTemplate/CloudWatchDashboard.DashboardIdentifier"
+      },
+      "required": [
+        "DashboardIdentifier"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/CloudWatchDashboard.DashboardIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateAction": {
+      "type": "structure",
+      "members": {
+        "ActionId": "AWS::FIS::ExperimentTemplate/ActionId",
+        "Description": "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemDescription",
+        "Parameters": "AWS::FIS::ExperimentTemplate/ExperimentTemplateAction.Parameters",
+        "Targets": "AWS::FIS::ExperimentTemplate/ExperimentTemplateAction.Targets",
+        "StartAfter": "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemStartAfterList"
+      },
+      "required": [
+        "ActionId"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateAction.Parameters": {
+      "type": "map",
+      "value": "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemParameter"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateAction.Targets": {
+      "type": "map",
+      "value": "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemTarget"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemDescription": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemParameter": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemStartAfter": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemStartAfterList": {
+      "type": "list",
+      "member": "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemStartAfter"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionItemTarget": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateActionMap": {
+      "type": "map",
+      "value": "AWS::FIS::ExperimentTemplate/ExperimentTemplateAction"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateDescription": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentOptions": {
+      "type": "structure",
+      "members": {
+        "AccountTargeting": "String",
+        "EmptyTargetResolutionMode": "String"
+      }
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration": {
+      "type": "structure",
+      "members": {
+        "Outputs": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs",
+        "DataSources": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.DataSources",
+        "PreExperimentDuration": "String",
+        "PostExperimentDuration": "String"
+      },
+      "required": [
+        "Outputs"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.DataSources": {
+      "type": "structure",
+      "members": {
+        "CloudWatchDashboards": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.DataSources.CloudWatchDashboards"
+      }
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.DataSources.CloudWatchDashboards": {
+      "type": "list",
+      "member": "AWS::FIS::ExperimentTemplate/CloudWatchDashboard"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs": {
+      "type": "structure",
+      "members": {
+        "ExperimentReportS3Configuration": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs.ExperimentReportS3Configuration"
+      },
+      "required": [
+        "ExperimentReportS3Configuration"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs.ExperimentReportS3Configuration": {
+      "type": "structure",
+      "members": {
+        "BucketName": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs.ExperimentReportS3Configuration.BucketName",
+        "Prefix": "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs.ExperimentReportS3Configuration.Prefix"
+      },
+      "required": [
+        "BucketName"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs.ExperimentReportS3Configuration.BucketName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateExperimentReportConfiguration.Outputs.ExperimentReportS3Configuration.Prefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateId": {
+      "type": "string"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfiguration": "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.CloudWatchLogsConfiguration",
+        "S3Configuration": "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.S3Configuration",
+        "LogSchemaVersion": "Integer"
+      },
+      "required": [
+        "LogSchemaVersion"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.CloudWatchLogsConfiguration": {
+      "type": "structure",
+      "members": {
+        "LogGroupArn": "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.CloudWatchLogsConfiguration.LogGroupArn"
+      },
+      "required": [
+        "LogGroupArn"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.CloudWatchLogsConfiguration.LogGroupArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.S3Configuration": {
+      "type": "structure",
+      "members": {
+        "BucketName": "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.S3Configuration.BucketName",
+        "Prefix": "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.S3Configuration.Prefix"
+      },
+      "required": [
+        "BucketName"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.S3Configuration.BucketName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 63
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateLogConfiguration.S3Configuration.Prefix": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 700
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateStopCondition": {
+      "type": "structure",
+      "members": {
+        "Source": "AWS::FIS::ExperimentTemplate/StopConditionSource",
+        "Value": "AWS::FIS::ExperimentTemplate/StopConditionValue"
+      },
+      "required": [
+        "Source"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateStopConditionList": {
+      "type": "list",
+      "member": "AWS::FIS::ExperimentTemplate/ExperimentTemplateStopCondition"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget": {
+      "type": "structure",
+      "members": {
+        "ResourceType": "AWS::FIS::ExperimentTemplate/ResourceType",
+        "ResourceArns": "AWS::FIS::ExperimentTemplate/ResourceArnList",
+        "ResourceTags": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.ResourceTags",
+        "Parameters": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.Parameters",
+        "Filters": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterList",
+        "SelectionMode": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetSelectionMode"
+      },
+      "required": [
+        "ResourceType",
+        "SelectionMode"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.Parameters": {
+      "type": "map",
+      "value": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.Parameters.*"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.Parameters.*": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.ResourceTags": {
+      "type": "map",
+      "value": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.ResourceTags.*"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget.ResourceTags.*": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilter": {
+      "type": "structure",
+      "members": {
+        "Path": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterPath",
+        "Values": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterValues"
+      },
+      "required": [
+        "Path",
+        "Values"
+      ]
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterList": {
+      "type": "list",
+      "member": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilter"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterPath": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterValue": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterValues": {
+      "type": "list",
+      "member": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetFilterValue"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetMap": {
+      "type": "map",
+      "value": "AWS::FIS::ExperimentTemplate/ExperimentTemplateTarget"
+    },
+    "AWS::FIS::ExperimentTemplate/ExperimentTemplateTargetSelectionMode": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::FIS::ExperimentTemplate/ResourceArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::FIS::ExperimentTemplate/ResourceArnList": {
+      "type": "list",
+      "member": "AWS::FIS::ExperimentTemplate/ResourceArn"
+    },
+    "AWS::FIS::ExperimentTemplate/ResourceType": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::FIS::ExperimentTemplate/RoleArn": {
+      "type": "string",
+      "maxLength": 1224
+    },
+    "AWS::FIS::ExperimentTemplate/StopConditionSource": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "AWS::FIS::ExperimentTemplate/StopConditionValue": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::FIS::TargetAccountConfiguration": {
+      "type": "structure",
+      "members": {
+        "ExperimentTemplateId": "AWS::FIS::TargetAccountConfiguration/TargetExperimentTemplateId",
+        "AccountId": "AWS::FIS::TargetAccountConfiguration/TargetAccountId",
+        "RoleArn": "AWS::FIS::TargetAccountConfiguration/TargetAccountRoleArn",
+        "Description": "AWS::FIS::TargetAccountConfiguration/TargetAccountConfigurationDescription"
+      },
+      "required": [
+        "ExperimentTemplateId",
+        "AccountId",
+        "RoleArn"
+      ]
+    },
+    "AWS::FIS::TargetAccountConfiguration/TargetAccountConfigurationDescription": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "AWS::FIS::TargetAccountConfiguration/TargetAccountId": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "AWS::FIS::TargetAccountConfiguration/TargetAccountRoleArn": {
+      "type": "string",
+      "maxLength": 1224
+    },
+    "AWS::FIS::TargetAccountConfiguration/TargetExperimentTemplateId": {
+      "type": "string"
     },
     "AWS::GlobalAccelerator::Accelerator": {
       "type": "structure",

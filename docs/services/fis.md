@@ -64,6 +64,10 @@ The action and target-resource catalogs let clients discover and validate AWS-de
 
 Regional, account-scoped limits mirror the default AWS FIS quotas for 500 experiment templates, 5 active experiments, 20 actions per template, 10 actions that can run in parallel, 5 stop conditions, and 40 target-account configurations per template. Quota violations use the modeled `ServiceQuotaExceededException` response.
 
+## CloudFormation
+
+A stack creates `AWS::FIS::ExperimentTemplate` and `AWS::FIS::TargetAccountConfiguration` with the checks of the API and changes them in place. As the [template page](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-fis-experimenttemplate-experimenttemplateexperimentoptions.html) says, another `AccountTargeting` replaces the template. A `LogConfiguration`, an `ExperimentReportConfiguration` or an `EmptyTargetResolutionMode` that a template drops stays, as in `UpdateExperimentTemplate`. With IAM enforcement on, the stack's caller needs `iam:PassRole` for the template's `RoleArn`, and `fis:CreateExperimentTemplate` or `fis:UpdateExperimentTemplate` on each action the template names, as for the direct calls.
+
 ## Configuration
 
 | Variable | Default | Description |

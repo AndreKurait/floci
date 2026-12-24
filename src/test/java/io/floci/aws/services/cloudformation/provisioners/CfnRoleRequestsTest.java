@@ -128,6 +128,7 @@ class CfnRoleRequestsTest {
             AWS::EMR::Studio | {"ServiceRole":"@a","UserRole":"@b"} | a b
             AWS::Events::Rule | {"RoleArn":"@a","Targets":[{"Id":"1","RoleArn":"@b"}]} | a>events b>events
             AWS::EventsV2::Subscriber | {"InvokeConfiguration":{"RoleArn":"@a"}} | a>events
+            AWS::FIS::ExperimentTemplate | {"RoleArn":"@a"} | a>fis
             AWS::Glue::Connection | {"ConnectionInput":{"ConnectionProperties":{"ROLE_ARN":"@a"}}} | a>glue
             AWS::Glue::Crawler | {"Role":"@a"} | a>glue
             AWS::Glue::DataCatalogEncryptionSettings | {"DataCatalogEncryptionSettings":{"EncryptionAtRest":{"CatalogEncryptionServiceRole":"@a"}}} | a>glue

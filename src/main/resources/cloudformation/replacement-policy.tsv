@@ -258,6 +258,8 @@ AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoptio
 AWS::EventsV2::EventBus	engine
 AWS::EventsV2::ResourcePolicy	engine
 AWS::EventsV2::Subscriber	provisioner
+AWS::FIS::ExperimentTemplate	engine
+AWS::FIS::TargetAccountConfiguration	engine
 AWS::GlobalAccelerator::Accelerator	engine
 AWS::GlobalAccelerator::EndpointGroup	engine
 AWS::GlobalAccelerator::Listener	engine

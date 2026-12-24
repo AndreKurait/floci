@@ -31,6 +31,7 @@ EventSource	ba	lambda-esm.reportBatchItemFailures	open: no AWS page says what dr
 EventSource	ba	lambda-esm.tumblingWindowInSeconds	the default is written instead of none
 FileSystem	ba	efs-lifecycle	an empty configuration is no lifecycle policy
 Firehose	ba	streams.Destinations	open: UpdateDestination keeps what a call leaves out, but no AWS page says what a stack update sends
+FisExperimentTemplate	both	fis-idempotency	the request a client token was used with, and its answer
 GlobalTable	ba	dynamodb-tables.ttl	time to live that is switched off keeps the name of its attribute
 GlueClassifier	both	classifiers.JsonClassifier.Version	an update gives a classifier its next version
 GlueCrawler	both	crawlers.Version	an update gives a crawler its next version

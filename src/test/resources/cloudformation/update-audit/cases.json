@@ -1490,6 +1490,18 @@
     "a": {"TagValues": ["kept", "dropped"]},
     "b": {"TagValues": ["kept", "added"]}
   },
+  "FisExperimentTemplate": {
+    "type": "AWS::FIS::ExperimentTemplate",
+    "a": {"Description": "a", "RoleArn": "@{RoleAArn}", "StopConditions": [{"Source": "none"}], "Targets": {"Machines": {"ResourceType": "aws:ec2:instance", "ResourceTags": {"Env": "a"}, "SelectionMode": "ALL", "Filters": [{"Path": "State.Name", "Values": ["running"]}]}}, "Actions": {"wait": {"ActionId": "aws:fis:wait", "Parameters": {"duration": "PT1M"}}, "stop": {"ActionId": "aws:ec2:stop-instances", "Description": "PT1M", "Targets": {"Instances": "Machines"}, "StartAfter": ["wait"]}}, "ExperimentOptions": {"AccountTargeting": "single-account", "EmptyTargetResolutionMode": "fail"}, "LogConfiguration": {"LogSchemaVersion": 1, "CloudWatchLogsConfiguration": {"LogGroupArn": "@{LogAArn}"}}, "ExperimentReportConfiguration": {"Outputs": {"ExperimentReportS3Configuration": {"BucketName": "report-a", "Prefix": "report-a"}}, "DataSources": {"CloudWatchDashboards": [{"DashboardIdentifier": "arn:aws:cloudwatch::000000000000:dashboard/report-a"}]}, "PreExperimentDuration": "PT5M", "PostExperimentDuration": "PT5M"}, "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"Description": "b", "RoleArn": "@{RoleBArn}", "StopConditions": [{"Source": "aws:cloudwatch:alarm", "Value": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:b"}], "Targets": {"Machines": {"ResourceType": "aws:ec2:instance", "ResourceTags": {"Env": "b"}, "SelectionMode": "ALL", "Filters": [{"Path": "State.Name", "Values": ["running"]}]}}, "Actions": {"wait": {"ActionId": "aws:fis:wait", "Parameters": {"duration": "PT2M"}}, "stop": {"ActionId": "aws:ec2:stop-instances", "Description": "PT2M", "Targets": {"Instances": "Machines"}, "StartAfter": ["wait"]}}, "ExperimentOptions": {"AccountTargeting": "single-account", "EmptyTargetResolutionMode": "skip"}, "LogConfiguration": {"LogSchemaVersion": 2, "S3Configuration": {"BucketName": "logs-b", "Prefix": "b"}}, "ExperimentReportConfiguration": {"Outputs": {"ExperimentReportS3Configuration": {"BucketName": "report-b", "Prefix": "report-b"}}, "DataSources": {"CloudWatchDashboards": [{"DashboardIdentifier": "arn:aws:cloudwatch::000000000000:dashboard/report-b"}]}, "PreExperimentDuration": "PT5M", "PostExperimentDuration": "PT5M"}, "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "FisTargetAccount": {
+    "type": "AWS::FIS::TargetAccountConfiguration",
+    "extra": {"Multi": {"Type": "AWS::FIS::ExperimentTemplate", "Properties": {"Description": "d", "RoleArn": "@{RoleAArn}", "StopConditions": [{"Source": "none"}], "Targets": {}, "Actions": {"wait": {"ActionId": "aws:fis:wait", "Parameters": {"duration": "PT1M"}}}, "ExperimentOptions": {"AccountTargeting": "multi-account"}}}},
+    "fixed": {"ExperimentTemplateId": {"Ref": "Multi"}, "AccountId": "111122223333"},
+    "a": {"RoleArn": "arn:aws:iam::111122223333:role/a", "Description": "a"},
+    "b": {"RoleArn": "arn:aws:iam::111122223333:role/b", "Description": "b"}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

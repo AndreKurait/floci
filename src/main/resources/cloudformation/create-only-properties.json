@@ -1226,6 +1226,13 @@
     "StartingPosition",
     "PointInTimeConfiguration"
   ],
+  "AWS::FIS::ExperimentTemplate": [
+    "ExperimentOptions/AccountTargeting"
+  ],
+  "AWS::FIS::TargetAccountConfiguration": [
+    "AccountId",
+    "ExperimentTemplateId"
+  ],
   "AWS::GlobalAccelerator::Accelerator": [],
   "AWS::GlobalAccelerator::EndpointGroup": [
     "EndpointGroupRegion",

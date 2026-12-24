@@ -161,6 +161,7 @@ import io.floci.aws.services.cloudformation.provisioners.EventsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EventsV2ResourcePolicyCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.FirehoseCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.FisCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlobalAcceleratorCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueCatalogCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.GlueDefinitionCfnProvisioner;
@@ -343,6 +344,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.fis.FisService;
 import io.floci.aws.services.globalaccelerator.GlobalAcceleratorService;
 import io.floci.aws.services.glue.GlueJsonHandler;
 import io.floci.aws.services.glue.GlueService;
@@ -761,6 +763,7 @@ final class CfnProvisionerFixture {
             discovered.add(new LakeFormationCfnProvisioner(
                     mock(LakeFormationService.class), mock(CfnResourceAccess.class)));
             discovered.add(new LakeFormationPermissionsCfnProvisioner(mock(LakeFormationService.class)));
+            discovered.add(new FisCfnProvisioner(mock(FisService.class)));
             discovered.add(new IdentityStoreCfnProvisioner(mock(IdentityStoreService.class),
                     mock(SsoAdminService.class), mock(CfnResourceAccess.class), mock(RegionResolver.class)));
             discovered.add(new CloudFrontKeyValueStoreCfnProvisioner(mock(CloudFrontService.class),

@@ -258,6 +258,8 @@ AWS::Events::Rule	own
 AWS::EventsV2::EventBus	own
 AWS::EventsV2::ResourcePolicy	own
 AWS::EventsV2::Subscriber	own
+AWS::FIS::ExperimentTemplate	own
+AWS::FIS::TargetAccountConfiguration	own
 AWS::GlobalAccelerator::Accelerator	own
 AWS::GlobalAccelerator::EndpointGroup	own
 AWS::GlobalAccelerator::Listener	own

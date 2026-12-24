@@ -270,7 +270,8 @@ public class CloudControlService {
     /** Types identified by several of their own properties, which the desired state already names. */
     private static final Set<String> IDENTIFIED_BY_PROPERTIES = Set.of(
             "AWS::ApiGateway::DocumentationVersion", "AWS::Athena::PreparedStatement",
-            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization", "AWS::Glue::Partition",
+            "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Config::AggregationAuthorization",
+            "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Member",
             "AWS::LakeFormation::DataLakeSettings", "AWS::LakeFormation::Permissions",
             "AWS::LakeFormation::PrincipalPermissions", "AWS::LakeFormation::Tag",
@@ -805,6 +806,8 @@ public class CloudControlService {
             case "AWS::LakeFormation::TagAssociation" -> "ResourceIdentifier";
             case "AWS::LakeFormation::Tag" -> "TagKey";
             case "AWS::LakeFormation::DataLakeSettings" -> "UniqueId";
+            case "AWS::FIS::TargetAccountConfiguration" -> "ExperimentTemplateId";
+            case "AWS::FIS::ExperimentTemplate" -> "Id";
             default -> "Id";
         };
     }
