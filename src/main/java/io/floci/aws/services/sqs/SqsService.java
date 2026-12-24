@@ -14,6 +14,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestClient;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.XmlCharacters;
@@ -1922,6 +1923,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 }
             }
 
+            BooleanSupplier clientGone = RequestClient.gone();
             while (true) {
                 long observed = polledQueue.changeVersion();
                 if (resetAdmission.isPaused() || polledQueue.isClosed()
@@ -1931,6 +1933,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     // the deleted incarnation must not consume deliveries (nor
                     // burn ApproximateReceiveCount / redrive budget) that belong
                     // to the new queue's consumers.
+                    return Collections.emptyList();
+                }
+                if (clientGone.getAsBoolean()) {
+                    // A message it took would stay in flight, seen by nobody, until its visibility timeout ends.
                     return Collections.emptyList();
                 }
                 List<Message> result = doReceiveMessage(

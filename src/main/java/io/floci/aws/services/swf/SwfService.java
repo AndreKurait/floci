@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestClient;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -37,6 +38,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -157,7 +159,7 @@ public class SwfService implements Resettable {
             signal.waiters++;
         }
         try {
-            return awaitTask(timeout, claim, signal);
+            return awaitTask(timeout, claim, RequestClient.gone(), signal);
         } finally {
             synchronized (pollSignals) {
                 if (--signal.waiters == 0) {
@@ -167,7 +169,9 @@ public class SwfService implements Resettable {
         }
     }
 
-    private <T> Optional<T> awaitTask(Duration timeout, Supplier<Optional<T>> claim, PollSignal signal) {
+    /** A poll whose client has gone takes nothing: the task is for one of the others, which every signal wakes too. */
+    private <T> Optional<T> awaitTask(Duration timeout, Supplier<Optional<T>> claim, BooleanSupplier clientGone,
+                                      PollSignal signal) {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (!Thread.currentThread().isInterrupted()) {
             long version;
@@ -176,6 +180,9 @@ public class SwfService implements Resettable {
                     return Optional.empty();
                 }
                 version = signal.version;
+            }
+            if (clientGone.getAsBoolean()) {
+                return Optional.empty();
             }
             // Claiming takes the existing domain lock. Never hold the signal monitor while
             // claiming, so a producer can persist and notify without a lock-order cycle.
