@@ -16,15 +16,20 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.net.URI;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.matchesRegex;
 import static org.hamcrest.Matchers.not;
 
-/** An AgentCore credential provider or workload identity is checked on its own ARN, by the name a request gives. */
+/**
+ * An AgentCore credential provider or workload identity is checked on its own ARN, by the name a request gives, and on
+ * the token vault or directory it is kept in.
+ */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class BedrockAgentCoreIdentityIamIntegrationTest {
@@ -57,7 +62,9 @@ class BedrockAgentCoreIdentityIamIntegrationTest {
             call(ACCOUNT, "Create" + kind, name, members).statusCode(201);
             cleanup.register(() -> call(ACCOUNT, "Delete" + kind, name, ""));
         }
-        policy(statement("Allow", "bedrock-agentcore:*", ARNS + resource + own));
+        String container = resource.substring(0, resource.indexOf("/default/")) + "/default";
+        String kept = statement("Allow", "bedrock-agentcore:*", ARNS + container);
+        policy(statement("Allow", "bedrock-agentcore:*", ARNS + resource + own) + "," + kept);
 
         refused(call(caller, "Create" + kind, other + "-new", members), resource + other + "-new");
         refused(call(caller, "Get" + kind, other, ""), resource + other);
@@ -67,6 +74,14 @@ class BedrockAgentCoreIdentityIamIntegrationTest {
         call(caller, "Get" + kind, own, "").statusCode(200);
         call(caller, "Update" + kind, own, members).statusCode(200);
 
+        for (String statements : new String[]{statement("Allow", "bedrock-agentcore:*", ARNS + resource + "*"),
+                statement("Allow", "bedrock-agentcore:*", "*") + "," + kept.replace("Allow", "Deny")}) {
+            policy(statements);
+            refused(call(caller, "Create" + kind, own + "-new", members), container);
+            refused(call(caller, "Get" + kind, own, ""), container);
+            refused(call(caller, "Update" + kind, own, members), container);
+            refused(call(caller, "Delete" + kind, own, ""), container);
+        }
         policy(statement("Allow", "bedrock-agentcore:*", "*") + ","
                 + statement("Deny", "bedrock-agentcore:Delete*", ARNS + resource + own));
         refused(call(caller, "Delete" + kind, own, ""), resource + own);
@@ -138,7 +153,8 @@ class BedrockAgentCoreIdentityIamIntegrationTest {
     }
 
     private static void refused(ValidatableResponse answer, String resource) {
-        answer.statusCode(403).body("message", containsString(ARNS + resource));
+        answer.statusCode(403).body("message", matchesRegex(".* on resource: "
+                + Pattern.quote(ARNS + resource) + " (because|with an explicit deny) .*"));
     }
 
     private ValidatableResponse call(String principal, String operation, String name, String members) {

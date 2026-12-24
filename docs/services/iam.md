@@ -3186,7 +3186,8 @@ requires in the Service Authorization Reference: Budgets' `DescribeBudgets` on `
 Center's `ListApplicationProviders` on `applicationProvider/*` and Bedrock's `ListInferenceProfiles` on both
 `application-inference-profile/*` and `inference-profile/*`, whichever type of profile it lists. A list of what is
 kept in another resource it requires is checked on that one too: AgentCore's `ListWorkloadIdentities` on
-`workload-identity-directory/default/workload-identity/*` and on `workload-identity-directory/default`. A type the
+`workload-identity-directory/default/workload-identity/*` and on `workload-identity-directory/default`. So is a
+request for one of them, as `GetWorkloadIdentity` is. A type the
 reference lists without requiring it is not one a list is checked on, as `dataset` for CloudWatch's `ListMetrics`.
 Every other request is checked on `*`, as is an operation whose action acts on no resource type or whose request names
 none, where AWS checks `*` too. `make iam-request-resources-check` re-derives the table from the pinned botocore,

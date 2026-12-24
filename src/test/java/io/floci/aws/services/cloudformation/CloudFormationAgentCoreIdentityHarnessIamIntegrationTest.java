@@ -53,6 +53,7 @@ class CloudFormationAgentCoreIdentityHarnessIamIntegrationTest extends CloudForm
     private final String agentCore = "arn:aws:bedrock-agentcore:us-east-1:" + account + ":";
     private final String key = agentCore + "token-vault/default/apikeycredentialprovider/crm";
     private final String login = agentCore + "token-vault/default/oauth2credentialprovider/idp";
+    private final String vault = agentCore + "token-vault/default";
 
     @Test
     void theProvidersAndTheHarnessFollowTheTemplate() {
@@ -91,10 +92,10 @@ class CloudFormationAgentCoreIdentityHarnessIamIntegrationTest extends CloudForm
                 .body("harness.maxIterations", equalTo(5))
                 .body("harness.systemPrompt[0].text", equalTo("Be brief."));
 
-        cfn("DeleteStack", caller(STACKS_ONLY, on(key + "x", deletes), on(login + "x", deletes),
+        cfn("DeleteStack", caller(STACKS_ONLY, on(vault, deletes), on(key + "x", deletes), on(login + "x", deletes),
                 on(arn + "x", deletes))).when().post("/").then().statusCode(200);
         assertEquals("DELETE_FAILED", terminal());
-        deleteStack(caller(STACKS_ONLY, on(key, deletes), on(login, deletes), on(arn, deletes)));
+        deleteStack(caller(STACKS_ONLY, on(vault, deletes), on(key, deletes), on(login, deletes), on(arn, deletes)));
         get("harnesses").body("harnesses", hasSize(0));
         agentCore().body("{\"name\": \"crm\"}").post("/identities/Get" + KEY).then().statusCode(404);
         agentCore().body("{\"name\": \"idp\"}").post("/identities/Get" + LOGIN).then().statusCode(404);
@@ -125,7 +126,8 @@ class CloudFormationAgentCoreIdentityHarnessIamIntegrationTest extends CloudForm
     }
 
     private Map<String, String> updater(String keyArn, String loginArn, String harnessArn) {
-        return caller(STACKS_ONLY, pass, on(keyArn, "Update" + KEY, TAGS), on(loginArn, "Update" + LOGIN, TAGS),
+        return caller(STACKS_ONLY, pass, on(vault, "Update" + KEY, "Update" + LOGIN),
+                on(keyArn, "Update" + KEY, TAGS), on(loginArn, "Update" + LOGIN, TAGS),
                 on(harnessArn, "UpdateHarness"));
     }
 

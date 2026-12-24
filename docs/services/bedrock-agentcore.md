@@ -91,7 +91,10 @@ A `DEFAULT` endpoint is created automatically with each runtime, and each runtim
 is associated with an auto-created, resolvable workload identity.
 
 With IAM enforcement on, a call on an API key or OAuth2 credential provider or on a workload identity is checked on the
-ARN of the one its `name` gives, in the `default` token vault or workload identity directory.
+ARN of the one its `name` gives and on what it is kept in, `token-vault/default` or
+`workload-identity-directory/default`: a policy has to allow both, as
+[AWS's policies for one credential provider](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/scope-credential-provider-access.html)
+do.
 
 Responses use `runtime/<agentRuntimeId>` and `runtime/<agentRuntimeId>/runtime-endpoint/<name>`,
 and requests take those forms alone, the ones AgentCore's ARN formats give: the

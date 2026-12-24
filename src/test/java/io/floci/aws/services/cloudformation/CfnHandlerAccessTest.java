@@ -101,7 +101,10 @@ class CfnHandlerAccessTest {
         assertRefused(() -> deleteCluster(on("Allow", "memorydb:DeleteCluster", arn + "other"), arn + "orders"));
     }
 
-    /** Another service's ARN identifies a credential provider, so the name its template gave says which one it is. */
+    /**
+     * Another service's ARN identifies a credential provider, so the name its template gave says which one it is. A
+     * change of the provider is asked on the token vault it is kept in too, and one of its tags is not.
+     */
     @ParameterizedTest
     @CsvSource({"ApiKeyCredentialProvider, ApiKeyCredentialProvider",
             "OAuth2CredentialProvider, Oauth2CredentialProvider"})
@@ -116,12 +119,18 @@ class CfnHandlerAccessTest {
                 JacksonConfig.jsonMapper().createObjectNode().put("Name", "crm"));
         Map.of(Work.UPDATE, "Update" + api, Work.DELETE, "Delete" + api, Work.TAG, "TagResource",
                 Work.UNTAG, "UntagResource").forEach((work, operation) -> {
-            Function<String, Optional<String>> refusal = resource -> new CfnHandlerAccess(CfnResourceAccesses.enforcing(
-                    policy(on("Allow", "bedrock-agentcore:" + operation, resource)), stored))
-                    .refusal(type, work, id, held, REGION);
+            String action = "bedrock-agentcore:" + operation;
+            Function<String, Optional<String>> refusal = statements -> new CfnHandlerAccess(
+                    CfnResourceAccesses.enforcing(policy(statements), stored)).refusal(type, work, id, held, REGION);
+            String vault = arn.substring(0, arn.indexOf("/default/")) + "/default";
+            String inVault = "," + on("Allow", action, vault);
 
-            assertEquals(Optional.empty(), refusal.apply(arn + "crm"), operation);
-            assertTrue(refusal.apply(arn + "other").orElse("").contains(arn + "crm"), operation);
+            assertEquals(Optional.empty(), refusal.apply(on("Allow", action, arn + "crm") + inVault), operation);
+            assertTrue(refusal.apply(on("Allow", action, arn + "other") + inVault).orElse("")
+                    .contains(arn + "crm"), operation);
+            Optional<String> outside = refusal.apply(on("Allow", action, arn + "crm"));
+            assertEquals(work == Work.UPDATE || work == Work.DELETE, outside.isPresent(), operation);
+            assertTrue(outside.orElse(vault + " because").contains(vault + " because"), operation);
         });
     }
 

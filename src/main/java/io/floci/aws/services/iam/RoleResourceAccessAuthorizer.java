@@ -122,6 +122,7 @@ public class RoleResourceAccessAuthorizer {
      * @param operation the operation, or null when the tables read none for the action, which leaves it all open
      * @param tags      the action tagging what the operation makes, or null when {@code action} is the operation's own;
      *                  it is then needed on the one resource the operation needs {@code action} on, if it is one
+     *                  beside what that is kept in
      * @param on        the ARN {@code action} is needed on, or null where the request names it
      * @param held      the ARNs known of the resource the request is for
      * @param known     the condition keys known of the request beside those it gives
@@ -195,6 +196,11 @@ public class RoleResourceAccessAuthorizer {
                 .filter(check -> authorizes(needed.action(), operation, check.action())
                         && check.unresolved() == null)
                 .toList();
+        if (needed.tags() != null) {
+            List<String> named = checks.stream().map(RequestChecks.Check::resource).toList();
+            checks = checks.stream().filter(check -> named.stream()
+                    .noneMatch(resource -> resource.startsWith(check.resource() + "/"))).toList();
+        }
         if (checks.isEmpty() || needed.tags() != null && checks.size() > 1) {
             checks = List.of(new RequestChecks.Check(needed.decided(), ANY_RESOURCE, Map.of()));
         }

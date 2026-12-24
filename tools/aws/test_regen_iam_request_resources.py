@@ -10843,6 +10843,35 @@ def test_a_list_acts_on_what_the_things_it_lists_are_kept_in_too():
     assert listed("token-vault") == listed("apikeycredentialprovider", "token-vaulting") == []
 
 
+def test_a_request_acts_on_what_the_thing_it_names_is_kept_in_where_its_action_requires_it():
+    vault = "arn:${Partition}:svc:${Region}:${Account}:vault/${VaultId}"
+    formats = {"vault": vault, "key": vault + "/key/${Name}", "vaulting": vault.replace("vault/", "vaulting/")}
+
+    def acts_on(row: dict, *required: str) -> list[dict]:
+        return r.with_required_container([row], formats, set(required))
+
+    key = {"type": "key", "fill": {"Name": "name"}}
+    assert acts_on(key, "key", "vault") == [key, {"type": "vault", "fill": {}}]
+    # The vault the request gives is the one the key is in.
+    placed = {"type": "key", "fill": {"Name": "name", "VaultId": "vault"}}
+    assert acts_on(placed, "key", "vault") == [placed, {"type": "vault", "fill": {"VaultId": "vault"}}]
+    # Not a type its action does not require, one the thing is not in, or one a row names.
+    assert acts_on(key, "key") == acts_on(key, "key", "vaulting") == [key]
+    both = {"types": ["key", "vault"], "arn": "ResourceArn"}
+    assert acts_on(both, "key", "vault") == [both]
+
+
+def test_the_vendored_table_checks_an_agentcore_provider_and_identity_on_what_keeps_it():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for kind, container in (("ApiKeyCredentialProvider", "token-vault"), ("Oauth2CredentialProvider", "token-vault"),
+                            ("PaymentCredentialProvider", "token-vault"),
+                            ("WorkloadIdentity", "workload-identity-directory")):
+        for verb in ("Create", "Get", "Update", "Delete"):
+            named, kept = table[f"bedrock-agentcore:{verb}{kind}"]["resources"]
+            assert (kept["type"], kept["fill"]) == (container, {}), f"{verb}{kind}"
+            assert list(named["fill"].values()) == ["name"], f"{verb}{kind}"
+
+
 def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
 

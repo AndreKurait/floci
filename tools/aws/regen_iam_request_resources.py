@@ -6445,6 +6445,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_every_required(resources, operation, formats, required,
                                     account_members(models, operation.split(":", 1)[1]),
                                     uri_labels(models, operation.split(":", 1)[1]))
+    resources = with_required_container(resources, formats, required)
     resources = with_single_values(resources, formats, single_values(models))
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
@@ -7505,6 +7506,23 @@ def with_required_made(resources: list[dict], operation: str, required: set[str]
         return resources
     named = {kind for resource in resources for kind in _kinds(resource)}
     return resources + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
+
+
+def with_required_container(resources: list[dict], formats: dict[str, str], required: set[str]) -> list[dict]:
+    """The resources, and each type the vendored Service Authorization Reference marks the action as requiring that no
+    row names and what a row names is kept in, its format going on from the type's: the call acts on both. AgentCore's
+    GetApiKeyCredentialProvider requires the `token-vault` its `apikeycredentialprovider` is in, which AWS's policies
+    for one provider allow beside it
+    (https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/scope-credential-provider-access.html)."""
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    added = []
+    for kind in sorted((required & set(formats)) - named):
+        inside = next((resource for resource in resources if "fill" in resource and "type" in resource
+                       and formats[resource["type"]].startswith(formats[kind] + "/")), None)
+        if inside is not None:
+            own = VARIABLE_RE.findall(formats[kind])
+            added.append({"type": kind, "fill": {v: path for v, path in inside["fill"].items() if v in own}})
+    return resources + added
 
 
 # A list of structures documented as defining things of a type a launch attaches: a fleet override's

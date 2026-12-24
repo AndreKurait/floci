@@ -171,9 +171,30 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(tagged(policy, "sns:CreateTopic", "sns:TagResource", "any").isPresent(), equalTo(true));
     }
 
+    /** The package a version is of is checked for its delete too, and is not what the version's tags are put on. */
+    @Test
+    void theTaggingOfWhatIsKeptInAnotherIsNeededOnThatAlone() {
+        String version = "arn:aws:iot:us-east-1:" + ACCOUNT + ":package/firmware/version/";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"iot:TagResource","Resource":"%sone"}]}""".formatted(version);
+
+        assertThat(taggedVersion(policy, "one"), equalTo(Optional.empty()));
+        assertThat(taggedVersion(policy, "two").orElseThrow(), containsString("on resource: " + version + "two"));
+    }
+
+    private Optional<String> taggedVersion(String policy, String version) {
+        return tagged(policy, "iot:DeletePackageVersion", "iot:TagResource", JacksonConfig.jsonMapper()
+                .createObjectNode().put("packageName", "firmware").put("versionName", version));
+    }
+
     private Optional<String> tagged(String policy, String create, String tagging, String name) {
-        return neededRefusal(policy, new Needed(create, create, tagging, null, List.of(), Map.of(), List.of()),
-                JacksonConfig.jsonMapper().createObjectNode().put("QueueName", name));
+        return tagged(policy, create, tagging, JacksonConfig.jsonMapper().createObjectNode().put("QueueName", name));
+    }
+
+    private Optional<String> tagged(String policy, String operation, String tagging, JsonNode body) {
+        return neededRefusal(policy, new Needed(operation, operation, tagging, null, List.of(), Map.of(), List.of()),
+                body);
     }
 
     private Optional<String> needed(String policy, String action, List<String> held) {
