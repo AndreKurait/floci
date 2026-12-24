@@ -51,7 +51,9 @@ A stack makes `AWS::LakeFormation::DataLakeSettings`, `Resource`, `Tag`, `TagAss
   `REPLACE` does not bring the earlier settings back. Settings stored without `CreateTableDefaultPermissions` hand new
   tables to Lake Formation.
 - A location that is registered already, and an LF-Tag that exists, are refused.
-- With IAM enforcement on, the stack's caller needs `iam:PassRole` for the `RoleArn` of a `Resource`.
+- With IAM enforcement on, the stack's caller needs `iam:PassRole` for the `RoleArn` of a `Resource`, and
+  `lakeformation:AddLFTagsToResource` and `lakeformation:RemoveLFTagsFromResource` for the LF-Tags a `TagAssociation`
+  puts on a resource and takes off it.
 
 ## Implementation Details
 Floci currently supports basic CRUD operations for Lake Formation resources, permissions, and tags. This state is persisted and, apart from the Redshift Spectrum enforcement below, not consulted by other data-plane emulators.

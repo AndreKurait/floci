@@ -41,6 +41,8 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String LOCATION = "AWS::LakeFormation::Resource";
     private static final String TAG = "AWS::LakeFormation::Tag";
     private static final String ASSOCIATION = "AWS::LakeFormation::TagAssociation";
+    private static final String ADD_TAGS = "lakeformation:AddLFTagsToResource";
+    private static final String REMOVE_TAGS = "lakeformation:RemoveLFTagsFromResource";
     /** What the stack added to the account's settings, which is what its delete takes off again. */
     private static final String ADDED_ATTR = "__FlociLakeFormationAdded";
     private static final String BEFORE_UPDATE_ATTR = "__FlociLakeFormationAddedBefore";
@@ -250,12 +252,17 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
         String id = LakeFormationIds.association(resource, keys);
         if (ctx.isUpdate() && sameResource(ctx.priorPhysicalId(), id)) {
             List<String> dropped = keys(ctx.priorPhysicalId()).stream().filter(key -> !keys.contains(key)).toList();
+            ctx.requireCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
+            if (!dropped.isEmpty()) {
+                ctx.requireCall(r, REMOVE_TAGS, MAPPER.valueToTree(removing(id, associated(id, dropped, region))));
+            }
             r.setPhysicalId(id);
             takeOver(r, null, Map.of(), ctx, () -> {
                 removeTags(id, dropped, region);
                 addTags(id, tags, region);
             });
         } else {
+            ctx.requireCall(r, ADD_TAGS, MAPPER.valueToTree(adding(id, tags)));
             addTags(id, tags, region);
             r.setPhysicalId(id);
         }
@@ -276,21 +283,33 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
         return MAPPER.convertValue(LakeFormationIds.parts(physicalId).path(0), Resource.class);
     }
 
-    private void addTags(String physicalId, List<LFTagPair> tags, String region) {
+    private static AddLFTagsToResourceRequest adding(String physicalId, List<LFTagPair> tags) {
         AddLFTagsToResourceRequest request = new AddLFTagsToResourceRequest();
         request.setResource(tagged(physicalId));
         request.setLfTags(new ArrayList<>(tags));
-        lakeFormation.addLFTagsToResource(region, request);
+        return request;
+    }
+
+    private static RemoveLFTagsFromResourceRequest removing(String physicalId, List<LFTagPair> tags) {
+        RemoveLFTagsFromResourceRequest request = new RemoveLFTagsFromResourceRequest();
+        request.setResource(tagged(physicalId));
+        request.setLfTags(tags);
+        return request;
+    }
+
+    private List<LFTagPair> associated(String physicalId, List<String> keys, String region) {
+        return lakeFormation.resourceLFTags(region, null, tagged(physicalId)).stream()
+                .filter(tag -> keys.contains(tag.getTagKey())).toList();
+    }
+
+    private void addTags(String physicalId, List<LFTagPair> tags, String region) {
+        lakeFormation.addLFTagsToResource(region, adding(physicalId, tags));
     }
 
     private void removeTags(String physicalId, List<String> keys, String region) {
-        List<LFTagPair> held = lakeFormation.resourceLFTags(region, null, tagged(physicalId)).stream()
-                .filter(tag -> keys.contains(tag.getTagKey())).toList();
+        List<LFTagPair> held = associated(physicalId, keys, region);
         if (!held.isEmpty()) {
-            RemoveLFTagsFromResourceRequest request = new RemoveLFTagsFromResourceRequest();
-            request.setResource(tagged(physicalId));
-            request.setLfTags(held);
-            lakeFormation.removeLFTagsFromResource(region, request);
+            lakeFormation.removeLFTagsFromResource(region, removing(physicalId, held));
         }
     }
 
@@ -382,7 +401,11 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
                     request.setTagKey(JsonNodes.asText(parts.path(0)));
                     lakeFormation.deleteLFTag(region, request);
                 }
-                case ASSOCIATION -> removeTags(physicalId, keys(physicalId), region);
+                case ASSOCIATION -> {
+                    access.require(REMOVE_TAGS, MAPPER.valueToTree(removing(physicalId,
+                            associated(physicalId, keys(physicalId), region))), region);
+                    removeTags(physicalId, keys(physicalId), region);
+                }
                 default -> {
                     // The account's settings are not the stack's to delete: deleteOwned takes off what it added.
                 }
