@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_iam_tagging_api_actions.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "retrieved": "2026-12-21", "inputs": ["src/main/resources/aws/iam-request-resources.json", "tools/aws/sources/tagging-api-permissions.json", "src/main/resources/aws/rest-routes.json", "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/sources/service-authorization-tagging-actions.json", "tools/aws/sources/tagging-api-exceptions.json"], "note": "Each type's tag and untag candidates, any one of which will do, the actions it also needs, every one, and the request-tag keys each action takes. make iam-tagging-api-actions-verify checks every entry against AWS."},
+  "_source": {"generator": "tools/aws/regen_iam_tagging_api_actions.py", "reference": "https://servicereference.us-east-1.amazonaws.com/", "retrieved": "2026-12-24", "inputs": ["src/main/resources/aws/iam-request-resources.json", "tools/aws/sources/tagging-api-permissions.json", "src/main/resources/aws/rest-routes.json", "src/main/resources/aws/iam-tag-on-create.json", "tools/aws/sources/service-authorization-tagging-actions.json", "tools/aws/sources/tagging-api-exceptions.json"], "note": "Each type's tag and untag candidates, any one of which will do, the actions it also needs, every one, and the request-tag keys each action takes. make iam-tagging-api-actions-verify checks every entry against AWS."},
   "namespaces": {
     "access-analyzer": {
       "Analyzer": {"tag": ["access-analyzer:TagResource"], "untag": ["access-analyzer:UntagResource"], "requestKeys": {"access-analyzer:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "access-analyzer:UntagResource": ["aws:TagKeys"]}}
@@ -60,6 +60,9 @@
       "session": {"tag": ["athena:TagResource"], "untag": ["athena:UntagResource"], "requestKeys": {"athena:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "athena:UntagResource": ["aws:TagKeys"]}},
       "system-table": {"tag": ["athena:TagResource"], "untag": ["athena:UntagResource"], "requestKeys": {"athena:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "athena:UntagResource": ["aws:TagKeys"]}},
       "workgroup": {"tag": ["athena:TagResource"], "untag": ["athena:UntagResource"], "requestKeys": {"athena:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "athena:UntagResource": ["aws:TagKeys"]}}
+    },
+    "autoscaling": {
+      "autoScalingGroup": {"tag": ["autoscaling:CreateOrUpdateTags"], "untag": ["autoscaling:DeleteTags"], "requestKeys": {"autoscaling:CreateOrUpdateTags": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "autoscaling:DeleteTags": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}}
     },
     "aws-marketplace": {
       "Assessment": {"tag": ["aws-marketplace:TagResource"], "untag": ["aws-marketplace:UntagResource"], "requestKeys": {"aws-marketplace:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "aws-marketplace:UntagResource": ["aws:TagKeys"]}},
@@ -258,6 +261,8 @@
     },
     "connect": {
       "agent-status": {"tag": ["connect:TagResource"], "untag": ["connect:UntagResource"], "requestKeys": {"connect:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "connect:UntagResource": ["aws:TagKeys"]}},
+      "analytics-dashboard": {"tag": ["connect:TagResource"], "untag": ["connect:UntagResource"], "requestKeys": {"connect:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "connect:UntagResource": ["aws:TagKeys"]}},
+      "analytics-widget": {"tag": ["connect:TagResource"], "untag": ["connect:UntagResource"], "requestKeys": {"connect:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "connect:UntagResource": ["aws:TagKeys"]}},
       "contact-evaluation": {"tag": ["connect:TagResource"], "untag": ["connect:UntagResource"], "requestKeys": {"connect:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "connect:UntagResource": ["aws:TagKeys"]}},
       "contact-flow": {"tag": ["connect:TagResource"], "untag": ["connect:UntagResource"], "requestKeys": {"connect:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "connect:UntagResource": ["aws:TagKeys"]}},
       "contact-flow-module": {"tag": ["connect:TagResource"], "untag": ["connect:UntagResource"], "requestKeys": {"connect:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "connect:UntagResource": ["aws:TagKeys"]}},

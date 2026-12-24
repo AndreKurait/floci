@@ -89,6 +89,12 @@ acts on its connection type and the catalog, and its tags go on `connection/<Con
 service mints, which no request names, stays open there as in every resource a create makes: EFS's
 `CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`.
 
+A type whose format names its last variable by its own label, after an id its service mints, is named by the request
+member of that label alone, its id left for its service to find: Auto Scaling's
+`autoScalingGroup:${GroupId}:autoScalingGroupName/${GroupFriendlyName}` by `AutoScalingGroupName`. A request that need
+not give that member also names it by a list's field documented as its name (`Tags[].ResourceId`), or through a member
+whose botocore record says which one it is in (`InstanceId`, `with_labelled_records`).
+
 A type of no variables of its own, the account's one (Glue's `catalog`), is named by every request, so it is no
 alternative to the unnamed type a create makes: `CreateDatabase` is checked on it and on the database its
 `DatabaseInput.Name` names. One whose format lies within another type's the action acts on is not the account's one
@@ -1150,10 +1156,6 @@ _REST = ("REST: its requests name their resources in the path, which RequestReso
 
 # Namespaces Floci serves whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
-    "autoscaling": "not read yet: a group's ARN, `autoScalingGroup:${GroupId}:autoScalingGroupName/${GroupFriendlyName}`, "
-                   "carries an id Auto Scaling mints before its name, and no rule fills `GroupFriendlyName` from the "
-                   "`AutoScalingGroupName` its requests give, the format's own label before it, while the rule naming a "
-                   "variable after the type fills `GroupId` from `PlacementGroup`",
     "cloudhsm": "not read yet: its ARN formats end in ${CloudHsmClusterInstanceName} and "
                 "${CloudHsmBackupInstanceName}, names, while its requests give ClusterId and BackupId, ids, which the "
                 "rules do not fill a name from, so nearly every operation's resource would be left open",
@@ -4861,7 +4863,16 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
         slot = ACCOUNT_SLOT_RE.match(formats[kind])
         in_slot = slot.group(1) if slot else None
         fill: dict[str, str] = {}
-        for variable in sorted(variables, key=lambda v: (v == in_slot, kind_of(v) == "", v)):
+        labelled = labelled_name(formats[kind])
+        if labelled is not None:
+            # The member the format names its last variable by gives it, and what is before it is an id the service mints.
+            variable, label = labelled
+            choice = next((member for member in sorted(names) if member.lower() == label), None)
+            if choice is not None:
+                fill[variable] = used[kind] = choice
+            variables = [variable]
+        unlabelled = variables if labelled is None else []
+        for variable in sorted(unlabelled, key=lambda v: (v == in_slot, kind_of(v) == "", v)):
             # Reserve a top-level member, a string or a list, naming a more qualified variable for that type. A
             # cluster parameter group cannot also fill the instance parameter group's shorter ParameterGroupName
             # variable, nor RunInstances' `SecurityGroups`, a security group's, a resource group's `GroupName`.
@@ -4921,6 +4932,68 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     specs = [{"types": kinds, "arn": arns[member]} for member, kinds in sorted(by_arn.items())]
     return specs + [{"type": kind, "fill": dict(sorted(filled[kind].items()))} for kind in types if kind in kept] + \
         also_filled(types, members, filled, kept, used, aliased or set(), shapes)
+
+
+# The end of an ARN format that names its last variable by the request member giving it, after an id of its own:
+# `autoScalingGroup:${GroupId}:autoScalingGroupName/${GroupFriendlyName}`.
+LABELLED_NAME_RE = re.compile(r"\$\{\w+}:(?P<label>[A-Za-z]+Name)/\$\{(?P<variable>\w+)}$")
+
+
+def labelled_name(arn_format: str) -> tuple[str, str] | None:
+    """The last variable of an ARN format naming it by its own label (`LABELLED_NAME_RE`), and that label in lower
+    case: `GroupFriendlyName` and `autoscalinggroupname`; None for any other format."""
+    match = LABELLED_NAME_RE.search(arn_format)
+    return (match.group("variable"), match.group("label").lower()) if match else None
+
+
+def with_labelled_records(resources: list[dict], types: list[str], formats: dict[str, str],
+                          models: dict[str, dict], operation: str) -> list[dict]:
+    """The resources and, for each type whose format names its last variable by its own label (`labelled_name`), what
+    else of the request names one, where it does not require the member of that label:
+
+    - each field of a list's structures documented as the type's name, for a request without that member: Auto
+      Scaling's `Tags[].ResourceId`, "The name of the Auto Scaling group";
+    - a string member whose record, a structure named with the member's own word that holds the member and the label's
+      beside it, says which one it is in: `SetInstanceHealth`'s `InstanceId`, by `AutoScalingInstanceDetails`, and
+      `DeletePolicy`'s `PolicyName`, by `ScalingPolicy`. The reader asks the service (`through`): an id beside the
+      member of the label where the request gives it too, as the operation may act by either, and a name, which another
+      of the type may give to its own, only where the request leaves that member out."""
+    found = list(resources)
+    for kind in types:
+        labelled = labelled_name(formats.get(kind, ""))
+        if labelled is None:
+            continue
+        variable, label = labelled
+        for model in models.values():
+            spec = model["operations"].get(operation)
+            if spec is None or "input" not in spec or _reading(model) != "all":
+                continue
+            shapes = model["shapes"]
+            request = shapes[spec["input"]["shape"]]
+            own = next((member for member in request.get("members", {}) if member.lower() == label), None)
+            if own in request.get("required", []):
+                # The one it names there, not one another thing of its request is in: a launch configuration made from
+                # an instance is not the one the instance was launched by.
+                found = [row for row in found if row.get("types") != [kind] or "through" not in row]
+                continue
+            rows = []
+            for member, ref in request.get("members", {}).items():
+                held = shapes[ref["shape"]]
+                if own is None and held.get("type") == "list":
+                    rows += [{"type": kind, "fill": {variable: f"{member}[].{field}"}}
+                             for field, said in shapes[held["member"]["shape"]].get("members", {}).items()
+                             if doc_names(_lead(said.get("documentation")), kind, formats)]
+                elif held.get("type") == "string" and member != own and stem(member) and any(
+                        shape.get("type") == "structure" and stem(member) in name.lower()
+                        and member in shape.get("members", {})
+                        and any(field.lower() == label for field in shape["members"])
+                        for name, shape in shapes.items()):
+                    rows.append({"types": [kind], "through": member}
+                                | ({"when": {own: [None]}} if own and kind_of(member) == "name" else {}))
+            found = [row for row in found if row.get("types") != [kind] or row.get("through") not in {
+                new["through"] for new in rows if "when" in new}]
+            found += [row for row in rows if row not in found]
+    return found
 
 
 RESOURCE_PART_RE = re.compile(r"^arn:\$\{Partition}:[^:]*:[^:]*:[^:]*:([A-Za-z][A-Za-z0-9-]*)(.*)$")
@@ -8863,6 +8936,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_nested_type_selectors(resources, types, formats, nested_type_selectors(models, name, types))
     resources = with_change_lists(resources, types, formats, members)
     resources = with_type_named_members(resources, types, formats, members, stem(SUBJECT_RE.sub("", name)))
+    resources = with_labelled_records(resources, types, formats, models, name)
     resources = with_arn_of(resources, formats, name_or_arn_members(models, name),
                             documented_name_or_arn_members(models, name))
     resources = with_named_arn_parent(resources, models, name)

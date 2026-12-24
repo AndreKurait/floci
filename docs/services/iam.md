@@ -2918,7 +2918,7 @@ A request is checked against the resources it names. For S3, DynamoDB, SSM, KMS,
 Secrets Manager, Elastic Load Balancing, ECR,
 Step Functions, EventBridge, EventBridge Scheduler, Amazon Cognito user pools and identity pools, Amazon Data Firehose, Cloud
 Map, ACM, CodePipeline, CodeBuild, Amazon Managed Service for Apache Flink (Kinesis Data Analytics v2),
-Application Auto Scaling, AWS Budgets, Cost and Usage Reports, Service Quotas, Amazon Textract, Amazon Translate, Amazon Athena,
+Amazon EC2 Auto Scaling, Application Auto Scaling, AWS Budgets, Cost and Usage Reports, Service Quotas, Amazon Textract, Amazon Translate, Amazon Athena,
 AWS Data Exports, AWS Pricing Calculator, Cost Explorer, CloudTrail, Global Accelerator, Amazon
 Timestream for InfluxDB, Amazon Redshift, the Amazon Redshift Data API, AWS Payment Cryptography, AWS DataSync, Amazon EMR,
 Amazon Rekognition, IAM Identity Center, Amazon Inspector, Amazon Macie, AWS Fault Injection Service, AWS Resource
@@ -3056,7 +3056,11 @@ so one entry for a bus the caller may not publish to refuses the whole request, 
 User Guide gives it for every entry. A connection or an API destination, whose ARN
 EventBridge follows with an id it mints after the name, `connection/<name>/<id>`, is checked on
 the ARN it is stored under when the request names it, and on `connection/<name>/*` when there is
-none yet, as for its create. An Application Auto Scaling scalable target, whose ARN ends in the id
+none yet, as for its create. An Auto Scaling group or launch configuration, whose ARN carries an id Auto Scaling
+mints before the name, `autoScalingGroup:<id>:autoScalingGroupName/<name>`, is checked the same way, with `*` for the
+id while there is none; `SetInstanceHealth` and `TerminateInstanceInAutoScalingGroup` are checked on the group the
+instance is in, `CreateOrUpdateTags` and `DeleteTags` on each group their tags name, and `DeletePolicy` naming a
+policy without its group on each group with that policy. An Application Auto Scaling scalable target, whose ARN ends in the id
 Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
 on `scalable-target/*` when there is none yet, as for a `RegisterScalableTarget` registering a new one;

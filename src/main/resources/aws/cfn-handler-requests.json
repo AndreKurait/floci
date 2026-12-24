@@ -3151,75 +3151,157 @@
       "needs": {
         "create": [
           {
-            "action": "autoscaling:CreateAutoScalingGroup"
+            "action": "autoscaling:CreateAutoScalingGroup",
+            "call": "autoscaling:CreateAutoScalingGroup",
+            "members": {
+              "TargetGroupARNs[]": "TargetGroupARNs",
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            },
+            "requestTags": true
           }
         ],
         "update": [
           {
-            "action": "autoscaling:UpdateAutoScalingGroup"
+            "action": "autoscaling:UpdateAutoScalingGroup",
+            "call": "autoscaling:UpdateAutoScalingGroup",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:EnableMetricsCollection"
+            "action": "autoscaling:EnableMetricsCollection",
+            "call": "autoscaling:EnableMetricsCollection",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:DisableMetricsCollection"
+            "action": "autoscaling:DisableMetricsCollection",
+            "call": "autoscaling:DisableMetricsCollection",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:PutNotificationConfiguration"
+            "action": "autoscaling:PutNotificationConfiguration",
+            "call": "autoscaling:PutNotificationConfiguration",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:DeleteNotificationConfiguration"
+            "action": "autoscaling:DeleteNotificationConfiguration",
+            "call": "autoscaling:DeleteNotificationConfiguration",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:DetachLoadBalancerTargetGroups"
+            "action": "autoscaling:DetachLoadBalancerTargetGroups",
+            "call": "autoscaling:DetachLoadBalancerTargetGroups",
+            "members": {
+              "TargetGroupARNs[]": "TargetGroupARNs",
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:AttachLoadBalancerTargetGroups"
+            "action": "autoscaling:AttachLoadBalancerTargetGroups",
+            "call": "autoscaling:AttachLoadBalancerTargetGroups",
+            "members": {
+              "TargetGroupARNs[]": "TargetGroupARNs",
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:AttachLoadBalancers"
+            "action": "autoscaling:AttachLoadBalancers",
+            "call": "autoscaling:AttachLoadBalancers",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:DetachLoadBalancers"
+            "action": "autoscaling:DetachLoadBalancers",
+            "call": "autoscaling:DetachLoadBalancers",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:AttachTrafficSources"
+            "action": "autoscaling:AttachTrafficSources",
+            "call": "autoscaling:AttachTrafficSources",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:DetachTrafficSources"
+            "action": "autoscaling:DetachTrafficSources",
+            "call": "autoscaling:DetachTrafficSources",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:DeleteLifecycleHook"
+            "action": "autoscaling:DeleteLifecycleHook",
+            "call": "autoscaling:DeleteLifecycleHook",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:PutLifecycleHook"
+            "action": "autoscaling:PutLifecycleHook",
+            "call": "autoscaling:PutLifecycleHook",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:StartInstanceRefresh"
+            "action": "autoscaling:StartInstanceRefresh",
+            "call": "autoscaling:StartInstanceRefresh",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:CancelInstanceRefresh"
+            "action": "autoscaling:CancelInstanceRefresh",
+            "call": "autoscaling:CancelInstanceRefresh",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:SuspendProcesses"
+            "action": "autoscaling:SuspendProcesses",
+            "call": "autoscaling:SuspendProcesses",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           },
           {
-            "action": "autoscaling:ResumeProcesses"
+            "action": "autoscaling:ResumeProcesses",
+            "call": "autoscaling:ResumeProcesses",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "delete": [
           {
-            "action": "autoscaling:DeleteAutoScalingGroup"
+            "action": "autoscaling:DeleteAutoScalingGroup",
+            "call": "autoscaling:DeleteAutoScalingGroup",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "tag": [
           {
-            "action": "autoscaling:CreateOrUpdateTags"
+            "action": "autoscaling:CreateOrUpdateTags",
+            "call": "autoscaling:CreateOrUpdateTags"
           }
         ],
         "untag": [
           {
-            "action": "autoscaling:DeleteTags"
+            "action": "autoscaling:DeleteTags",
+            "call": "autoscaling:DeleteTags"
           }
         ]
       },
@@ -3266,94 +3348,168 @@
         "MetricsCollection": {
           "create": [
             {
-              "action": "autoscaling:EnableMetricsCollection"
+              "action": "autoscaling:EnableMetricsCollection",
+              "call": "autoscaling:EnableMetricsCollection",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "give": [
             {
-              "action": "autoscaling:EnableMetricsCollection"
+              "action": "autoscaling:EnableMetricsCollection",
+              "call": "autoscaling:EnableMetricsCollection",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "take": [
             {
-              "action": "autoscaling:DisableMetricsCollection"
+              "action": "autoscaling:DisableMetricsCollection",
+              "call": "autoscaling:DisableMetricsCollection",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ]
         },
         "NotificationConfigurations": {
           "create": [
             {
-              "action": "autoscaling:PutNotificationConfiguration"
+              "action": "autoscaling:PutNotificationConfiguration",
+              "call": "autoscaling:PutNotificationConfiguration",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "give": [
             {
-              "action": "autoscaling:PutNotificationConfiguration"
+              "action": "autoscaling:PutNotificationConfiguration",
+              "call": "autoscaling:PutNotificationConfiguration",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "take": [
             {
-              "action": "autoscaling:DeleteNotificationConfiguration"
+              "action": "autoscaling:DeleteNotificationConfiguration",
+              "call": "autoscaling:DeleteNotificationConfiguration",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ]
         },
         "TargetGroupARNs": {
           "take": [
             {
-              "action": "autoscaling:DetachLoadBalancerTargetGroups"
+              "action": "autoscaling:DetachLoadBalancerTargetGroups",
+              "call": "autoscaling:DetachLoadBalancerTargetGroups",
+              "members": {
+                "TargetGroupARNs[]": "TargetGroupARNs",
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             },
             {
-              "action": "autoscaling:DetachTrafficSources"
+              "action": "autoscaling:DetachTrafficSources",
+              "call": "autoscaling:DetachTrafficSources",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "give": [
             {
-              "action": "autoscaling:AttachLoadBalancerTargetGroups"
+              "action": "autoscaling:AttachLoadBalancerTargetGroups",
+              "call": "autoscaling:AttachLoadBalancerTargetGroups",
+              "members": {
+                "TargetGroupARNs[]": "TargetGroupARNs",
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             },
             {
-              "action": "autoscaling:AttachTrafficSources"
+              "action": "autoscaling:AttachTrafficSources",
+              "call": "autoscaling:AttachTrafficSources",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ]
         },
         "LoadBalancerNames": {
           "give": [
             {
-              "action": "autoscaling:AttachLoadBalancers"
+              "action": "autoscaling:AttachLoadBalancers",
+              "call": "autoscaling:AttachLoadBalancers",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             },
             {
-              "action": "autoscaling:AttachTrafficSources"
+              "action": "autoscaling:AttachTrafficSources",
+              "call": "autoscaling:AttachTrafficSources",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "take": [
             {
-              "action": "autoscaling:DetachLoadBalancers"
+              "action": "autoscaling:DetachLoadBalancers",
+              "call": "autoscaling:DetachLoadBalancers",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             },
             {
-              "action": "autoscaling:DetachTrafficSources"
+              "action": "autoscaling:DetachTrafficSources",
+              "call": "autoscaling:DetachTrafficSources",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ]
         },
         "TrafficSources": {
           "give": [
             {
-              "action": "autoscaling:AttachTrafficSources"
+              "action": "autoscaling:AttachTrafficSources",
+              "call": "autoscaling:AttachTrafficSources",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "take": [
             {
-              "action": "autoscaling:DetachTrafficSources"
+              "action": "autoscaling:DetachTrafficSources",
+              "call": "autoscaling:DetachTrafficSources",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ]
         },
         "LifecycleHookSpecificationList": {
           "take": [
             {
-              "action": "autoscaling:DeleteLifecycleHook"
+              "action": "autoscaling:DeleteLifecycleHook",
+              "call": "autoscaling:DeleteLifecycleHook",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ],
           "give": [
             {
-              "action": "autoscaling:PutLifecycleHook"
+              "action": "autoscaling:PutLifecycleHook",
+              "call": "autoscaling:PutLifecycleHook",
+              "members": {
+                "AutoScalingGroupName": "AutoScalingGroupName"
+              }
             }
           ]
         }
@@ -3366,12 +3522,20 @@
       "needs": {
         "create": [
           {
-            "action": "autoscaling:CreateLaunchConfiguration"
+            "action": "autoscaling:CreateLaunchConfiguration",
+            "call": "autoscaling:CreateLaunchConfiguration",
+            "members": {
+              "LaunchConfigurationName": "LaunchConfigurationName"
+            }
           }
         ],
         "delete": [
           {
-            "action": "autoscaling:DeleteLaunchConfiguration"
+            "action": "autoscaling:DeleteLaunchConfiguration",
+            "call": "autoscaling:DeleteLaunchConfiguration",
+            "members": {
+              "LaunchConfigurationName": "LaunchConfigurationName"
+            }
           }
         ]
       }
@@ -3384,17 +3548,31 @@
       "needs": {
         "create": [
           {
-            "action": "autoscaling:PutLifecycleHook"
+            "action": "autoscaling:PutLifecycleHook",
+            "call": "autoscaling:PutLifecycleHook",
+            "members": {
+              "NotificationTargetARN": "NotificationTargetARN",
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "update": [
           {
-            "action": "autoscaling:PutLifecycleHook"
+            "action": "autoscaling:PutLifecycleHook",
+            "call": "autoscaling:PutLifecycleHook",
+            "members": {
+              "NotificationTargetARN": "NotificationTargetARN",
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "delete": [
           {
-            "action": "autoscaling:DeleteLifecycleHook"
+            "action": "autoscaling:DeleteLifecycleHook",
+            "call": "autoscaling:DeleteLifecycleHook",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ]
       }
@@ -3406,17 +3584,29 @@
       "needs": {
         "create": [
           {
-            "action": "autoscaling:PutScalingPolicy"
+            "action": "autoscaling:PutScalingPolicy",
+            "call": "autoscaling:PutScalingPolicy",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "update": [
           {
-            "action": "autoscaling:PutScalingPolicy"
+            "action": "autoscaling:PutScalingPolicy",
+            "call": "autoscaling:PutScalingPolicy",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "delete": [
           {
-            "action": "autoscaling:DeletePolicy"
+            "action": "autoscaling:DeletePolicy",
+            "call": "autoscaling:DeletePolicy",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ]
       }
@@ -3429,17 +3619,29 @@
       "needs": {
         "create": [
           {
-            "action": "autoscaling:PutScheduledUpdateGroupAction"
+            "action": "autoscaling:PutScheduledUpdateGroupAction",
+            "call": "autoscaling:PutScheduledUpdateGroupAction",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "update": [
           {
-            "action": "autoscaling:PutScheduledUpdateGroupAction"
+            "action": "autoscaling:PutScheduledUpdateGroupAction",
+            "call": "autoscaling:PutScheduledUpdateGroupAction",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "delete": [
           {
-            "action": "autoscaling:DeleteScheduledAction"
+            "action": "autoscaling:DeleteScheduledAction",
+            "call": "autoscaling:DeleteScheduledAction",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ]
       }
@@ -3451,17 +3653,29 @@
       "needs": {
         "create": [
           {
-            "action": "autoscaling:PutWarmPool"
+            "action": "autoscaling:PutWarmPool",
+            "call": "autoscaling:PutWarmPool",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "update": [
           {
-            "action": "autoscaling:PutWarmPool"
+            "action": "autoscaling:PutWarmPool",
+            "call": "autoscaling:PutWarmPool",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ],
         "delete": [
           {
-            "action": "autoscaling:DeleteWarmPool"
+            "action": "autoscaling:DeleteWarmPool",
+            "call": "autoscaling:DeleteWarmPool",
+            "members": {
+              "AutoScalingGroupName": "AutoScalingGroupName"
+            }
           }
         ]
       }

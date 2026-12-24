@@ -1568,7 +1568,7 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /** The group of {@code region} that holds {@code instanceId} as a member, if any. */
-    private Optional<AutoScalingGroup> groupHoldingInstance(String region, String instanceId) {
+    Optional<AutoScalingGroup> groupHoldingInstance(String region, String instanceId) {
         return groups.values().stream()
                 .filter(Objects::nonNull)
                 .filter(group -> region.equals(group.getRegion()) && containsInstance(group, instanceId))
@@ -2963,7 +2963,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 ScalingPolicy p = e.getValue();
                 return region.equals(p.getRegion())
                         && (asgName == null || asgName.equals(p.getAutoScalingGroupName()))
-                        && (p.getPolicyName().equals(policyNameOrArn) || p.getPolicyArn().equals(policyNameOrArn));
+                        && names(p, policyNameOrArn);
             });
         }
     }
@@ -3112,6 +3112,24 @@ public class AutoScalingService implements PassedRoleLookup {
     /** The stored group, or null when it was deleted since a listing read it. */
     AutoScalingGroup findGroup(String region, String name) {
         return groups.get(asgKey(region, name));
+    }
+
+    Optional<LaunchConfiguration> findLaunchConfiguration(String region, String name) {
+        return Optional.ofNullable(launchConfigs.get(lcKey(region, name)));
+    }
+
+    /** The groups in the Region with a scaling policy of that name or ARN, as {@link #deletePolicy} reads it. */
+    List<AutoScalingGroup> groupsWithPolicy(String region, String policyNameOrArn) {
+        return policies.values().stream()
+                .filter(policy -> region.equals(policy.getRegion()) && names(policy, policyNameOrArn))
+                .map(policy -> findGroup(region, policy.getAutoScalingGroupName()))
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+    }
+
+    private static boolean names(ScalingPolicy policy, String policyNameOrArn) {
+        return policy.getPolicyName().equals(policyNameOrArn) || policy.getPolicyArn().equals(policyNameOrArn);
     }
 
     public void deleteWarmPool(String region, String asgName, boolean forceDelete) {

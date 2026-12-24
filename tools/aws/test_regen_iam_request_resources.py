@@ -5711,6 +5711,41 @@ def test_an_account_id_beside_an_arn_of_the_same_name_is_that_arns_account(tmp_p
     assert r.account_members(models, "GetThing") == ["OwnerAccount"]
 
 
+def test_a_format_labelling_its_last_variable_takes_the_member_of_that_label_and_mints_the_id_before_it():
+    formats = {"team": "arn:${Partition}:svc:${Region}:${Account}:team:${TeamId}:sportsTeamName/${FriendlyName}"}
+    named = [{"type": "team", "fill": {"FriendlyName": "SportsTeamName"}}]
+    # `HomeTeam` ends as the minted id's variable does, which no request gives.
+    assert r.resources_for("svc:UpdateTeam", ["team"], formats, members("SportsTeamName", "HomeTeam")) == named
+    assert r.resources_for("svc:TradePlayer", ["team"], formats, members("PlayerId", "HomeTeam")) == []
+    assert r.labelled_name(FORMATS["thing"]) is None and r.labelled_name(FORMATS["group"]) is None
+
+    svc = model({"UpdateTeam": {"SportsTeamName": "String", "PlayerId": "String"},
+                 "TradePlayer": {"SportsTeamName": "String", "PlayerId": "String", "Reason": "String"},
+                 "DropPlay": {"SportsTeamName": "String", "PlayName": "String"},
+                 "TagTeams": {"Tags": "Tags"}})
+    svc["shapes"]["UpdateTeamIn"]["required"] = ["SportsTeamName"]
+    svc["shapes"]["SportsPlayerDetails"] = {"type": "structure", "members": {
+        "PlayerId": {"shape": "String"}, "SportsTeamName": {"shape": "String"}}}
+    svc["shapes"]["SportsPlay"] = {"type": "structure", "members": {
+        "PlayName": {"shape": "String"}, "SportsTeamName": {"shape": "String"}}}
+    svc["shapes"]["Tag"] = {"type": "structure", "members": {
+        "ResourceId": {"shape": "String", "documentation": "<p>The name of the team.</p>"},
+        "Key": {"shape": "String", "documentation": "<p>The tag key.</p>"}}}
+    svc["shapes"]["Tags"] = {"type": "list", "member": {"shape": "Tag"}}
+    models = {"svc": svc}
+    # A player's record says which team it is in, beside the team a request need not name.
+    through = {"types": ["team"], "through": "PlayerId"}
+    assert r.with_labelled_records(named, ["team"], formats, models, "TradePlayer") == [*named, through]
+    # Another team may have a play of that name, which a request naming its team does not act on.
+    unnamed = {"types": ["team"], "through": "PlayName"}
+    assert r.with_labelled_records([*named, unnamed], ["team"], formats, models, "DropPlay") == [
+        *named, {**unnamed, "when": {"SportsTeamName": [None]}}]
+    # A request that has to name the team acts on that one.
+    assert r.with_labelled_records([*named, through], ["team"], formats, models, "UpdateTeam") == named
+    assert r.with_labelled_records([], ["team"], formats, models, "TagTeams") == [
+        {"type": "team", "fill": {"FriendlyName": "Tags[].ResourceId"}}]
+
+
 def test_a_record_field_named_after_the_end_of_a_types_name_reaches_that_type_and_a_request_names_it_by_its_identifier():
     formats = {"microvmImage": "arn:${Partition}:svc:${Region}:${Account}:microvm-image:${MicrovmImageName}"}
     vms = model({"GetMicrovm": {"microvmIdentifier": "String"}})
