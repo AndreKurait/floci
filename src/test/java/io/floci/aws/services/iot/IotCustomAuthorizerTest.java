@@ -3,6 +3,8 @@ package io.floci.aws.services.iot;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iot.IotCustomAuthorizer.WebSocketUpgrade;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -72,7 +74,9 @@ class IotCustomAuthorizerTest {
     private final RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
     private final IotAuthorizerService authorizers = new IotAuthorizerService(new InMemoryStorage<>(), regionResolver);
     private final LambdaService lambda = mock(LambdaService.class);
-    private final IotCustomAuthorizer customAuthorizer = new IotCustomAuthorizer(authorizers, lambda, mapper, regionResolver);
+    private final ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
+    private final IotCustomAuthorizer customAuthorizer =
+            new IotCustomAuthorizer(authorizers, lambda, serviceCalls, mapper, regionResolver);
     private final List<JsonNode> events = new ArrayList<>();
     private String answer = response("[" + quoted(POLICY) + "]", "\"refreshAfterInSeconds\": 600, \"disconnectAfterInSeconds\": 3600");
     private String functionError;
@@ -88,6 +92,9 @@ class IotCustomAuthorizerTest {
 
     @BeforeEach
     void setUp() {
+        when(serviceCalls.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
+        when(serviceCalls.authorize("iot", "lambda:InvokeFunction", FUNCTION_ARN,
+                "arn:aws:iot:us-east-1:000000000000:authorizer/refused", "000000000000")).thenReturn(Decision.DENY);
         when(lambda.invokeArn(eq(FUNCTION_ARN), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     events.add(mapper.readTree((byte[]) invocation.getArgument(1)));
@@ -96,6 +103,20 @@ class IotCustomAuthorizerTest {
         create("a", "ACTIVE", false);
         create("s", "ACTIVE", true);
         create("off", "INACTIVE", false);
+    }
+
+    @Test
+    void theFunctionIsNotInvokedUnlessItsPolicyLetsAwsIotForTheAuthorizer() {
+        create("refused", "ACTIVE", false);
+
+        AwsException tested = assertThrows(AwsException.class,
+                () -> customAuthorizer.testInvoke("refused", request("{\"httpContext\": {}}"), REGION));
+        AwsException connected = assertThrows(AwsException.class,
+                () -> customAuthorizer.connectPolicies("refused", "c", null, null, null));
+
+        assertEquals("UnauthorizedException", tested.getErrorCode());
+        assertEquals("UnauthorizedException", connected.getErrorCode());
+        assertEquals(List.of(), events);
     }
 
     // TestInvokeAuthorizer

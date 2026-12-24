@@ -1,8 +1,11 @@
 package io.floci.aws.services.iot;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -52,6 +55,7 @@ public class IotCustomAuthorizer {
 
     private final IotAuthorizerService authorizers;
     private final LambdaService lambdaService;
+    private final ServiceCallAuthorizer serviceCalls;
     private final ObjectMapper objectMapper;
     private final ObjectReader strictReader;
     private final RegionResolver regionResolver;
@@ -72,10 +76,12 @@ public class IotCustomAuthorizer {
     }
 
     @Inject
-    public IotCustomAuthorizer(IotAuthorizerService authorizers, LambdaService lambdaService, ObjectMapper objectMapper,
+    public IotCustomAuthorizer(IotAuthorizerService authorizers, LambdaService lambdaService,
+                               ServiceCallAuthorizer serviceCalls, ObjectMapper objectMapper,
                                RegionResolver regionResolver) {
         this.authorizers = authorizers;
         this.lambdaService = lambdaService;
+        this.serviceCalls = serviceCalls;
         this.objectMapper = objectMapper;
         this.strictReader = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         this.regionResolver = regionResolver;
@@ -217,9 +223,19 @@ public class IotCustomAuthorizer {
         return event;
     }
 
-    /** Invokes the function and checks its answer as AWS does, returning the TestInvokeAuthorizer body. */
+    /**
+     * Invokes the function, which under IAM enforcement its policy has to let {@code iot.amazonaws.com} do for the
+     * authorizer, and checks its answer as AWS does, returning the TestInvokeAuthorizer body.
+     */
     private ObjectNode invoke(IotAuthorizer authorizer, ObjectNode event) {
-        InvokeResult result = lambdaService.invokeArn(authorizer.getAuthorizerFunctionArn(),
+        String function = authorizer.getAuthorizerFunctionArn();
+        String source = authorizer.getAuthorizerArn();
+        if (serviceCalls.authorize("iot", "lambda:InvokeFunction", function, source,
+                AwsArnUtils.parse(source).accountId()) != Decision.ALLOW) {
+            throw new AwsException("UnauthorizedException", "The policy of " + function
+                    + " does not let AWS IoT invoke it for " + source + ".", 401);
+        }
+        InvokeResult result = lambdaService.invokeArn(function,
                 event.toString().getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
         JsonNode answer = readJson(result.getPayload());
         if (result.getFunctionError() != null) {
