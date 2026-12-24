@@ -7,7 +7,7 @@ WORKDIR /app
 
 # ubi9-micro has no shadow-utils, so the runtime user is one /etc/passwd line.
 RUN echo 'floci:x:1001:0:Floci:/app:/sbin/nologin' >> /etc/passwd \
-    && mkdir -p /app/data \
+    && mkdir -p /app/data /app/packages \
     && chown -R 1001:root /app \
     && chmod -R g+rwX /app
 

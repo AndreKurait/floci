@@ -7,11 +7,17 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.Channels;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Enumeration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -35,6 +41,15 @@ public class ZipExtractor {
     public static final int DEFAULT_MAX_ENTRIES = 100_000;
     /** In the name of all that is not in place yet. {@link CodeStore#deleteUnfinished} deletes it after a crash. */
     static final String STAGING = ".floci-staging-";
+    /**
+     * Every file is executable, as the copies in a function's container are: the archive's own modes are not read, and a
+     * function that mounts its package runs the bootstrap in it.
+     */
+    private static final FileAttribute<?>[] MODE = FileSystems.getDefault().supportedFileAttributeViews().contains("posix")
+            ? new FileAttribute<?>[] {PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwxr-xr-x"))}
+            : new FileAttribute<?>[0];
+    private static final Set<StandardOpenOption> WRITTEN_ANEW = Set.of(StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
 
     public void extractTo(byte[] zipBytes, Path targetDir) throws IOException {
         extractTo(zipBytes, targetDir, DEFAULT_MAX_ENTRIES);
@@ -282,7 +297,7 @@ public class ZipExtractor {
         CRC32 checksum = new CRC32();
         long bytesWritten = 0;
         try (InputStream in = zip.getInputStream(entry);
-             OutputStream out = Files.newOutputStream(targetPath)) {
+             OutputStream out = Channels.newOutputStream(Files.newByteChannel(targetPath, WRITTEN_ANEW, MODE))) {
             int read;
             while ((read = in.read(buffer)) >= 0) {
                 if (read > maxEntryBytes - bytesWritten || read > remainingExpandedBytes - bytesWritten) {
