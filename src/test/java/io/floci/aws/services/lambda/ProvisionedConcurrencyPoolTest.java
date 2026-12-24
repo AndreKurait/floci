@@ -588,6 +588,34 @@ class ProvisionedConcurrencyPoolTest {
     }
 
     @Test
+    void aLimitIsReadyOnlyOnceEveryEnvironmentItStartsCanBeTaken() throws Exception {
+        limitEnvironments(2, new LambdaConcurrencyLimiter());
+        put(20);
+        Environment first = launched();
+        Environment second = launched();
+        first.initializationGate = new CompletableFuture<>();
+        second.initializationGate = new CompletableFuture<>();
+        try {
+            first.initialized.complete(null);
+            second.initialized.complete(null);
+            first.initializationGate.complete(null);
+            polled(Duration.ofSeconds(5)).until(() -> get().available() > 0);
+            assertEquals("IN_PROGRESS", get().status(),
+                    "The parked initializer has not admitted the second environment, which no call can take yet");
+            assertNotNull(pool.acquire(version, "live"));
+            assertNull(pool.acquire(version, "live"));
+            second.initializationGate.complete(null);
+            ready();
+            assertCapacity("READY", 20, 19, get());
+            assertNotNull(pool.acquire(version, "live"));
+            assertNull(pool.acquire(version, "live"));
+        } finally {
+            first.initializationGate.complete(null);
+            second.initializationGate.complete(null);
+        }
+    }
+
+    @Test
     void withALimitOfNoneNothingStartsAndEachConfigurationIsReady() {
         LambdaConcurrencyLimiter limiter = new LambdaConcurrencyLimiter();
         limitEnvironments(0, limiter);

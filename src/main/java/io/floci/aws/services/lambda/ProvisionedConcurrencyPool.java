@@ -772,9 +772,17 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                         .mapToLong(value -> value.launching).sum();
     }
 
-    /** READY once all environments that the allocation gets are initialized: the requested ones, or those the limit leaves it. */
+    /**
+     * READY once all environments that the allocation gets are initialized: the requested ones, or those the limit
+     * leaves it. Where READY answers the number asked for whatever stands behind it, an environment counts once a
+     * call can take it, not while it is initialized and its worker has yet to admit it: a call right after READY
+     * would start an environment of its own.
+     */
     private void readyWhenComplete(Allocation allocation) {
-        long healthy = allocation.handles.stream().filter(this::healthy).count();
+        long healthy = allocation.handles.stream().filter(this::healthy)
+                .filter(handle -> !staysReady() || allocation.idle.contains(handle)
+                        || leases.get(handle) == allocation)
+                .count();
         if (healthy >= allocation.configuration.requested()
                 || (allocation.launching == 0 && healthy == allocation.handles.size()
                         && environments(allocation.configuration.functionArn()) >= maxEnvironments)) {
