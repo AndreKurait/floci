@@ -323,6 +323,8 @@ AWS::IoT::JobTemplate	Arn	AbortConfig,Description,DestinationPackageVersions,Doc
 AWS::IoT::Logging		AccountId,DefaultLogLevel,EventConfigurations,RoleArn	iam:PassRole
 AWS::IoT::Policy	Arn,Id	PolicyDocument,PolicyName,Tags
 AWS::IoT::PolicyPrincipalAttachment		PolicyName,Principal
+AWS::IoT::SoftwarePackage	PackageArn	Description,PackageName,Tags
+AWS::IoT::SoftwarePackageVersion	ErrorReason,PackageVersionArn,SbomValidationStatus,Status	Artifact,Attributes,Description,PackageName,Recipe,Sbom,Tags,VersionName
 AWS::IoT::Thing	Arn,Id	AttributePayload,ThingName
 AWS::IoT::ThingGroup	Arn,Id	ParentGroupName,QueryString,Tags,ThingGroupName,ThingGroupProperties
 AWS::IoT::ThingPrincipalAttachment		Principal,ThingName,ThingPrincipalType

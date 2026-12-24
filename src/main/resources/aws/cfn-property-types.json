@@ -141,6 +141,8 @@
     "AWS::IoT::JobTemplate": "AWS::IoT::JobTemplate",
     "AWS::IoT::Logging": "AWS::IoT::Logging",
     "AWS::IoT::PolicyPrincipalAttachment": "AWS::IoT::PolicyPrincipalAttachment",
+    "AWS::IoT::SoftwarePackage": "AWS::IoT::SoftwarePackage",
+    "AWS::IoT::SoftwarePackageVersion": "AWS::IoT::SoftwarePackageVersion",
     "AWS::IoT::ThingGroup": "AWS::IoT::ThingGroup",
     "AWS::IoT::ThingPrincipalAttachment": "AWS::IoT::ThingPrincipalAttachment",
     "AWS::IoT::ThingType": "AWS::IoT::ThingType",
@@ -15840,6 +15842,179 @@
         "PolicyName",
         "Principal"
       ]
+    },
+    "AWS::IoT::SoftwarePackage": {
+      "type": "structure",
+      "members": {
+        "Description": "AWS::IoT::SoftwarePackage.Description",
+        "PackageArn": "String",
+        "PackageName": "AWS::IoT::SoftwarePackage.PackageName",
+        "Tags": "AWS::IoT::SoftwarePackage.Tags"
+      }
+    },
+    "AWS::IoT::SoftwarePackage.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^[^\\p{C}]+$"
+    },
+    "AWS::IoT::SoftwarePackage.PackageName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-_.]+$"
+    },
+    "AWS::IoT::SoftwarePackage.Tags": {
+      "type": "list",
+      "member": "AWS::IoT::SoftwarePackage/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::IoT::SoftwarePackage/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::IoT::SoftwarePackage/Tag.Key",
+        "Value": "AWS::IoT::SoftwarePackage/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::IoT::SoftwarePackage/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::IoT::SoftwarePackage/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::IoT::SoftwarePackageVersion": {
+      "type": "structure",
+      "members": {
+        "Attributes": "AWS::IoT::SoftwarePackageVersion/ResourceAttributes",
+        "Artifact": "AWS::IoT::SoftwarePackageVersion/PackageVersionArtifact",
+        "Description": "AWS::IoT::SoftwarePackageVersion.Description",
+        "ErrorReason": "String",
+        "PackageName": "AWS::IoT::SoftwarePackageVersion.PackageName",
+        "PackageVersionArn": "AWS::IoT::SoftwarePackageVersion.PackageVersionArn",
+        "Recipe": "String",
+        "Sbom": "AWS::IoT::SoftwarePackageVersion/Sbom",
+        "SbomValidationStatus": "AWS::IoT::SoftwarePackageVersion/SbomValidationStatus",
+        "Status": "AWS::IoT::SoftwarePackageVersion/PackageVersionStatus",
+        "Tags": "AWS::IoT::SoftwarePackageVersion.Tags",
+        "VersionName": "AWS::IoT::SoftwarePackageVersion.VersionName"
+      },
+      "required": [
+        "PackageName"
+      ]
+    },
+    "AWS::IoT::SoftwarePackageVersion.Description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^[^\\p{C}]+$"
+    },
+    "AWS::IoT::SoftwarePackageVersion.PackageName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9-_.]+$"
+    },
+    "AWS::IoT::SoftwarePackageVersion.PackageVersionArn": {
+      "type": "string",
+      "pattern": "^arn:[!-~]+$"
+    },
+    "AWS::IoT::SoftwarePackageVersion.Tags": {
+      "type": "list",
+      "member": "AWS::IoT::SoftwarePackageVersion/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::IoT::SoftwarePackageVersion.VersionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9-_.]+$"
+    },
+    "AWS::IoT::SoftwarePackageVersion/PackageVersionArtifact": {
+      "type": "structure",
+      "members": {
+        "S3Location": "AWS::IoT::SoftwarePackageVersion/S3Location"
+      },
+      "required": [
+        "S3Location"
+      ]
+    },
+    "AWS::IoT::SoftwarePackageVersion/PackageVersionStatus": {
+      "type": "string"
+    },
+    "AWS::IoT::SoftwarePackageVersion/ResourceAttributes": {
+      "type": "map",
+      "value": "AWS::IoT::SoftwarePackageVersion/ResourceAttributes.*"
+    },
+    "AWS::IoT::SoftwarePackageVersion/ResourceAttributes.*": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\p{C}]+$"
+    },
+    "AWS::IoT::SoftwarePackageVersion/S3Location": {
+      "type": "structure",
+      "members": {
+        "Bucket": "AWS::IoT::SoftwarePackageVersion/S3Location.Bucket",
+        "Key": "AWS::IoT::SoftwarePackageVersion/S3Location.Key",
+        "Version": "String"
+      },
+      "required": [
+        "Bucket",
+        "Key",
+        "Version"
+      ]
+    },
+    "AWS::IoT::SoftwarePackageVersion/S3Location.Bucket": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::IoT::SoftwarePackageVersion/S3Location.Key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::IoT::SoftwarePackageVersion/Sbom": {
+      "type": "structure",
+      "members": {
+        "S3Location": "AWS::IoT::SoftwarePackageVersion/S3Location"
+      },
+      "required": [
+        "S3Location"
+      ]
+    },
+    "AWS::IoT::SoftwarePackageVersion/SbomValidationStatus": {
+      "type": "string"
+    },
+    "AWS::IoT::SoftwarePackageVersion/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::IoT::SoftwarePackageVersion/Tag.Key",
+        "Value": "AWS::IoT::SoftwarePackageVersion/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::IoT::SoftwarePackageVersion/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::IoT::SoftwarePackageVersion/Tag.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
     },
     "AWS::IoT::ThingGroup": {
       "type": "structure",

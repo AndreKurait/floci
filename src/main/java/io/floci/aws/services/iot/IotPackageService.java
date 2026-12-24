@@ -139,6 +139,16 @@ public class IotPackageService {
         }
     }
 
+    /** Gives a package the description {@code earlier} has, one read before an update. */
+    public void restorePackage(IotPackage earlier, String region) {
+        synchronized (lock) {
+            IotPackage current = getPackage(earlier.packageName(), region);
+            packageStore.put(packageKey(region, earlier.packageName()), new IotPackage(current.packageName(),
+                    current.packageArn(), earlier.description(), current.defaultVersionName(),
+                    current.creationDate(), Instant.now(), current.tags()));
+        }
+    }
+
     /** Deleting a package that does not exist succeeds: the operation models no not-found error. */
     public void deletePackage(String packageName, String region) {
         name(packageName, "packageName", 128);
@@ -228,6 +238,17 @@ public class IotPackageService {
                     artifact != null ? artifact : current.artifact(),
                     recipe != null ? recipe : current.recipe(),
                     action != null ? transition(current.status(), action) : current.status(),
+                    current.creationDate(), Instant.now(), current.tags()));
+        }
+    }
+
+    /** Gives a package version what {@code earlier} has beside its status, one read before an update. */
+    public void restorePackageVersion(IotPackageVersion earlier, String region) {
+        synchronized (lock) {
+            IotPackageVersion current = getPackageVersion(earlier.packageName(), earlier.versionName(), region);
+            versionStore.put(versionKey(region, earlier.packageName(), earlier.versionName()), new IotPackageVersion(
+                    current.packageName(), current.versionName(), current.packageVersionArn(), earlier.description(),
+                    earlier.attributes(), earlier.artifact(), earlier.recipe(), current.status(),
                     current.creationDate(), Instant.now(), current.tags()));
         }
     }

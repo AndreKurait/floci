@@ -141,6 +141,7 @@ AWS::IoT::Command	CreatedAt	IoT sets it
 AWS::IoT::Command	LastUpdatedAt	IoT sets it
 AWS::IoT::Command	PendingDeletion	IoT sets it
 AWS::IoT::Logging	EventConfigurations	Floci writes no IoT logs
+AWS::IoT::SoftwarePackageVersion	Sbom	Floci serves no SBOM operations
 AWS::IoT::ThingGroup	ParentGroupName	Floci keeps no hierarchy of thing groups
 AWS::IoT::ThingPrincipalAttachment	ThingPrincipalType	every attachment is NON_EXCLUSIVE_THING
 AWS::KinesisFirehose::DeliveryStream	AmazonOpenSearchServerlessDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)

@@ -324,6 +324,8 @@ AWS::IoT::JobTemplate	engine
 AWS::IoT::Logging	engine
 AWS::IoT::Policy	provisioner
 AWS::IoT::PolicyPrincipalAttachment	engine
+AWS::IoT::SoftwarePackage	engine
+AWS::IoT::SoftwarePackageVersion	engine
 AWS::IoT::Thing	own:Rollback preserves a thing that already existed when CreateThing returned it.
 AWS::IoT::ThingGroup	engine
 AWS::IoT::ThingPrincipalAttachment	engine

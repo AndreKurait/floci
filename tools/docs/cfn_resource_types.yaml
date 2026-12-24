@@ -521,6 +521,8 @@ notes:
   AWS::IoT::JobTemplate: '`Ref` returns the ID; every change makes another job template'
   AWS::IoT::Logging: '`Ref` returns the account ID; refused while the Region has logging options that are not disabled, as on AWS; a delete disables all logs'
   AWS::IoT::PolicyPrincipalAttachment: '`Ref` returns `<policy name>|<principal>`'
+  AWS::IoT::SoftwarePackage: '`Ref` returns the name; a package that has versions is not deleted'
+  AWS::IoT::SoftwarePackageVersion: '`Ref` returns `<package name>|<version name>`; a new version is a `DRAFT`, and only a draft gets another `Attributes`, `Artifact` or `Recipe`; `Sbom` is ignored'
   AWS::IoT::ThingGroup: '`Ref` returns the name; a dynamic group with a `QueryString`, which needs thing indexing to be on, and AWS turns neither kind into the other; an update of a dynamic group keeps a description that the template drops'
   AWS::IoT::ThingPrincipalAttachment: '`Ref` returns `<thing name>|<principal>`'
   AWS::IoT::ThingType: '`Ref` returns the name; an update changes `DeprecateThingType` and `Tags`, as AWS takes no other description or searchable attributes for a thing type that is there; `Mqtt5Configuration` is ignored'

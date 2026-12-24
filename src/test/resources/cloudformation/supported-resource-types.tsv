@@ -324,6 +324,8 @@ AWS::IoT::JobTemplate	IotJobCfnProvisioner
 AWS::IoT::Logging	IotJobCfnProvisioner
 AWS::IoT::Policy	IotCfnProvisioner
 AWS::IoT::PolicyPrincipalAttachment	IotRegistryCfnProvisioner
+AWS::IoT::SoftwarePackage	IotPackageCfnProvisioner
+AWS::IoT::SoftwarePackageVersion	IotPackageCfnProvisioner
 AWS::IoT::Thing	IotCfnProvisioner
 AWS::IoT::ThingGroup	IotRegistryCfnProvisioner
 AWS::IoT::ThingPrincipalAttachment	IotRegistryCfnProvisioner

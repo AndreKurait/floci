@@ -621,7 +621,8 @@ public class CloudControlService {
             // <ActionId>|<BudgetName>, a group's <GroupId>|<IdentityStoreId> and so on; the model names the
             // resource alone.
             model.put(primaryIdentifierField(typeName), switch (typeName) {
-                case "AWS::ServiceDiscovery::Instance", "AWS::VerifiedPermissions::PolicyTemplate" ->
+                case "AWS::IoT::SoftwarePackageVersion", "AWS::ServiceDiscovery::Instance",
+                        "AWS::VerifiedPermissions::PolicyTemplate" ->
                         physicalId.substring(physicalId.indexOf('|') + 1);
                 case "AWS::ElasticBeanstalk::ApplicationVersion", "AWS::ElasticBeanstalk::ConfigurationTemplate" ->
                         physicalId.substring(physicalId.lastIndexOf('|') + 1);
@@ -827,6 +828,8 @@ public class CloudControlService {
             case "AWS::IoT::ThingType" -> "ThingTypeName";
             case "AWS::Oam::Link", "AWS::Oam::Sink" -> "Arn";
             case "AWS::MSK::ClusterPolicy" -> "ClusterArn";
+            case "AWS::IoT::SoftwarePackage" -> "PackageName";
+            case "AWS::IoT::SoftwarePackageVersion" -> "VersionName";
             default -> "Id";
         };
     }

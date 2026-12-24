@@ -1487,6 +1487,13 @@
     "PolicyName",
     "Principal"
   ],
+  "AWS::IoT::SoftwarePackage": [
+    "PackageName"
+  ],
+  "AWS::IoT::SoftwarePackageVersion": [
+    "PackageName",
+    "VersionName"
+  ],
   "AWS::IoT::Thing": [
     "ThingName"
   ],

@@ -252,6 +252,8 @@ Beside things, policies, topic rules, authorizers and domain configurations, a s
 | `AWS::IoT::JobTemplate` | ID | `Arn` | nothing, a change makes another one |
 | `AWS::IoT::Command` | ID | `CommandArn` | display name, description, deprecation and tags |
 | `AWS::IoT::Logging` | account ID | none | role and level |
+| `AWS::IoT::SoftwarePackage` | name | `PackageArn` | description and tags |
+| `AWS::IoT::SoftwarePackageVersion` | `<package>\|<version>` | `PackageVersionArn`, `Status` | description and tags, and of a draft the attributes, artifact and recipe |
 
 - What is already there under the name a template gives is not taken over: the resource fails.
 - A group with a `QueryString` is a [dynamic one](#dynamic-thing-groups), so thing indexing must be on. An update does not
@@ -262,8 +264,10 @@ Beside things, policies, topic rules, authorizers and domain configurations, a s
 - `Payload` of a command has its `Content` in base64. Deleting the resource deletes the command as `DeleteCommand` does,
   so its ID stays taken for 12 hours.
 - `AWS::IoT::Logging` is only made where no logging is set or all of it is disabled, and deleting it disables all of it.
-- `ParentGroupName` of a group, `Mqtt5Configuration` of a type, `ThingPrincipalType` of an attachment and
-  `EventConfigurations` of the logging are ignored.
+- A stack makes a package version as a draft and never publishes it. A package is not deleted while it has versions, also
+  ones the stack did not make.
+- `ParentGroupName` of a group, `Mqtt5Configuration` of a type, `ThingPrincipalType` of an attachment,
+  `EventConfigurations` of the logging and `Sbom` of a package version are ignored.
 
 A stack asks for the request it makes: `iot:CreateDynamicThingGroup` and `iot:DeleteDynamicThingGroup` for a dynamic group,
 `iot:DeprecateThingType` for a deprecation, `iot:RegisterCertificateWithoutCA` for the mode `SNI_ONLY`,

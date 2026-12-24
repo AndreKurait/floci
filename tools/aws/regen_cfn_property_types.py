@@ -190,6 +190,8 @@ RESOURCE_TYPES = [
     'AWS::IoT::JobTemplate',
     'AWS::IoT::Logging',
     'AWS::IoT::PolicyPrincipalAttachment',
+    'AWS::IoT::SoftwarePackage',
+    'AWS::IoT::SoftwarePackageVersion',
     'AWS::IoT::ThingGroup',
     'AWS::IoT::ThingPrincipalAttachment',
     'AWS::IoT::ThingType',

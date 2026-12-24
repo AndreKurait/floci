@@ -18271,6 +18271,149 @@
         ]
       }
     },
+    "AWS::IoT::SoftwarePackage": {
+      "identifier": [
+        "PackageName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreatePackage",
+            "call": "iot:CreatePackage",
+            "members": {
+              "packageName": "PackageName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:CreatePackage",
+            "call": "iot:CreatePackage",
+            "members": {
+              "packageName": "PackageName"
+            }
+          },
+          {
+            "action": "iot:UpdatePackage",
+            "call": "iot:UpdatePackage",
+            "members": {
+              "packageName": "PackageName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeletePackage",
+            "call": "iot:DeletePackage",
+            "members": {
+              "packageName": "PackageName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource",
+            "members": {
+              "resourceArn": "PackageName"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource",
+            "members": {
+              "resourceArn": "PackageName"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "iot:UpdatePackage": [
+          "Description"
+        ]
+      }
+    },
+    "AWS::IoT::SoftwarePackageVersion": {
+      "identifier": [
+        "PackageName",
+        "VersionName"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "iot:CreatePackageVersion",
+            "call": "iot:CreatePackageVersion",
+            "members": {
+              "packageName": "PackageName",
+              "versionName": "VersionName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "iot:UpdatePackageVersion",
+            "call": "iot:UpdatePackageVersion",
+            "members": {
+              "packageName": "PackageName",
+              "versionName": "VersionName"
+            }
+          },
+          {
+            "action": "iot:AssociateSbomWithPackageVersion",
+            "call": "iot:AssociateSbomWithPackageVersion",
+            "members": {
+              "packageName": "PackageName",
+              "versionName": "VersionName"
+            }
+          },
+          {
+            "action": "iot:DisassociateSbomFromPackageVersion",
+            "call": "iot:DisassociateSbomFromPackageVersion",
+            "members": {
+              "packageName": "PackageName",
+              "versionName": "VersionName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "iot:DeletePackageVersion",
+            "call": "iot:DeletePackageVersion",
+            "members": {
+              "packageName": "PackageName",
+              "versionName": "VersionName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "iot:TagResource",
+            "call": "iot:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "iot:UntagResource",
+            "call": "iot:UntagResource"
+          }
+        ]
+      },
+      "writes": {
+        "iot:UpdatePackageVersion": [
+          "Artifact",
+          "Attributes",
+          "Description",
+          "Recipe"
+        ],
+        "iot:AssociateSbomWithPackageVersion": [
+          "Sbom"
+        ]
+      }
+    },
     "AWS::IoT::Thing": {
       "identifier": [
         "ThingName"

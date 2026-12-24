@@ -39,6 +39,8 @@ AWS::EC2::VPCGatewayAttachment	AttachmentType	the exact literal AWS returns (int
 AWS::IAM::UserToGroupAddition	Id	not published: Ref is a generated name, AWS returns an opaque generated identifier that Floci does not model
 AWS::IdentityStore::User	CreatedBy	not published: Floci does not record who made or changed a user
 AWS::IdentityStore::User	UpdatedBy	not published: Floci does not record who made or changed a user
+AWS::IoT::SoftwarePackageVersion	ErrorReason	no version fails
+AWS::IoT::SoftwarePackageVersion	SbomValidationStatus	Floci serves no SBOM operations
 AWS::Kinesis::Stream	WarmThroughputObject	the dotted WarmThroughputObject.TargetMiBps and WarmThroughputObject.CurrentMiBps are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::Lambda::MicrovmImage	CreatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::MicrovmImage	LatestFailedImageVersion	failure history is not tracked

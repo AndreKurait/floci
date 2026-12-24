@@ -189,6 +189,7 @@ import io.floci.aws.services.cloudformation.provisioners.IotAuthorizerCfnProvisi
 import io.floci.aws.services.cloudformation.provisioners.IotCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotDomainConfigurationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotJobCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.IotPackageCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.IotRegistryCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KinesisCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.KinesisStreamConsumerCfnProvisioner;
@@ -365,6 +366,7 @@ import io.floci.aws.services.iot.IotCommandService;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
 import io.floci.aws.services.iot.IotJobTemplateService;
 import io.floci.aws.services.iot.IotLoggingService;
+import io.floci.aws.services.iot.IotPackageService;
 import io.floci.aws.services.iot.IotService;
 import io.floci.aws.services.iot.IotTagHandler;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -779,6 +781,7 @@ final class CfnProvisionerFixture {
             discovered.add(new FisCfnProvisioner(mock(FisService.class)));
             discovered.add(new IotJobCfnProvisioner(mock(IotJobTemplateService.class), mock(IotCommandService.class),
                     mock(IotLoggingService.class), mock(IotTagHandler.class)));
+            discovered.add(new IotPackageCfnProvisioner(mock(IotPackageService.class)));
             discovered.add(new DataSyncCfnProvisioner(mock(DataSyncService.class)));
             discovered.add(new KinesisVideoCfnProvisioner(mock(KinesisVideoService.class), mock(RegionResolver.class)));
             discovered.add(new OamCfnProvisioner(mock(OamService.class)));
