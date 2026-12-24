@@ -6,6 +6,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -141,6 +142,18 @@ public final class SigV4Canonicalization {
             canonical.append(pair[0]).append('=').append(pair[1]);
         }
         return canonical.toString();
+    }
+
+    /**
+     * The values a signature may have covered for a request's {@code Host}. The default port of HTTP or HTTPS says
+     * nothing about where a request goes, but a signature differs with it: most signers leave it out, boto 2 signs
+     * {@code name:443}, and a proxy in front of Floci, or Quarkus's reading of its {@code Forwarded} header, may take
+     * it out of the header on the way.
+     */
+    public static List<String> hostCandidates(String host) {
+        String name = host == null ? "" : host.replaceFirst(":(?:443|80)$", "");
+        return name.isEmpty() || name.matches(".*:[0-9]+") ? Collections.singletonList(host)
+                : List.of(name, name + ":443", name + ":80");
     }
 
     /**

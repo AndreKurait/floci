@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -82,6 +83,22 @@ class SigV4HeaderSignatureIntegrationTest {
         .then()
             .statusCode(200)
             .body("QueueUrl", containsString(QUEUE));
+    }
+
+    @Test
+    @Order(2)
+    void aDefaultPortInTheHostMakesNoDifference() throws Exception {
+        String body = "Action=GetCallerIdentity&Version=2011-06-15";
+        for (String signedHost : List.of("localhost", "localhost:443")) {
+            Map<String, String> signed = AwsRequestSigner.signedAs("test", "test", "sts").headersFor("POST",
+                    URI.create("http://" + signedHost + "/"), Map.of(), body.getBytes(StandardCharsets.UTF_8));
+            for (Map.Entry<String, Integer> sent : Map.of("localhost", 200, "localhost:443", 200, "localhost:80", 200,
+                    "localhost:8443", 403, "another:443", 403).entrySet()) {
+                given().headers(signed).header("Host", sent.getKey())
+                        .contentType("application/x-www-form-urlencoded").body(body)
+                        .when().post("/").then().statusCode(sent.getValue());
+            }
+        }
     }
 
     @Test

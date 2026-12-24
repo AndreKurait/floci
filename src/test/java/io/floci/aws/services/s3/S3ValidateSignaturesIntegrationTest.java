@@ -6,6 +6,7 @@ import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.ValidateSignaturesProfile;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -27,6 +28,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
@@ -106,6 +108,22 @@ class S3ValidateSignaturesIntegrationTest {
         .then()
             .statusCode(200)
             .body(equalTo("signed body"));
+    }
+
+    @Test
+    @Order(2)
+    void aDefaultPortInTheHostMakesNoDifference() throws Exception {
+        String hash = Digests.sha256Hex(new byte[0]);
+        for (String signedHost : List.of("localhost", "localhost:443")) {
+            Map<String, String> signed = AwsRequestSigner.signedAs("test", "test", "s3").headersFor("GET",
+                    URI.create("http://" + signedHost + "/" + BUCKET + "/" + KEY),
+                    Map.of("x-amz-content-sha256", hash), new byte[0]);
+            for (Map.Entry<String, Integer> sent : Map.of("localhost", 200, "localhost:443", 200, "localhost:80", 200,
+                    "localhost:8443", 403, "another:443", 403).entrySet()) {
+                given().headers(signed).header("x-amz-content-sha256", hash).header("Host", sent.getKey())
+                        .when().get("/" + BUCKET + "/" + KEY).then().statusCode(sent.getValue());
+            }
+        }
     }
 
     @Test
