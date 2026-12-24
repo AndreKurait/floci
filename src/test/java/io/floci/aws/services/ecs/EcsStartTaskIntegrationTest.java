@@ -84,6 +84,18 @@ class EcsStartTaskIntegrationTest {
         call("ListTasks", Map.of("cluster", cluster)).statusCode(200).body("taskArns", empty());
     }
 
+    @Test
+    void aMissingInstanceIsNamedWithoutItsClusterWhenItsStatusIsReadOrChanged() {
+        String cluster = cluster();
+        String unknown = UUID.randomUUID().toString();
+        Map<String, ?> request = Map.of("cluster", cluster, "containerInstances", List.of(unknown), "status", "ACTIVE");
+
+        for (String action : List.of("DescribeContainerInstances", "UpdateContainerInstancesState")) {
+            call(action, request).statusCode(200).body("containerInstances", empty())
+                    .body("failures.arn", contains(INSTANCES + unknown)).body("failures.reason", contains("MISSING"));
+        }
+    }
+
     private ValidatableResponse startTask(String cluster, String... instances) {
         call("RegisterTaskDefinition", Map.of("family", "start-task", "containerDefinitions",
                 List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))

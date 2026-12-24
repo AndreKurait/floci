@@ -2063,7 +2063,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return STATUS_ACTIVE.equals(instance.getStatus()) ? "AGENT" : instance.getStatus();
     }
 
-    /** The ARN without the cluster's name, the form in which StartTask names an instance it could not use. */
+    /** The ARN without the cluster's name, the form in which failures name a container instance. */
     private String shortContainerInstanceArn(String ref, String region) {
         String resource = EcsResourceType.CONTAINER_INSTANCE.prefix() + id(ref);
         if (!AwsArnUtils.isArn(ref)) {
@@ -5452,15 +5452,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 result.add(instance);
             } else {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                        : containerInstanceArnFor(cluster, ref, region)));
+                        : shortContainerInstanceArn(ref, region)));
             }
         }
         return new DescribeContainerInstancesResult(result, failures);
-    }
-
-    private String containerInstanceArnFor(EcsCluster cluster, String ref, String region) {
-        return regionResolver.buildArn("ecs", region,
-                EcsResourceType.CONTAINER_INSTANCE.prefix() + cluster.getClusterName() + "/" + ref);
     }
 
     public List<String> listContainerInstances(String clusterRef, String status, String region) {
@@ -5584,7 +5579,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             ContainerInstance instance = resolveContainerInstance(cluster.getClusterArn(), ref);
             if (instance == null) {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                        : containerInstanceArnFor(cluster, ref, region)));
+                        : shortContainerInstanceArn(ref, region)));
                 continue;
             }
             if ("DRAINING".equals(status) && !STATUS_ACTIVE.equals(instance.getStatus())) {
