@@ -32,6 +32,7 @@ class RequiredTypeListsIamEnforcementIntegrationTest {
 
     private static final String ACCOUNT = "731000000226";
     private static final String BEDROCK = "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":";
+    private static final String AGENTCORE = "arn:aws:bedrock-agentcore:us-east-1:" + ACCOUNT + ":";
 
     enum Listing {
         GLUE_RULESETS("glue", "ListDataQualityRulesets", json("AWSGlue.ListDataQualityRulesets"),
@@ -42,7 +43,26 @@ class RequiredTypeListsIamEnforcementIntegrationTest {
                 request -> request.contentType("application/json").body("{}").post("/list-controls"),
                 "arn:aws:controlcatalog:::control/*"),
         INFERENCE_PROFILES("bedrock", "ListInferenceProfiles", request -> request.get("/inference-profiles"),
-                BEDROCK + "application-inference-profile/*", BEDROCK + "inference-profile/*");
+                BEDROCK + "application-inference-profile/*", BEDROCK + "inference-profile/*"),
+        API_KEY_PROVIDERS("bedrock-agentcore", "ListApiKeyCredentialProviders",
+                request -> request.contentType("application/json").body("{}")
+                        .post("/identities/ListApiKeyCredentialProviders"),
+                AGENTCORE + "token-vault/default/apikeycredentialprovider/*", AGENTCORE + "token-vault/default"),
+        WORKLOAD_IDENTITIES("bedrock-agentcore", "ListWorkloadIdentities",
+                request -> request.contentType("application/json").body("{}")
+                        .post("/identities/ListWorkloadIdentities"),
+                AGENTCORE + "workload-identity-directory/default/workload-identity/*",
+                AGENTCORE + "workload-identity-directory/default"),
+        SERVERLESS_SNAPSHOTS("redshift-serverless", "ListSnapshots", json("RedshiftServerless.ListSnapshots"),
+                "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT + ":snapshot/*"),
+        SERVERLESS_ENDPOINTS("redshift-serverless", "ListEndpointAccess",
+                json("RedshiftServerless.ListEndpointAccess"),
+                "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT + ":managedvpcendpoint/*"),
+        RESOLVER_CONFIGS("route53resolver", "ListResolverConfigs", json("Route53Resolver.ListResolverConfigs"),
+                "arn:aws:route53resolver:us-east-1:" + ACCOUNT + ":resolver-config/*"),
+        RESOLVER_DNSSEC_CONFIGS("route53resolver", "ListResolverDnssecConfigs",
+                json("Route53Resolver.ListResolverDnssecConfigs"),
+                "arn:aws:route53resolver:us-east-1:" + ACCOUNT + ":resolver-dnssec-config/*");
 
         private final String service;
         private final String action;

@@ -10,6 +10,8 @@ import jakarta.inject.Inject;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * What IAM asks Bedrock AgentCore of the resources a request names: the tags it keeps on the resource an ARN names, in
@@ -23,6 +25,9 @@ import java.util.Optional;
  */
 @ApplicationScoped
 public class BedrockAgentCoreStoredResourceArns implements StoredResourceArns {
+
+    /** An ARN in no particular token vault or directory, as a list of what they hold is checked on. */
+    private static final Pattern OPEN_CONTAINER = Pattern.compile(":(token-vault|workload-identity-directory)/\\*");
 
     private final BedrockAgentCoreTagHandler tags;
     private final RegionResolver regionResolver;
@@ -52,6 +57,13 @@ public class BedrockAgentCoreStoredResourceArns implements StoredResourceArns {
         };
         return named == null || names.size() != 1 ? Optional.empty()
                 : Optional.of(regionResolver.buildArn("bedrock-agentcore", region, named.resource(names.getFirst())));
+    }
+
+    /** The ARN in the {@code default} token vault or directory, the only one there is, where a request names none. */
+    @Override
+    public Optional<String> spelled(String arn) {
+        Matcher open = OPEN_CONTAINER.matcher(arn);
+        return open.find() ? Optional.of(open.replaceFirst(":$1/default")) : Optional.empty();
     }
 
     @Override

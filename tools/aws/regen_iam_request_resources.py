@@ -6487,18 +6487,20 @@ LISTING_RE = re.compile(r"^(?:Describe|List|Search)(?:All|Available)?(?P<things>
 # The namespaces whose required types are read for their lists alone. A create of theirs requires what it acts on, given
 # by a member no rule reads, beside what it makes (Bedrock's CreateProvisionedModelThroughput a `foundation-model`, by
 # its `modelId`), so what no row names is not what it makes (`with_required_made`).
-REQUIRED_BY_LISTS_ALONE = {"bedrock", "glue"}
+REQUIRED_BY_LISTS_ALONE = {"bedrock", "bedrock-agentcore", "glue", "redshift-serverless", "route53resolver"}
 
 
 def lists_every(name: str, kind: str) -> bool:
-    """Whether the operation is named as listing every resource of the type, in the plural (`ListWebhooks` a `webhook`),
-    or as answering for the whole account (`DescribeBudgetNotificationsForAccount`). One naming other things of a
+    """Whether the operation is named as listing every resource of the type, in the plural (`ListWebhooks` a `webhook`,
+    `ListEndpointAccess` an `endpointAccess`), or as answering for the whole account
+    (`DescribeBudgetNotificationsForAccount`). One naming other things of a
     resource is not: QuickSight's `ListUserGroups` lists the groups of the one `user` its request names."""
     if name.endswith("ForAccount"):
         return True
     listed = LISTING_RE.match(name)
     thing = re.sub(r"[^a-z0-9]", "", kind.lower())
-    plural = thing[:-1] + "ies" if thing.endswith("y") else thing[:-3] + "ses" if thing.endswith("sis") else thing + "s"
+    plural = thing[:-1] + "ies" if thing.endswith("y") else thing[:-3] + "ses" if thing.endswith("sis") \
+        else thing if thing.endswith("ss") else thing + "s"
     return listed is not None and listed.group("things").lower() == plural
 
 
@@ -6523,11 +6525,16 @@ def with_every_required(resources: list[dict], operation: str, formats: dict[str
     profiles (https://github.com/tinovyatkin/amazon-bedrock-copilot-chat/issues/379#issuecomment-4053911501), and
     `inference-profile/*`
     (https://github.com/adelie-ai/desktop-assistant/blob/c418c9d0e8/crates/llm-bedrock/src/lib.rs).
-    Whether AWS checks only the type `typeEquals` asks for is not known, so both are checked."""
+    Whether AWS checks only the type `typeEquals` asks for is not known, so both are checked. A type the listed ones
+    are kept in, whose format theirs goes on from, is listed with them too: AgentCore's ListApiKeyCredentialProviders
+    requires an `apikeycredentialprovider` and the `token-vault` it is in."""
+    if resources or not required <= set(formats):
+        return resources
     name = operation.split(":", 1)[1]
     listed = {kind for kind in required if lists_every(name, kind)}
-    listed |= {kind for kind in required if any(kind.endswith("-" + other) for other in listed)}
-    if resources or not required <= set(formats) or listed != required:
+    listed |= {kind for kind in required if any(kind.endswith("-" + other)
+                                                or formats[other].startswith(formats[kind] + "/") for other in listed)}
+    if listed != required:
         return resources
     under = labels if set(labels) - set(accounts) else []
     return with_account([{"type": kind, "fill": {}, **({"find": under} if under and own == ["ResourceId"] else {})}

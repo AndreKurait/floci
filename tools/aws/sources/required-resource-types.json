@@ -2,6 +2,7 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock-agentcore.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_controlcatalog.html",
@@ -9,6 +10,8 @@
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_glue.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_redshift-serverless.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_route53resolver.html",
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam-identity-center.html"
     ],
     "fetcher": "tools/aws/fetch_required_resource_types.py",
@@ -1074,6 +1077,830 @@
           "smart-router*"
         ],
         "ValidateFlowDefinition": []
+      },
+      "scenarios": {}
+    },
+    "bedrock-agentcore": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock-agentcore.html",
+      "actions": {
+        "AddDatasetExamples": [
+          "dataset*"
+        ],
+        "AuthorizePaymentIntent": [
+          "payment-manager*"
+        ],
+        "BatchCreateMemoryRecords": [
+          "memory*"
+        ],
+        "BatchDeleteMemoryRecords": [
+          "memory*"
+        ],
+        "BatchPutGatewayRateLimits": [
+          "gateway*"
+        ],
+        "BatchUpdateMemoryRecords": [
+          "memory*"
+        ],
+        "CancelPaymentIntent": [
+          "payment-manager*"
+        ],
+        "CapturePaymentIntent": [
+          "payment-manager*"
+        ],
+        "CompleteResourceTokenAuth": [
+          "oauth2credentialprovider*",
+          "token-vault*",
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "ConnectBrowserAutomationStream": [],
+        "ConnectBrowserLiveViewStream": [],
+        "CreateABTest": [],
+        "CreateAgentRuntime": [],
+        "CreateAgentRuntimeEndpoint": [
+          "runtime*"
+        ],
+        "CreateApiKeyCredentialProvider": [
+          "apikeycredentialprovider*",
+          "token-vault*"
+        ],
+        "CreateBrowser": [],
+        "CreateBrowserProfile": [],
+        "CreateBuyerApprovalUrl": [
+          "payment-manager*"
+        ],
+        "CreateCapacityProvider": [],
+        "CreateCodeInterpreter": [],
+        "CreateConfigurationBundle": [],
+        "CreateConsentPortal": [
+          "consent-portal*"
+        ],
+        "CreateDataset": [],
+        "CreateDatasetVersion": [
+          "dataset*"
+        ],
+        "CreateEvaluator": [],
+        "CreateEvent": [
+          "memory*"
+        ],
+        "CreateGateway": [],
+        "CreateGatewayRateLimit": [
+          "gateway*"
+        ],
+        "CreateGatewayRule": [
+          "gateway*"
+        ],
+        "CreateGatewayTarget": [
+          "gateway*"
+        ],
+        "CreateHarness": [],
+        "CreateHarnessEndpoint": [
+          "harness*"
+        ],
+        "CreateMemory": [],
+        "CreateOauth2CredentialProvider": [
+          "oauth2credentialprovider*",
+          "token-vault*"
+        ],
+        "CreateOnlineEvaluationConfig": [],
+        "CreatePaymentConnector": [
+          "payment-manager*"
+        ],
+        "CreatePaymentCredentialProvider": [
+          "paymentcredentialprovider*",
+          "token-vault*"
+        ],
+        "CreatePaymentInstrument": [
+          "payment-manager*"
+        ],
+        "CreatePaymentIntent": [
+          "payment-manager*"
+        ],
+        "CreatePaymentManager": [],
+        "CreatePaymentSession": [
+          "payment-manager*"
+        ],
+        "CreatePolicy": [
+          "policy-engine*"
+        ],
+        "CreatePolicyEngine": [],
+        "CreateRegistry": [],
+        "CreateRegistryRecord": [
+          "registry*"
+        ],
+        "CreateWorkloadIdentity": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "DeleteABTest": [
+          "ab-test*"
+        ],
+        "DeleteAgentRuntime": [
+          "runtime*"
+        ],
+        "DeleteAgentRuntimeEndpoint": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "DeleteApiKeyCredentialProvider": [
+          "apikeycredentialprovider*",
+          "token-vault*"
+        ],
+        "DeleteBatchEvaluation": [
+          "batch-evaluate*"
+        ],
+        "DeleteBrowser": [
+          "browser-custom*"
+        ],
+        "DeleteBrowserProfile": [
+          "browser-profile*"
+        ],
+        "DeleteCapacityProvider": [
+          "capacity-provider*"
+        ],
+        "DeleteCapacityProviderSession": [
+          "capacity-provider*"
+        ],
+        "DeleteCodeInterpreter": [
+          "code-interpreter-custom*"
+        ],
+        "DeleteConfigurationBundle": [
+          "configuration-bundle*"
+        ],
+        "DeleteConsentPortal": [
+          "consent-portal*"
+        ],
+        "DeleteDataset": [
+          "dataset*"
+        ],
+        "DeleteDatasetExamples": [
+          "dataset*"
+        ],
+        "DeleteDatasetGeneration": [
+          "dataset*"
+        ],
+        "DeleteEvaluator": [
+          "evaluator*"
+        ],
+        "DeleteEvent": [
+          "memory*"
+        ],
+        "DeleteGateway": [
+          "gateway*"
+        ],
+        "DeleteGatewayRateLimit": [
+          "gateway*"
+        ],
+        "DeleteGatewayRule": [
+          "gateway*"
+        ],
+        "DeleteGatewayTarget": [
+          "gateway*"
+        ],
+        "DeleteHarness": [
+          "harness*"
+        ],
+        "DeleteHarnessEndpoint": [
+          "harness*",
+          "harness-endpoint*"
+        ],
+        "DeleteMemory": [
+          "memory*"
+        ],
+        "DeleteMemoryRecord": [
+          "memory*"
+        ],
+        "DeleteOauth2CredentialProvider": [
+          "oauth2credentialprovider*",
+          "token-vault*"
+        ],
+        "DeleteOnlineEvaluationConfig": [
+          "online-evaluation-config*"
+        ],
+        "DeletePaymentConnector": [
+          "payment-manager*"
+        ],
+        "DeletePaymentCredentialProvider": [
+          "paymentcredentialprovider*",
+          "token-vault*"
+        ],
+        "DeletePaymentInstrument": [
+          "payment-manager*"
+        ],
+        "DeletePaymentManager": [
+          "payment-manager*"
+        ],
+        "DeletePaymentSession": [
+          "payment-manager*"
+        ],
+        "DeletePolicy": [
+          "policy*",
+          "policy-engine*"
+        ],
+        "DeletePolicyEngine": [
+          "policy-engine*"
+        ],
+        "DeleteRecommendation": [
+          "recommendation*"
+        ],
+        "DeleteRegistry": [
+          "registry*"
+        ],
+        "DeleteRegistryRecord": [
+          "registry-record*"
+        ],
+        "DeleteResourcePolicy": [
+          "gateway",
+          "runtime",
+          "runtime-endpoint"
+        ],
+        "DeleteWorkloadIdentity": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "Evaluate": [
+          "evaluator*"
+        ],
+        "GetABTest": [
+          "ab-test*"
+        ],
+        "GetAgentCard": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "GetAgentInsight": [],
+        "GetAgentInsightStore": [
+          "agent-insight-store*"
+        ],
+        "GetAgentRuntime": [
+          "runtime*"
+        ],
+        "GetAgentRuntimeEndpoint": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "GetApiKeyCredentialProvider": [
+          "apikeycredentialprovider*",
+          "token-vault*"
+        ],
+        "GetBatchEvaluation": [
+          "batch-evaluate*"
+        ],
+        "GetBrowser": [
+          "browser-custom*"
+        ],
+        "GetBrowserProfile": [
+          "browser-profile*"
+        ],
+        "GetBrowserSession": [
+          "browser*",
+          "browser-custom*"
+        ],
+        "GetCapacityProvider": [
+          "capacity-provider*"
+        ],
+        "GetCodeInterpreter": [
+          "code-interpreter-custom*"
+        ],
+        "GetCodeInterpreterSession": [
+          "code-interpreter*",
+          "code-interpreter-custom*"
+        ],
+        "GetConfigurationBundle": [
+          "configuration-bundle*"
+        ],
+        "GetConfigurationBundleVersion": [
+          "configuration-bundle*"
+        ],
+        "GetConsentPortal": [
+          "consent-portal*"
+        ],
+        "GetDataset": [
+          "dataset*"
+        ],
+        "GetDatasetGeneration": [
+          "dataset*"
+        ],
+        "GetEvaluator": [
+          "evaluator*"
+        ],
+        "GetEvent": [
+          "memory*"
+        ],
+        "GetGateway": [
+          "gateway*"
+        ],
+        "GetGatewayRateLimit": [
+          "gateway*"
+        ],
+        "GetGatewayRule": [
+          "gateway*"
+        ],
+        "GetGatewayTarget": [
+          "gateway*"
+        ],
+        "GetHarness": [
+          "harness*"
+        ],
+        "GetHarnessEndpoint": [
+          "harness*",
+          "harness-endpoint*"
+        ],
+        "GetMemory": [
+          "memory*"
+        ],
+        "GetMemoryRecord": [
+          "memory*"
+        ],
+        "GetOauth2CredentialProvider": [
+          "oauth2credentialprovider*",
+          "token-vault*"
+        ],
+        "GetOnlineEvaluationConfig": [
+          "online-evaluation-config*"
+        ],
+        "GetPaymentConnector": [
+          "payment-manager*"
+        ],
+        "GetPaymentCredentialProvider": [
+          "paymentcredentialprovider*",
+          "token-vault*"
+        ],
+        "GetPaymentInstrument": [
+          "payment-manager*"
+        ],
+        "GetPaymentInstrumentBalance": [
+          "payment-manager*"
+        ],
+        "GetPaymentIntent": [
+          "payment-manager*"
+        ],
+        "GetPaymentManager": [
+          "payment-manager*"
+        ],
+        "GetPaymentSession": [
+          "payment-manager*"
+        ],
+        "GetPolicy": [
+          "policy*",
+          "policy-engine*"
+        ],
+        "GetPolicyEngine": [
+          "policy-engine*"
+        ],
+        "GetPolicyEngineSummary": [
+          "policy-engine*"
+        ],
+        "GetPolicyGeneration": [
+          "policy-engine*",
+          "policy-generation*"
+        ],
+        "GetPolicyGenerationSummary": [
+          "policy-engine*",
+          "policy-generation*"
+        ],
+        "GetPolicySummary": [
+          "policy*",
+          "policy-engine*"
+        ],
+        "GetRecommendation": [
+          "recommendation*"
+        ],
+        "GetRegistry": [
+          "registry*"
+        ],
+        "GetRegistryRecord": [
+          "registry-record*"
+        ],
+        "GetResourceApiKey": [
+          "apikeycredentialprovider*",
+          "token-vault*",
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "GetResourceOauth2Token": [
+          "oauth2credentialprovider*",
+          "token-vault*",
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "GetResourcePaymentToken": [
+          "paymentcredentialprovider*",
+          "token-vault*",
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "GetResourcePolicy": [
+          "gateway",
+          "runtime",
+          "runtime-endpoint"
+        ],
+        "GetTokenVault": [
+          "token-vault*"
+        ],
+        "GetWorkloadAccessToken": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "GetWorkloadAccessTokenForJWT": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "GetWorkloadAccessTokenForUserId": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "GetWorkloadIdentity": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "IngestData": [
+          "memory*"
+        ],
+        "InitiatePaymentIntent": [
+          "payment-manager*"
+        ],
+        "InvokeAgentRuntime": [
+          "harness*",
+          "harness-endpoint",
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "InvokeAgentRuntimeCommand": [
+          "harness*",
+          "harness-endpoint",
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "InvokeAgentRuntimeCommandShell": [
+          "harness*",
+          "harness-endpoint",
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "InvokeAgentRuntimeForUser": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "InvokeAgentRuntimeWithWebSocketStream": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "InvokeAgentRuntimeWithWebSocketStreamForUser": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "InvokeCodeInterpreter": [
+          "code-interpreter*",
+          "code-interpreter-custom*"
+        ],
+        "InvokeHarness": [
+          "harness*",
+          "harness-endpoint*"
+        ],
+        "InvokeRegistryMcp": [
+          "registry*"
+        ],
+        "ListABTests": [],
+        "ListActors": [
+          "memory*"
+        ],
+        "ListAgentInsightStores": [],
+        "ListAgentInsights": [],
+        "ListAgentRuntimeEndpoints": [],
+        "ListAgentRuntimeVersions": [],
+        "ListAgentRuntimeVersionsByCapacityProvider": [],
+        "ListAgentRuntimes": [],
+        "ListApiKeyCredentialProviders": [
+          "apikeycredentialprovider*",
+          "token-vault*"
+        ],
+        "ListBatchEvaluations": [],
+        "ListBrowserProfiles": [],
+        "ListBrowserSessions": [],
+        "ListBrowsers": [],
+        "ListCapacityProviders": [],
+        "ListCodeInterpreterSessions": [
+          "code-interpreter*",
+          "code-interpreter-custom*"
+        ],
+        "ListCodeInterpreters": [],
+        "ListConfigurationBundleVersions": [
+          "configuration-bundle*"
+        ],
+        "ListConfigurationBundles": [],
+        "ListConsentPortals": [],
+        "ListDatasetExamples": [
+          "dataset*"
+        ],
+        "ListDatasetGenerations": [
+          "dataset*"
+        ],
+        "ListDatasetVersions": [
+          "dataset*"
+        ],
+        "ListDatasets": [],
+        "ListEvaluators": [],
+        "ListEvents": [
+          "memory*"
+        ],
+        "ListGatewayRateLimits": [
+          "gateway*"
+        ],
+        "ListGatewayRules": [
+          "gateway*"
+        ],
+        "ListGatewayTargets": [
+          "gateway*"
+        ],
+        "ListGateways": [],
+        "ListHarnessEndpoints": [],
+        "ListHarnessVersions": [],
+        "ListHarnesses": [],
+        "ListMemories": [],
+        "ListMemoryExtractionJobs": [
+          "memory*"
+        ],
+        "ListMemoryRecords": [
+          "memory*"
+        ],
+        "ListOauth2CredentialProviders": [
+          "oauth2credentialprovider*",
+          "token-vault*"
+        ],
+        "ListOnlineEvaluationConfigs": [],
+        "ListPaymentConnectors": [
+          "payment-manager*"
+        ],
+        "ListPaymentCredentialProviders": [
+          "paymentcredentialprovider*",
+          "token-vault*"
+        ],
+        "ListPaymentInstruments": [
+          "payment-manager*"
+        ],
+        "ListPaymentManagers": [],
+        "ListPaymentSessions": [
+          "payment-manager*"
+        ],
+        "ListPolicies": [
+          "policy-engine*"
+        ],
+        "ListPolicyEngineSummaries": [],
+        "ListPolicyEngines": [],
+        "ListPolicyGenerationAssets": [
+          "policy-engine*",
+          "policy-generation*"
+        ],
+        "ListPolicyGenerationSummaries": [
+          "policy-engine*"
+        ],
+        "ListPolicyGenerations": [
+          "policy-engine*"
+        ],
+        "ListPolicySummaries": [
+          "policy-engine*"
+        ],
+        "ListRecommendations": [],
+        "ListRegistries": [],
+        "ListRegistryRecords": [
+          "registry*"
+        ],
+        "ListSessions": [
+          "memory*"
+        ],
+        "ListTagsForResource": [
+          "apikeycredentialprovider",
+          "browser-custom",
+          "browser-profile",
+          "capacity-provider",
+          "code-interpreter-custom",
+          "evaluator",
+          "gateway",
+          "harness",
+          "memory",
+          "oauth2credentialprovider",
+          "online-evaluation-config",
+          "payment-manager",
+          "paymentcredentialprovider",
+          "policy-engine",
+          "runtime",
+          "runtime-endpoint",
+          "token-vault",
+          "workload-identity",
+          "workload-identity-directory"
+        ],
+        "ListWorkloadIdentities": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ],
+        "ProcessPayment": [
+          "payment-manager*"
+        ],
+        "PutResourcePolicy": [
+          "gateway",
+          "runtime",
+          "runtime-endpoint"
+        ],
+        "ResetTokenVaultKeyMaterial": [
+          "token-vault*"
+        ],
+        "RetrieveMemoryRecords": [
+          "memory*"
+        ],
+        "RotatePaymentConnectorCredentials": [
+          "payment-manager*"
+        ],
+        "SaveBrowserSessionProfile": [
+          "browser*",
+          "browser-custom*",
+          "browser-profile*"
+        ],
+        "SearchRegistryRecords": [
+          "registry*"
+        ],
+        "SetTokenVaultCMK": [
+          "token-vault*"
+        ],
+        "StartBatchEvaluation": [],
+        "StartBrowserSession": [
+          "browser*",
+          "browser-custom*",
+          "browser-profile"
+        ],
+        "StartCodeInterpreterSession": [
+          "code-interpreter*",
+          "code-interpreter-custom*"
+        ],
+        "StartDatasetGeneration": [
+          "dataset*"
+        ],
+        "StartMemoryExtractionJob": [
+          "memory*"
+        ],
+        "StartPolicyGeneration": [
+          "policy-engine*"
+        ],
+        "StartRecommendation": [],
+        "StopBatchEvaluation": [
+          "batch-evaluate*"
+        ],
+        "StopBrowserSession": [
+          "browser*",
+          "browser-custom*"
+        ],
+        "StopCodeInterpreterSession": [
+          "code-interpreter*",
+          "code-interpreter-custom*"
+        ],
+        "StopRuntimeSession": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "SubmitRegistryRecordForApproval": [
+          "registry-record*"
+        ],
+        "TagResource": [
+          "apikeycredentialprovider",
+          "browser-custom",
+          "browser-profile",
+          "capacity-provider",
+          "code-interpreter-custom",
+          "evaluator",
+          "gateway",
+          "harness",
+          "memory",
+          "oauth2credentialprovider",
+          "online-evaluation-config",
+          "payment-manager",
+          "paymentcredentialprovider",
+          "policy-engine",
+          "runtime",
+          "runtime-endpoint",
+          "token-vault",
+          "workload-identity",
+          "workload-identity-directory"
+        ],
+        "UntagResource": [
+          "apikeycredentialprovider",
+          "browser-custom",
+          "browser-profile",
+          "capacity-provider",
+          "code-interpreter-custom",
+          "evaluator",
+          "gateway",
+          "harness",
+          "memory",
+          "oauth2credentialprovider",
+          "online-evaluation-config",
+          "payment-manager",
+          "paymentcredentialprovider",
+          "policy-engine",
+          "runtime",
+          "runtime-endpoint",
+          "token-vault",
+          "workload-identity",
+          "workload-identity-directory"
+        ],
+        "UpdateABTest": [
+          "ab-test*"
+        ],
+        "UpdateAgentInsight": [],
+        "UpdateAgentInsightStore": [
+          "agent-insight-store*"
+        ],
+        "UpdateAgentRuntime": [
+          "runtime*"
+        ],
+        "UpdateAgentRuntimeEndpoint": [
+          "runtime*",
+          "runtime-endpoint*"
+        ],
+        "UpdateApiKeyCredentialProvider": [
+          "apikeycredentialprovider*",
+          "token-vault*"
+        ],
+        "UpdateBrowserStream": [
+          "browser*",
+          "browser-custom*"
+        ],
+        "UpdateCapacityProvider": [
+          "capacity-provider*"
+        ],
+        "UpdateConfigurationBundle": [
+          "configuration-bundle*"
+        ],
+        "UpdateConsentPortal": [
+          "consent-portal*"
+        ],
+        "UpdateDataset": [
+          "dataset*"
+        ],
+        "UpdateDatasetExamples": [
+          "dataset*"
+        ],
+        "UpdateEvaluator": [
+          "evaluator*"
+        ],
+        "UpdateGateway": [
+          "gateway*"
+        ],
+        "UpdateGatewayRateLimit": [
+          "gateway*"
+        ],
+        "UpdateGatewayRule": [
+          "gateway*"
+        ],
+        "UpdateGatewayTarget": [
+          "gateway*"
+        ],
+        "UpdateHarness": [
+          "harness*"
+        ],
+        "UpdateHarnessEndpoint": [
+          "harness*",
+          "harness-endpoint*"
+        ],
+        "UpdateMemory": [
+          "memory*"
+        ],
+        "UpdateOauth2CredentialProvider": [
+          "oauth2credentialprovider*",
+          "token-vault*"
+        ],
+        "UpdateOnlineEvaluationConfig": [
+          "online-evaluation-config*"
+        ],
+        "UpdatePaymentConnector": [
+          "payment-manager*"
+        ],
+        "UpdatePaymentCredentialProvider": [
+          "paymentcredentialprovider*",
+          "token-vault*"
+        ],
+        "UpdatePaymentManager": [
+          "payment-manager*"
+        ],
+        "UpdatePolicy": [
+          "policy*",
+          "policy-engine*"
+        ],
+        "UpdatePolicyEngine": [
+          "policy-engine*"
+        ],
+        "UpdateRegistry": [
+          "registry*"
+        ],
+        "UpdateRegistryRecord": [
+          "registry-record*"
+        ],
+        "UpdateRegistryRecordStatus": [
+          "registry-record*"
+        ],
+        "UpdateWorkloadIdentity": [
+          "workload-identity*",
+          "workload-identity-directory*"
+        ]
       },
       "scenarios": {}
     },
@@ -5810,6 +6637,401 @@
         ],
         "UpdateVPCConnection": [
           "vpcconnection*"
+        ]
+      },
+      "scenarios": {}
+    },
+    "redshift-serverless": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_redshift-serverless.html",
+      "actions": {
+        "ConvertRecoveryPointToSnapshot": [
+          "recoveryPoint*",
+          "snapshot*"
+        ],
+        "CreateCustomDomainAssociation": [
+          "workgroup*"
+        ],
+        "CreateEndpointAccess": [
+          "endpointAccess*"
+        ],
+        "CreateNamespace": [
+          "namespace*"
+        ],
+        "CreateReservation": [],
+        "CreateRoleAssociation": [
+          "expressConfiguration*"
+        ],
+        "CreateScheduledAction": [
+          "namespace*"
+        ],
+        "CreateSnapshot": [
+          "namespace*",
+          "snapshot*"
+        ],
+        "CreateSnapshotCopyConfiguration": [
+          "namespace*"
+        ],
+        "CreateUsageLimit": [],
+        "CreateWorkgroup": [
+          "workgroup*"
+        ],
+        "DeleteCustomDomainAssociation": [
+          "workgroup*"
+        ],
+        "DeleteEndpointAccess": [
+          "endpointAccess*"
+        ],
+        "DeleteNamespace": [
+          "namespace*"
+        ],
+        "DeleteResourcePolicy": [],
+        "DeleteRoleAssociation": [
+          "expressConfiguration*"
+        ],
+        "DeleteScheduledAction": [],
+        "DeleteSnapshot": [
+          "snapshot*"
+        ],
+        "DeleteSnapshotCopyConfiguration": [],
+        "DeleteUsageLimit": [],
+        "DeleteWorkgroup": [
+          "workgroup*"
+        ],
+        "GetCredentials": [
+          "expressConfiguration",
+          "workgroup"
+        ],
+        "GetCustomDomainAssociation": [
+          "workgroup*"
+        ],
+        "GetEndpointAccess": [
+          "endpointAccess*"
+        ],
+        "GetExpressConfiguration": [],
+        "GetIdentityCenterAuthToken": [
+          "workgroup*"
+        ],
+        "GetManagedWorkgroup": [
+          "managed-workgroup*"
+        ],
+        "GetNamespace": [
+          "namespace*"
+        ],
+        "GetRecoveryPoint": [
+          "recoveryPoint*"
+        ],
+        "GetReservation": [],
+        "GetReservationOffering": [],
+        "GetResourcePolicy": [],
+        "GetScheduledAction": [],
+        "GetSnapshot": [
+          "snapshot*"
+        ],
+        "GetTableRestoreStatus": [],
+        "GetTrack": [],
+        "GetUsageLimit": [],
+        "GetWorkgroup": [
+          "workgroup*"
+        ],
+        "ListCustomDomainAssociations": [],
+        "ListEndpointAccess": [
+          "endpointAccess*"
+        ],
+        "ListManagedWorkgroups": [],
+        "ListNamespaces": [],
+        "ListRecoveryPoints": [
+          "recoveryPoint*"
+        ],
+        "ListReservationOfferings": [],
+        "ListReservations": [],
+        "ListRoleAssociations": [
+          "expressConfiguration*"
+        ],
+        "ListScheduledActions": [],
+        "ListSnapshotCopyConfigurations": [
+          "namespace"
+        ],
+        "ListSnapshots": [
+          "snapshot*"
+        ],
+        "ListTableRestoreStatus": [],
+        "ListTagsForResource": [
+          "expressConfiguration",
+          "namespace",
+          "workgroup"
+        ],
+        "ListTracks": [],
+        "ListUsageLimits": [],
+        "ListWorkgroups": [],
+        "PutResourcePolicy": [],
+        "RestoreFromRecoveryPoint": [
+          "recoveryPoint*"
+        ],
+        "RestoreFromSnapshot": [
+          "snapshot*"
+        ],
+        "RestoreTableFromRecoveryPoint": [
+          "namespace*",
+          "recoveryPoint*"
+        ],
+        "RestoreTableFromSnapshot": [
+          "namespace*",
+          "snapshot*"
+        ],
+        "TagResource": [
+          "expressConfiguration",
+          "namespace",
+          "recoveryPoint",
+          "snapshot",
+          "workgroup"
+        ],
+        "UntagResource": [
+          "expressConfiguration",
+          "namespace",
+          "recoveryPoint",
+          "snapshot",
+          "workgroup"
+        ],
+        "UpdateCustomDomainAssociation": [
+          "workgroup*"
+        ],
+        "UpdateEndpointAccess": [
+          "endpointAccess*"
+        ],
+        "UpdateExpressConfiguration": [],
+        "UpdateLakehouseConfiguration": [
+          "namespace*"
+        ],
+        "UpdateNamespace": [
+          "namespace*"
+        ],
+        "UpdateScheduledAction": [],
+        "UpdateSnapshot": [
+          "snapshot*"
+        ],
+        "UpdateSnapshotCopyConfiguration": [],
+        "UpdateUsageLimit": [],
+        "UpdateWorkgroup": [
+          "workgroup*"
+        ]
+      },
+      "scenarios": {}
+    },
+    "route53resolver": {
+      "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_route53resolver.html",
+      "actions": {
+        "AssociateFirewallRuleGroup": [
+          "firewall-rule-group-association*"
+        ],
+        "AssociateResolverEndpointIpAddress": [
+          "resolver-endpoint*"
+        ],
+        "AssociateResolverQueryLogConfig": [
+          "resolver-query-log-config*"
+        ],
+        "AssociateResolverRule": [
+          "resolver-rule*"
+        ],
+        "CreateFirewallDomainList": [
+          "firewall-domain-list*"
+        ],
+        "CreateFirewallRule": [
+          "firewall-domain-list*",
+          "firewall-rule-group*"
+        ],
+        "CreateFirewallRuleGroup": [
+          "firewall-rule-group*"
+        ],
+        "CreateOutpostResolver": [
+          "outpost-resolver*"
+        ],
+        "CreateResolverEndpoint": [
+          "resolver-endpoint*"
+        ],
+        "CreateResolverQueryLogConfig": [
+          "resolver-query-log-config*"
+        ],
+        "CreateResolverRule": [
+          "resolver-rule*"
+        ],
+        "DeleteFirewallDomainList": [
+          "firewall-domain-list*"
+        ],
+        "DeleteFirewallRule": [
+          "firewall-domain-list*",
+          "firewall-rule-group*"
+        ],
+        "DeleteFirewallRuleGroup": [
+          "firewall-rule-group*"
+        ],
+        "DeleteOutpostResolver": [
+          "outpost-resolver*"
+        ],
+        "DeleteResolverEndpoint": [
+          "resolver-endpoint*"
+        ],
+        "DeleteResolverQueryLogConfig": [
+          "resolver-query-log-config*"
+        ],
+        "DeleteResolverRule": [
+          "resolver-rule*"
+        ],
+        "DisassociateFirewallRuleGroup": [
+          "firewall-rule-group-association*"
+        ],
+        "DisassociateResolverEndpointIpAddress": [
+          "resolver-endpoint*"
+        ],
+        "DisassociateResolverQueryLogConfig": [
+          "resolver-query-log-config*"
+        ],
+        "DisassociateResolverRule": [
+          "resolver-rule*"
+        ],
+        "GetFirewallConfig": [
+          "firewall-config*"
+        ],
+        "GetFirewallDomainList": [
+          "firewall-domain-list*"
+        ],
+        "GetFirewallRuleGroup": [
+          "firewall-rule-group*"
+        ],
+        "GetFirewallRuleGroupAssociation": [
+          "firewall-rule-group-association*"
+        ],
+        "GetFirewallRuleGroupPolicy": [
+          "firewall-rule-group*"
+        ],
+        "GetOutpostResolver": [
+          "outpost-resolver*"
+        ],
+        "GetResolverConfig": [
+          "resolver-config*"
+        ],
+        "GetResolverDnssecConfig": [
+          "resolver-dnssec-config*"
+        ],
+        "GetResolverEndpoint": [
+          "resolver-endpoint*"
+        ],
+        "GetResolverQueryLogConfig": [
+          "resolver-query-log-config*"
+        ],
+        "GetResolverQueryLogConfigAssociation": [],
+        "GetResolverQueryLogConfigPolicy": [
+          "resolver-query-log-config*"
+        ],
+        "GetResolverRule": [
+          "autodefined-rule",
+          "resolver-rule"
+        ],
+        "GetResolverRuleAssociation": [
+          "autodefined-rule",
+          "resolver-rule"
+        ],
+        "GetResolverRulePolicy": [
+          "resolver-rule*"
+        ],
+        "ImportFirewallDomains": [
+          "firewall-domain-list*"
+        ],
+        "ListFirewallConfigs": [],
+        "ListFirewallDomainLists": [],
+        "ListFirewallDomains": [
+          "firewall-domain-list*"
+        ],
+        "ListFirewallRuleDomains": [
+          "firewall-rule-group*"
+        ],
+        "ListFirewallRuleGroupAssociations": [],
+        "ListFirewallRuleGroups": [],
+        "ListFirewallRuleTypes": [],
+        "ListFirewallRules": [
+          "firewall-rule-group*"
+        ],
+        "ListOutpostResolvers": [],
+        "ListResolverConfigs": [
+          "resolver-config*"
+        ],
+        "ListResolverDnssecConfigs": [
+          "resolver-dnssec-config*"
+        ],
+        "ListResolverEndpointIpAddresses": [
+          "resolver-endpoint*"
+        ],
+        "ListResolverEndpoints": [],
+        "ListResolverQueryLogConfigAssociations": [],
+        "ListResolverQueryLogConfigs": [],
+        "ListResolverRuleAssociations": [],
+        "ListResolverRules": [],
+        "ListTagsForResource": [
+          "firewall-domain-list",
+          "firewall-rule-group",
+          "firewall-rule-group-association",
+          "outpost-resolver",
+          "resolver-endpoint",
+          "resolver-query-log-config",
+          "resolver-rule"
+        ],
+        "PutFirewallRuleGroupPolicy": [
+          "firewall-rule-group*"
+        ],
+        "PutResolverQueryLogConfigPolicy": [
+          "resolver-query-log-config*"
+        ],
+        "PutResolverRulePolicy": [
+          "resolver-rule*"
+        ],
+        "TagResource": [
+          "firewall-config",
+          "firewall-domain-list",
+          "firewall-rule-group",
+          "firewall-rule-group-association",
+          "outpost-resolver",
+          "resolver-dnssec-config",
+          "resolver-endpoint",
+          "resolver-query-log-config",
+          "resolver-rule"
+        ],
+        "UntagResource": [
+          "firewall-config",
+          "firewall-domain-list",
+          "firewall-rule-group",
+          "firewall-rule-group-association",
+          "outpost-resolver",
+          "resolver-dnssec-config",
+          "resolver-endpoint",
+          "resolver-query-log-config",
+          "resolver-rule"
+        ],
+        "UpdateFirewallConfig": [
+          "firewall-config*"
+        ],
+        "UpdateFirewallDomains": [
+          "firewall-domain-list*"
+        ],
+        "UpdateFirewallRule": [
+          "firewall-domain-list*",
+          "firewall-rule-group*"
+        ],
+        "UpdateFirewallRuleGroupAssociation": [
+          "firewall-rule-group-association*"
+        ],
+        "UpdateOutpostResolver": [
+          "outpost-resolver*"
+        ],
+        "UpdateResolverConfig": [
+          "resolver-config*"
+        ],
+        "UpdateResolverDnssecConfig": [
+          "resolver-dnssec-config*"
+        ],
+        "UpdateResolverEndpoint": [
+          "resolver-endpoint*"
+        ],
+        "UpdateResolverRule": [
+          "resolver-rule*"
         ]
       },
       "scenarios": {}

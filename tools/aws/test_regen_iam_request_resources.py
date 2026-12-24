@@ -10750,6 +10750,20 @@ def test_a_list_acts_on_every_one_of_a_kind_of_its_type_its_action_requires_too(
     assert listed("application-inference-profile") == listed("inference-profile", "prompt") == []
 
 
+def test_a_list_acts_on_what_the_things_it_lists_are_kept_in_too():
+    vault = "arn:${Partition}:bedrock-agentcore:${Region}:${Account}:token-vault/${TokenVaultId}"
+    formats = {"token-vault": vault, "apikeycredentialprovider": vault + "/apikeycredentialprovider/${Name}",
+               "token-vaulting": vault.replace("token-vault/${TokenVaultId}", "token-vaulting/${Id}")}
+
+    def listed(*required: str) -> list[dict]:
+        return r.with_every_required([], "bedrock-agentcore:ListApiKeyCredentialProviders", formats, set(required), [], [])
+
+    assert listed("apikeycredentialprovider", "token-vault") == [
+        {"type": "apikeycredentialprovider", "fill": {}}, {"type": "token-vault", "fill": {}}]
+    # What they are kept in alone, or a type they are not in, is none it lists.
+    assert listed("token-vault") == listed("apikeycredentialprovider", "token-vaulting") == []
+
+
 def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
 
@@ -10762,7 +10776,11 @@ def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires(
                             ("quicksight:ListGroups", "group"), ("quicksight:SearchDashboards", "dashboard"),
                             ("controlcatalog:ListControls", "control"),
                             ("glue:ListDataQualityRulesets", "dataQualityRuleset"),
-                            ("sso:ListApplicationProviders", "ApplicationProvider")):
+                            ("sso:ListApplicationProviders", "ApplicationProvider"),
+                            ("redshift-serverless:ListEndpointAccess", "endpointAccess"),
+                            ("redshift-serverless:ListSnapshots", "snapshot"),
+                            ("route53resolver:ListResolverConfigs", "resolver-config"),
+                            ("route53resolver:ListResolverDnssecConfigs", "resolver-dnssec-config")):
         assert acts_on(operation) == [(kind, {})], operation
     # A namespace's users and groups, the namespace being in the path.
     assert {operation: [row.get("find") for row in table[f"quicksight:{operation}"]["resources"]]
@@ -10771,6 +10789,8 @@ def test_the_vendored_table_checks_a_list_on_every_resource_its_action_requires(
         "SearchGroups": [["AwsAccountId", "Namespace"]], "SearchDashboards": [None]}
     assert acts_on("bedrock:ListInferenceProfiles") == [("application-inference-profile", {}),
                                                         ("inference-profile", {})]
+    assert acts_on("bedrock-agentcore:ListWorkloadIdentities") == [("workload-identity", {}),
+                                                                   ("workload-identity-directory", {})]
     # A create of these services requires what it acts on too, which is not what it makes.
     for operation in ("bedrock:CreateProvisionedModelThroughput", "glue:PutDataQualityProfileAnnotation"):
         assert acts_on(operation) == [], operation

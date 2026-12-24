@@ -116,4 +116,18 @@ class BedrockAgentCoreStoredResourceArnsTest {
                 stored.find("workload-identity", List.of("w-1"), REGION));
         assertEquals(Optional.empty(), stored.find("configuration-bundle", List.of("b-1"), REGION));
     }
+
+    /** A list names no vault or directory, and is checked on what the default one holds and on the default one. */
+    @Test
+    void anArnInNoParticularVaultOrDirectoryIsInTheDefaultOne() {
+        assertEquals(Optional.of(PREFIX + "token-vault/default/apikeycredentialprovider/*"),
+                stored.spelled(PREFIX + "token-vault/*/apikeycredentialprovider/*"));
+        assertEquals(Optional.of(PREFIX + "token-vault/default"), stored.spelled(PREFIX + "token-vault/*"));
+        assertEquals(Optional.of(PREFIX + "workload-identity-directory/default/workload-identity/*"),
+                stored.spelled(PREFIX + "workload-identity-directory/*/workload-identity/*"));
+        assertEquals(Optional.of(PREFIX + "workload-identity-directory/default"),
+                stored.spelled(PREFIX + "workload-identity-directory/*"));
+        assertEquals(Optional.empty(), stored.spelled(PREFIX + "token-vault/other/oauth2credentialprovider/*"));
+        assertEquals(Optional.empty(), stored.spelled(PREFIX + "gateway/*"));
+    }
 }
