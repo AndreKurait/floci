@@ -3067,6 +3067,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     static final String INSTANCE_METADATA_ENDPOINT_ENV = "AWS_EC2_METADATA_SERVICE_ENDPOINT";
     private static final String INSTANCE_METADATA_DISABLED_ENV = "AWS_EC2_METADATA_DISABLED";
+    /** EC2's own metadata service, as {@link URI#getHost} gives it, which no Fargate task reaches. */
+    private static final Set<String> INSTANCE_METADATA_HOSTS = Set.of("169.254.169.254", "[fd00:ec2::254]");
     private static final int INSTANCE_ROUTE_SECONDS = 30;
 
     /**
@@ -3558,26 +3560,28 @@ public class EcsContainerManager implements DnsClientVpcSource {
             envMap.put("ECS_CONTAINER_METADATA_URI", metadataBase + "/v3/" + metadataId);
             envMap.put("ECS_CONTAINER_METADATA_URI_V4", metadataBase + "/v4/" + metadataId);
         }
-        if (sets(def, override, INSTANCE_METADATA_ENDPOINT_ENV)) {
-            // The task's owner names a metadata service, such as a stand-in in another container of the task, so the
-            // container may ask it. Removed before the owner's own environment, which can still say otherwise.
-            envMap.remove(INSTANCE_METADATA_DISABLED_ENV);
-        }
+        Map<String, String> own = new LinkedHashMap<>();
         if (def.getEnvironment() != null) {
             for (KeyValuePair kv : def.getEnvironment()) {
-                envMap.put(kv.name(), kv.value());
+                own.put(kv.name(), kv.value());
             }
         }
         if (def.getSecrets() != null) {
             for (Secret secret : def.getSecrets()) {
-                envMap.put(secret.name(), resolveSecretValue(task, taskDef, secret.valueFrom(), region));
+                own.put(secret.name(), resolveSecretValue(task, taskDef, secret.valueFrom(), region));
             }
         }
         if (override != null && override.getEnvironment() != null) {
             for (KeyValuePair kv : override.getEnvironment()) {
-                envMap.put(kv.name(), kv.value());
+                own.put(kv.name(), kv.value());
             }
         }
+        if (namesAnotherMetadataService(own.get(INSTANCE_METADATA_ENDPOINT_ENV))) {
+            // Such as a stand-in in another container of the task: the container may ask it, unless its own environment
+            // says otherwise.
+            envMap.remove(INSTANCE_METADATA_DISABLED_ENV);
+        }
+        envMap.putAll(own);
         List<String> envVars = new ArrayList<>();
         for (Map.Entry<String, String> entry : envMap.entrySet()) {
             envVars.add(entry.getKey() + "=" + entry.getValue());
@@ -3585,14 +3589,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return envVars;
     }
 
-    /** Whether the container's environment, its secrets or the request's override of them set {@code variable}. */
-    private static boolean sets(ContainerDefinition def, ContainerOverride override, String variable) {
-        return def.getEnvironment() != null
-                && def.getEnvironment().stream().anyMatch(entry -> variable.equals(entry.name()))
-                || def.getSecrets() != null
-                && def.getSecrets().stream().anyMatch(secret -> variable.equals(secret.name()))
-                || override != null && override.getEnvironment() != null
-                && override.getEnvironment().stream().anyMatch(entry -> variable.equals(entry.name()));
+    /** Whether {@code endpoint} is the URL of a metadata service that is not EC2's own. */
+    private static boolean namesAnotherMetadataService(String endpoint) {
+        if (endpoint == null) {
+            return false;
+        }
+        try {
+            String host = URI.create(endpoint.strip()).getHost();
+            return host != null && !INSTANCE_METADATA_HOSTS.contains(host);
+        } catch (IllegalArgumentException noUrl) {
+            return false;
+        }
     }
 
     private Map<String, ContainerOverride> overridesByName(List<ContainerOverride> containerOverrides) {

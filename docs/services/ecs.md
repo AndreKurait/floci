@@ -1684,7 +1684,7 @@ namespace `localhost` is 127.0.0.1 alone, as in the hosts file of a Fargate task
 
 A Fargate task has no EC2 instance metadata, and a connection to `169.254.169.254` fails at once, as on AWS. With IAM
 enforcement on, its containers also get `AWS_EC2_METADATA_DISABLED=true`, except one whose task definition or override
-names a metadata service of its own in `AWS_EC2_METADATA_SERVICE_ENDPOINT`, such as a stand-in in the same task.
+names another metadata service in `AWS_EC2_METADATA_SERVICE_ENDPOINT`, such as a stand-in in the same task.
 
 ### Host access to awsvpc task ports
 
