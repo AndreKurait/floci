@@ -5,6 +5,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
@@ -131,10 +134,15 @@ class IamDocumentRuleIntegrationTest {
                 IDENTITY_PRINCIPAL);
     }
 
-    /** An empty element names nobody, so the document is stored, and it still grants. */
-    @Test
-    void anIdentityPolicyMayHoldAnEmptyPrincipal() {
-        String document = IDENTITY.replace("\"Action\"", "\"Principal\":{},\"Action\"");
+    /** An empty object names nobody, so the document is stored, and its statement works. */
+    @ParameterizedTest
+    @CsvSource({"Allow,Principal,allowed", "Allow,NotPrincipal,allowed", "Deny,Principal,explicitDeny",
+            "Deny,NotPrincipal,explicitDeny"})
+    void anIdentityPolicyMayHoldAnEmptyPrincipal(String effect, String element, String decision) {
+        String document = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"" + effect + "\",\"" + element + "\":{},"
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
         String roleName = createRole();
         iam("PutRolePolicy").formParam("RoleName", roleName)
                 .formParam("PolicyName", "inline").formParam("PolicyDocument", document)
@@ -146,7 +154,15 @@ class IamDocumentRuleIntegrationTest {
                 .formParam("PolicySourceArn", "arn:aws:iam::000000000000:role/" + roleName)
                 .formParam("ActionNames.member.1", "s3:GetObject")
                 .when().post("/").then().statusCode(200)
-                .body("**.find { it.name() == 'EvalDecision' }", equalTo("allowed"));
+                .body("**.find { it.name() == 'EvalDecision' }", equalTo(decision));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Principal", "NotPrincipal"})
+    void anEmptyListOfPrincipalsIsRefusedAsOneWithAnEntry(String element) {
+        String document = IDENTITY.replace("\"Action\"", "\"" + element + "\":{\"AWS\":[]},\"Action\"");
+        expectMalformed(iam("CreatePolicy").formParam("PolicyName", unique("document-rule-empty-list"))
+                .formParam("PolicyDocument", document), IDENTITY_PRINCIPAL);
     }
 
     /** A trust policy has to name a principal, on the create and on the update alike. */
