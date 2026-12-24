@@ -2551,11 +2551,12 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
         "ecs:task-definition", "emr-containers:JobTemplateArn", "iot:thingArn", "lambda:FunctionArn",
-        "s3:x-amz-server-side-encryption-aws-kms-key-id", "sagemaker:ModelArn",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id",
+        "s3express:x-amz-server-side-encryption-aws-kms-key-id", "sagemaker:ModelArn",
         "secretsmanager:KmsKeyArn", "secretsmanager:SecretId", "servicediscovery:NamespaceArn",
         "servicediscovery:ServiceArn", "ses:AddonSubscriptionArn", "ses:MailManagerRuleSetArn",
         "ses:MailManagerTrafficPolicyArn"]
-    assert sum(len(keys) for keys in resources.values()) == 81
+    assert sum(len(keys) for keys in resources.values()) == 82
     # The rule set and traffic policy an ingress point request names by their IDs, as the guide pairs their keys.
     for action in ("ses:CreateIngressPoint", "ses:UpdateIngressPoint"):
         assert resources[action] == {
@@ -3531,3 +3532,43 @@ def test_a_key_whose_row_names_a_request_member_has_the_values_every_model_lists
         r.referred_values("rds:DatabaseEngine", named, {**models, "docdb": engine_model("<p>The engine.</p>")})
     with pytest.raises(ValueError, match="no model has CreateDBInstance"):
         r.referred_values("rds:DatabaseEngine", named, {"other": models["other"]})
+
+
+def test_a_page_naming_the_header_giving_a_key_reads_the_member_botocore_sends_in_it(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    key = "s3express:x-amz-server-side-encryption-aws-kms-key-id"
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": key, "header": "x-amz-server-side-encryption-aws-kms-key-id", "operations": ["CreateSession"]}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "s3express", [{"model": "s3", "source": page}])
+    service = r.vendored_service("s3express")
+    assert service["request"] == {key: {"CreateSession": "^x-amz-server-side-encryption-aws-kms-key-id"}}
+    monkeypatch.setitem(r.SERVICES, "s3express", service)
+    model = {"metadata": {"protocol": "rest-xml"}, "operations": {
+        "CreateSession": {"input": {"shape": "CreateSessionRequest"}},
+        "PutObject": {"input": {"shape": "CreateSessionRequest"}}}, "shapes": {
+        "CreateSessionRequest": {"type": "structure", "members": {
+            "Bucket": {"shape": "S", "location": "uri", "locationName": "Bucket"},
+            "SSEKMSKeyId": {"shape": "S", "location": "header",
+                            "locationName": "x-amz-server-side-encryption-aws-kms-key-id"}}},
+        "S": {"type": "string"}}}
+    actions = {"s3express:CreateSession": [key], "s3express:PutObject": [key]}
+
+    # The member in that header, on the operation the page names alone.
+    assert list(r._located("s3express", model, actions)) == [
+        ("s3express:CreateSession", key, "^x-amz-server-side-encryption-aws-kms-key-id", "S",
+         {"^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId"})]
+    del model["shapes"]["CreateSessionRequest"]["members"]["SSEKMSKeyId"]
+    with pytest.raises(ValueError, match="its request has no"):
+        list(r._located("s3express", model, actions))
+
+
+def test_the_vendored_table_reads_the_s3_express_keys_the_user_guide_gives():
+    document = json.loads(OUTPUT.read_text())
+    key = "s3express:x-amz-server-side-encryption-aws-kms-key-id"
+    assert document["members"]["s3express:CreateSession"][key] == ["^x-amz-server-side-encryption-aws-kms-key-id"]
+    assert document["arnKeyResources"]["s3express:CreateSession"][key] == {"namespace": "kms", "type": "key"}
+    assert document["members"]["s3express:PutBucketInventoryConfiguration"] == {
+        "s3express:InventoryAccessibleOptionalFields":
+            document["members"]["s3:PutBucketInventoryConfiguration"]["s3:InventoryAccessibleOptionalFields"]}
+    assert key not in document["members"].get("s3express:PutObject", {})

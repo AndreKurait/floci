@@ -545,6 +545,11 @@
       "layout": "list"
     },
     {
+      "namespace": "s3express",
+      "page": "list_s3express",
+      "layout": "list"
+    },
+    {
       "namespace": "s3tables",
       "page": "list_s3tables",
       "layout": "list"
@@ -1907,6 +1912,16 @@
       "description": "Grants permission to remove tags from the specified resource"
     },
     {
+      "action": "s3express:TagResource",
+      "page": "list_s3express",
+      "description": "Grants permission to create a new user-defined tag or update an existing tag"
+    },
+    {
+      "action": "s3express:UntagResource",
+      "page": "list_s3express",
+      "description": "Grants permission to remove the specified user-defined tags from an S3 resource"
+    },
+    {
       "action": "s3tables:TagResource",
       "page": "list_s3tables",
       "description": "Grants permission to tag a S3 Tables resource"
@@ -3040,6 +3055,13 @@
         "aws:TagKeys"
       ],
       "s3:UntagResource": [
+        "aws:TagKeys"
+      ],
+      "s3express:TagResource": [
+        "aws:RequestTag/${TagKey}",
+        "aws:TagKeys"
+      ],
+      "s3express:UntagResource": [
         "aws:TagKeys"
       ],
       "s3tables:TagResource": [

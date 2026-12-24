@@ -135,6 +135,11 @@ it. Two readings say which, and where:
     that key's ARN as `s3:x-amz-server-side-encryption-aws-kms-key-id`, read from the header botocore names as the key
     is, which gives the key by its ID, an alias or an ARN: the page gives the key KMS's `key` type (`resources`, with
     KMS's prefix), whose ARN the key holds as KMS finds the key by what the header gives (`arnKeyResources`).
+  - `s3express`: a CreateSession request naming the KMS key the session encrypts with is checked with that key's ARN
+    as `s3express:x-amz-server-side-encryption-aws-kms-key-id`, read from the header the page names (`header`), whose
+    absence its policy's Null condition on the key holds on; and a PutBucketInventoryConfiguration request with its
+    `OptionalFields` as `s3express:InventoryAccessibleOptionalFields`, the key the page says directory buckets use in
+    place of `s3:InventoryAccessibleOptionalFields`, read from the member the page names for that key.
   - `secretsmanager`: a CreateSecret or UpdateSecret request naming the secret's KMS key is checked with its `KmsKeyId`
     as `secretsmanager:KmsKeyId`, as it gives it, and with that key's ARN, as KMS finds the key by it, as
     `secretsmanager:KmsKeyArn` (`resources`), not with the key of a replica Region CreateSecret adds; one replicating
@@ -275,6 +280,7 @@ import fetch_ram_conditions
 import fetch_rds_conditions
 import fetch_route53_conditions
 import fetch_s3_conditions
+import fetch_s3express_conditions
 import fetch_s3tables_conditions
 import fetch_secretsmanager_conditions
 import fetch_ses_address_conditions
@@ -390,7 +396,13 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # must match the AWS KMS key ID in the policy", the Service Authorization Reference's list of services gives "AWS Key
 # Management Service (kms)", and that service's table of resource types gives `key` that ARN;
 # tools/aws/fetch_s3_conditions.py vendors the four pages and `vendored_service` reads them, and the user guide's page
-# on S3 and IAM, which `same_name` reads. And granted for Secrets
+# on S3 and IAM, which `same_name` reads. And granted for S3 Express: the S3 user guide's page on SSE-KMS in directory
+# buckets says a bucket policy with a Null condition on `s3express:x-amz-server-side-encryption-aws-kms-key-id` denies
+# s3express:CreateSession "if the CreateSession request doesn't include an x-amz-server-side-encryption-aws-kms-key-id
+# header", and gives the key the format of a KMS key's ARN as the S3 page does; its page of example bucket policies
+# says "For directory buckets, use the s3express:InventoryAccessibleOptionalFields condition key instead of
+# s3:InventoryAccessibleOptionalFields", whose member its passage names; tools/aws/fetch_s3express_conditions.py vendors
+# them and `vendored_service` reads them (`header`). And granted for Secrets
 # Manager: the Service Authorization Reference's table of the keys Secrets Manager defines gives
 # `secretsmanager:KmsKeyArn` as "the key ARN of the KMS key in the request", `secretsmanager:KmsKeyId` as its "key
 # identifier", `secretsmanager:AddReplicaRegions` as "the list of Regions in which to replicate the secret" and
@@ -461,6 +473,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_ecs_conditions}],
     "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
             "fetcher": fetch_s3_conditions}],
+    "s3express": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3express-condition-keys.json",
+                   "fetcher": fetch_s3express_conditions}],
     "rds": [{"model": "rds", "source": REPO_ROOT / "tools/aws/sources/rds-condition-keys.json",
              "fetcher": fetch_rds_conditions}],
     "secretsmanager": [{"model": "secretsmanager",
@@ -750,6 +764,9 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         elif "path" in entry:
             member = entry["path"]
             readings["paths"].add((entry["key"], member))
+        elif "header" in entry:
+            # The request header the page names, read from the member botocore sends in it (`_located`).
+            member = "^" + entry["header"]
         else:
             member = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
         named = entry.get("operations") or ([entry["operation"]] if "operation" in entry else [None])
@@ -1842,9 +1859,13 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                 # A vendored page gives a member by its path, or by its name, letter case aside, wherever it is; a
                 # member it gives by its path from the top level (`paths`) is read there alone.
                 shape = operation["input"]["shape"]
-                exact = (key, name) in service.get("paths", ())
-                paths = [name] if "." in name or exact else member_paths(
-                    model, shape, {member for member in _member_names(model, shape) if member.lower() == name.lower()})
+                # A page naming the header giving the key reads the member botocore sends in that header alone.
+                header = name.startswith("^")
+                exact = header or (key, name) in service.get("paths", ())
+                paths = sorted(location_named_members(model, shape, name[1:], frozenset({"header"}))) if header \
+                    else [name] if "." in name or exact else member_paths(
+                        model, shape, {member for member in _member_names(model, shape)
+                                       if member.lower() == name.lower()})
                 if part and not paths and "." not in name and not document:
                     # A part reads the member of its own of those its operation holds in place of the one named.
                     paths = [part_member(action, part, name, model)]

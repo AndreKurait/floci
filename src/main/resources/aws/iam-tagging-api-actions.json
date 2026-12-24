@@ -903,6 +903,10 @@
       "storagelensconfiguration": {"tag": ["s3:PutStorageLensConfigurationTagging"], "untag": ["s3:DeleteStorageLensConfigurationTagging"], "requestKeys": {"s3:DeleteStorageLensConfigurationTagging": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "s3:PutStorageLensConfigurationTagging": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}},
       "storagelensgroup": {"tag": ["s3:TagResource"], "untag": ["s3:UntagResource"], "requestKeys": {"s3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "s3:UntagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]}}
     },
+    "s3express": {
+      "accesspoint": {"tag": ["s3express:TagResource"], "untag": ["s3express:UntagResource"], "requestKeys": {"s3express:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "s3express:UntagResource": ["aws:TagKeys"]}},
+      "bucket": {"tag": ["s3express:TagResource"], "untag": ["s3express:UntagResource"], "requestKeys": {"s3express:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "s3express:UntagResource": ["aws:TagKeys"]}}
+    },
     "s3tables": {
       "StorageLens": {"tag": ["s3tables:TagResource"], "untag": ["s3tables:UntagResource"], "requestKeys": {"s3tables:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "s3tables:UntagResource": ["aws:TagKeys"]}},
       "Table": {"tag": ["s3tables:TagResource"], "untag": ["s3tables:UntagResource"], "requestKeys": {"s3tables:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "s3tables:UntagResource": ["aws:TagKeys"]}},

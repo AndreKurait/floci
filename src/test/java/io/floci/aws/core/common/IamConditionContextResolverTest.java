@@ -2559,10 +2559,12 @@ class IamConditionContextResolverTest {
             }
         }
         assertEquals(55, read);
-        assertEquals(11, found);
+        assertEquals(12, found);
         assertEquals(15, placed);
         assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
                 "s3:CreateMultipartUpload", "s3:x-amz-server-side-encryption-aws-kms-key-id"));
+        assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
+                "s3express:CreateSession", "s3express:x-amz-server-side-encryption-aws-kms-key-id"));
         for (String action : List.of("ecs:CreateService", "ecs:UpdateService", "ecs:CreateTaskSet")) {
             assertEquals(new RequestConditionKeys.FoundResource("ecs", "task-definition"),
                     RequestConditionKeys.foundResource(action, "ecs:task-definition"));
