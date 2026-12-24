@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -23,8 +24,8 @@ public final class CfnPropertyValues {
 
     private static final Set<String> OFF = Set.of("false", "disabled", "suspended", "inactive", "off", "none");
     private static final Set<String> ON = Set.of("true", "enabled", "active", "on");
-    /** What the members are or end with that an entry of a list is known by. */
-    private static final List<String> NAMING = List.of("name", "arn", "id", "key", "region");
+    /** What the members are or end with that an entry of a list is known by, what is its own before what it is of. */
+    private static final List<Set<String>> NAMING = List.of(Set.of("name", "id", "key"), Set.of("arn", "region"));
 
     private CfnPropertyValues() {
     }
@@ -154,12 +155,19 @@ public final class CfnPropertyValues {
     }
 
     private static Map<String, JsonNode> names(JsonNode entry) {
-        Map<String, JsonNode> names = entry.properties().stream().filter(member -> member.getValue().isString()
-                        && NAMING.stream().anyMatch(member.getKey().toLowerCase(Locale.ROOT)::endsWith))
+        for (Set<String> naming : NAMING) {
+            Map<String, JsonNode> own = named(entry, naming::contains);
+            if (!own.isEmpty()) {
+                return own;
+            }
+        }
+        return named(entry, name -> NAMING.stream().flatMap(Set::stream).anyMatch(name::endsWith));
+    }
+
+    private static Map<String, JsonNode> named(JsonNode entry, Predicate<String> naming) {
+        return entry.properties().stream().filter(member -> member.getValue().isString()
+                        && naming.test(member.getKey().toLowerCase(Locale.ROOT)))
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-        Map<String, JsonNode> own = new LinkedHashMap<>(names);
-        own.keySet().removeIf(name -> !NAMING.contains(name.toLowerCase(Locale.ROOT)));
-        return own.isEmpty() ? names : own;
     }
 
     /** Whether the value switches the property off, one with members by one of them where none is on. */

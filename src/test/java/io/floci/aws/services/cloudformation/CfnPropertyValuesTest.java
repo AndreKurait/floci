@@ -44,6 +44,7 @@ class CfnPropertyValuesTest {
             '[{"Id": "a"}, {"Id": "b"}]'          | '[{"Id": "a", "Port": 2}]'            | GIVE DROP
             '[{"Port": 1}]'                       | '[{"Port": 2}]'                       | GIVE
             '[{"Id": "a", "RoleArn": "r"}]'       | '[{"Id": "b", "RoleArn": "r"}]'       | GIVE DROP
+            '[{"Id": "a", "Arn": "q"}]'           | '[{"Id": "b", "Arn": "q"}]'           | GIVE DROP
             '[{"PolicyArn": "a", "To": 1}]'       | '[{"PolicyArn": "a", "To": 2}]'       | GIVE
             '[{"PolicyArn": "a"}]'                | '[{"PolicyArn": "b"}]'                | GIVE DROP
             '[{"PolicyArn": "a", "To": 1}]'       | '[{"PolicyArn": "a"}]'                | GIVE

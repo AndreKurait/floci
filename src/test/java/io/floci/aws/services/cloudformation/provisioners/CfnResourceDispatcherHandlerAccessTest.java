@@ -213,6 +213,8 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertRefused(update(allowed("events:PutRule", take), queue, targets("queue", "b")), give);
         assertRefused(update(allowed("events:PutRule", give), queue, targets()), take);
         assertRefused(update(allowed(give), queue, targets("topic", "a")), take);
+        assertRefused(update(allowed(give), queue.replace("{\"Id", "{\"Arn\": \"one\", \"Id"),
+                targets("topic", "a").replace("{\"Id", "{\"Arn\": \"one\", \"Id")), take);
         assertEquals(List.of(), done);
 
         assertAllowed(update(allowed(give), targets(), queue));
