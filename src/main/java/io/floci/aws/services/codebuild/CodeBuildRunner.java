@@ -15,6 +15,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -32,6 +33,7 @@ import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -321,6 +323,14 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                     logStreamer.generateLogStreamName(buildId.replace(":", "/")));
             // The build runs on a thread of its own after StartBuild returned, where no request names an account, so
             // its log group and stream are put in the project's account explicitly rather than the default one.
+            ContainerLogStreamer buildLogs;
+            try {
+                buildLogs = openLogStream(build, project, accountId, cloudWatchLog, region);
+            } catch (AwsException denied) {
+                completePhaseWithError(build, "PROVISIONING", "FAILED", "ACCESS_DENIED", denied.getMessage());
+                finishFailed(build);
+                return;
+            }
 
             String image = build.getEnvironment() != null && build.getEnvironment().getImage() != null
                     ? build.getEnvironment().getImage()
@@ -385,13 +395,13 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
             String logPrefix = "codebuild:" + buildId;
             logHandle = cloudWatchLog == null ? logStreamer.attachConsoleOnly(containerId, logPrefix)
-                    : logStreamer.attachForAccount(accountId, containerId, cloudWatchLog.group(),
+                    : buildLogs.attachForAccount(accountId, containerId, cloudWatchLog.group(),
                             cloudWatchLog.stream(), region, logPrefix);
             // The container's own log is its idle main process; the buildspec commands run as execs, whose output
             // reaches the build's stream only through a callback of their own, one per phase.
             Supplier<ResultCallback.Adapter<Frame>> phaseLog = cloudWatchLog == null
                     ? () -> logStreamer.execLineCallbackConsoleOnly(logPrefix)
-                    : () -> logStreamer.execLineCallbackForAccount(accountId, cloudWatchLog.group(),
+                    : () -> buildLogs.execLineCallbackForAccount(accountId, cloudWatchLog.group(),
                             cloudWatchLog.stream(), region, logPrefix);
 
             String containerSrcDir = "/codebuild/output/src/src";
@@ -557,6 +567,31 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 deleteDirectory(workspace);
             }
         }
+    }
+
+    /**
+     * The streamer of the build's output. With IAM enforcement on it writes as the project's service role, which
+     * creates the build's log stream, and its group where there is none, before the build's container is created. A
+     * build that sends no log to CloudWatch Logs asks nothing of the role.
+     *
+     * @throws AwsException when the role may not
+     */
+    private ContainerLogStreamer openLogStream(Build build, Project project, String accountId,
+                                               BuildLogDestination cloudWatchLog, String region) {
+        if (cloudWatchLog == null || !config.services().iam().enforcementEnabled()) {
+            return logStreamer;
+        }
+        ServiceRole role = CodeBuildServiceRole.of(project, serviceRoleOf(build, project));
+        ContainerLogStreamer buildLogs = logStreamer.writingAs(new ContainerLogSink.Writer(role.accountId(),
+                role.arn(), role.servicePrincipal(), role.sourceArn()));
+        try {
+            buildLogs.openLogStreamForAccount(accountId, cloudWatchLog.group(), cloudWatchLog.stream(), region);
+        } catch (AwsException e) {
+            throw new AwsException(e.getErrorCode(), "Service role " + role.arn() + " does not allow AWS CodeBuild to "
+                    + "create Amazon CloudWatch Logs log streams for build " + build.getArn() + ". Error message: "
+                    + e.getMessage(), e.getHttpStatus());
+        }
+        return buildLogs;
     }
 
     /**

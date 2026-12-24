@@ -115,6 +115,16 @@ the project's `serviceRole`, as it was when the build started and which must tru
 `ecr:GetAuthorizationToken`, as the repository policy requires. A build whose pull is not allowed, or whose repository or image
 is missing, ends `FAILED`, its `PROVISIONING` phase failing with a `CLIENT_ERROR` that carries the reason, and its image is not taken from the local image cache. Images outside ECR are unaffected.
 
+## Build logs under IAM enforcement
+
+With IAM enforcement on, a build's log is written as its `serviceRole`, which needs `logs:CreateLogStream` and
+`logs:PutLogEvents`, and `logs:CreateLogGroup` where the log group does not exist, as in
+[the policy CodeBuild gives the role](https://docs.aws.amazon.com/codebuild/latest/userguide/setting-up-service-role.html).
+A build whose role may not create the group or the stream ends `FAILED` before its container is created, its
+`PROVISIONING` phase failing with `ACCESS_DENIED` and the reason (which phase fails on AWS is not measured). A line the
+role may not write is left out of CloudWatch Logs. A project whose `logsConfig` turns CloudWatch Logs off needs none of
+this.
+
 ## Buildspec secrets under IAM enforcement
 
 With IAM enforcement on, the `env.parameter-store` and `env.secrets-manager` variables of a buildspec are read as the

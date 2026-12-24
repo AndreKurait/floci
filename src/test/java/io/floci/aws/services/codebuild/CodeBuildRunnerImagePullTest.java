@@ -282,7 +282,7 @@ class CodeBuildRunnerImagePullTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
         when(containerBuilder.resolveDockerNetwork(any())).thenReturn(Optional.empty());
         when(specBuilder.build()).thenReturn(SPEC);
-        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
         when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
                 anyString())).thenReturn(mock(Closeable.class));
         EmulatorConfig config = StateDirectories.config();

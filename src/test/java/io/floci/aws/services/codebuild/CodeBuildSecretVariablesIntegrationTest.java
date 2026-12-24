@@ -113,7 +113,7 @@ class CodeBuildSecretVariablesIntegrationTest {
         lifecycle = mock(ContainerLifecycleManager.class);
         when(lifecycle.createAndStart(any()))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo("container", Map.of()));
-        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
         when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
                 anyString())).thenReturn(mock(Closeable.class));
         config = StateDirectories.config();
