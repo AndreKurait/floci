@@ -292,10 +292,10 @@ EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addre
 interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 `DescribeInstanceTypes` and `DescribeInstanceTypeOfferings` use this same entry.
 
-The catalog includes the `large` and `xlarge` sizes of the memory-optimized Graviton2
-families R6g and R6gd. The `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` sizes have 4 vCPUs and
-32 GiB. Both R6g sizes use EBS only. Each R6gd size has one local NVMe SSD,
-118 GB for `r6gd.large` and 237 GB for `r6gd.xlarge`. Spot price history excludes
+The catalog includes the memory-optimized Graviton2 families R6g and R6gd. The `large` sizes
+have 2 vCPUs and 16 GiB of memory, the `xlarge` sizes 4 vCPUs and 32 GiB. R6g sizes use EBS
+only. R6gd sizes have local NVMe SSDs: one of 118 GB for `r6gd.large`, one of 237 GB for
+`r6gd.xlarge` and two of 1,900 GB for `r6gd.16xlarge`. Spot price history excludes
 both Windows product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 
 `DescribeInstanceTypes` accepts the `instance-type` filter with exact names
@@ -383,6 +383,26 @@ values come from the
 [AWS so instance type specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/so.html),
 as checked on 2026-11-14. The accelerated computing types follow the [AWS accelerated computing specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html). They were not captured from the API.
 
+### Families with all their virtual sizes
+
+These families have all their virtual sizes in the catalog, captured from AWS `DescribeInstanceTypes`
+in `us-east-1` on 2026-12-24:
+
+- memory optimized: `r3`, `r4`, `r5`, `r6g`, `r6gd`, `r6i`, `r7g`, `r7gd`, `r7i`, `r8g` and `r8gd`
+- storage optimized: `i2`, `i3`, `i4g`, `i4i`, `i7i`, `i8g`, `i8ge` and `im4gn`
+- general purpose: `m3`, `m4` and `m6i`
+- compute optimized: `c4` and `c6i`
+
+Of their bare metal sizes the catalog has `i4i.metal` alone. A type with local disks reports how many
+it has, the size of each and whether they are NVMe disks. The AWS SDK regression fixture is
+`src/test/resources/ec2/described-instance-types.csv`.
+
+### Previous generation types
+
+`CurrentGeneration`, which the `current-generation` filter reads, is what `DescribeInstanceTypes`
+answered on 2026-12-24 for every type of the catalog. AWS called these of its families previous
+generation: `c4`, `c5`, `c6g`, `c6gn`, `c6i`, `c7g`, `i2`, `i4g`, `m3`, `m4`, `m5`, `m6g`, `m6gd`, `m6i`, `m7g`, `m7gd`, `r3`, `r4`, `r5`, `r6g`, `r6gd`, `r6i`, `r7g` and `r7gd`.
+
 ### Processor manufacturer metadata
 
 `DescribeInstanceTypes` includes `ProcessorInfo.Manufacturer` for the bundled
@@ -434,8 +454,7 @@ architecture 'x86_64' of the specified AMI.`, so a Graviton type needs an `arm64
 
 The values were captured from AWS `DescribeInstanceTypes` in `us-east-1` on
 2026-11-04, including each size's network-card/interface limits and each family's
-generation and encryption-in-transit flags. The capture reports C6gn as previous
-generation. All these sizes are EBS-only. See the AWS
+encryption-in-transit flag. All these sizes are EBS-only. See the AWS
 [compute-optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html)
 and [general-purpose specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html).
 
