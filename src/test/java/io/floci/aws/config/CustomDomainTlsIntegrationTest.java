@@ -9,6 +9,8 @@ import io.restassured.http.ContentType;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
 import javax.net.ssl.SNIHostName;
@@ -126,11 +128,30 @@ class CustomDomainTlsIntegrationTest {
         assertThrows(SSLHandshakeException.class, () -> handshake(renewed, OWN_DOMAIN, true));
     }
 
+    @ParameterizedTest
+    @CsvSource({"222222222222, us-east-1", "000000000000, eu-west-1"})
+    void aDomainAnswersOnlyWithACertificateOfItsOwnAccountAndRegion(String account, String region) throws Exception {
+        String pem = selfSigned();
+        String certificateArn = importCertificate(pem, null);
+        String owner = "AWS4-HMAC-SHA256 Credential=" + account + "/20260101/" + region + "/apigateway/aws4_request";
+
+        given().header("Authorization", owner).contentType(ContentType.JSON)
+                .body(regionalDomain(OWN_DOMAIN, certificateArn)).when().post("/domainnames").then().statusCode(201);
+        try {
+            assertThrows(SSLHandshakeException.class, () -> handshake(pem, OWN_DOMAIN, true));
+        } finally {
+            given().header("Authorization", owner).when().delete("/domainnames/" + OWN_DOMAIN).then().statusCode(202);
+        }
+    }
+
     private static void createDomain(String domain, String certificateArn) {
         given().contentType(ContentType.JSON)
-                .body("{\"domainName\":\"" + domain + "\",\"regionalCertificateArn\":\"" + certificateArn + "\","
-                        + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}}")
-                .when().post("/domainnames").then().statusCode(201);
+                .body(regionalDomain(domain, certificateArn)).when().post("/domainnames").then().statusCode(201);
+    }
+
+    private static String regionalDomain(String domain, String certificateArn) {
+        return "{\"domainName\":\"" + domain + "\",\"regionalCertificateArn\":\"" + certificateArn + "\","
+                + "\"endpointConfiguration\":{\"types\":[\"REGIONAL\"]}}";
     }
 
     /** The certificate and its key, as one PEM text. */
