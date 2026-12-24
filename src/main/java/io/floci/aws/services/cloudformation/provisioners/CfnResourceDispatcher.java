@@ -665,7 +665,9 @@ public class CfnResourceDispatcher {
     public Optional<String> deleteRefusal(StackResource resource, String region) {
         return isStub(resource.getPhysicalId(), resource.getAttributes()) ? Optional.empty()
                 : handlers.refusal(resource.getResourceType(), Work.DELETE, resource.getPhysicalId(),
-                        resource.getAttributes(), region);
+                        resource.getAttributes(), region)
+                        .or(() -> registry.forType(resource.getResourceType())
+                                .flatMap(owner -> owner.deleteRefusal(resource, region)));
     }
 
     private static void requireDelete(Optional<String> refusal) {

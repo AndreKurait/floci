@@ -445,6 +445,7 @@ one, with the permissions of the operation's caller, session policies and permis
 [needs permission for the services the template describes](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html).
 With IAM enforcement on, Floci checks this for the `AWS::IAM::*` types, `AWS::EKS::AccessEntry`, which says who may
 use a cluster, the [resource policy types](#resource-policy-types), [rotation schedules](#secret-rotation-schedules),
+[custom resources](#permission-to-send-a-request),
 [identity pools](#cognito-identity-pools) and the
 [permission sets and assignments](ssoadmin.md#cloudformation) of IAM Identity Center. Each write of such a resource needs what the
 same request to its service needs, on the ARN of the role, user, group, policy, instance profile, OIDC or SAML provider,
@@ -486,6 +487,7 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 | `AWS::VerifiedPermissions::IdentitySource` | `verifiedpermissions:CreateIdentitySource` | `verifiedpermissions:UpdateIdentitySource`, or for a new `PolicyStoreId` those for a create and a delete | `verifiedpermissions:DeleteIdentitySource` |
 | `AWS::Cognito::IdentityPool` | `cognito-identity:CreateIdentityPool` | `cognito-identity:UpdateIdentityPool` | `cognito-identity:DeleteIdentityPool` |
 | `AWS::Cognito::IdentityPoolRoleAttachment` | `cognito-identity:SetIdentityPoolRoles`, with `iam:PassRole` for each role | the same | `cognito-identity:SetIdentityPoolRoles` |
+| `AWS::CloudFormation::CustomResource`, `Custom::*` | `lambda:InvokeFunction` on the function `ServiceToken` names, or `sns:Publish` on the topic | the same | the same |
 
 - A refusal fails the resource with `AccessDenied` and the reason the direct request is given, and the stack rolls
   back. A refused delete ends in `DELETE_FAILED`, with the resource kept.
@@ -2856,6 +2858,28 @@ logged and does not fail the rollback. When the rollback's own `Update` returns 
 was sent gets a `Delete` straight away for the same reason. An update that changes `ServiceToken`
 reaches no handler: it fails with `Modifying service token is not allowed.`, as on AWS, and its
 rollback sends nothing.
+
+### Permission to send a request
+
+CloudFormation ["calls a Lambda API to invoke the function"](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-custom-resources-lambda.html)
+with the permissions of the stack's service role or, without one, of the operation's caller. With IAM enforcement on,
+each `Create`, `Update` and `Delete`, those of a rollback included, therefore needs `lambda:InvokeFunction` on the
+function, or `sns:Publish` on the topic and the [permissions on the key](sns.md) of an encrypted one. A function or topic
+of another account also has to allow it in its own policy. Without the permission nothing is sent, and:
+
+- A create or an update fails the resource, with the reason the same direct request is given. For the
+  [create of a stack whose service role may not invoke the function](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/apigateway__cloudformation__lambda/check_cfn_custom_resource_lambda_missing_servicetoken_permission_rejected.py),
+  AWS's evaluation suite records that the reason names `lambda:InvokeFunction`, that the function receives nothing and
+  that the stack rolls back. The rest of the text, and what follows here, is not recorded there: Floci does as for the
+  other types of the [table](#permissions-for-a-stacks-resources).
+- The rollback of a refused update sends nothing either. An update that did reach the handler and may not be undone
+  leaves the stack `UPDATE_ROLLBACK_FAILED`, and `ContinueUpdateRollback` sends the undo once it is allowed.
+- A refused delete leaves the resource and the stack `DELETE_FAILED`. The delete of an id that an update or a rollback
+  replaced, or of a resource that a failed update had added, is reported as `DELETE_FAILED` and fails neither.
+
+The role `cdk bootstrap` makes for CloudFormation
+[has the `AdministratorAccess` policy](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-customizing.html) unless
+`--cloudformation-execution-policies` names others, which then have to allow the invocation.
 
 ### Node.js handlers that require HTTPS on port 443
 

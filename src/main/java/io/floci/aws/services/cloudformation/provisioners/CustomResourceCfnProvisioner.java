@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationResourceType;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CustomResourceResponseStore;
@@ -11,6 +12,7 @@ import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -23,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -38,6 +41,10 @@ import java.util.function.Consumer;
  * asynchronous invocation, and the Lambda PUTs its result to the event's {@code ResponseURL} (it does
  * NOT return it). Floci points {@code ResponseURL} at {@code CfnResponseController} and takes the
  * response when it arrives.
+ *
+ * <p>Each request is sent only where the stack's service role, or the caller of the operation without one, may invoke
+ * the function or publish to the topic itself ({@link CfnResourceAccess}), which the policy of another account's has to
+ * allow too. A delete that may not be sent fails, as nothing told the handler to delete what it made.
  *
  * <p>The {@code Custom::*} prefix is not enumerable, so it is not listed in {@link #resourceTypes()};
  * {@link CloudFormationResourceRegistry#forType} routes any unmatched {@code Custom::} type here.
@@ -64,28 +71,31 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     private static final Duration CR_RESPONSE_TIMEOUT = Duration.ofSeconds(10);
     /** Prefix of every attribute Floci keeps for itself; the others are the handler's {@code Data}. */
     private static final String RESERVED_ATTR_PREFIX = "__Floci";
+
+    /** The function or topic a request may be sent to now, which {@link #allowed} alone answers. */
+    private record AllowedProvider(String serviceToken, String region) {
+    }
+
     private final LambdaService lambdaService;
     private final ObjectMapper objectMapper;
     private final CustomResourceResponseStore customResourceResponseStore;
     private final ContainerReachableEndpoint reachableEndpoint;
     private final SnsService snsService;
+    private final SnsKeyAuthorizer topicKeys;
+    private final CfnResourceAccess access;
 
     @Inject
     public CustomResourceCfnProvisioner(LambdaService lambdaService, ObjectMapper objectMapper,
                                         CustomResourceResponseStore customResourceResponseStore,
-                                        ContainerReachableEndpoint reachableEndpoint, SnsService snsService) {
+                                        ContainerReachableEndpoint reachableEndpoint, SnsService snsService,
+                                        SnsKeyAuthorizer topicKeys, CfnResourceAccess access) {
         this.snsService = snsService;
+        this.topicKeys = topicKeys;
+        this.access = access;
         this.lambdaService = lambdaService;
         this.objectMapper = objectMapper;
         this.customResourceResponseStore = customResourceResponseStore;
         this.reachableEndpoint = reachableEndpoint;
-    }
-
-    /** The constructor of a test with no SNS service: only a Lambda ServiceToken is available there. */
-    public CustomResourceCfnProvisioner(LambdaService lambdaService, ObjectMapper objectMapper,
-                                        CustomResourceResponseStore customResourceResponseStore,
-                                        ContainerReachableEndpoint reachableEndpoint) {
-        this(lambdaService, objectMapper, customResourceResponseStore, reachableEndpoint, null);
     }
 
     @Override
@@ -145,6 +155,8 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         if (priorServiceToken != null && !priorServiceToken.equals(serviceToken)) {
             throw new AwsException("ValidationError", "Modifying service token is not allowed.", 400);
         }
+        // Asked before the snapshot, so that an update no handler was sent owes no rollback.
+        AllowedProvider provider = allowed(serviceToken, region);
 
         String stackId = stackIdOrMinted(engine.stackId(), region, ctx.accountId(), ctx.stackName());
         // Kept before the handler runs, so the rollback of a failed Update sends the same stack id.
@@ -158,9 +170,9 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         } else {
             r.getAttributes().put(CR_SERVICE_TIMEOUT_ATTR, Integer.toString(serviceTimeoutSeconds));
         }
-        JsonNode response = invokeCustomResourceHandler(serviceToken, requestType, r.getLogicalId(),
+        JsonNode response = invokeCustomResourceHandler(provider, requestType, r.getLogicalId(),
                 r.getResourceType(), priorPhysicalId, resourceProperties, oldResourceProperties,
-                region, stackId, serviceTimeoutSeconds == null ? null : Duration.ofSeconds(serviceTimeoutSeconds));
+                stackId, serviceTimeoutSeconds == null ? null : Duration.ofSeconds(serviceTimeoutSeconds));
         requireSuccess(response);
 
         String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
@@ -186,14 +198,49 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         deleteWith(r, stashed != null ? stashed : objectMapper.createObjectNode(), region);
     }
 
+    @Override
+    public Optional<String> deleteRefusal(StackResource r, String region) {
+        String serviceToken = r.getAttributes().get(CR_SERVICE_TOKEN_ATTR);
+        if (serviceToken == null || serviceToken.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            allowed(serviceToken, region);
+            return Optional.empty();
+        } catch (AwsException refused) {
+            return Optional.of(refused.getMessage());
+        }
+    }
+
+    /**
+     * Requires that the operation being run may send {@code serviceToken} a request now, as a direct Invoke or Publish
+     * by its service role or caller would: with the policy of the function or the topic, and the key of an encrypted
+     * topic.
+     *
+     * @throws AwsException the refusal of the direct request
+     */
+    private AllowedProvider allowed(String serviceToken, String region) {
+        ObjectNode request = objectMapper.createObjectNode();
+        if (isSnsTopic(serviceToken)) {
+            String topicRegion = AwsArnUtils.parse(serviceToken).region();
+            access.require("sns:Publish", request.put("TopicArn", serviceToken), topicRegion);
+            access.requester(topicRegion).ifPresent(caller -> topicKeys.requireProducer(caller, serviceToken));
+        } else {
+            access.require("lambda:Invoke", request.put("FunctionName", serviceToken), region);
+        }
+        return new AllowedProvider(serviceToken, region);
+    }
+
+    /** @throws AwsException when the handler may not be sent the Delete; one it fails is only logged */
     private void deleteWith(StackResource r, ObjectNode resourceProperties, String region) {
         String serviceToken = r.getAttributes().get(CR_SERVICE_TOKEN_ATTR);
         if (serviceToken == null || serviceToken.isBlank()) {
             LOG.debugv("Custom resource {0} has no stored ServiceToken; skipping Delete", r.getLogicalId());
             return;
         }
+        AllowedProvider provider = allowed(serviceToken, region);
         try {
-            JsonNode response = invokeDelete(r, r.getPhysicalId(), resourceProperties, region);
+            JsonNode response = invokeDelete(provider, r, r.getPhysicalId(), resourceProperties);
             if (!"SUCCESS".equals(JsonNodes.asText(response.path("Status"), "FAILED"))) {
                 LOG.warnv("Custom resource {0} Delete reported FAILED: {1}",
                         r.getLogicalId(), JsonNodes.asText(response.path("Reason"), "(no reason given)"));
@@ -204,13 +251,13 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private JsonNode invokeDelete(StackResource r, String physicalId, ObjectNode resourceProperties, String region) {
-        String serviceToken = r.getAttributes().get(CR_SERVICE_TOKEN_ATTR);
+    private JsonNode invokeDelete(AllowedProvider provider, StackResource r, String physicalId,
+                                  ObjectNode resourceProperties) {
         // A resource stashed before the stack id was recorded has none, and delete() has no stack.
-        String stackId = stackIdOrMinted(r.getAttributes().get(CR_STACK_ID_ATTR), region,
-                accountFromArn(serviceToken), "");
-        return invokeCustomResourceHandler(serviceToken, "Delete", r.getLogicalId(), r.getResourceType(),
-                physicalId, resourceProperties, null, region, stackId, storedServiceTimeout(r));
+        String stackId = stackIdOrMinted(r.getAttributes().get(CR_STACK_ID_ATTR), provider.region(),
+                accountFromArn(provider.serviceToken()), "");
+        return invokeCustomResourceHandler(provider, "Delete", r.getLogicalId(), r.getResourceType(),
+                physicalId, resourceProperties, null, stackId, storedServiceTimeout(r));
     }
 
     /** An update whose handler answered a new PhysicalResourceId replaced the resource. */
@@ -240,8 +287,9 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             return new UpdateCleanupResult(true, true, null, 0, null);
         }
         try {
-            requireSuccess(invokeDelete(resource, replacedId, (ObjectNode) snapshot.get("properties"),
-                    JsonNodes.asText(snapshot.path("region"))));
+            AllowedProvider provider = allowed(resource.getAttributes().get(CR_SERVICE_TOKEN_ATTR),
+                    JsonNodes.asText(snapshot.path("region")));
+            requireSuccess(invokeDelete(provider, resource, replacedId, (ObjectNode) snapshot.get("properties")));
             return new UpdateCleanupResult(true, true, replacedId, 0, null);
         } catch (AwsException e) {
             int attempts = JsonNodes.asInt(snapshot.path("cleanupAttempts"), 0) + 1;
@@ -282,7 +330,8 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
      * it or failed it. An update that replaced the resource gets a Delete for the replacement, and
      * the resource points back at the one it displaced. One that kept the physical id gets a second
      * Update carrying the old properties, with the attempted ones as OldResourceProperties. A
-     * handler that fails that Update fails the rollback, and the snapshot stays for another attempt.
+     * handler that fails that Update fails the rollback, and the snapshot stays for another attempt. So does an
+     * Update that may not be sent.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
@@ -306,7 +355,7 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         // fails it: a later Delete, or the next update's OldResourceProperties, carries them.
         resource.getAttributes().put(CR_PROPERTIES_ATTR, oldProperties.toString());
         if (!priorPhysicalId.equals(currentPhysicalId)) {
-            deleteWith(resource, attemptedProperties, region);
+            deleteDisplaced(resource, attemptedProperties, region, progress);
             resource.setPhysicalId(priorPhysicalId);
             replaceData(resource, snapshot.path("attributes"));
         } else {
@@ -314,21 +363,34 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
             String serviceToken = resource.getAttributes().get(CR_SERVICE_TOKEN_ATTR);
             String stackId = stackIdOrMinted(resource.getAttributes().get(CR_STACK_ID_ATTR), region,
                     accountFromArn(serviceToken), "");
-            JsonNode response = invokeCustomResourceHandler(serviceToken, "Update", resource.getLogicalId(),
-                    resource.getResourceType(), currentPhysicalId, oldProperties, attemptedProperties,
-                    region, stackId, storedServiceTimeout(resource));
+            JsonNode response = invokeCustomResourceHandler(allowed(serviceToken, region), "Update",
+                    resource.getLogicalId(), resource.getResourceType(), currentPhysicalId, oldProperties,
+                    attemptedProperties, stackId, storedServiceTimeout(resource));
             requireSuccess(response);
             String returnedPhysicalId = JsonNodes.asText(response.path("PhysicalResourceId"), null);
             if (returnedPhysicalId != null && !returnedPhysicalId.isBlank()
                     && !returnedPhysicalId.equals(currentPhysicalId)) {
                 // Floci has no rollback cleanup phase, so the id the rollback displaced goes now.
-                deleteWith(resource, attemptedProperties, region);
+                deleteDisplaced(resource, attemptedProperties, region, progress);
                 resource.setPhysicalId(returnedPhysicalId);
             }
             replaceData(resource, response.path("Data"));
         }
         resource.getAttributes().remove(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR);
         return true;
+    }
+
+    /**
+     * Sends the id a rollback displaces its Delete. CloudFormation does so once the stack is rolled back, so one that
+     * may not be sent is reported and fails nothing.
+     */
+    private void deleteDisplaced(StackResource resource, ObjectNode properties, String region,
+                                 Consumer<StackEvent> progress) {
+        try {
+            deleteWith(resource, properties, region);
+        } catch (AwsException refused) {
+            ProvisionContext.report(progress, resource.getPhysicalId(), "DELETE_FAILED", refused.getMessage());
+        }
     }
 
     /**
@@ -427,10 +489,12 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
         return AwsArnUtils.isArnFor(serviceToken, "sns");
     }
 
-    private JsonNode invokeCustomResourceHandler(String serviceToken, String requestType, String logicalId,
+    private JsonNode invokeCustomResourceHandler(AllowedProvider provider, String requestType, String logicalId,
                                                  String resourceType, String physicalId,
                                                  ObjectNode resourceProperties, ObjectNode oldResourceProperties,
-                                                 String region, String stackId, Duration serviceTimeout) {
+                                                 String stackId, Duration serviceTimeout) {
+        String serviceToken = provider.serviceToken();
+        String region = provider.region();
         String token = customResourceResponseStore.register();
         String requestId = UUID.randomUUID().toString();
         try {

@@ -161,6 +161,14 @@ public interface CfnResourceProvisioner {
         return Optional.empty();
     }
 
+    /**
+     * Why the stack operation being run may not delete {@code resource}, for a type whose resource provider schema does
+     * not say what a delete needs; empty, the default, when it may.
+     */
+    default Optional<String> deleteRefusal(StackResource resource, String region) {
+        return Optional.empty();
+    }
+
     /** Most implementations delegate to {@code service.deleteX(physicalId, region)}. */
     default void delete(String resourceType, String physicalId, String region) {
         // no-op by default: some resource types have no backing delete

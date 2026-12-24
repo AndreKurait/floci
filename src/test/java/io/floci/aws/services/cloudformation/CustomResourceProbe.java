@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.sns.SnsService;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -21,11 +22,11 @@ import java.util.function.Predicate;
 import static io.restassured.RestAssured.given;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * The handler of a custom resource in a stack test. It stands in for the ServiceToken Lambda on a
- * mocked {@link LambdaService}, keeps every request it is sent, and answers each the way a handler
+ * mocked or spied {@link LambdaService}, keeps every request it is sent, and answers each the way a handler
  * does: a PUT of its result to the event's {@code ResponseURL}, SUCCESS unless {@link #failOn} names
  * the request, and only once {@link #hold} lets it, where one is set.
  */
@@ -70,14 +71,26 @@ final class CustomResourceProbe {
 
     static CustomResourceProbe stub(LambdaService lambdaService, String serviceToken, String physicalId) {
         CustomResourceProbe probe = new CustomResourceProbe(physicalId);
-        when(lambdaService.invokeEvent(any(), eq(serviceToken), any()))
-                .thenAnswer(invocation -> {
-                    JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    probe.events.add(event);
-                    probe.answer(event);
-                    return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "req-1"));
-                });
+        doAnswer(invocation -> {
+            probe.receive(MAPPER.readTree((byte[]) invocation.getArgument(2)));
+            return CompletableFuture.completedFuture(new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "req-1"));
+        }).when(lambdaService).invokeEvent(any(), eq(serviceToken), any());
         return probe;
+    }
+
+    /** As {@link #stub}, for what is subscribed to the topic a ServiceToken names. */
+    static CustomResourceProbe stubTopic(SnsService snsService, String serviceToken, String physicalId) {
+        CustomResourceProbe probe = new CustomResourceProbe(physicalId);
+        doAnswer(invocation -> {
+            probe.receive(MAPPER.readTree(invocation.getArgument(2, String.class)));
+            return "message-1";
+        }).when(snsService).publish(eq(serviceToken), any(), any(String.class), any(), any());
+        return probe;
+    }
+
+    private void receive(JsonNode event) throws InterruptedException {
+        events.add(event);
+        answer(event);
     }
 
     /** Answers each request with the PhysicalResourceId {@code physicalId} builds from it. */

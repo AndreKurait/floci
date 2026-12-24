@@ -154,11 +154,14 @@ is published to the topic until the key is enabled again:
   service must have permission to use the AWS KMS key on the caller's behalf" and points to this guide's key
   management section for the actions. It does not say whose permission that is, so taking it to be the action's role
   is inferred. An action the role may not make fails like any other failed action of the rule.
+- CloudFormation [custom resources](cloudformation.md#permission-to-send-a-request) that name a topic as their service
+  token: with IAM enforcement on, checked as the stack's service role or the caller of the stack operation, which the
+  request is published as. That it needs the key is inferred from the principal making the publish.
 
 Not checked, because the AWS pages do not say what the caller needs or Floci publishes without one: the on-failure
-destination of a stream event source mapping (`StreamBatchFailures`), AWS Backup vault notifications, CloudFormation
-custom resources that name a topic as their service token, Cognito's SMS and email delivery, CodePipeline and Amazon
-Redshift event notifications, account events, IAM delegation notices, the other event sources of the guide's table (CodeCommit, DMS,
+destination of a stream event source mapping (`StreamBatchFailures`), AWS Backup vault notifications,
+Cognito's SMS and email delivery, CodePipeline and Amazon Redshift event notifications, account events, IAM delegation
+notices, the other event sources of the guide's table (CodeCommit, DMS,
 Directory Service, DynamoDB, Glacier, RDS, Snowball Edge, Systems Manager Incident Manager, AWS Config), and delivery
 from a subscription to an encrypted queue, which is the queue's key (see [SQS](sqs.md)).
 

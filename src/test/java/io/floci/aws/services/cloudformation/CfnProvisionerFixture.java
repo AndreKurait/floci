@@ -353,6 +353,7 @@ import io.floci.aws.services.ses.SesReceiptRuleService;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.SesTemplateService;
 import io.floci.aws.services.signer.SignerService;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.ssm.SsmPatchBaselineService;
@@ -578,7 +579,8 @@ final class CfnProvisionerFixture {
             }
             if (customResourceResponseStore != null) {
                 discovered.add(new CustomResourceCfnProvisioner(lambdaService, objectMapper,
-                        customResourceResponseStore, reachableEndpoint, snsService));
+                        customResourceResponseStore, reachableEndpoint, snsService, mock(SnsKeyAuthorizer.class),
+                        CfnResourceAccesses.unchecked()));
             }
             if (waitConditionSignals != null) {
                 WaitConditionCfnProvisioner wait = s3Service == null
