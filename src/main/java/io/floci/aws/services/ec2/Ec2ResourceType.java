@@ -28,6 +28,7 @@ public enum Ec2ResourceType implements ArnResourcePrefix {
     VPC("vpc/"),
     ROUTE_TABLE("route-table/"),
     INTERNET_GATEWAY("internet-gateway/"),
+    VPN_GATEWAY("vpn-gateway/"),
     NAT_GATEWAY("natgateway/"),
     VPC_PEERING_CONNECTION("vpc-peering-connection/");
 

@@ -146,6 +146,10 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertDeletedOnlyByWhoMay("ec2:DisassociateRouteTable", resource("AWS::EC2::SubnetRouteTableAssociation",
                 "\"RouteTableId\":\"" + table + "\",\"SubnetId\":\"" + subnet + "\""), "route-table/" + table,
                 "subnet/" + subnet);
+        String gateway = internetGateway(vpc);
+        assertDeletedOnlyByWhoMay("ec2:DisassociateRouteTable", resource("AWS::EC2::GatewayRouteTableAssociation",
+                "\"RouteTableId\":\"" + table + "\",\"GatewayId\":\"" + gateway + "\""), "route-table/" + table,
+                "internet-gateway/" + gateway);
         assertDeletedOnlyByWhoMay("ec2:DisassociateVpcCidrBlock", resource("AWS::EC2::VPCCidrBlock",
                 "\"VpcId\":\"" + vpc + "\",\"CidrBlock\":\"10.9.0.0/16\""), "vpc/" + vpc);
         String block = ec2.associateVpcCidrBlock(request -> request.vpcId(vpc).amazonProvidedIpv6CidrBlock(true))
@@ -250,6 +254,63 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deploy("UpdateStack", deployer(statement("Allow", action, on), allow("iam:PassRole")), template,
                 "UPDATE_COMPLETE");
         assertEquals(to == null ? null : to + "-" + suffix, profile(id));
+    }
+
+    /** The gateway is named by the association it has, for the move back too, which is asked for on the former table. */
+    @Test
+    void aGatewayGetsAnotherRouteTableOnlyByWhoMayGiveItThat() {
+        String associate = "ec2:AssociateRouteTable";
+        String replace = "ec2:ReplaceRouteTableAssociation";
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.12.0.0/16")).vpc().vpcId();
+        String gateway = internetGateway(vpc);
+        String on = arn("internet-gateway/" + gateway);
+        String first = routeTable(vpc);
+        String second = routeTable(vpc);
+        String template = resource("AWS::EC2::GatewayRouteTableAssociation", "\"GatewayId\":\"" + gateway
+                + "\",\"RouteTableId\":\"%s\"");
+        for (String linked : List.of(on, arn("route-table/" + first))) {
+            assertCreateRefused(deployer(allow(associate), statement("Deny", associate, linked)),
+                    template.formatted(first), associate, linked);
+            deleteStack(root);
+        }
+        deploy("CreateStack", deployer(statement("Allow", associate, on),
+                statement("Allow", associate, arn("route-table/" + first))), template.formatted(first),
+                "CREATE_COMPLETE");
+
+        for (String linked : List.of(on, arn("route-table/" + second))) {
+            assertUpdateRefused(template.formatted(second), replace, allow(replace),
+                    statement("Deny", replace, linked));
+            assertEquals(first, tableOf(gateway));
+        }
+        String gatewayMoved = statement("Allow", replace, on);
+        String toSecond = statement("Allow", replace, arn("route-table/" + second));
+        deploy("UpdateStack", deployer(gatewayMoved, toSecond), withRefusedTopic(template.formatted(second)),
+                "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + replace + " on resource: "
+                + arn("route-table/" + first)));
+        assertEquals(second, tableOf(gateway));
+        cfn("ContinueUpdateRollback", deployer(gatewayMoved, statement("Allow", replace,
+                arn("route-table/" + first)))).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals(first, tableOf(gateway));
+
+        deploy("UpdateStack", deployer(gatewayMoved, toSecond), template.formatted(second), "UPDATE_COMPLETE");
+        assertEquals(second, tableOf(gateway));
+    }
+
+    private String tableOf(String gateway) {
+        return ec2.describeRouteTables(request -> request.filters(filter("association.gateway-id", gateway)))
+                .routeTables().getFirst().routeTableId();
+    }
+
+    private String routeTable(String vpc) {
+        return ec2.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
+    }
+
+    private String internetGateway(String vpc) {
+        String gateway = ec2.createInternetGateway().internetGateway().internetGatewayId();
+        ec2.attachInternetGateway(request -> request.internetGatewayId(gateway).vpcId(vpc));
+        return gateway;
     }
 
     /** EC2 names a subnet's IPv6 block by an association, so what the stack asks for says which subnet's it is. */

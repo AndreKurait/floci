@@ -274,7 +274,7 @@ public class CloudControlService {
             "AWS::Backup::LogicallyAirGappedBackupVault", "AWS::ECS::PrimaryTaskSet",
             "AWS::Cognito::IdentityPoolPrincipalTag", "AWS::Cognito::UserPoolRiskConfigurationAttachment",
             "AWS::Cognito::UserPoolUICustomizationAttachment", "AWS::Config::AggregationAuthorization",
-            "AWS::EC2::VPNConnectionRoute",
+            "AWS::EC2::GatewayRouteTableAssociation", "AWS::EC2::VPNConnectionRoute",
             "AWS::FIS::TargetAccountConfiguration", "AWS::Glue::Partition",
             "AWS::Glue::SchemaVersionMetadata", "AWS::Glue::Table", "AWS::GuardDuty::Filter",
             "AWS::GuardDuty::Member",
@@ -293,7 +293,8 @@ public class CloudControlService {
     private static final Map<String, List<String>> PROPERTIES_AS_IDENTIFIER = Map.of(
             "AWS::Cognito::UserPoolRiskConfigurationAttachment", List.of("UserPoolId", "ClientId"),
             "AWS::Cognito::UserPoolUICustomizationAttachment", List.of("UserPoolId", "ClientId"),
-            "AWS::Config::AggregationAuthorization", List.of("AuthorizedAccountId", "AuthorizedAwsRegion"));
+            "AWS::Config::AggregationAuthorization", List.of("AuthorizedAccountId", "AuthorizedAwsRegion"),
+            "AWS::EC2::GatewayRouteTableAssociation", List.of("GatewayId"));
 
     /** The properties whose values an identifier has in front of the physical id, by type. */
     private static final Map<String, List<String>> PARENTS_IN_IDENTIFIER = Map.of(

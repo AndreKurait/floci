@@ -851,6 +851,9 @@
     "DestinationOptions",
     "TagFieldSpecifications"
   ],
+  "AWS::EC2::GatewayRouteTableAssociation": [
+    "GatewayId"
+  ],
   "AWS::EC2::Host": [
     "AssetId",
     "AvailabilityZone",

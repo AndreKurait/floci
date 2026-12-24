@@ -62,6 +62,7 @@ AWS::DSQL::Cluster	update not yet on the engine's changes (#6606)
 AWS::DynamoDB::GlobalTable	update not yet on the engine's changes (#6606)
 AWS::EC2::DHCPOptions	compares native DHCP configuration; reconciles tags and records replacement cleanup locally
 AWS::EC2::FlowLog	update not yet on the engine's changes (#6606)
+AWS::EC2::GatewayRouteTableAssociation	compares the gateway and the route table that the association links
 AWS::EC2::KeyPair	update not yet on the engine's changes (#6606)
 AWS::EC2::LaunchTemplate	update not yet on the engine's changes (#6606)
 AWS::EC2::NetworkAcl	update not yet on the engine's changes (#6606)

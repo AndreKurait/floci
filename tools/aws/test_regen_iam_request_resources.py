@@ -1787,6 +1787,43 @@ def test_a_record_of_what_the_operation_is_about_links_the_types_no_one_of_which
     assert r.with_linked_types([], ["gateway"], formats, address) == []
 
 
+def test_what_a_replaced_association_links_is_named_beside_the_new_resource():
+    formats = {kind: "arn:${Partition}:svc:${Region}:${Account}:" + kind + "/${" + variable + "}"
+               for kind, variable in (("table", "TableId"), ("subnet", "SubnetId"), ("gateway", "GatewayId"))}
+    types = ["table", "subnet", "gateway"]
+    named = [{"type": "table", "fill": {"TableId": "TableId"}}]
+    links = {"SubnetId": [["AssociationId"]], "GatewayId": [["AssociationId"]]}
+    assert r.with_replaced_links(named, types, formats, links, {"table"}) == [
+        *named, {"types": ["gateway", "subnet"], "through": "AssociationId"}]
+    # Without an association, with two members naming one, and with every type named or required, nothing is added.
+    assert r.with_replaced_links(named, types, formats, {}, {"table"}) == named
+    assert r.with_replaced_links(named, types, formats, {**links, "GatewayId": [["OtherId"]]}, {"table"}) == named
+    assert r.with_replaced_links(named, types, formats, links, set(types)) == named
+
+
+def test_a_member_documented_as_the_id_of_either_of_two_types_names_both(tmp_path):
+    def documented(**members):
+        return {"type": "structure", "members": {name: {"shape": "String", "documentation": f"<p>{text}</p>"}
+                                                 for name, text in members.items()}}
+
+    model = lambda text: {"svc": {
+        "operations": {"AssociateTable": {"input": {"shape": "AssociateTableRequest"}}},
+        "shapes": {"String": {"type": "string"}, "AssociateTableRequest": documented(GatewayId=text),
+                   "DeletePublicGatewayRequest": documented(PublicGatewayId="The ID of the public gateway."),
+                   "DeleteVpnGatewayRequest": documented(VpnGatewayId="The ID of the virtual private gateway.")}}}
+    formats = {kind: "arn:${Partition}:svc:${Region}:${Account}:" + kind + "/${" + variable + "}"
+               for kind, variable in (("public-gateway", "PublicGatewayId"), ("vpn-gateway", "VpnGatewayId"))}
+    named = [{"type": "public-gateway", "fill": {"PublicGatewayId": "GatewayId"}}]
+
+    def read(text):
+        return r.with_either_type(named, "svc:AssociateTable", list(formats), formats, model(text))
+
+    assert read("The ID of the public gateway or virtual private gateway.") == [
+        {"types": ["public-gateway", "vpn-gateway"], "through": "GatewayId"}]
+    assert read("The ID of the public gateway.") == named
+    assert read("The ID of the public gateway or local gateway.") == named
+
+
 def test_only_an_action_the_vendored_reference_lists_with_no_required_type_requires_none():
     assert r.requires_none("ec2:DisassociateAddress", ["elastic-ip", "network-interface"])
     # One type required, no type given, and a namespace the source is not granted for.
@@ -1806,6 +1843,12 @@ def test_the_vendored_table_finds_what_an_association_links():
     for operation in ("ec2:DisassociateAddress", "ec2:DisassociateRouteTable", "ec2:DisassociateVpcCidrBlock"):
         assert table[operation]["resources"] == [
             {"types": table[operation]["types"], "through": "AssociationId", "apis": ["ec2/2016-11-15"]}]
+    assert table["ec2:ReplaceRouteTableAssociation"]["resources"] == [
+        {"type": "route-table", "fill": {"RouteTableId": "RouteTableId"}, "apis": ["ec2/2016-11-15"]},
+        {"types": ["internet-gateway", "ipv4pool-ec2", "ipv6pool-ec2", "subnet", "vpn-gateway"],
+         "through": "AssociationId", "apis": ["ec2/2016-11-15"]}]
+    assert {"types": ["internet-gateway", "vpn-gateway"], "through": "GatewayId", "apis": ["ec2/2016-11-15"]} in \
+        table["ec2:AssociateRouteTable"]["resources"]
 
 
 def test_the_vendored_table_checks_appconfig_requests_on_the_profile_or_run_their_route_names():

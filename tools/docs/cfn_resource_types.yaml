@@ -395,6 +395,7 @@ notes:
   AWS::EC2::IPAMAllocation: '`Ref` returns `<pool ID>|<allocation ID>|<CIDR>`'
   AWS::EC2::IPAMPool: '`Ref` returns the pool''s ID; a change of `ProvisionedCidrs` leaves the CIDRs of `AWS::EC2::IPAMPoolCidr`; a pool with allocations or pools of its own is not deleted; `SourceResource` is ignored'
   AWS::EC2::IPAMPoolCidr: '`Ref` returns `<pool ID>|<CIDR ID>`; it stays while the pool has allocations'
+  AWS::EC2::GatewayRouteTableAssociation: '`Ref` and `AssociationId` return the association''s ID, which is another one once `RouteTableId` has changed; the gateway has to be attached to the route table''s VPC first, so give the resource a `DependsOn` on the `AWS::EC2::VPCGatewayAttachment`; Floci keeps the association but doesn''t route the gateway''s incoming traffic by it'
   AWS::EC2::Instance: '`Tags` update in place, keeping tags added outside the stack'
   AWS::EC2::FlowLog: '`Tags` are applied and updated in place, keeping tags added outside the stack; any other change fails, since it needs a replacement'
   AWS::EC2::KeyPair: 'a created key''s private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key'

@@ -105,6 +105,7 @@ public class Ec2VpnGatewayService implements Ec2TaggableResourceProvider, VpcDep
                                 + "' does not exist", 400);
             }
             gateways.put(key(region, vpnGatewayId), gateway.withVpc(null));
+            ec2.endGatewayAssociation(region, vpnGatewayId);
         });
     }
 

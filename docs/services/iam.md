@@ -5431,10 +5431,14 @@ floci populates:
   `DisassociateAddress`, `DisassociateRouteTable` and `DisassociateVpcCidrBlock` name an association by its
   `AssociationId` alone too, and the Service Reference requires none of the types it lists for them. The table reads
   those types `through` the association, and EC2 answers with the ones that the caller's association links: the
-  `elastic-ip` and the `network-interface` it is on, the `route-table` and the `subnet`, or the `vpc` of an IPv4 or
-  IPv6 block. The request is checked on each of them, so a deny on one holds and a grant has to cover all. An
+  `elastic-ip` and the `network-interface` it is on, the `route-table` and the `subnet` or gateway, or the `vpc` of an
+  IPv4 or IPv6 block. The request is checked on each of them, so a deny on one holds and a grant has to cover all. An
   association that the caller does not hold in the Region links nothing: the request is checked on `*`, and nothing
   changes.
+  `ReplaceRouteTableAssociation` names the new `route-table` beside the `AssociationId`, and is checked on that table
+  and, `through` the association, on the `subnet`, `internet-gateway` or `vpn-gateway` it moves; the main association
+  links none. The `GatewayId` of `AssociateRouteTable` is documented as the ID of either kind of gateway, and the
+  request is checked on the one it is, an `internet-gateway` or a `vpn-gateway`.
   `DeleteNetworkInterfacePermission` names a permission by its `NetworkInterfacePermissionId`, and botocore's record of
   it holds the id of the `network-interface` that it is on, so the request is checked on that interface, held in the
   caller's account and Region.

@@ -11218,6 +11218,42 @@
         ]
       }
     },
+    "AWS::EC2::GatewayRouteTableAssociation": {
+      "identifier": [
+        "GatewayId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:AssociateRouteTable",
+            "call": "ec2:AssociateRouteTable",
+            "members": {
+              "RouteTableId": "RouteTableId",
+              "GatewayId": "GatewayId"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ReplaceRouteTableAssociation",
+            "call": "ec2:ReplaceRouteTableAssociation",
+            "members": {
+              "RouteTableId": "RouteTableId",
+              "AssociationId": "AssociationId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DisassociateRouteTable",
+            "call": "ec2:DisassociateRouteTable",
+            "members": {
+              "AssociationId": "AssociationId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::EC2::Host": {
       "identifier": [
         "HostId"

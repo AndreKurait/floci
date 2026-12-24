@@ -280,6 +280,11 @@ GATEWAY = {
             "aws-resource-ec2-vpcgatewayattachment.html",
     "own": {"InternetGatewayId": ("ec2:AttachInternetGateway", "ec2:DetachInternetGateway"),
             "VpnGatewayId": ("ec2:AttachVpnGateway", "ec2:DetachVpnGateway")}}
+# "AssociationId": "The ID of the route table association", an attribute of the type: its identifier is the gateway.
+GATEWAY_ROUTE_TABLE = {
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+            "aws-resource-ec2-gatewayroutetableassociation.html",
+    "members": {"AssociationId": "AssociationId"}}
 # "Modifies the permissions for your VPC endpoint service. You can add or remove permissions for service consumers":
 # the schema lists ec2:CreateVpcEndpointServicePermissions and ec2:DeleteVpcEndpointServicePermissions beside it.
 ENDPOINT_PERMISSIONS = {
@@ -744,6 +749,8 @@ PAGES = {
     ("AWS::EC2::SubnetCidrBlock", DELETE): {
         "page": TEMPLATE.format("ec2-subnetcidrblock"),
         "members": {"AssociationId": "Id"}},
+    ("AWS::EC2::GatewayRouteTableAssociation", UPDATE): GATEWAY_ROUTE_TABLE,
+    ("AWS::EC2::GatewayRouteTableAssociation", DELETE): GATEWAY_ROUTE_TABLE,
     ("AWS::EC2::VPCGatewayAttachment", CREATE): GATEWAY,
     ("AWS::EC2::VPCGatewayAttachment", UPDATE): GATEWAY,
     ("AWS::ApiGateway::DomainName", CREATE): DOMAIN_CERTIFICATES,

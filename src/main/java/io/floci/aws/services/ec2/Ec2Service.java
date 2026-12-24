@@ -11215,10 +11215,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The ARNs of what the association {@code associationId} of an Elastic IP address, of a route table or of a VPC's
      * CIDR block links, held in the caller's account and Region: the address and the network interface it is on, the
-     * route table and the subnet it is of (Floci records no gateway on an association), or the VPC. Each is read in
-     * place without changing it, a pre-multi-account one the default account's; none for an association it does not
-     * hold, which a disassociation leaves alone. In a Region holding no VPC yet the call is given the default VPC
-     * first ({@link #ensureDefaultResources}), so the id its CIDR block's association is given names that VPC.
+     * route table and the subnet or gateway it is of, or the VPC. Each is read in place without changing it, a
+     * pre-multi-account one the default account's; none for an association it does not hold, which a disassociation
+     * leaves alone. In a Region holding no VPC yet the call is given the default VPC first
+     * ({@link #ensureDefaultResources}), so the id its CIDR block's association is given names that VPC.
      */
     List<String> associationArns(String region, String associationId) {
         String account = callerAccountId();
@@ -11241,6 +11241,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             if (isSet(association.getSubnetId())) {
                                 linked.add(Ec2ResourceType.SUBNET.prefix() + association.getSubnetId());
                             }
+                            gatewayType(association.getGatewayId())
+                                    .ifPresent(type -> linked.add(type.prefix() + association.getGatewayId()));
                         }));
         linked.addAll(onLaunchNetwork(region, account, unseeded -> {
             List<Vpc> held = AccountAwareStorageBackend.readAllInAccount(vpcs, account, k -> true).stream()
@@ -11259,6 +11261,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }));
         return linked.stream().map(resource -> AwsArnUtils.Arn.of("ec2", region, account, resource).toString())
                 .toList();
+    }
+
+    /** What a gateway is that a route table can be associated with, by its id; empty for no id and any other. */
+    static Optional<Ec2ResourceType> gatewayType(String gatewayId) {
+        return !isSet(gatewayId) ? Optional.empty()
+                : gatewayId.startsWith("igw-") ? Optional.of(Ec2ResourceType.INTERNET_GATEWAY)
+                : gatewayId.startsWith("vgw-") ? Optional.of(Ec2ResourceType.VPN_GATEWAY) : Optional.empty();
     }
 
     /**
@@ -21424,6 +21433,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             igw.setAttachments(new ArrayList<>(igw.getAttachments().stream()
                     .filter(a -> !a.getVpcId().equals(vpcId)).toList()));
             internetGateways.put(key(region, igwId), igw);
+            endGatewayAssociation(region, igwId);
         }
         notifyPacketTopologyChanged(vpcId);
     }
@@ -22746,6 +22756,166 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return assoc;
     }
 
+    /**
+     * Associates a route table with a gateway attached to {@code gatewayVpcIds}, which has to have none and to be of
+     * the table's VPC ({@link Ec2GatewayRouteTables}). Called with the topology lock held. No instance's routes come
+     * from such a table, so nobody is told of the change.
+     */
+    RouteTableAssociation associateGatewayRouteTable(String region, String routeTableId, String gatewayId,
+                                                     List<String> gatewayVpcIds, boolean dryRun) {
+        RouteTableAssociation association = new RouteTableAssociation();
+        association.setRouteTableAssociationId("rtbassoc-" + randomHex(17));
+        association.setRouteTableId(routeTableId);
+        association.setGatewayId(gatewayId);
+        ensureDefaultResources(region);
+        synchronized (lockFor(key(region, routeTableId))) {
+            RouteTable table = getRequiredRouteTable(region, routeTableId);
+            if (!gatewayVpcIds.contains(table.getVpcId())) {
+                throw new AwsException("InvalidParameterValue", "route table " + routeTableId + " and network gateway "
+                        + gatewayId + " belong to different networks", 400);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            if (routeTables.scan(k -> k.startsWith(region + "::")).stream()
+                    .anyMatch(other -> isOfGateway(other, gatewayId))) {
+                throw new AwsException("Resource.AlreadyAssociated", "the specified association for route table "
+                        + routeTableId + " conflicts with an existing association", 400);
+            }
+            requireGatewayRoutes(region, table);
+            addRouteTableAssociation(region, table, association);
+        }
+        return association;
+    }
+
+    /** Takes the route table from a gateway that is detached from its VPC. Called with the topology lock held. */
+    void endGatewayAssociation(String region, String gatewayId) {
+        routeTables.scan(k -> k.startsWith(region + "::")).stream().filter(table -> isOfGateway(table, gatewayId))
+                .map(RouteTable::getRouteTableId).forEach(routeTableId -> {
+                    synchronized (lockFor(key(region, routeTableId))) {
+                        RouteTable table = getRequiredRouteTable(region, routeTableId);
+                        table.setAssociations(new ArrayList<>(table.getAssociations().stream()
+                                .filter(association -> !gatewayId.equals(association.getGatewayId())).toList()));
+                        routeTables.put(key(region, routeTableId), table);
+                    }
+                });
+    }
+
+    private static boolean isOfGateway(RouteTable table, String gatewayId) {
+        return table.getAssociations().stream()
+                .anyMatch(association -> gatewayId.equals(association.getGatewayId()));
+    }
+
+    private void addRouteTableAssociation(String region, RouteTable table, RouteTableAssociation association) {
+        List<RouteTableAssociation> next = new ArrayList<>(table.getAssociations());
+        next.add(association);
+        table.setAssociations(next);
+        routeTables.put(key(region, table.getRouteTableId()), table);
+    }
+
+    /**
+     * Gives what an association links, a subnet, a gateway or, for the main association, the VPC, another route table
+     * of the VPC. The association gets another id.
+     */
+    public RouteTableAssociation replaceRouteTableAssociation(String region, String associationId, String routeTableId,
+                                                              boolean dryRun) {
+        ensureDefaultResources(region);
+        RouteTableAssociation moved = new RouteTableAssociation();
+        String sourceId;
+        synchronized (attachmentTopologyLock(region)) {
+            getRequiredRouteTable(region, routeTableId);
+            sourceId = routeTables.scan(k -> k.startsWith(region + "::")).stream()
+                    .filter(table -> associationOf(table, associationId).isPresent()).map(RouteTable::getRouteTableId)
+                    .findFirst().orElseThrow(() -> unknownRouteTableAssociation(associationId));
+            String sourceKey = key(region, sourceId);
+            String targetKey = key(region, routeTableId);
+            // Both tables at once, in the order replaceNetworkAclAssociation takes them. The new association is stored
+            // first: a subnet read in between has two tables, which is refused, and never falls back to the main one.
+            synchronized (lowerLockOf(sourceKey, targetKey)) {
+                synchronized (higherLockOf(sourceKey, targetKey)) {
+                    RouteTable source = getRequiredRouteTable(region, sourceId);
+                    RouteTable target = getRequiredRouteTable(region, routeTableId);
+                    RouteTableAssociation held = associationOf(source, associationId)
+                            .orElseThrow(() -> unknownRouteTableAssociation(associationId));
+                    if (!source.getVpcId().equals(target.getVpcId())) {
+                        throw new AwsException("InvalidParameterValue", "route table association " + associationId
+                                + " and route table " + routeTableId + " belong to different networks", 400);
+                    }
+                    if (dryRun) {
+                        throw dryRunOperation();
+                    }
+                    if (isSet(held.getGatewayId())) {
+                        requireGatewayRoutes(region, target);
+                    }
+                    moved.setRouteTableAssociationId("rtbassoc-" + randomHex(17));
+                    moved.setRouteTableId(routeTableId);
+                    moved.setSubnetId(held.getSubnetId());
+                    moved.setGatewayId(held.getGatewayId());
+                    moved.setMain(held.isMain());
+                    addRouteTableAssociation(region, target, moved);
+                    RouteTable left = getRequiredRouteTable(region, sourceId);
+                    left.setAssociations(new ArrayList<>(left.getAssociations().stream().filter(association ->
+                            !associationId.equals(association.getRouteTableAssociationId())).toList()));
+                    routeTables.put(sourceKey, left);
+                }
+            }
+        }
+        notifyCurrentRouteTable(region, sourceId);
+        if (!sourceId.equals(routeTableId)) {
+            notifyCurrentRouteTable(region, routeTableId);
+        }
+        return moved;
+    }
+
+    private static Optional<RouteTableAssociation> associationOf(RouteTable table, String associationId) {
+        return table.getAssociations().stream()
+                .filter(association -> association.getRouteTableAssociationId().equals(associationId)).findFirst();
+    }
+
+    private static AwsException unknownRouteTableAssociation(String associationId) {
+        return new AwsException("InvalidAssociationID.NotFound",
+                "The association ID '" + associationId + "' does not exist", 400);
+    }
+
+    /**
+     * What a table may hold that is associated with a gateway:
+     * https://docs.aws.amazon.com/vpc/latest/userguide/gateway-route-tables.html
+     */
+    private void requireGatewayRoutes(String region, RouteTable table) {
+        if (!table.getPropagatingVgws().isEmpty()) {
+            throw propagationInGatewayTable(table.getRouteTableId());
+        }
+        table.getRoutes().forEach(route -> requireGatewayRoute(region, table, route));
+    }
+
+    private static AwsException propagationInGatewayTable(String routeTableId) {
+        return new AwsException("InvalidParameterValue", "Route propagation cannot be enabled for " + routeTableId
+                + " while it is the route table of a gateway", 400);
+    }
+
+    /** A route inside the VPC to a network interface, a Gateway Load Balancer endpoint or the default local target. */
+    private void requireGatewayRoute(String region, RouteTable table, Route route) {
+        String destination = isSet(route.getDestinationCidrBlock()) ? route.getDestinationCidrBlock()
+                : route.getDestinationIpv6CidrBlock();
+        Vpc vpc = getRequiredVpc(region, table.getVpcId());
+        boolean inside = isSet(destination)
+                && Stream.concat(vpcCidrBlocks(vpc).stream(), associatedIpv6Blocks(vpc).stream())
+                        .anyMatch(block -> CidrCanonicalizer.containsBlock(block, destination));
+        boolean target = isSet(route.getNetworkInterfaceId()) || isSet(route.getInstanceId())
+                || "local".equals(route.getGatewayId()) || isGatewayLoadBalancerEndpoint(region, route.getGatewayId());
+        if (!inside || !target) {
+            throw new AwsException("InvalidParameterValue", "The route to "
+                    + destinationLabel(route.getDestinationCidrBlock(), route.getDestinationIpv6CidrBlock(),
+                            route.getDestinationPrefixListId())
+                    + " cannot be in the route table of a gateway: it needs a destination inside the VPC and the local "
+                    + "target, a network interface or a Gateway Load Balancer endpoint", 400);
+        }
+    }
+
+    private static boolean isGatewayTable(RouteTable table) {
+        return table.getAssociations().stream().anyMatch(association -> isSet(association.getGatewayId()));
+    }
+
     public void disassociateRouteTable(String region, String associationId) {
         disassociateRouteTable(region, associationId, false);
     }
@@ -23193,6 +23363,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireNamedRouteTargets(region, otherTargets);
             requireTargetForRouteInsideVpc(region, current, canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
                     gatewayId, natGatewayId, instanceId, networkInterfaceId, otherTargets, false);
+            if (isGatewayTable(current)) {
+                requireGatewayRoute(region, current, route);
+            }
             next.add(route);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
@@ -23318,6 +23491,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             replacement.setInstanceOwnerId(effectiveInstanceOwnerId);
             replacement.setNetworkInterfaceId(hasNetworkInterface ? networkInterfaceId : null);
             replacement.setTransitGatewayId(hasTransitGateway ? transitGatewayId : null);
+            if (isGatewayTable(current)) {
+                requireGatewayRoute(region, current, replacement);
+            }
             next.set(next.indexOf(existing), replacement);
             current.setRoutes(next);
             routeTables.put(key(region, routeTableId), current);
@@ -23394,6 +23570,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     void setRoutePropagation(String region, String routeTableId, String gatewayId, boolean enabled) {
         synchronized (lockFor(key(region, routeTableId))) {
             RouteTable table = getRequiredRouteTable(region, routeTableId);
+            if (enabled && isGatewayTable(table)) {
+                throw propagationInGatewayTable(routeTableId);
+            }
             List<String> gateways = new ArrayList<>(table.getPropagatingVgws());
             boolean changed = enabled ? !gateways.contains(gatewayId) && gateways.add(gatewayId)
                     : gateways.remove(gatewayId);

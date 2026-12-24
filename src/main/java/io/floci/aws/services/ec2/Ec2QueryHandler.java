@@ -532,6 +532,7 @@ public class Ec2QueryHandler {
                 case "DescribeRouteTables" -> handleDescribeRouteTables(params, region);
                 case "DeleteRouteTable" -> handleDeleteRouteTable(params, region);
                 case "AssociateRouteTable" -> handleAssociateRouteTable(params, region);
+                case "ReplaceRouteTableAssociation" -> handleReplaceRouteTableAssociation(params, region);
                 case "DisassociateRouteTable" -> handleDisassociateRouteTable(params, region);
                 case "CreateVpcPeeringConnection" -> handleCreateVpcPeeringConnection(params, region);
                 case "AcceptVpcPeeringConnection" -> handleAcceptVpcPeeringConnection(params, region);
@@ -5609,10 +5610,28 @@ public class Ec2QueryHandler {
         return booleanResponse("DeleteRouteTable");
     }
 
+    private Response handleReplaceRouteTableAssociation(MultivaluedMap<String, String> p, String region) {
+        RouteTableAssociation association = service.replaceRouteTableAssociation(region,
+                requiredParam(p, "AssociationId"), requiredParam(p, "RouteTableId"), dryRun(p));
+        return xmlResponse(new XmlBuilder()
+                .start("ReplaceRouteTableAssociationResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("newAssociationId", association.getRouteTableAssociationId())
+                .start("associationState").elem("state", association.getAssociationState()).end("associationState")
+                .end("ReplaceRouteTableAssociationResponse").build());
+    }
+
     private Response handleAssociateRouteTable(MultivaluedMap<String, String> p, String region) {
         String rtId = p.getFirst("RouteTableId");
         String subnetId = p.getFirst("SubnetId");
-        RouteTableAssociation assoc = service.associateRouteTable(region, rtId, subnetId, dryRun(p));
+        String gatewayId = p.getFirst("GatewayId");
+        if (isSet(subnetId) == isSet(gatewayId)) {
+            throw new AwsException(isSet(subnetId) ? "InvalidParameterCombination" : "MissingParameter",
+                    "The request must contain exactly one of the parameters SubnetId and GatewayId", 400);
+        }
+        RouteTableAssociation assoc = isSet(gatewayId)
+                ? new Ec2GatewayRouteTables(service, vpnGateways).associate(region, rtId, gatewayId, dryRun(p))
+                : service.associateRouteTable(region, rtId, subnetId, dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("AssociateRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -7505,6 +7524,7 @@ public class Ec2QueryHandler {
                     .elem("routeTableAssociationId", assoc.getRouteTableAssociationId())
                     .elem("routeTableId", assoc.getRouteTableId())
                     .elem("subnetId", assoc.getSubnetId())
+                    .elem("gatewayId", assoc.getGatewayId())
                     .elem("main", String.valueOf(assoc.isMain()))
                     .start("associationState").elem("state", assoc.getAssociationState()).end("associationState")
                     .end("item");

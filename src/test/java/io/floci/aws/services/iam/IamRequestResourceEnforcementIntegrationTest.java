@@ -1686,6 +1686,74 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * The GatewayId of AssociateRouteTable is of either kind of gateway, and ReplaceRouteTableAssociation names what it
+     * moves by the association alone, so each is checked on the gateway as well as on the table.
+     */
+    @Test
+    void theRouteTableOfAGatewayIsCheckedOnTheGatewayToo() {
+        String associate = "ec2:AssociateRouteTable";
+        String replace = "ec2:ReplaceRouteTableAssociation";
+        String vpc = vpcOf("10.239.0.0/16");
+        String first = routeTableOf(vpc);
+        String second = routeTableOf(vpc);
+        String internet = adminEc2("CreateInternetGateway").post("/").then().statusCode(200).extract()
+                .path("CreateInternetGatewayResponse.internetGateway.internetGatewayId");
+        attachedUntilTheEnd("InternetGateway", internet, vpc);
+        String vpn = adminEc2("CreateVpnGateway").formParam("Type", "ipsec.1").post("/").then().statusCode(200)
+                .extract().path("CreateVpnGatewayResponse.vpnGateway.vpnGatewayId");
+        attachedUntilTheEnd("VpnGateway", vpn, vpc);
+        User user = user("res-gateway-table");
+        String tables = ec2Arn("route-table/*");
+
+        for (String gateway : List.of("internet-gateway/" + internet, "vpn-gateway/" + vpn)) {
+            String id = gateway.substring(gateway.indexOf('/') + 1);
+            user.policy(allowOn(associate, tables));
+            refused(associateGateway(user, first, id), associate);
+            user.policy(allowOn(associate, "*") + "," + denyOn(associate, ec2Arn(gateway)));
+            refused(associateGateway(user, first, id), associate);
+            user.policy(allowOn(associate, tables) + "," + allowOn(associate, ec2Arn(gateway)));
+            String association = associateGateway(user, first, id).statusCode(200).extract()
+                    .path("AssociateRouteTableResponse.associationId");
+
+            user.policy(allowOn(replace, tables));
+            refused(replaceTable(user, association, second), replace);
+            user.policy(allowOn(replace, "*") + "," + denyOn(replace, ec2Arn(gateway)));
+            refused(replaceTable(user, association, second), replace);
+            user.policy(allowOn(replace, "*") + "," + denyOn(replace, ec2Arn("route-table/" + second)));
+            refused(replaceTable(user, association, second), replace);
+            user.policy(allowOn(replace, ec2Arn("route-table/" + second)) + "," + allowOn(replace, ec2Arn(gateway)));
+            replaceTable(user, association, second).statusCode(200);
+        }
+    }
+
+    private void attachedUntilTheEnd(String kind, String gateway, String vpc) {
+        toVpc("Attach" + kind, kind, gateway, vpc);
+        cleanup.register(() -> toVpc("Detach" + kind, kind, gateway, vpc));
+    }
+
+    private void toVpc(String action, String kind, String gateway, String vpc) {
+        adminEc2(action).formParam("VpcId", vpc).formParam(kind + "Id", gateway).post("/").then().statusCode(200);
+    }
+
+    private String routeTableOf(String vpc) {
+        String table = adminEc2("CreateRouteTable").formParam("VpcId", vpc).post("/").then().statusCode(200).extract()
+                .path("CreateRouteTableResponse.routeTable.routeTableId");
+        cleanup.register(() -> adminEc2("DeleteRouteTable").formParam("RouteTableId", table).post("/").then()
+                .statusCode(200));
+        return table;
+    }
+
+    private static ValidatableResponse associateGateway(User user, String table, String gateway) {
+        return user.query("ec2", "AssociateRouteTable").formParam("Version", "2016-11-15")
+                .formParam("RouteTableId", table).formParam("GatewayId", gateway).post("/").then();
+    }
+
+    private static ValidatableResponse replaceTable(User user, String association, String table) {
+        return user.query("ec2", "ReplaceRouteTableAssociation").formParam("Version", "2016-11-15")
+                .formParam("AssociationId", association).formParam("RouteTableId", table).post("/").then();
+    }
+
+    /**
      * DeleteNetworkInterfacePermission names the permission alone, and is checked on the network interface it is on, so
      * a deny on that interface holds and a grant on it is enough where one on another is not.
      */

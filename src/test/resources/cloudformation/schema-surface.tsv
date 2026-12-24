@@ -204,6 +204,7 @@ AWS::EC2::EIP	AllocationId,PublicIp	Address,Domain,InstanceId,IpamPoolId,Network
 AWS::EC2::EIPAssociation	Id	AllocationId,EIP,InstanceId,NetworkInterfaceId,PrivateIpAddress
 AWS::EC2::EgressOnlyInternetGateway	Id	Tags,VpcId
 AWS::EC2::FlowLog	Id	DeliverCrossAccountRole,DeliverLogsPermissionArn,DestinationOptions,LogDestination,LogDestinationType,LogFormat,LogGroupName,MaxAggregationInterval,ResourceId,ResourceType,TagFieldSpecifications,Tags,TrafficType	iam:PassRole
+AWS::EC2::GatewayRouteTableAssociation	AssociationId	GatewayId,RouteTableId
 AWS::EC2::Host	HostId	AssetId,AutoPlacement,AvailabilityZone,HostMaintenance,HostRecovery,InstanceFamily,InstanceType,OutpostArn,Tags
 AWS::EC2::IPAM	Arn,DefaultResourceDiscoveryAssociationId,DefaultResourceDiscoveryId,IpamId,PrivateDefaultScopeId,PublicDefaultScopeId,ResourceDiscoveryAssociationCount,ScopeCount	DefaultResourceDiscoveryOrganizationalUnitExclusions,Description,EnablePrivateGua,MeteredAccount,OperatingRegions,Tags,Tier
 AWS::EC2::IPAMAllocation	IpamPoolAllocationId	Cidr,Description,IpamPoolId,NetmaskLength

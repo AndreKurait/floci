@@ -2216,6 +2216,13 @@
     "a": {"Status": "ACTIVE"},
     "b": {"Status": "INACTIVE"}
   },
+  "Ec2GatewayRouteTable": {
+    "type": "AWS::EC2::GatewayRouteTableAssociation",
+    "extra": {"Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.41.0.0/16"}}, "One": {"Type": "AWS::EC2::VPNGateway", "Properties": {"Type": "ipsec.1"}}, "At": {"Type": "AWS::EC2::VPCGatewayAttachment", "Properties": {"VpcId": {"Ref": "Net"}, "VpnGatewayId": {"Ref": "One"}}}, "Left": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": {"Ref": "Net"}}}, "Right": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": {"Ref": "Net"}}}},
+    "fixed": {"GatewayId": {"Fn::Select": ["2", {"Fn::Split": ["|", {"Ref": "At"}]}]}},
+    "a": {"RouteTableId": {"Ref": "Left"}},
+    "b": {"RouteTableId": {"Ref": "Right"}}
+  },
   "QueuePolicy": {
     "type": "AWS::SQS::QueuePolicy",
     "extra": {"X": {"Type": "AWS::SQS::Queue"}, "Y": {"Type": "AWS::SQS::Queue"}},

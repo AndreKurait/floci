@@ -445,7 +445,9 @@ API session's `SessionData` holds its `SessionId` beside the `ClusterIdentifier`
 the reader asks the service for the ARN of the caller's resource at the other end, or else names none. So does the
 one id of an operation naming none of the types its action acts on, of which the Service Authorization Reference
 requires none, where botocore's record of that id holds the id of one of them: EC2's DisassociateRouteTable names an
-`AssociationId`, whose `RouteTableAssociation` links a route table and a subnet or a gateway. A member
+`AssociationId`, whose `RouteTableAssociation` links a route table and a subnet or a gateway. The
+ReplaceRouteTableAssociation that names the new route table names the linked subnet or gateway so too, and a member
+documented as the id of either of two types (AssociateRouteTable's `GatewayId`) both of them. A member
 whose botocore shape takes an alias as well as the type's ARN, named for the type with a word before it
 (`IncomingKeyIdentifier`), names a resource of the type, which its service resolves. A type named by its variables takes one no member fills from the ARN of another type the action acts
 on whose format is that variable alone, given by the one top-level ARN member named after that type: a permission
@@ -4714,6 +4716,59 @@ def with_linked_types(resources: list[dict], types: list[str], formats: dict[str
     return [{"types": sorted(types), "through": members.pop()}] if len(members) == 1 else resources
 
 
+def with_replaced_links(resources: list[dict], types: list[str], formats: dict[str, str],
+                        keys: dict[str, list[list[str]]], required: set[str]) -> list[dict]:
+    """The resources and, for an operation that points an association at another resource, the types its action acts on
+    that no resource names and AWS doesn't require, named through the one member naming the association, whose record
+    holds the id of one of them (`prefixed_record_keys`): EC2's `ReplaceRouteTableAssociation` names the new route
+    table, and by its `AssociationId` the subnet or the gateway that gets it. None of them is checked with its id
+    open, as for `with_linked_types`."""
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    left = sorted(kind for kind in types if kind not in named and kind not in required)
+    members = {paths[0][0] for kind in left for variable in VARIABLE_RE.findall(formats.get(kind, ""))
+               if variable not in KNOWN_VARIABLES and variable in keys
+               for paths in [keys[variable]] if len(paths) == 1 and len(paths[0]) == 1}
+    return resources + [{"types": left, "through": members.pop()}] if len(members) == 1 else resources
+
+
+# "The ID of the internet gateway or virtual private gateway."
+EITHER_ID_RE = re.compile(r"the id of the ([a-z ]+?) or ([a-z ]+)")
+
+
+def with_either_type(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                     models: dict[str, dict]) -> list[dict]:
+    """The resources, one named by a member that its documentation says is the id of either of two of the action's
+    types named through that member as both, so that the reader asks the service which of them has the id. What the
+    documentation calls a type is what that of the type's own id says elsewhere in the model: EC2's
+    `AssociateRouteTable` takes "The ID of the internet gateway or virtual private gateway", and `DeleteVpnGateway`
+    "The ID of the virtual private gateway" as its `VpnGatewayId`."""
+    own = {variables[0]: kind for kind in types
+           if len(variables := [name for name in VARIABLE_RE.findall(formats.get(kind, ""))
+                                if name not in KNOWN_VARIABLES]) == 1}
+    either: dict[str, list[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation.split(":", 1)[1])
+        if spec is None or "input" not in spec:
+            continue
+        shapes = model["shapes"]
+        asked = {name: found.groups() for name, ref in shapes[spec["input"]["shape"]].get("members", {}).items()
+                 if (found := EITHER_ID_RE.fullmatch(_lead(ref.get("documentation"))))}
+        if not asked:
+            continue
+        called = {(_lead(ref.get("documentation")).removeprefix("the id of the "), own[name])
+                  for shape in shapes.values() for name, ref in shape.get("members", {}).items() if name in own}
+        for member, words in asked.items():
+            kinds = [{kind for word, kind in called if word == each} for each in words]
+            if all(len(kind) == 1 for kind in kinds) and kinds[0] != kinds[1]:
+                either[member] = sorted(set.union(*kinds))
+    for member, kinds in either.items():
+        kept = [resource for resource in resources if not (resource.get("type") in kinds
+                                                           and list(resource["fill"].values()) == [member])]
+        if len(kept) < len(resources):
+            resources = [*kept, {"types": kinds, "through": member}]
+    return resources
+
+
 def with_type_named_members(resources: list[dict], types: list[str], formats: dict[str, str],
                             members: dict[str, str], subject: str | None = None) -> list[dict]:
     """The resources, a type of one variable of its own read from the one top-level member of the request that names
@@ -6259,10 +6314,12 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = with_lookup_find(resources, types, formats,
                                          {**prefixed_record_keys(models, name), **record_lookup_keys(models, name),
                                           **lookup_keys(models, name)}, required, operation)
+            resources = with_replaced_links(resources, types, formats, prefixed_record_keys(models, name), required)
         elif requires_none(upstream["action"], types):
             resources = with_linked_types(resources, types, formats,
                                           {**subject_record_keys(models, name), **prefixed_record_keys(models, name),
                                            **record_lookup_keys(models, name), **lookup_keys(models, name)})
+        resources = with_either_type(resources, operation, types, formats, models)
         source = load_permission_source(namespace_of(operation))
         known = {upstream["action"]: types, **(upstream.get("actions") or {})}
         if source is not None and "permissions" in source:
