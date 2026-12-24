@@ -1509,12 +1509,13 @@ class RedshiftClusterCfnProvisionerTest {
         provisioner(service).provision(cluster("Warehouse"), json(template("""
                 "Encrypted":true,"KmsKeyId":"alias/data","PreferredMaintenanceWindow":"Sun:03:00-Sun:03:30",
                 "AllowVersionUpgrade":false,"EnhancedVpcRouting":true,"AvailabilityZone":"us-east-1b",
-                "AvailabilityZoneRelocation":true""")), ctx(null));
+                "AvailabilityZoneRelocation":true,"MaintenanceTrackName":"trailing\"""")), ctx(null));
 
         ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
         verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
         RedshiftClusterSettings settings = captor.getValue();
         // Catches: a setting the template gives that is dropped on the way to the service.
+        assertEquals("trailing", settings.maintenanceTrackName());
         assertEquals(Boolean.TRUE, settings.encrypted());
         assertEquals("alias/data", settings.kmsKeyId());
         assertEquals("sun:03:00-sun:03:30", settings.preferredMaintenanceWindow());
@@ -1535,6 +1536,53 @@ class RedshiftClusterCfnProvisionerTest {
 
         assertEquals("InvalidParameterValue", error.getErrorCode());
         verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList());
+    }
+
+    @Test
+    void anUnknownMaintenanceTrackIsRefusedBeforeACluster() {
+        // Catches: a cluster created and then deleted again for a track that does not exist.
+        RedshiftService service = service();
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner(service)
+                .provision(cluster("Warehouse"), json(template("""
+                        "MaintenanceTrackName":"nosuch\"""")), ctx(null)));
+
+        assertEquals("InvalidClusterTrack", error.getErrorCode());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList());
+    }
+
+    @Test
+    void anUpdateThatDropsTheMaintenanceTrackMovesAClusterOffCurrentBackToIt() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        stored.setMaintenanceTrackName("trailing");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+        when(service.applyClusterSettings(eq("warehouse"), any())).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("")), ctx("warehouse"));
+
+        ArgumentCaptor<RedshiftClusterSettings> captor = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("warehouse"), captor.capture());
+        // Catches: a track an earlier template gave the cluster that stays after the template drops it.
+        assertEquals("current", captor.getValue().maintenanceTrackName());
+    }
+
+    @Test
+    void anUpdateThatLeavesOutTheMaintenanceTrackOfAClusterOnCurrentChangesNothing() {
+        RedshiftService service = service();
+        Cluster stored = availableCluster("warehouse");
+        stored.setMasterUsername("admin");
+        when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
+                isNull(), isNull(), isNull(), isNull())).thenReturn(stored);
+
+        provisioner(service).provision(cluster("Warehouse"), json(template("")), ctx("warehouse"));
+
+        // Catches: a settings call made for a track the cluster is already on.
+        verify(service, never()).applyClusterSettings(any(), any());
     }
 
     @Test

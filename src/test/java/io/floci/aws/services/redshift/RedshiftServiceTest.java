@@ -371,9 +371,10 @@ class RedshiftServiceTest {
         cluster.setAllowVersionUpgrade(false);
 
         Cluster stored = service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null,
-                "alias/data", "sun:03:00-sun:03:30", null, Boolean.TRUE, "us-east-1b", Boolean.TRUE));
+                "alias/data", "sun:03:00-sun:03:30", null, Boolean.TRUE, "us-east-1b", Boolean.TRUE, "trailing"));
 
         // Catches: a setting that was not named overwritten with null, or one that was named left unstored.
+        assertEquals("trailing", stored.getMaintenanceTrackName());
         assertEquals("alias/data", stored.getKmsKeyId());
         assertEquals(Boolean.TRUE, stored.getEncrypted());
         assertEquals("sun:03:00-sun:03:30", stored.getPreferredMaintenanceWindow());
@@ -389,7 +390,7 @@ class RedshiftServiceTest {
     void applyClusterSettingsRefusesAPausedClusterAndAnUnknownOne() {
         lifecycleCluster("paused");
         RedshiftClusterSettings settings = new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE, null,
-                null);
+                null, null);
 
         assertEquals("InvalidClusterState", assertThrows(AwsException.class,
                 () -> service.applyClusterSettings("warehouse", settings)).getErrorCode());
@@ -401,13 +402,33 @@ class RedshiftServiceTest {
     void clusterSettingsRefuseAWindowThatIsMalformedOrTooShort() {
         // Catches: a window that AWS would refuse stored and later reported back as the cluster's.
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
-                null, "sun:03:00", null, null, null, null)).getErrorCode());
+                null, "sun:03:00", null, null, null, null, null)).getErrorCode());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null,
-                null, "sun:03:00-sun:03:20", null, null, null, null)).getErrorCode());
+                null, "sun:03:00-sun:03:20", null, null, null, null, null)).getErrorCode());
         assertEquals("sat:23:45-sun:00:15", new RedshiftClusterSettings(null, null, "Sat:23:45-Sun:00:15", null,
-                null, null, null).preferredMaintenanceWindow());
+                null, null, null, null).preferredMaintenanceWindow());
         assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> new RedshiftClusterSettings(
-                Boolean.FALSE, "alias/data", null, null, null, null, null)).getErrorCode());
+                Boolean.FALSE, "alias/data", null, null, null, null, null, null)).getErrorCode());
+    }
+
+    @Test
+    void aMaintenanceTrackIsCurrentUntilOneIsStoredAndAnUnknownTrackIsRefused() {
+        Cluster cluster = lifecycleCluster("available");
+
+        // Catches: a cluster no request put on a track described without one, or a track nothing offers accepted.
+        assertEquals("current", cluster.getMaintenanceTrackName());
+        AwsException refused = assertThrows(AwsException.class, () -> new RedshiftClusterSettings(null, null, null,
+                null, null, null, null, "nosuch"));
+        assertEquals("InvalidClusterTrack", refused.getErrorCode());
+        assertEquals("Invalid cluster track: nosuch.", refused.getMessage());
+        assertTrue(new RedshiftClusterSettings(null, null, null, null, null, null, null, " ").isEmpty());
+
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, null, null,
+                null, "trailing"));
+        assertEquals("trailing", cluster.getMaintenanceTrackName());
+        service.applyClusterSettings("warehouse", new RedshiftClusterSettings(null, null, null, null, Boolean.TRUE,
+                null, null, null));
+        assertEquals("trailing", cluster.getMaintenanceTrackName());
     }
 
     @Test

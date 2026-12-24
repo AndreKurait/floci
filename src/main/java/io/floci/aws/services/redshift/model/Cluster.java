@@ -155,6 +155,9 @@ public class Cluster {
     private Boolean enhancedVpcRouting;
     private String availabilityZone;
     private Boolean availabilityZoneRelocation;
+    private String maintenanceTrackName;
+
+    public static final String DEFAULT_MAINTENANCE_TRACK = "current";
 
     public Boolean getEncrypted() { return encrypted; }
     public void setEncrypted(Boolean encrypted) { this.encrypted = encrypted; }
@@ -174,6 +177,11 @@ public class Cluster {
     public void setAvailabilityZoneRelocation(Boolean availabilityZoneRelocation) {
         this.availabilityZoneRelocation = availabilityZoneRelocation;
     }
+    /** A cluster no request put on a track is on the current track, as AWS assigns it. */
+    public String getMaintenanceTrackName() {
+        return maintenanceTrackName == null ? DEFAULT_MAINTENANCE_TRACK : maintenanceTrackName;
+    }
+    public void setMaintenanceTrackName(String maintenanceTrackName) { this.maintenanceTrackName = maintenanceTrackName; }
 
     /** Private unless a request made it public, as on AWS. A cluster stored without the setting is private too. */
     private boolean publiclyAccessible = false;

@@ -8,12 +8,13 @@ import java.util.regex.Pattern;
 
 /**
  * Settings of a provisioned cluster that Floci stores and reports without acting on them: encryption, the
- * maintenance window, version upgrades, enhanced VPC routing, and the Availability Zone and its relocation. A null
- * member was not given and leaves the cluster's value as it is.
+ * maintenance window and track, version upgrades, enhanced VPC routing, and the Availability Zone and its
+ * relocation. A null member was not given and leaves the cluster's value as it is.
  */
 public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String preferredMaintenanceWindow,
                                       Boolean allowVersionUpgrade, Boolean enhancedVpcRouting,
-                                      String availabilityZone, Boolean availabilityZoneRelocation) {
+                                      String availabilityZone, Boolean availabilityZoneRelocation,
+                                      String maintenanceTrackName) {
 
     private static final String DAY = "(mon|tue|wed|thu|fri|sat|sun)";
     private static final String TIME = "([01][0-9]|2[0-3]):([0-5][0-9])";
@@ -28,8 +29,14 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
         kmsKeyId = blankToNull(kmsKeyId);
         preferredMaintenanceWindow = blankToNull(preferredMaintenanceWindow);
         availabilityZone = blankToNull(availabilityZone);
+        maintenanceTrackName = blankToNull(maintenanceTrackName);
         if (preferredMaintenanceWindow != null) {
             preferredMaintenanceWindow = normalizedWindow(preferredMaintenanceWindow);
+        }
+        if (maintenanceTrackName != null
+                && !RedshiftClusterCatalog.MAINTENANCE_TRACKS.contains(maintenanceTrackName)) {
+            throw new AwsException("InvalidClusterTrack",
+                    "Invalid cluster track: " + maintenanceTrackName + ".", 400);
         }
         if (kmsKeyId != null) {
             if (Boolean.FALSE.equals(encrypted)) {
@@ -44,7 +51,7 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
     public boolean isEmpty() {
         return encrypted == null && kmsKeyId == null && preferredMaintenanceWindow == null
                 && allowVersionUpgrade == null && enhancedVpcRouting == null && availabilityZone == null
-                && availabilityZoneRelocation == null;
+                && availabilityZoneRelocation == null && maintenanceTrackName == null;
     }
 
     private static String blankToNull(String value) {

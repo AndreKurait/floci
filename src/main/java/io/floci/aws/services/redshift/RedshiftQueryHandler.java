@@ -1282,6 +1282,7 @@ public class RedshiftQueryHandler {
         if (cluster.getAllowVersionUpgrade() != null) {
             builder.elem("AllowVersionUpgrade", String.valueOf(cluster.getAllowVersionUpgrade()));
         }
+        builder.elem("MaintenanceTrackName", cluster.getMaintenanceTrackName());
         if (cluster.getEnhancedVpcRouting() != null) {
             builder.elem("EnhancedVpcRouting", String.valueOf(cluster.getEnhancedVpcRouting()));
         }
@@ -1834,7 +1835,7 @@ public class RedshiftQueryHandler {
         return new RedshiftClusterSettings(booleanParam(params, "Encrypted"), params.getFirst("KmsKeyId"),
                 params.getFirst("PreferredMaintenanceWindow"), booleanParam(params, "AllowVersionUpgrade"),
                 booleanParam(params, "EnhancedVpcRouting"), params.getFirst("AvailabilityZone"),
-                booleanParam(params, "AvailabilityZoneRelocation"));
+                booleanParam(params, "AvailabilityZoneRelocation"), params.getFirst("MaintenanceTrackName"));
     }
 
     private static Boolean booleanParam(MultivaluedMap<String, String> params, String name) {

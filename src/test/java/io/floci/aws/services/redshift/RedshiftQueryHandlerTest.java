@@ -501,9 +501,11 @@ class RedshiftQueryHandlerTest {
         params.putSingle("EnhancedVpcRouting", "true");
         params.putSingle("AvailabilityZone", "us-east-1b");
         params.putSingle("AvailabilityZoneRelocation", "true");
+        params.putSingle("MaintenanceTrackName", "trailing");
         when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(availableCluster("c1"));
         Cluster stored = availableCluster("c1");
+        stored.setMaintenanceTrackName("trailing");
         stored.setEncrypted(true);
         stored.setKmsKeyId("alias/data");
         stored.setPreferredMaintenanceWindow("sun:03:00-sun:03:30");
@@ -525,6 +527,8 @@ class RedshiftQueryHandlerTest {
         assertEquals(Boolean.TRUE, settings.getValue().enhancedVpcRouting());
         assertEquals("us-east-1b", settings.getValue().availabilityZone());
         assertEquals(Boolean.TRUE, settings.getValue().availabilityZoneRelocation());
+        assertEquals("trailing", settings.getValue().maintenanceTrackName());
+        assertTrue(xml.contains("<MaintenanceTrackName>trailing</MaintenanceTrackName>"), xml);
         assertTrue(xml.contains("<AvailabilityZone>us-east-1b</AvailabilityZone>"), xml);
         assertTrue(xml.contains("<PreferredMaintenanceWindow>sun:03:00-sun:03:30</PreferredMaintenanceWindow>"), xml);
         assertTrue(xml.contains("<AllowVersionUpgrade>false</AllowVersionUpgrade>"), xml);
@@ -551,7 +555,26 @@ class RedshiftQueryHandlerTest {
         assertFalse(xml.contains("<KmsKeyId>"), xml);
         assertFalse(xml.contains("<PreferredMaintenanceWindow>"), xml);
         assertFalse(xml.contains("<AllowVersionUpgrade>"), xml);
+        // AWS puts a cluster on the current track when no request names one, and DescribeClusters says so.
+        assertTrue(xml.contains("<MaintenanceTrackName>current</MaintenanceTrackName>"), xml);
         verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void createClusterRefusesAnUnknownMaintenanceTrackBeforeCreatingAnything() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("MaintenanceTrackName", "nosuch");
+
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
+
+        // Catches: a cluster created for a track that does not exist, as AWS answers InvalidClusterTrack.
+        assertEquals("InvalidClusterTrack", refused.getErrorCode());
+        assertEquals("Invalid cluster track: nosuch.", refused.getMessage());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -575,16 +598,22 @@ class RedshiftQueryHandlerTest {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
         params.putSingle("EnhancedVpcRouting", "true");
+        params.putSingle("MaintenanceTrackName", "trailing");
         when(service.modifyCluster("c1", null, null, null, null, List.of(), null, null, null, null))
                 .thenReturn(availableCluster("c1"));
         Cluster stored = availableCluster("c1");
         stored.setEnhancedVpcRouting(true);
+        stored.setMaintenanceTrackName("trailing");
         when(service.applyClusterSettings(eq("c1"), any())).thenReturn(stored);
 
         String xml = (String) handler.handle("ModifyCluster", params).getEntity();
 
         // Catches: ModifyCluster answering with the cluster as it was before the setting changed.
         assertTrue(xml.contains("<EnhancedVpcRouting>true</EnhancedVpcRouting>"), xml);
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("c1"), settings.capture());
+        assertEquals("trailing", settings.getValue().maintenanceTrackName());
+        assertTrue(xml.contains("<MaintenanceTrackName>trailing</MaintenanceTrackName>"), xml);
     }
 
     @Test

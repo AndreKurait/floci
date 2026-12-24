@@ -278,7 +278,6 @@ AWS::Redshift::Cluster	ElasticIp	accepted and ignored
 AWS::Redshift::Cluster	Endpoint	accepted and ignored
 AWS::Redshift::Cluster	HsmClientCertificateIdentifier	accepted and ignored
 AWS::Redshift::Cluster	HsmConfigurationIdentifier	accepted and ignored
-AWS::Redshift::Cluster	MaintenanceTrackName	accepted and ignored
 AWS::Redshift::Cluster	ResourceAction	accepted and ignored
 AWS::Redshift::Cluster	RevisionTarget	accepted and ignored
 AWS::Redshift::Cluster	RotateEncryptionKey	accepted and ignored

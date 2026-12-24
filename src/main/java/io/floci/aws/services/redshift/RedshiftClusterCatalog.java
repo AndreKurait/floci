@@ -10,6 +10,7 @@ import java.util.List;
 final class RedshiftClusterCatalog {
 
     static final String CLUSTER_VERSION = "1.0";
+    static final List<String> MAINTENANCE_TRACKS = List.of("current", "trailing");
     static final String PARAMETER_GROUP_FAMILY = "redshift-1.0";
 
     record OrderableOption(String clusterType, String nodeType) {}

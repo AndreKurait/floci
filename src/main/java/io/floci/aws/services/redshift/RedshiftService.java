@@ -1665,6 +1665,9 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             if (settings.availabilityZoneRelocation() != null) {
                 cluster.setAvailabilityZoneRelocation(settings.availabilityZoneRelocation());
             }
+            if (settings.maintenanceTrackName() != null) {
+                cluster.setMaintenanceTrackName(settings.maintenanceTrackName());
+            }
             clusters.put(clusterIdentifier, cluster);
             clusters.flush();
             return cluster;
