@@ -1,10 +1,12 @@
 package io.floci.aws.services.elasticache.container;
 
+import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -21,14 +23,22 @@ import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -37,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
@@ -383,5 +394,162 @@ class ElastiCacheContainerManagerTest {
         assertTrue(failure.getMessage().contains("container-memory-mb"), failure.getMessage());
         verify(lifecycle, never()).removeIfFlociCreatedExistsStrict(anyString(), Mockito.anyBoolean(), any());
         verify(lifecycle, never()).createAndStartEphemeral(any());
+    }
+
+    private static final String SNAPSHOT =
+            Base64.getEncoder().encodeToString("REDIS0011".getBytes(StandardCharsets.UTF_8));
+
+    /**
+     * The manager over a mocked daemon whose container is {@code container-id}, reached at the fake backend
+     * on {@code port}, in the state {@code liveness} reports.
+     */
+    private static ElastiCacheContainerManager managerOver(ContainerLifecycleManager lifecycleManager, int port,
+                                                            ContainerLiveness liveness) {
+        ContainerLifecycleManager.ContainerInfo info = new ContainerLifecycleManager.ContainerInfo("container-id",
+                Map.of(6379, new ContainerLifecycleManager.EndpointInfo("127.0.0.1", port)));
+        when(lifecycleManager.createAndStartEphemeral(any())).thenReturn(info);
+        // The snapshot is placed in the container once it is created and before it starts.
+        when(lifecycleManager.getDockerClient()).thenReturn(mock(DockerClient.class, RETURNS_DEEP_STUBS));
+        when(lifecycleManager.createAndStartEphemeral(any(), isNull(), any())).thenAnswer(call -> {
+            Consumer<String> beforeStart = call.getArgument(2);
+            beforeStart.accept("container-id");
+            return info;
+        });
+        when(lifecycleManager.probeContainer("container-id")).thenReturn(liveness);
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().elasticache().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.services().elasticache().shellLessBackendDbfilename()).thenReturn("dump.rdb");
+        return new ElastiCacheContainerManager(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                mock(ContainerDetector.class), config, new RegionResolver("us-east-1", "000000000000"),
+                mock(BackendNetworks.class));
+    }
+
+    private static ElastiCacheContainerHandle start(ElastiCacheContainerManager manager, boolean withSnapshot) {
+        return withSnapshot
+                ? manager.start("group-1", "valkey/valkey:7.2", List.of(), "us-east-1", SNAPSHOT)
+                : manager.start("group-1", "valkey/valkey:7.2", "us-east-1");
+    }
+
+    /**
+     * A container that exited before its port binding was read is handed another cache's address, and that server
+     * answers the readiness probe. Its answer must not make the start a success.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStartIsNotReadyOnTheAnswerOfAnotherServerWhenItsContainerHasExited(boolean withSnapshot)
+            throws IOException {
+        try (FakeValkey other = new FakeValkey()) {
+            ElastiCacheContainerManager manager = managerOver(mock(ContainerLifecycleManager.class), other.port(),
+                    ContainerLiveness.NOT_RUNNING);
+
+            RuntimeException failure = assertThrows(RuntimeException.class, () -> start(manager, withSnapshot));
+
+            assertTrue(failure.getMessage().contains("exited before it was ready"), failure.getMessage());
+            assertEquals(withSnapshot, failure instanceof ElastiCacheContainerManager.SnapshotRestoreException);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStartOnARunningContainerThatAnswersIsReady(boolean withSnapshot) throws IOException {
+        try (FakeValkey backend = new FakeValkey()) {
+            ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+            ElastiCacheContainerManager manager = managerOver(lifecycleManager, backend.port(),
+                    ContainerLiveness.RUNNING);
+
+            ElastiCacheContainerHandle handle = start(manager, withSnapshot);
+
+            assertEquals(backend.port(), handle.getPort());
+            verify(lifecycleManager, Mockito.atLeastOnce()).probeContainer("container-id");
+        }
+    }
+
+    /** A server that answers like a Valkey with a loaded snapshot: PING, and the {@code dir} and {@code dbfilename}. */
+    private static final class FakeValkey implements AutoCloseable {
+        private final ServerSocket server;
+
+        FakeValkey() throws IOException {
+            server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+            Thread acceptor = new Thread(this::serve, "fake-valkey");
+            acceptor.setDaemon(true);
+            acceptor.start();
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
+
+        private void serve() {
+            while (!server.isClosed()) {
+                try (Socket socket = server.accept()) {
+                    answer(socket);
+                } catch (IOException e) {
+                    LOG.debugv(e, "The fake backend's connection ended");
+                }
+            }
+        }
+
+        private static void answer(Socket socket) throws IOException {
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+            List<String> command = readCommand(in);
+            while (command != null) {
+                out.write(reply(command).getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                command = readCommand(in);
+            }
+        }
+
+        private static List<String> readCommand(InputStream in) throws IOException {
+            String header = readLine(in);
+            if (header == null) {
+                return null;
+            }
+            int count = Integer.parseInt(header.substring(1));
+            List<String> command = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                int length = Integer.parseInt(readLine(in).substring(1));
+                command.add(new String(in.readNBytes(length), StandardCharsets.UTF_8));
+                in.readNBytes(2);
+            }
+            return command;
+        }
+
+        private static String readLine(InputStream in) throws IOException {
+            int next = in.read();
+            if (next == -1) {
+                return null;
+            }
+            StringBuilder line = new StringBuilder();
+            while (next != -1 && next != '\n') {
+                if (next != '\r') {
+                    line.append((char) next);
+                }
+                next = in.read();
+            }
+            return line.toString();
+        }
+
+        private static String reply(List<String> command) {
+            if ("PING".equals(command.get(0).toUpperCase(Locale.ROOT))) {
+                return "+PONG\r\n";
+            }
+            if ("CONFIG".equals(command.get(0).toUpperCase(Locale.ROOT)) && command.size() == 3) {
+                String parameter = command.get(2);
+                String value = "dir".equals(parameter) ? "/" : "dump.rdb";
+                return "*2\r\n$" + parameter.length() + "\r\n" + parameter + "\r\n$" + value.length() + "\r\n"
+                        + value + "\r\n";
+            }
+            return "-ERR unknown command\r\n";
+        }
     }
 }

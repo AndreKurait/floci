@@ -270,14 +270,17 @@ public class ElastiCacheContainerManager implements ShutdownHook {
                 info.containerId(), logGroup, logStream, region, "elasticache:" + groupId);
         handle.setLogStream(logHandle);
 
+        // A container that exited before its port binding was read has no endpoint of its own, and the one it is given
+        // instead can belong to another cache, so a reply from there says nothing until the container is seen running.
+        BooleanSupplier backendExited =
+                () -> lifecycleManager.probeContainer(info.containerId()) == ContainerLiveness.NOT_RUNNING;
         if (seededDirectory == null) {
-            waitForBackendReady(groupId, endpoint.host(), endpoint.port(), () -> false);
+            waitForBackendReady(groupId, endpoint.host(), endpoint.port(), backendExited);
         } else {
             // A server that cannot load the snapshot exits instead of starting empty; noticing that
             // saves waiting out the whole readiness deadline.
             try {
-                waitForBackendReady(groupId, endpoint.host(), endpoint.port(),
-                        () -> lifecycleManager.probeContainer(info.containerId()) == ContainerLiveness.NOT_RUNNING);
+                waitForBackendReady(groupId, endpoint.host(), endpoint.port(), backendExited);
             } catch (RuntimeException e) {
                 throw new SnapshotRestoreException("the backend did not become ready with the snapshot in "
                         + "place: " + e.getMessage(), e);
@@ -373,6 +376,11 @@ public class ElastiCacheContainerManager implements ShutdownHook {
                 out.flush();
                 String line = RespLineReader.readAsciiLineCrLf(s.getInputStream());
                 if (line.startsWith("+PONG")) {
+                    if (backendExited.getAsBoolean()) {
+                        throw new RuntimeException("ElastiCache backend for group " + groupId
+                                + " exited before it was ready: the reply from " + host + ":" + port
+                                + " is not from its container");
+                    }
                     if (attempt > 1) {
                         LOG.infov("ElastiCache backend ready for group {0} after {1} probe attempt(s)", groupId, attempt);
                     }
