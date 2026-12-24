@@ -953,7 +953,7 @@ class RedshiftClusterCfnProvisionerTest {
     }
 
     @Test
-    void aRetryAfterAFailedDeleteTakesNoSecondClusterSnapshot() {
+    void aRetryAfterAFailedDeleteReplacesTheClusterSnapshotWithAFreshOne() {
         RedshiftService service = serviceReplacing();
         doThrow(new AwsException("InvalidClusterState", "busy", 400)).when(service).deleteCluster("old-name");
         RedshiftClusterCfnProvisioner p = provisioner(service);
@@ -961,15 +961,17 @@ class RedshiftClusterCfnProvisionerTest {
         p.provision(r, json(REPLACEMENT_CLUSTER), ctx("old-name"));
         r.setUpdateReplacePolicy("Snapshot");
         assertFalse(p.completeUpdate(r).complete());
-        doThrow(new AwsException("ClusterSnapshotAlreadyExists", "taken", 400))
+        doThrow(new AwsException("ClusterSnapshotAlreadyExists", "taken", 400)).doReturn(null)
                 .when(service).createSnapshot(anyString(), eq("old-name"));
         doReturn(null).when(service).deleteCluster("old-name");
 
         assertTrue(p.completeUpdate(r).complete());
 
         ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
-        verify(service, times(2)).createSnapshot(ids.capture(), eq("old-name"));
+        verify(service, times(3)).createSnapshot(ids.capture(), eq("old-name"));
         assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(1));
+        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(2));
+        verify(service).deleteSnapshot(ids.getAllValues().get(0), "old-name");
     }
 
     @Test

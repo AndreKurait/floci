@@ -10,8 +10,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DBSnapshot;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
+import java.time.Instant;
 import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
@@ -110,6 +112,34 @@ class CloudFormationRdsFinalSnapshotIntegrationTest {
 
         cloudFormation.deleteStack(request -> request.stackName(stack.name()).retainResources("Cluster"));
         CfnStackWaits.awaitStackDeleted(stack.name());
+    }
+
+    @Test
+    void aSnapshotLeftByADeleteThatFailedIsReplacedByTheNextDeleteOfTheInstance() {
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        String dbId = output(stack.create(instanceTemplate("Snapshot").replace("\"Engine\"",
+                "\"DeletionProtection\": true, \"Engine\"")), "DbId");
+
+        cloudFormation.deleteStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "DELETE_FAILED");
+        Instant first = rds().describeDBSnapshots(request -> request.dbInstanceIdentifier(dbId)).dbSnapshots().get(0)
+                .snapshotCreateTime();
+        assertEquals(dbId, rds().describeDBInstances(request -> request.dbInstanceIdentifier(dbId))
+                .dbInstances().get(0).dbInstanceIdentifier());
+
+        rds().modifyDBInstance(request -> request.dbInstanceIdentifier(dbId).deletionProtection(false)
+                .applyImmediately(true));
+        while (!Instant.now().isAfter(first)) {
+            Thread.onSpinWait();
+        }
+        cloudFormation.deleteStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStackDeleted(stack.name());
+
+        List<DBSnapshot> snapshots = rds().describeDBSnapshots(request -> request.dbInstanceIdentifier(dbId))
+                .dbSnapshots();
+        assertEquals(1, snapshots.size());
+        assertTrue(snapshots.get(0).snapshotCreateTime().isAfter(first), "the snapshot is the one of the last delete");
+        assertEquals("DBInstanceNotFound", describeInstanceFailure(dbId));
     }
 
     /** The cluster of {@code engine} under {@code policy}, and the {@code more} resources after it. */

@@ -2343,15 +2343,17 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
-    void aSnapshotAnEarlierAttemptTookIsNotTakenAgain() {
+    void aSnapshotAnEarlierAttemptTookIsReplacedByAFreshOne() {
         stubPredecessorOnFile();
         doThrow(new AwsException("DBSnapshotAlreadyExists", "DBSnapshot olddb-abcdef0123456789abcdef01 already exists.", 400))
-                .when(rdsService).createDbSnapshot(any(), eq("olddb"), anyMap(), any());
+                .doReturn(null).when(rdsService).createDbSnapshot(any(), eq("olddb"), anyMap(), any());
         StackResource r = renameInstance("us-east-1");
         r.setUpdateReplacePolicy("Snapshot");
 
         assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
 
+        verify(rdsService).deleteDbSnapshot(any(), eq("us-east-1"));
+        verify(rdsService, times(2)).createDbSnapshot(any(), eq("olddb"), anyMap(), any());
         verify(rdsService).deleteDbInstance("olddb", "us-east-1");
     }
 
@@ -2635,15 +2637,17 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
-    void aDbClusterSnapshotAnEarlierAttemptTookIsNotTakenAgain() {
+    void aDbClusterSnapshotAnEarlierAttemptTookIsReplacedByAFreshOne() {
         stubPredecessorClusterOnFile();
         doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "already exists", 400))
-                .when(rdsService).createDbClusterSnapshot(any(), eq("oldcluster"), anyMap(), any());
+                .doReturn(null).when(rdsService).createDbClusterSnapshot(any(), eq("oldcluster"), anyMap(), any());
         StackResource r = renameCluster(provisioner, "Snapshot", Map.of());
         r.setUpdateReplacePolicy("Snapshot");
 
         assertTrue(provisioner.completeUpdate(r, "us-east-1").complete());
 
+        verify(rdsService).deleteDbClusterSnapshot(any(), eq("us-east-1"));
+        verify(rdsService, times(2)).createDbClusterSnapshot(any(), eq("oldcluster"), anyMap(), any());
         verify(rdsService).deleteDbCluster("oldcluster", "us-east-1");
     }
 

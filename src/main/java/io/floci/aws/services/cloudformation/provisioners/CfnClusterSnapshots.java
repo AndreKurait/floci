@@ -4,11 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import org.jboss.logging.Logger;
 
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
  * What the cluster types that take a snapshot of a cluster before they delete it have in common: the id the snapshot
- * gets, and the tolerance for one a failed delete already took.
+ * gets, and what a retry does with one a failed delete already took.
  */
 final class CfnClusterSnapshots {
 
@@ -53,17 +54,28 @@ final class CfnClusterSnapshots {
     }
 
     /**
-     * Runs {@code create}, which takes the snapshot. A snapshot that is already there is the one a delete that failed
-     * took before, and is left; any other failure propagates, so that the cluster is not deleted without its snapshot.
+     * Runs {@code create}, which takes the snapshot. A snapshot that is already there is kept only while the cluster
+     * is being deleted ({@code deleting}), which is when the delete that took it has gone past its checks. Otherwise
+     * the delete failed and the cluster went on running, so the snapshot predates what was written since:
+     * {@code discardOld} removes it and {@code create} takes a fresh one. Any failure propagates, so that the cluster
+     * is not deleted without a snapshot of its current data.
      */
-    static void take(String kind, String clusterId, String snapshotId, Runnable create) {
+    static void take(String kind, String clusterId, String snapshotId, Runnable create, BooleanSupplier deleting,
+                     Runnable discardOld) {
         try {
             create.run();
         } catch (AwsException failure) {
             if (!"DBClusterSnapshotAlreadyExistsFault".equals(failure.getErrorCode())) {
                 throw failure;
             }
-            LOG.debugv("Snapshot {0} of {1} cluster {2} is already taken", snapshotId, kind, clusterId);
+            if (deleting.getAsBoolean()) {
+                LOG.debugv("Snapshot {0} of {1} cluster {2} is already taken", snapshotId, kind, clusterId);
+                return;
+            }
+            LOG.debugv("Snapshot {0} of {1} cluster {2} predates its data, taking it again", snapshotId, kind,
+                    clusterId);
+            discardOld.run();
+            create.run();
         }
     }
 
@@ -71,9 +83,10 @@ final class CfnClusterSnapshots {
      * As {@link #take}, for the snapshot a delete takes first: one that cannot be taken fails the delete, with the
      * reason in the message ({@link CfnFinalSnapshots#refused}).
      */
-    static void takeFinal(String kind, String clusterId, String snapshotId, Runnable create) {
+    static void takeFinal(String kind, String clusterId, String snapshotId, Runnable create, BooleanSupplier deleting,
+                          Runnable discardOld) {
         try {
-            take(kind, clusterId, snapshotId, create);
+            take(kind, clusterId, snapshotId, create, deleting, discardOld);
         } catch (AwsException failure) {
             throw CfnFinalSnapshots.refused(kind + " cluster", clusterId, snapshotId, failure);
         }

@@ -15,6 +15,7 @@ import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
+import io.floci.aws.services.rds.model.DbInstanceStatus;
 import io.floci.aws.services.rds.model.DbInstanceStoredSettings;
 import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
@@ -325,8 +326,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             CfnClusterSnapshots.takeFinal("DB", snapshot.entityId(), snapshot.snapshotId(),
                     () -> rdsService.createDbClusterSnapshot(snapshot.snapshotId(), snapshot.entityId(), Map.of(),
-                            region));
+                            region),
+                    () -> clusterDeleting(snapshot.entityId(), region),
+                    () -> rdsService.deleteDbClusterSnapshot(snapshot.snapshotId(), region));
         }
+    }
+
+    private boolean clusterDeleting(String clusterId, String region) {
+        return rdsService.getDbCluster(clusterId, region).getStatus() == DbInstanceStatus.DELETING;
     }
 
     private void deleteClusterKeepingBackups(String id, String region) {
@@ -424,7 +431,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Takes the snapshot; one that is already there is the one a delete that failed took before, and is left. */
+    /**
+     * Takes the snapshot. One that is already there is kept only while the instance is being deleted. Otherwise a
+     * delete that failed, on deletion protection say, left the instance running, and the old snapshot predates what
+     * was written since: it is removed and a fresh one taken, and when that fails the instance stays.
+     */
     private void takeInstanceSnapshot(String instanceId, String snapshotId, String region) {
         try {
             rdsService.createDbSnapshot(snapshotId, instanceId, Map.of(), region);
@@ -432,7 +443,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (!"DBSnapshotAlreadyExists".equals(failure.getErrorCode())) {
                 throw failure;
             }
-            LOG.debugv("Snapshot {0} of DB instance {1} is already taken", snapshotId, instanceId);
+            if (rdsService.getDbInstance(instanceId, region).getStatus() == DbInstanceStatus.DELETING) {
+                LOG.debugv("Snapshot {0} of DB instance {1} is already taken", snapshotId, instanceId);
+                return;
+            }
+            LOG.debugv("Snapshot {0} of DB instance {1} predates its data, taking it again", snapshotId, instanceId);
+            rdsService.deleteDbSnapshot(snapshotId, region);
+            rdsService.createDbSnapshot(snapshotId, instanceId, Map.of(), region);
         }
     }
 
@@ -446,7 +463,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String snapshotId = clusterSnapshotId(clusterId, region);
         if (snapshotId != null) {
             CfnClusterSnapshots.take("DB", clusterId, snapshotId,
-                    () -> rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region));
+                    () -> rdsService.createDbClusterSnapshot(snapshotId, clusterId, Map.of(), region),
+                    () -> clusterDeleting(clusterId, region),
+                    () -> rdsService.deleteDbClusterSnapshot(snapshotId, region));
         }
     }
 

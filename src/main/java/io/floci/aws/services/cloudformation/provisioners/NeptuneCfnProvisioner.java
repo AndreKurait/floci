@@ -140,7 +140,9 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
         String snapshotId = displacedSnapshotId(clusterId);
         if (snapshotId != null) {
             CfnClusterSnapshots.take("Neptune", clusterId, snapshotId,
-                    () -> neptune.createDbClusterSnapshot(snapshotId, clusterId, Map.of()));
+                    () -> neptune.createDbClusterSnapshot(snapshotId, clusterId, Map.of()),
+                    () -> "deleting".equals(neptune.getDbCluster(clusterId).getStatus()),
+                    () -> neptune.deleteDbClusterSnapshot(snapshotId));
         }
     }
 

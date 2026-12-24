@@ -55,16 +55,53 @@ class CfnClusterSnapshotsTest {
         })));
     }
 
-    @Test
-    void aSnapshotAlreadyTakenIsLeftAsItIs() {
-        AtomicInteger attempts = new AtomicInteger();
+    private static final Runnable NO_DISCARD = () -> {
+        throw new AssertionError("no snapshot is to be discarded");
+    };
 
-        assertDoesNotThrow(() -> CfnClusterSnapshots.take("DocumentDB", "orders", "orders-abc", () -> {
+    private static Runnable alreadyTaken(AtomicInteger attempts) {
+        return () -> {
             attempts.incrementAndGet();
             throw new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400);
-        }));
+        };
+    }
+
+    @Test
+    void aSnapshotAlreadyTakenIsKeptWhileTheClusterIsBeingDeleted() {
+        AtomicInteger attempts = new AtomicInteger();
+
+        assertDoesNotThrow(() -> CfnClusterSnapshots.take("DocumentDB", "orders", "orders-abc",
+                alreadyTaken(attempts), () -> true, NO_DISCARD));
 
         assertEquals(1, attempts.get());
+    }
+
+    @Test
+    void aSnapshotLeftByADeleteThatFailedIsReplacedByAFreshOne() {
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger discarded = new AtomicInteger();
+        Runnable firstTakenThenFree = () -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400);
+            }
+        };
+
+        CfnClusterSnapshots.take("DocumentDB", "orders", "orders-abc", firstTakenThenFree, () -> false,
+                discarded::incrementAndGet);
+
+        assertEquals(1, discarded.get());
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void aSnapshotThatCannotBeTakenAgainPropagatesSoTheClusterIsKept() {
+        AtomicInteger discarded = new AtomicInteger();
+
+        AwsException failure = assertThrows(AwsException.class, () -> CfnClusterSnapshots.take("DocumentDB", "orders",
+                "orders-abc", alreadyTaken(new AtomicInteger()), () -> false, discarded::incrementAndGet));
+
+        assertEquals("DBClusterSnapshotAlreadyExistsFault", failure.getErrorCode());
+        assertEquals(1, discarded.get());
     }
 
     @Test
@@ -74,17 +111,15 @@ class CfnClusterSnapshotsTest {
         assertSame(failure, assertThrows(AwsException.class,
                 () -> CfnClusterSnapshots.take("Neptune", "orders", "orders-abc", () -> {
                     throw failure;
-                })));
+                }, () -> true, NO_DISCARD)));
     }
 
     @Test
-    void aFinalSnapshotAlreadyTakenIsLeftAsItIs() {
+    void aFinalSnapshotAlreadyTakenIsKeptWhileTheClusterIsBeingDeleted() {
         AtomicInteger attempts = new AtomicInteger();
 
-        assertDoesNotThrow(() -> CfnClusterSnapshots.takeFinal("DB", "orders", "orders-abc", () -> {
-            attempts.incrementAndGet();
-            throw new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400);
-        }));
+        assertDoesNotThrow(() -> CfnClusterSnapshots.takeFinal("DB", "orders", "orders-abc", alreadyTaken(attempts),
+                () -> true, NO_DISCARD));
 
         assertEquals(1, attempts.get());
     }
@@ -94,7 +129,7 @@ class CfnClusterSnapshotsTest {
         AwsException failure = assertThrows(AwsException.class,
                 () -> CfnClusterSnapshots.takeFinal("Neptune", "orders", "orders-abc", () -> {
                     throw new AwsException("InvalidDBClusterStateFault", "not available", 400);
-                }));
+                }, () -> true, NO_DISCARD));
 
         assertEquals("InvalidDBClusterStateFault", failure.getErrorCode());
         assertEquals(400, failure.getHttpStatus());

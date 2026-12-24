@@ -117,19 +117,21 @@ class DocDbCfnProvisionerTest {
     }
 
     @Test
-    void aRetryAfterAFailedDeleteTakesNoSecondClusterSnapshot() {
+    void aRetryAfterAFailedDeleteReplacesTheClusterSnapshotWithAFreshOne() {
         doThrow(new AwsException("InvalidDBClusterStateFault", "busy", 400)).when(service).deleteDbCluster("old-name");
         StackResource resource = replace("Snapshot");
         assertFalse(cleanUp(resource).complete());
-        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400))
+        doThrow(new AwsException("DBClusterSnapshotAlreadyExistsFault", "taken", 400)).doReturn(null)
                 .when(service).createDbClusterSnapshot(anyString(), eq("old-name"), anyMap());
         doThrow(new AwsException("DBClusterNotFoundFault", "gone", 404)).when(service).deleteDbCluster("old-name");
 
         assertTrue(cleanUp(resource).complete());
 
         ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
-        verify(service, times(2)).createDbClusterSnapshot(ids.capture(), eq("old-name"), anyMap());
+        verify(service, times(3)).createDbClusterSnapshot(ids.capture(), eq("old-name"), anyMap());
         assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(1));
+        assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(2));
+        verify(service).deleteDbClusterSnapshot(ids.getAllValues().get(0));
     }
 
     @Test

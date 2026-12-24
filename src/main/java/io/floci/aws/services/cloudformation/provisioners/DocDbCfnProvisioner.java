@@ -129,7 +129,9 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
         String snapshotId = displacedSnapshotId(clusterId);
         if (snapshotId != null) {
             CfnClusterSnapshots.take("DocumentDB", clusterId, snapshotId,
-                    () -> docDb.createDbClusterSnapshot(snapshotId, clusterId, Map.of()));
+                    () -> docDb.createDbClusterSnapshot(snapshotId, clusterId, Map.of()),
+                    () -> "deleting".equals(docDb.getDbCluster(clusterId).getStatus()),
+                    () -> docDb.deleteDbClusterSnapshot(snapshotId));
         }
     }
 
