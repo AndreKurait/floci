@@ -4679,16 +4679,17 @@ public class CloudFormationService implements ResourceProvider {
                     }
                 }
 
-                ResourceCreation<StackResource> creation = !isCreate ? null : new ResourceCreation<>(sortedLogicalIds,
-                        creationDependencies(resources, sortedLogicalIds, conditions), maxConcurrentResources(),
-                        () -> deferredDeletes.containsKey(stack.getStackId())
-                                || waitConditionSignals.isCancelled(stack.getStackId()),
+                int limit = maxConcurrentResources();
+                ResourceCreation<StackResource> creation = !isCreate && limit == 1 ? null : new ResourceCreation<>(
+                        sortedLogicalIds, creationDependencies(resources, sortedLogicalIds, conditions), limit,
+                        () -> isCreate && (deferredDeletes.containsKey(stack.getStackId())
+                                || waitConditionSignals.isCancelled(stack.getStackId())),
                         () -> waitConditionSignals.cancel(stack.getStackId()),
                         worker -> Thread.ofVirtual().name("cloudformation-resource").start(worker),
                         work -> CloudFormationExecutionScope.call(identity,
                                 () -> RequestScopes.callAs(accountId, region, work)));
-                // Provisions one resource, and answers it when that failed. An update does so for one after another;
-                // a create for several at once, which share what is guarded by physicalIds.
+                // Provisions one resource, and answers it when that failed. With a creation it does so for several at
+                // once, which share what is guarded by physicalIds.
                 Function<String, StackResource> provision = logicalId -> {
                     JsonNode resDef = resources.get(logicalId);
                     String type = JsonNodes.asText(resDef.path("Type"));
@@ -4697,7 +4698,7 @@ public class CloudFormationService implements ResourceProvider {
                     CloudFormationTemplateEngine engine;
                     synchronized (physicalIds) {
                         // Everything this resource depends on is created, and is all its template values can name.
-                        engine = !isCreate ? engineFor.apply(physicalIds, resourceAttrs)
+                        engine = creation == null ? engineFor.apply(physicalIds, resourceAttrs)
                                 : engineFor.apply(new LinkedHashMap<>(physicalIds), new LinkedHashMap<>(resourceAttrs));
                     }
                     // AWS::NoValue removes the property, wherever the template puts it, so no
@@ -4737,9 +4738,9 @@ public class CloudFormationService implements ResourceProvider {
                             null);
                     synchronized (physicalIds) {
                         attemptedResourceIds.add(logicalId);
-                    }
-                    if (!isCreate) {
-                        stack.setUpdateRollbackResourceIds(List.copyOf(attemptedResourceIds));
+                        if (!isCreate) {
+                            stack.setUpdateRollbackResourceIds(List.copyOf(attemptedResourceIds));
+                        }
                     }
                     persistProgress(stack);
                     CfnResourceSignals.Pending signals;
@@ -4859,45 +4860,10 @@ public class CloudFormationService implements ResourceProvider {
                     }
 
                     if (!isCreate) {
-                        boolean replaced = dispatcher.hasReplacementUpdate(resource)
-                                || (priorId != null && !priorId.equals(resource.getPhysicalId()));
-                        if (replaced) {
-                            for (String candidateId : sortedLogicalIds) {
-                                if (!changedResourceIds.contains(candidateId)) {
-                                    Set<String> deps = new LinkedHashSet<>();
-                                    collectDependencies(resources.path(candidateId).path("Properties"),
-                                            templateIds, deps, conditions);
-                                    if (deps.contains(logicalId)) {
-                                        changedResourceIds.add(candidateId);
-                                    }
-                                }
-                            }
-                        } else {
-                            // In-place updates can still change attributes (e.g. LatestVersionNumber of LaunchTemplate)
-                            Map<String, String> newAttrs = resource.getAttributes();
-                            Set<String> changedAttrNames = new HashSet<>();
-                            if (newAttrs != null) {
-                                for (Map.Entry<String, String> entry : newAttrs.entrySet()) {
-                                    if (!Objects.equals(entry.getValue(), priorAttrs.get(entry.getKey()))) {
-                                        changedAttrNames.add(entry.getKey());
-                                    }
-                                }
-                            }
-                            for (String priorKey : priorAttrs.keySet()) {
-                                if (newAttrs == null || !newAttrs.containsKey(priorKey)) {
-                                    changedAttrNames.add(priorKey);
-                                }
-                            }
-                            if (!changedAttrNames.isEmpty()) {
-                                for (String candidateId : sortedLogicalIds) {
-                                    if (!changedResourceIds.contains(candidateId)) {
-                                        if (referencesAnyAttribute(resources.path(candidateId).path("Properties"),
-                                                logicalId, changedAttrNames, conditions, engine)) {
-                                            changedResourceIds.add(candidateId);
-                                        }
-                                    }
-                                }
-                            }
+                        // Before this resource counts as done, so whatever depends on it sees that it has changed, too.
+                        synchronized (physicalIds) {
+                            addChangedDependents(resource, priorId, priorAttrs, sortedLogicalIds, resources,
+                                    templateIds, conditions, engine, changedResourceIds);
                         }
                     }
 
@@ -4942,9 +4908,26 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     return null;
                 };
+                Object oneChange = new Object();
+                Function<String, StackResource> provisionChanged = logicalId -> {
+                    boolean held;
+                    synchronized (physicalIds) {
+                        if (!changedResourceIds.contains(logicalId)) {
+                            return null;
+                        }
+                        held = stack.getResources().containsKey(logicalId);
+                    }
+                    if (!held) {
+                        return provision.apply(logicalId);
+                    }
+                    // Changes to what the stack holds go one after another: a service may lose one of two at once.
+                    synchronized (oneChange) {
+                        return provision.apply(logicalId);
+                    }
+                };
                 if (creation != null) {
                     try {
-                        failedResources = creation.run(provision);
+                        failedResources = creation.run(isCreate ? provision : provisionChanged);
                     } finally {
                         // The failure's own; a delete's lasts until this execution ends.
                         if (creation.anyFailed() && !deferredDeletes.containsKey(stack.getStackId())) {
@@ -4952,18 +4935,19 @@ public class CloudFormationService implements ResourceProvider {
                         }
                     }
                     if (failedResources.isEmpty() && !creation.startedEvery()) {
-                        LOG.infov("The create of stack {0} is cancelled, so it stops", stack.getStackName());
+                        LOG.infov("The {0} of stack {1} is cancelled, so it stops", isCreate ? "create" : "update",
+                                stack.getStackName());
                         // A delete that waits for this create removes what it made. Nothing else does after a parent's
                         // cancellation or a shutdown, which would leave the stack CREATE_IN_PROGRESS for good.
                         if (stack.getParentId() != null || !deferredDeletes.containsKey(stack.getStackId())) {
-                            rollbackFailedExecution(stack, region, true, CREATION_CANCELLED, previousState,
-                                    attemptedResourceIds, null);
+                            rollbackFailedExecution(stack, region, isCreate, CREATION_CANCELLED, previousState,
+                                    attemptedResourceIds, rollbackDeployment);
                         }
                         return;
                     }
                 } else {
                     for (String logicalId : sortedLogicalIds) {
-                        StackResource failure = changedResourceIds.contains(logicalId) ? provision.apply(logicalId) : null;
+                        StackResource failure = provisionChanged.apply(logicalId);
                         if (failure != null) {
                             failedResources = List.of(failure);
                             break;
@@ -5198,6 +5182,53 @@ public class CloudFormationService implements ResourceProvider {
      * ones whose change says {@code Replacement: True}, so an update replaces exactly what the
      * preview said it would.
      */
+    /** Adds to {@code changedResourceIds} what an update has to provision as {@code resource} is new or has changed. */
+    private void addChangedDependents(StackResource resource, String priorId, Map<String, String> priorAttrs,
+                                      List<String> sortedLogicalIds, JsonNode resources, Set<String> templateIds,
+                                      Map<String, Boolean> conditions, CloudFormationTemplateEngine engine,
+                                      Set<String> changedResourceIds) {
+        String logicalId = resource.getLogicalId();
+        boolean replaced = dispatcher.hasReplacementUpdate(resource)
+                || (priorId != null && !priorId.equals(resource.getPhysicalId()));
+        if (replaced) {
+            for (String candidateId : sortedLogicalIds) {
+                if (!changedResourceIds.contains(candidateId)) {
+                    Set<String> deps = new LinkedHashSet<>();
+                    collectDependencies(resources.path(candidateId).path("Properties"), templateIds, deps, conditions);
+                    if (deps.contains(logicalId)) {
+                        changedResourceIds.add(candidateId);
+                    }
+                }
+            }
+            return;
+        }
+        // In-place updates can still change attributes (e.g. LatestVersionNumber of LaunchTemplate)
+        Map<String, String> newAttrs = resource.getAttributes();
+        Set<String> changedAttrNames = new HashSet<>();
+        if (newAttrs != null) {
+            for (Map.Entry<String, String> entry : newAttrs.entrySet()) {
+                if (!Objects.equals(entry.getValue(), priorAttrs.get(entry.getKey()))) {
+                    changedAttrNames.add(entry.getKey());
+                }
+            }
+        }
+        for (String priorKey : priorAttrs.keySet()) {
+            if (newAttrs == null || !newAttrs.containsKey(priorKey)) {
+                changedAttrNames.add(priorKey);
+            }
+        }
+        if (changedAttrNames.isEmpty()) {
+            return;
+        }
+        for (String candidateId : sortedLogicalIds) {
+            if (!changedResourceIds.contains(candidateId)
+                    && referencesAnyAttribute(resources.path(candidateId).path("Properties"), logicalId,
+                            changedAttrNames, conditions, engine)) {
+                changedResourceIds.add(candidateId);
+            }
+        }
+    }
+
     private Set<String> changedResourceIds(Stack stack, String templateBody, Map<String, String> params,
                                            String region, Map<String, JsonNode[]> comparedProperties,
                                            Set<String> replacedIds) {
