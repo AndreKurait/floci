@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -220,12 +221,10 @@ final class VpcAwsApiBridge {
     }
 
     private void retireOrphans() {
-        String owner = ContainerStorageHelper.ownerIdentity(config);
-        Map<String, String> selection = Map.of(
-                ContainerStorageHelper.OWNER_LABEL, owner, ContainerStorageHelper.SERVICE_LABEL, SERVICE);
-        for (Container container : docker.listContainersCmd().withShowAll(true).withLabelFilter(selection).exec()) {
+        for (Container container : FlociOwnership.listContainers(config, docker,
+                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE))) {
             Map<String, String> labels = container.getLabels();
-            if (labels == null || !owner.equals(labels.get(ContainerStorageHelper.OWNER_LABEL))
+            if (!FlociOwnership.owns(config, labels)
                     || !SERVICE.equals(labels.get(ContainerStorageHelper.SERVICE_LABEL))) {
                 continue;
             }

@@ -38,6 +38,7 @@ import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.DockerNetworkSubnets;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.ec2.ContainerNetworkReachability;
@@ -54,6 +55,7 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -66,6 +68,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -375,6 +378,104 @@ class VpcNetworkManagerTest {
 
         assertEquals(List.of("native-kept-id"), removedNetworks);
         assertEquals(Optional.empty(), DockerNetworkSubnets.PROCESS.ownerOf("172.30.0.5"));
+    }
+
+    // Catches: after a port change, a second network of the range that the VPC's first one, with its instances, routes.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aVpcKeepsItsNetworkWhenTheApiPortChanges(boolean isolated, @TempDir Path state) {
+        if (isolated) {
+            enableAddressSpaceIsolation();
+        }
+        DockerClient volumes = StateDirectories.docker(new TreeMap<>());
+        startedOn(state, 4650, volumes);
+        manager.declareVpc("111111111111", REGION, "vpc-moved", "10.0.0.0/16");
+        String name = manager.networkNameFor("111111111111", REGION, "vpc-moved").orElseThrow();
+        createdNativeNetwork(name, "moved-id", isolated ? "172.26.0.0/16" : "10.0.0.0/16");
+        assertTrue(attachedHelper("helper-1", "vpc-moved"));
+
+        startedOn(state, 4651, volumes);
+        manager.declareVpc("111111111111", REGION, "vpc-moved", "10.0.0.0/16");
+        assertTrue(attachedHelper("helper-2", "vpc-moved"));
+
+        assertEquals(Optional.of(name), manager.networkNameFor("111111111111", REGION, "vpc-moved"));
+        assertTrue(VpcNetworkManager.isNativeNetwork(config, name));
+        verify(docker.createNetworkCmd(), times(1)).exec();
+        verify(docker.connectToNetworkCmd()).withContainerId("helper-2");
+
+        manager.deleteVpcNetwork("111111111111", REGION, "vpc-moved");
+
+        assertEquals(List.of(isolated ? "moved-id" : name), removedNetworks);
+    }
+
+    // Catches: an update of Floci that refuses the networks its state directory has no label on yet.
+    @Test
+    void aNativeNetworkFromBeforeTheStateDirectoryHadAnIdIsStillItsVpcs(@TempDir Path state) {
+        enableAddressSpaceIsolation();
+        manager.declareVpc("111111111111", REGION, "vpc-before", "10.0.0.0/16");
+        String name = manager.networkNameFor("111111111111", REGION, "vpc-before").orElseThrow();
+        createdNativeNetwork(name, "before-id", "172.26.0.0/16");
+        assertTrue(attachedHelper("helper-1", "vpc-before"));
+
+        startedOn(state, 4650, StateDirectories.docker(new TreeMap<>()));
+        manager.declareVpc("111111111111", REGION, "vpc-before", "10.0.0.0/16");
+        assertTrue(attachedHelper("helper-2", "vpc-before"));
+
+        verify(docker.createNetworkCmd(), times(1)).exec();
+        verify(docker.connectToNetworkCmd()).withContainerId("helper-2");
+    }
+
+    // Catches: a Floci that takes, or removes for its other range, the network of one that left its port. Both have the
+    // default VPC of a region under the same ID.
+    @ParameterizedTest
+    @CsvSource({"false,10.0.0.0/16", "false,172.20.0.0/16", "true,172.20.0.0/16"})
+    void theNetworkOfAFlociThatLeftThisPortStaysThatOnes(boolean isolated, String subnet, @TempDir Path directory) {
+        if (isolated) {
+            enableAddressSpaceIsolation();
+        }
+        Path other = directory.resolve("other");
+        assertTrue(other.toFile().mkdir());
+        DockerClient volumes = StateDirectories.docker(new TreeMap<>());
+        startedOn(other, 4650, volumes);
+        manager.declareVpc("111111111111", REGION, "vpc-default", "10.0.0.0/16");
+        String name = manager.networkNameFor("111111111111", REGION, "vpc-default").orElseThrow();
+        createdNativeNetwork(name, "other-id", subnet);
+        assertTrue(attachedHelper("helper-1", "vpc-default"));
+        StateDirectories.start(other, null, 4651, volumes);
+
+        StateDirectories.startInMemory(directory, 4650, volumes);
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        manager = new VpcNetworkManager(config, docker);
+        manager.reconcileOrphans((region, vpcId) -> Set.of());
+        manager.declareVpc("111111111111", REGION, "vpc-default", "10.0.0.0/16");
+        assertEquals(Optional.of(name), manager.networkNameFor("111111111111", REGION, "vpc-default"));
+        try {
+            assertFalse(attachedHelper("helper-2", "vpc-default"));
+            assertFalse(isolated, "an address space of its own has no other network to fall back to");
+        } catch (IllegalStateException refused) {
+            assertTrue(isolated, refused.getMessage());
+        }
+        manager.deleteVpcNetwork("111111111111", REGION, "vpc-default");
+
+        verify(docker.createNetworkCmd(), times(1)).exec();
+        verify(docker.connectToNetworkCmd(), never()).withContainerId("helper-2");
+        assertEquals(List.of(), removedNetworks);
+    }
+
+    /** Whether {@code helper}, a container on no network yet, joins the network of {@code vpcId}. */
+    private boolean attachedHelper(String helper, String vpcId) {
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS));
+        when(docker.inspectContainerCmd(helper)).thenReturn(inspect);
+        return manager.attachContainerHoldingAddress("111111111111", REGION, vpcId, helper).isPresent();
+    }
+
+    /** This Floci from here on: one started on the state directory {@code state} and {@code port}. */
+    private void startedOn(Path state, int port, DockerClient volumes) {
+        StateDirectories.start(state, null, port, volumes);
+        when(config.port()).thenReturn(port);
+        when(config.storage().persistentPath()).thenReturn(state.toString());
+        manager = new VpcNetworkManager(config, docker);
     }
 
     // Catches: a VPC whose own workloads its listeners refuse because another VPC declares the same range, as many do.

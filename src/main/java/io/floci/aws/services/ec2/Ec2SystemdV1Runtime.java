@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.services.ec2.model.Instance;
 import org.jboss.logging.Logger;
@@ -130,7 +131,7 @@ final class Ec2SystemdV1Runtime {
         }
         if (!ContainerStorageHelper.CONTAINER_LABEL_ALIASES.consistent(guest.getId(), labels)
                 || !"ec2".equals(labels.get(ContainerStorageHelper.SERVICE_LABEL))
-                || !owner().equals(labels.get(ContainerStorageHelper.OWNER_LABEL))
+                || !FlociOwnership.owns(config, labels)
                 || instance.getOwnerId() == null || instance.getOwnerId().isBlank()
                 || !instance.getOwnerId().equals(labels.get(ContainerStorageHelper.ACCOUNT_LABEL))
                 || !instance.getInstanceId().equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))
@@ -306,9 +307,8 @@ final class Ec2SystemdV1Runtime {
 
     /** Recover declared helpers after restart and retire only verified helpers whose instance no longer exists. */
     void reconcileOrphans(BiPredicate<String, String> stillDeclared) {
-        for (Container container : docker.listContainersCmd().withShowAll(true)
-                .withLabelFilter(Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE,
-                        ContainerStorageHelper.OWNER_LABEL, owner())).exec()) {
+        for (Container container : FlociOwnership.listContainers(config, docker,
+                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE))) {
             try {
                 reconcileHelper(container, stillDeclared);
             } catch (RuntimeException failure) {
@@ -320,7 +320,7 @@ final class Ec2SystemdV1Runtime {
     private void reconcileHelper(Container container, BiPredicate<String, String> stillDeclared) {
         Map<String, String> listedLabels = container.getLabels();
         if (listedLabels == null || !SERVICE.equals(listedLabels.get(ContainerStorageHelper.SERVICE_LABEL))
-                || !owner().equals(listedLabels.get(ContainerStorageHelper.OWNER_LABEL))) {
+                || !FlociOwnership.owns(config, listedLabels)) {
             return;
         }
         String instance = listedLabels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
@@ -402,7 +402,7 @@ final class Ec2SystemdV1Runtime {
                 || account == null || account.isBlank()
                 || !ContainerStorageHelper.CONTAINER_LABEL_ALIASES.consistent(helper.getId(), labels)
                 || !SERVICE.equals(labels.get(ContainerStorageHelper.SERVICE_LABEL))
-                || !owner().equals(labels.get(ContainerStorageHelper.OWNER_LABEL))
+                || !FlociOwnership.owns(config, labels)
                 || !account.equals(labels.get(ContainerStorageHelper.ACCOUNT_LABEL))
                 || !instance.equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))
                 || !region.equals(labels.get(ContainerStorageHelper.REGION_LABEL))) {

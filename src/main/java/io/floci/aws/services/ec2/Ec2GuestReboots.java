@@ -7,6 +7,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.ec2.model.Instance;
 import org.jboss.logging.Logger;
 
@@ -23,7 +24,7 @@ final class Ec2GuestReboots implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger(Ec2GuestReboots.class);
     private static final long REBOOT_EXIT_CODE = 128 + 1; // Linux reports namespace reboot as SIGHUP.
     private final DockerClient docker;
-    private final String owner;
+    private final EmulatorConfig config;
     private final BiFunction<String, Runnable, CompletableFuture<Void>> schedule;
     private final Consumer<Instance> restart;
     private final Map<String, Guest> guests = new ConcurrentHashMap<>();
@@ -43,7 +44,7 @@ final class Ec2GuestReboots implements AutoCloseable {
                     BiFunction<String, Runnable, CompletableFuture<Void>> schedule,
                     Consumer<Instance> restart, boolean automatic) {
         this.docker = docker;
-        this.owner = ContainerStorageHelper.ownerIdentity(config);
+        this.config = config;
         this.schedule = schedule;
         this.restart = restart;
         worker = new SweepWorker("ec2-guest-reboots", automatic, 1, false, ignored -> poll());
@@ -197,7 +198,7 @@ final class Ec2GuestReboots implements AutoCloseable {
                 && instance.getOwnerId() != null && !instance.getOwnerId().isBlank()
                 && instance.getRegion() != null
                 && ContainerStorageHelper.CONTAINER_LABEL_ALIASES.consistent(container, labels)
-                && owner.equals(labels.get(ContainerStorageHelper.OWNER_LABEL))
+                && FlociOwnership.owns(config, labels)
                 && "ec2".equals(labels.get(ContainerStorageHelper.SERVICE_LABEL))
                 && instance.getOwnerId().equals(labels.get(ContainerStorageHelper.ACCOUNT_LABEL))
                 && instance.getRegion().equals(labels.get(ContainerStorageHelper.REGION_LABEL))

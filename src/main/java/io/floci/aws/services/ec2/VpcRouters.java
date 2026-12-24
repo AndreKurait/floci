@@ -11,6 +11,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -408,10 +409,8 @@ public abstract class VpcRouters {
             return;
         }
         try {
-            List<Container> listed = dockerClient.listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, component,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec();
+            List<Container> listed = FlociOwnership.listContainers(config, dockerClient,
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, component));
             for (Container container : listed) {
                 String resource = container.getLabels() == null ? null : container.getLabels().get(resourceLabel);
                 if (resource == null || !active.contains(resource)) {
@@ -602,7 +601,7 @@ public abstract class VpcRouters {
         Map<String, String> labels = inspect.getConfig() == null ? null : inspect.getConfig().getLabels();
         return labels != null && component.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
                 && resourceId.equals(labels.get(resourceLabel))
-                && ContainerStorageHelper.ownerIdentity(config).equals(labels.get(ContainerStorageHelper.OWNER_LABEL));
+                && FlociOwnership.owns(config, labels);
     }
 
     /** The router a previous ensure or run of Floci started for the resource, if it is still running. */
@@ -627,7 +626,7 @@ public abstract class VpcRouters {
     private String startRouter(String resourceId, List<Side> joining) {
         String image = firewall.networkHelperImage();
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         labels.put(ContainerStorageHelper.SERVICE_LABEL, "ec2");
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, component);
         labels.put(resourceLabel, resourceId);
@@ -701,7 +700,7 @@ public abstract class VpcRouters {
     }
 
     String containerName(String resourceId) {
-        return ContainerStorageHelper.dockerName(config, "vpc-router-" + config.port() + "-"
+        return ContainerStorageHelper.dockerName(config, "vpc-router-" + FlociOwnership.namePort(config) + "-"
                 + Objects.requireNonNull(resourceId));
     }
 

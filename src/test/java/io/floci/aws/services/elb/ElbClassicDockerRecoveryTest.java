@@ -92,7 +92,7 @@ class ElbClassicDockerRecoveryTest {
                 doReturn(store).when(factory).create(eq("elb"), eq("elb-classic-frontends.json"), any());
                 store.putAllAtomicallyForAccount("111111111111", Map.of("allocation",
                         new ElbClassicFrontendManager.Ownership(owner, "111111111111", "us-east-1",
-                                "key", "allocation", "eni-recovery")));
+                                "key", "allocation", "eni-recovery", null)));
                 ContainerLifecycleManager lifecycle = new ContainerLifecycleManager(docker, docker,
                         mock(ImageCacheService.class), mock(ContainerDetector.class), config);
                 ElbClassicFrontendManager manager = new ElbClassicFrontendManager(config, ec2, firewall,

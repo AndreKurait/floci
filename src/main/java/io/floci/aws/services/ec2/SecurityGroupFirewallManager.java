@@ -28,6 +28,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
@@ -700,14 +701,13 @@ public class SecurityGroupFirewallManager
             return;
         }
         try {
-            String owner = ContainerStorageHelper.ownerIdentity(config);
             LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
             List<Container> survivors = aliases.listByLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"),
                             filter -> dockerClient.listContainersCmd().withShowAll(true)
                                     .withLabelFilter(filter).exec(),
                             Container::getId).stream()
                     .filter(container -> aliases.consistent(container.getId(), container.getLabels())
-                            && aliases.matches(container.getLabels(), ContainerStorageHelper.OWNER_LABEL, owner))
+                            && FlociOwnership.owns(config, container.getLabels()))
                     .toList();
             RuntimeException failure = null;
             for (Container container : survivors) {
@@ -3311,7 +3311,7 @@ public class SecurityGroupFirewallManager
      */
     private Map<String, String> runnerLabels() {
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 

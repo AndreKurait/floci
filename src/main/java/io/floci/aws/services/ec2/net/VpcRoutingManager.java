@@ -21,6 +21,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.RelayLogs;
@@ -2028,7 +2029,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         String name = ContainerStorageHelper.resourceName(config, COMPONENT, null, "network");
         try {
             Network existing = docker.inspectNetworkCmd().withNetworkId(name).exec();
-            if (!owner().equals(existing.getLabels().get(ContainerStorageHelper.OWNER_LABEL))
+            if (!FlociOwnership.owns(config, existing.getLabels())
                     || !COMPONENT.equals(existing.getLabels().get(ContainerStorageHelper.COMPONENT_LABEL))
                     || Boolean.TRUE.equals(existing.getInternal())
                     || existing.getOptions() == null
@@ -2074,8 +2075,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private String createPublicNetwork(String name, String subnet) {
         CreateNetworkCmd create = docker.createNetworkCmd().withName(name).withInternal(false)
                 .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
-                .withLabels(Map.of(ContainerStorageHelper.OWNER_LABEL, owner(),
-                        ContainerStorageHelper.COMPONENT_LABEL, COMPONENT));
+                .withLabels(FlociOwnership.filter(config, Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT)));
         if (subnet != null) {
             create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(subnet)));
         }

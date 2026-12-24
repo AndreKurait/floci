@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.net;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import org.junit.jupiter.api.Test;
@@ -11,16 +12,28 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class NativeVpcAddressSpaceTest {
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
     private static final String OWNER = "isolation-test/4566";
+    private static final EmulatorConfig CONFIG = config();
+
+    private static EmulatorConfig config() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.docker().resourceNamespace()).thenReturn(Optional.of("isolation-test"));
+        when(config.port()).thenReturn(4566);
+        return config;
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"io.floci.owner", "io.floci.account", "io.floci.region"})
@@ -28,19 +41,19 @@ class NativeVpcAddressSpaceTest {
         Map<String, String> labels = labels();
         labels.put(label, "different");
         assertThrows(IllegalStateException.class, () ->
-                NativeVpcAddressSpace.guardTable(helper(labels), OWNER, ACCOUNT, REGION));
+                NativeVpcAddressSpace.guardTable(helper(labels), CONFIG, ACCOUNT, REGION));
     }
 
     @Test
     void acceptsOnlyTheWorkloadAndNatNamespaceGuards() {
-        assertEquals("floci_sg", NativeVpcAddressSpace.guardTable(helper(labels()), OWNER, ACCOUNT, REGION));
+        assertEquals("floci_sg", NativeVpcAddressSpace.guardTable(helper(labels()), CONFIG, ACCOUNT, REGION));
         Map<String, String> labels = labels();
         labels.remove(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL);
         assertThrows(IllegalStateException.class, () ->
-                NativeVpcAddressSpace.guardTable(helper(labels), OWNER, ACCOUNT, REGION));
+                NativeVpcAddressSpace.guardTable(helper(labels), CONFIG, ACCOUNT, REGION));
         labels.put(ContainerStorageHelper.SERVICE_LABEL, "vpc-nat");
         assertEquals("floci_public_nat",
-                NativeVpcAddressSpace.guardTable(helper(labels), OWNER, ACCOUNT, REGION));
+                NativeVpcAddressSpace.guardTable(helper(labels), CONFIG, ACCOUNT, REGION));
     }
 
     @ParameterizedTest
@@ -49,7 +62,7 @@ class NativeVpcAddressSpaceTest {
         InspectContainerResponse helper = helper(labels());
         helper.getHostConfig().withNetworkMode(mode);
         assertThrows(IllegalStateException.class, () ->
-                NativeVpcAddressSpace.guardTable(helper, OWNER, ACCOUNT, REGION));
+                NativeVpcAddressSpace.guardTable(helper, CONFIG, ACCOUNT, REGION));
     }
 
     @Test

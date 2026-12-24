@@ -34,6 +34,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
@@ -360,7 +361,7 @@ public class Ec2ContainerManager {
                 || !(securityGroupsEnforced || "true".equals(labels.get(Ec2MetadataNamespace.HELPER_LABEL)))
                 || !"ec2".equals(labels.get(LABEL_SERVICE))
                 || !instance.getInstanceId().equals(labels.get(LABEL_RESOURCE_ID))
-                || !ALIASES.matches(labels, LABEL_OWNER, ownerIdentity())) {
+                || !FlociOwnership.owns(config, labels)) {
             throw new IllegalStateException("EC2 workload network namespace is not Floci protected");
         }
         return new OwnedNamespace(helperId, helper, securityGroupsEnforced);
@@ -2721,7 +2722,6 @@ public class Ec2ContainerManager {
         if (accountId == null || accountId.isBlank() || region == null || region.isBlank()) {
             return;
         }
-        String owner = ownerIdentity();
         List<Container> candidates = dockerClient.listContainersCmd().withShowAll(true)
                 .withLabelFilter(Map.of(LABEL_SERVICE, SERVICE_VALUE, LABEL_RESOURCE_ID, instanceId)).exec();
         for (Container candidate : candidates) {
@@ -2729,7 +2729,7 @@ public class Ec2ContainerManager {
             boolean helper = "true".equals(labels.get(Ec2MetadataNamespace.HELPER_LABEL))
                     || ALIASES.matches(labels, ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
             if (helper && ALIASES.consistent(candidate.getId(), labels)
-                    && ALIASES.matches(labels, LABEL_OWNER, owner)
+                    && FlociOwnership.owns(config, labels)
                     && SERVICE_VALUE.equals(labels.get(LABEL_SERVICE))
                     && instanceId.equals(labels.get(LABEL_RESOURCE_ID))
                     && region.equals(labels.get(LABEL_REGION))
@@ -3688,7 +3688,6 @@ public class Ec2ContainerManager {
         if (!config.services().ec2().reconcileContainersOnStartup()) {
             return 0;
         }
-        String owner = ownerIdentity();
         int removed = 0;
         try {
             List<Container> containers = dockerClient.listContainersCmd()
@@ -3697,7 +3696,7 @@ public class Ec2ContainerManager {
                     .exec();
             for (Container container : containers) {
                 Map<String, String> labels = container.getLabels() == null ? Map.of() : container.getLabels();
-                if (!ALIASES.consistent(container.getId(), labels) || !ALIASES.matches(labels, LABEL_OWNER, owner)
+                if (!ALIASES.consistent(container.getId(), labels) || !FlociOwnership.owns(config, labels)
                         || sweptByVpcRouters(labels)) {
                     continue;
                 }
@@ -4879,7 +4878,7 @@ public class Ec2ContainerManager {
         }
         Map<String, String> labels = old.getConfig() == null || old.getConfig().getLabels() == null
                 ? Map.of() : old.getConfig().getLabels();
-        if (!ALIASES.matches(labels, LABEL_OWNER, ownerIdentity())
+        if (!FlociOwnership.owns(config, labels)
                 || !ALIASES.matches(labels, ContainerStorageHelper.RESOURCE_ID_LABEL, instanceId)) {
             return "The instance's guest is not owned by this emulator.";
         }

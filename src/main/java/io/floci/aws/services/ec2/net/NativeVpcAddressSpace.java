@@ -11,6 +11,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,7 +43,7 @@ final class NativeVpcAddressSpace {
     static void attach(DockerClient docker, EmulatorConfig config, String account, String region,
                        String network, Cidr4 vpc, Cidr4 subnet, String helper, String address, boolean ipv6) {
         InspectContainerResponse before = docker.inspectContainerCmd(helper).exec();
-        String guard = guardTable(before, ContainerStorageHelper.ownerIdentity(config), account, region);
+        String guard = guardTable(before, config, account, region);
         run(docker, helper, "nft", "list", "table", "inet", guard);
         Map<String, ContainerNetwork> attachments = before.getNetworkSettings().getNetworks();
         for (Map.Entry<String, ContainerNetwork> entry : attachments.entrySet()) {
@@ -100,7 +101,7 @@ final class NativeVpcAddressSpace {
                                    String region, String network, Cidr4 vpc, Cidr4 subnet, String helper,
                                    String address, String macAddress) {
         InspectContainerResponse before = docker.inspectContainerCmd(helper).exec();
-        String guard = guardTable(before, ContainerStorageHelper.ownerIdentity(config), instanceAccount, region);
+        String guard = guardTable(before, config, instanceAccount, region);
         if (!"floci_sg".equals(guard)) {
             throw new IllegalStateException("Only a protected workload namespace takes an attached interface");
         }
@@ -407,7 +408,7 @@ final class NativeVpcAddressSpace {
     static void verify(DockerClient docker, EmulatorConfig config, String account, String region,
                        String network, String helper, String address, int prefix, String ipv6Address) {
         InspectContainerResponse inspection = docker.inspectContainerCmd(helper).exec();
-        String guard = guardTable(inspection, ContainerStorageHelper.ownerIdentity(config), account, region);
+        String guard = guardTable(inspection, config, account, region);
         ContainerNetwork attached = nativeAttachment(inspection, network);
         // One command: each is a process that Docker starts, and a launch waits for it.
         JsonNode devices = parse(run(docker, helper, "sh", "-c",
@@ -428,9 +429,9 @@ final class NativeVpcAddressSpace {
         return attached;
     }
 
-    static String guardTable(InspectContainerResponse helper, String owner, String account, String region) {
+    static String guardTable(InspectContainerResponse helper, EmulatorConfig config, String account, String region) {
         Map<String, String> labels = helper.getConfig() == null ? Map.of() : helper.getConfig().getLabels();
-        if (labels == null || !owner.equals(labels.get(ContainerStorageHelper.OWNER_LABEL))
+        if (!FlociOwnership.owns(config, labels)
                 || !account.equals(labels.get(ContainerStorageHelper.ACCOUNT_LABEL))
                 || !region.equals(labels.get(ContainerStorageHelper.REGION_LABEL))
                 || helper.getHostConfig() == null || "host".equals(helper.getHostConfig().getNetworkMode())

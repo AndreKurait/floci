@@ -7,8 +7,8 @@ import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.SocatProxyPreface;
@@ -112,7 +112,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                                     .withLabelFilter(filter).exec(),
                             Container::getId).stream()
                     .filter(container -> ALIASES.consistent(container.getId(), container.getLabels())
-                            && ALIASES.matches(container.getLabels(), ContainerStorageHelper.OWNER_LABEL, owner()))
+                            && FlociOwnership.owns(config, container.getLabels()))
                     .forEach(container -> lifecycleManager.removeIfExists(container.getId()));
         } catch (Exception e) {
             LOG.warnv("Could not reap surviving ECS credentials proxy containers: {0}", e.getMessage());
@@ -280,7 +280,7 @@ public class EcsCredentialsProxy implements ContainerTeardown {
                 }
                 boolean isOurProxy = ALIASES.matches(labels, OWNS_NETWORK_LABEL, "true");
                 boolean unowned = ALIASES.labelValue(labels, ContainerStorageHelper.OWNER_LABEL) == null;
-                if (isOurProxy && (unowned || ALIASES.matches(labels, ContainerStorageHelper.OWNER_LABEL, owner()))) {
+                if (isOurProxy && (unowned || FlociOwnership.owns(config, labels))) {
                     lifecycleManager.removeIfExists(candidate.getId());
                 }
             }

@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Volume;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -207,8 +208,7 @@ public class Ec2GuestVmVolumes {
     /** Removes every NBD helper of {@code instance}, whose guest is gone: a terminated instance's. */
     public synchronized void removeAll(Instance instance) {
         for (Container helper : helpersOf(instance.getInstanceId())) {
-            if (ContainerStorageHelper.ownerIdentity(config).equals(helper.getLabels() == null ? null
-                    : helper.getLabels().get(ContainerStorageHelper.OWNER_LABEL))) {
+            if (FlociOwnership.owns(config, helper.getLabels())) {
                 removeConfirmed(helper.getId());
             }
         }
@@ -229,7 +229,7 @@ public class Ec2GuestVmVolumes {
         }
         Map<String, String> volumeLabels = existing == null || existing.getLabels() == null ? Map.of()
                 : existing.getLabels();
-        if (!ContainerStorageHelper.ownerIdentity(config).equals(volumeLabels.get(ContainerStorageHelper.OWNER_LABEL))
+        if (!FlociOwnership.owns(config, volumeLabels)
                 || !volumeId.equals(volumeLabels.get(EBS_VOLUME_LABEL))) {
             LOG.warnv("Docker volume {0} is not this emulator''s volume {1}: it is left alone", name, volumeId);
             return false;
@@ -277,12 +277,12 @@ public class Ec2GuestVmVolumes {
         Map<String, String> volumeLabels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         volumeLabels.putAll(ContainerStorageHelper.resourceIdentityLabels("ec2", volume.getVolumeId(),
                 instance.getOwnerId() != null ? instance.getOwnerId() : "default", volume.getRegion()));
-        volumeLabels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        volumeLabels.putAll(FlociOwnership.labels(config));
         volumeLabels.put(EBS_VOLUME_LABEL, volume.getVolumeId());
         lifecycleManager.ensureVolume(ebsVolumeName(volume.getVolumeId()), volumeLabels);
         InspectVolumeResponse created = dockerClient.inspectVolumeCmd(ebsVolumeName(volume.getVolumeId())).exec();
         Map<String, String> found = created == null || created.getLabels() == null ? Map.of() : created.getLabels();
-        if (!ContainerStorageHelper.ownerIdentity(config).equals(found.get(ContainerStorageHelper.OWNER_LABEL))
+        if (!FlociOwnership.owns(config, found)
                 || !volume.getVolumeId().equals(found.get(EBS_VOLUME_LABEL))) {
             throw failure(volume, instance, "its Docker volume is not this emulator's");
         }
@@ -488,7 +488,7 @@ public class Ec2GuestVmVolumes {
 
     /** Refuses a container of a helper's name that this Floci did not create: it is never reused or removed. */
     private void requireOwned(InspectContainerResponse container) {
-        if (!ContainerStorageHelper.ownerIdentity(config).equals(labels(container).get(ContainerStorageHelper.OWNER_LABEL))) {
+        if (!FlociOwnership.owns(config, labels(container))) {
             throw new IllegalStateException("Container " + container.getId() + " holds a volume helper's name but is not"
                     + " this emulator's");
         }

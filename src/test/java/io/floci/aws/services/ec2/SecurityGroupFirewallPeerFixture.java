@@ -115,6 +115,8 @@ class SecurityGroupFirewallPeerFixture {
     BiConsumer<String, String> beforeInstall = (helper, script) -> {};
     /** {@code floci.network.security-group-enforcement.policy-write-concurrency}; 0 is the default. */
     int policyWriteConcurrency;
+    /** The API port of the Floci {@link #manager} is in. */
+    int apiPort;
     Consumer<String> beforeInspect = helper -> {};
     Consumer<String> beforeStop = helper -> {};
 
@@ -163,6 +165,7 @@ class SecurityGroupFirewallPeerFixture {
     SecurityGroupFirewallManager manager(Optional<String> flociAddress) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(writerDirectory.toString());
+        when(config.port()).thenReturn(apiPort);
         when(config.services().ec2().vpcNetworks().isolateAddressSpaces()).thenReturn(false);
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
         when(config.network().securityGroupEnforcement().policyWriteConcurrency()).thenReturn(policyWriteConcurrency);

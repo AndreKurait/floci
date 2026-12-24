@@ -12,6 +12,7 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -756,11 +757,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     }
 
     private void removeSavedHelpers(String arn, String eniId) {
-        Map<String, String> labels = Map.of(ContainerStorageHelper.OWNER_LABEL,
-                ContainerStorageHelper.ownerIdentity(config), ContainerStorageHelper.SERVICE_LABEL, "elbv2",
-                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true", BALANCER_LABEL, arn, ENI_LABEL, eniId);
-        for (Container helper : lifecycle.getDockerClient().listContainersCmd().withShowAll(true)
-                .withLabelFilter(labels).exec()) {
+        for (Container helper : helpers(Map.of(BALANCER_LABEL, arn, ENI_LABEL, eniId))) {
             lifecycle.removeIfExistsStrict(helper.getId());
         }
     }
@@ -795,19 +792,26 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         attachments.keySet().removeIf(owned);
     }
 
+    private static Map<String, String> helperLabels(Map<String, String> labels) {
+        Map<String, String> helper = new HashMap<>(labels);
+        helper.put(ContainerStorageHelper.SERVICE_LABEL, "elbv2");
+        helper.put(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
+        return helper;
+    }
+
+    /** This Floci's helpers that carry {@code labels}. */
+    private List<Container> helpers(Map<String, String> labels) {
+        return FlociOwnership.listContainers(config, lifecycle.getDockerClient(), helperLabels(labels));
+    }
+
     /** Retires the helpers that carry {@code labels}, besides those that say they are this Floci's. */
     private void retireHelpers(Map<String, String> labels) {
         if (!enabled()) {
             return;
         }
-        Map<String, String> selection = new HashMap<>(labels);
-        selection.putAll(Map.of(ContainerStorageHelper.OWNER_LABEL,
-                ContainerStorageHelper.ownerIdentity(config), ContainerStorageHelper.SERVICE_LABEL, "elbv2",
-                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"));
-        List<Container> helpers = lifecycle.getDockerClient().listContainersCmd().withShowAll(true)
-                .withLabelFilter(selection).exec().stream()
-                .filter(helper -> helper.getLabels() != null
-                        && helper.getLabels().entrySet().containsAll(selection.entrySet())).toList();
+        List<Container> helpers = helpers(labels).stream()
+                .filter(helper -> FlociOwnership.owns(config, helper.getLabels())
+                        && helper.getLabels().entrySet().containsAll(helperLabels(labels).entrySet())).toList();
         if (helpers.isEmpty()) {
             return;
         }

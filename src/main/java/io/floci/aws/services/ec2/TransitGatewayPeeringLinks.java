@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.ec2.net.Cidr4;
 import org.jboss.logging.Logger;
 
@@ -146,10 +147,8 @@ final class TransitGatewayPeeringLinks {
      */
     void retainOnly(Collection<String> active) {
         try {
-            List<Network> listed = dockerClient.listNetworksCmd()
-                    .withFilter("label", List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config)))
-                    .exec();
+            List<Network> listed = FlociOwnership.listNetworks(config, dockerClient,
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT));
             for (Network network : listed) {
                 String attachmentId = network.getLabels() == null ? null : network.getLabels().get(ATTACHMENT_LABEL);
                 if (attachmentId != null && active.contains(attachmentId)) {
@@ -193,7 +192,7 @@ final class TransitGatewayPeeringLinks {
                 return Optional.empty();
             }
             Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
-            labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            labels.putAll(FlociOwnership.labels(config));
             labels.put(ContainerStorageHelper.SERVICE_LABEL, "ec2");
             labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
             labels.put(ContainerStorageHelper.RESOURCE_ID_LABEL, attachmentId);
@@ -243,7 +242,7 @@ final class TransitGatewayPeeringLinks {
     }
 
     String networkName(String attachmentId) {
-        return ContainerStorageHelper.dockerName(config, "tgw-link-" + config.port() + "-"
+        return ContainerStorageHelper.dockerName(config, "tgw-link-" + FlociOwnership.namePort(config) + "-"
                 + Objects.requireNonNull(attachmentId));
     }
 
@@ -279,7 +278,7 @@ final class TransitGatewayPeeringLinks {
     private boolean ours(Network network) {
         Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
         return COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
-                && ContainerStorageHelper.ownerIdentity(config).equals(labels.get(ContainerStorageHelper.OWNER_LABEL));
+                && FlociOwnership.owns(config, labels);
     }
 
     /** Removes {@code network} once every container on it is taken off, as Docker refuses it otherwise. */

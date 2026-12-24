@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerNetworkSubnets;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
 import io.floci.aws.core.common.docker.NetworkListeners;
 import io.floci.aws.core.common.docker.RetryTimer;
@@ -475,7 +476,7 @@ public class Ec2ControlNetwork {
     private void create(DockerClient docker, String name) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         docker.createNetworkCmd().withName(name).withDriver("bridge").withInternal(true).withEnableIpv6(false)
                 .withOptions(Map.of(ICC_OPTION, "false", MASQUERADE_OPTION, "false"))
                 .withLabels(ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels)).exec();
@@ -500,7 +501,7 @@ public class Ec2ControlNetwork {
 
     private boolean owned(Network network) {
         Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
-        return ContainerStorageHelper.ownerIdentity(config).equals(labels.get(ContainerStorageHelper.OWNER_LABEL))
+        return FlociOwnership.owns(config, labels)
                 && COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL));
     }
 

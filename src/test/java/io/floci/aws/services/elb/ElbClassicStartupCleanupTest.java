@@ -191,7 +191,7 @@ class ElbClassicStartupCleanupTest {
         persistentFactories();
         AccountAwareStorageBackend<ElbClassicFrontendManager.Ownership> persisted = persistedOwnership();
         ElbClassicFrontendManager.Ownership allocation = new ElbClassicFrontendManager.Ownership(
-                "0", "111111111111", REGION, "111111111111/" + REGION + "/failed-start", "allocation-token", null);
+                "0", "111111111111", REGION, "111111111111/" + REGION + "/failed-start", "allocation-token", null, null);
         persisted.putAllAtomicallyForAccount(allocation.account(), Map.of(allocation.id(), allocation));
         NetworkInterface orphan = new NetworkInterface();
         orphan.setNetworkInterfaceId("eni-orphan");
@@ -222,7 +222,7 @@ class ElbClassicStartupCleanupTest {
     @Test
     void otherRuntimeOwnershipIsNotRetired() {
         ElbClassicFrontendManager.Ownership other = new ElbClassicFrontendManager.Ownership(
-                "another-runtime", "222222222222", REGION, "other", "other-token", "eni-other");
+                "another-runtime", "222222222222", REGION, "other", "other-token", "eni-other", null);
         store.putAllAtomicallyForAccount(other.account(), Map.of(other.id(), other));
         assertThrows(IllegalStateException.class, () -> manager.reconcile(loadBalancer));
         verify(ec2, never()).deleteNetworkInterface(REGION, "eni-other");

@@ -11,6 +11,8 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
+import io.floci.aws.core.common.docker.StateDirectories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -22,6 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -188,6 +191,30 @@ class SecurityGroupFirewallRestartFenceTest extends SecurityGroupFirewallPeerFix
         manager().quarantineSurvivingNamespaces();
         assertTrue(installs.isEmpty());
         assertTrue(stoppedHelpers.isEmpty());
+    }
+
+    @Test
+    void aPortChangeKeepsTheSameHelperWithItsRecordAndCanReadmitItsEndpoint() {
+        DockerClient volumes = StateDirectories.docker(new HashMap<>());
+        apiPort = 4566;
+        Map<String, String> labels = new HashMap<>(FlociOwnership.labels(
+                StateDirectories.start(writerDirectory, null, apiPort, volumes)));
+        labels.put(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
+        labels.put(ContainerStorageHelper.SERVICE_LABEL, "ec2");
+        ready(1);
+        Container helper = survivor(0);
+        when(helper.getLabels()).thenReturn(labels);
+        when(client.listContainersCmd().exec()).thenReturn(List.of(helper));
+
+        apiPort = 4577;
+        StateDirectories.start(writerDirectory, null, apiPort, volumes);
+        SecurityGroupFirewallManager replacement = manager();
+        replacement.quarantineSurvivingNamespaces();
+
+        assertEquals(1, installs.size(), "the helper is closed until its endpoint is back");
+        replacement.register(endpoint(0), helper(0), Map.of());
+        assertTrue(stoppedHelpers.isEmpty());
+        assertFinal(1);
     }
 
     @Test

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RelayLogs;
 import io.floci.aws.core.common.docker.SocatProxyPreface;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
@@ -594,12 +595,11 @@ public final class VpcAddressRelays {
 
     private List<Container> ownRelays() {
         try {
-            return ContainerStorageHelper.CONTAINER_LABEL_ALIASES.listByLabels(
-                    Map.of(ContainerStorageHelper.SERVICE_LABEL, service,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
+            return FlociOwnership.listWithAliases(config,
+                    FlociOwnership.filter(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, service)),
                     filter -> lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
                             .withLabelFilter(filter).exec(),
-                    Container::getId);
+                    Container::getId, Container::getLabels);
         } catch (RuntimeException e) {
             LOG.warnv("Could not list the {0} relays an earlier Floci may have left: {1}", service, e.getMessage());
             return List.of();
@@ -691,7 +691,7 @@ public final class VpcAddressRelays {
     private Map<String, String> labels(Relay relay) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 service, relay.id(), relay.accountId(), relay.region()));
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         labels.putAll(extraLabels);
         return labels;
     }

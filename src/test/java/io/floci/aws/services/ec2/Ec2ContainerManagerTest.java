@@ -55,10 +55,12 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.model.Instance;
@@ -95,6 +97,7 @@ import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.channels.ClosedByInterruptException;
@@ -6386,6 +6389,29 @@ class Ec2ContainerManagerTest {
         assertEquals(1, removed);
         verify(harness.lifecycleManager).removeIfExistsStrict("c-ours");
         verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-sibling");
+    }
+
+    @Test
+    void reconcileOrphanedContainersSparesTheGuestsOfAFlociThatMovedOffThisPort(@TempDir Path directory)
+            throws IOException {
+        DockerClient volumes = StateDirectories.docker(new HashMap<>());
+        Path moved = Files.createDirectory(directory.resolve("moved"));
+        Map<String, String> guest = FlociOwnership.labels(StateDirectories.start(moved, null, 4680, volumes));
+        StateDirectories.start(moved, null, 4690, volumes);
+        Path own = Files.createDirectory(directory.resolve("own"));
+        StateDirectories.start(own, null, 4680, volumes);
+        LaunchHarness harness = reconcileHarness(true, 4680);
+        EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        when(storage.persistentPath()).thenReturn(own.toString());
+        when(harness.config.storage()).thenReturn(storage);
+        stubContainerListing(harness.dockerClient, withOwners("c-moved", guest, "i-moved"),
+                withOwners("c-orphan", Map.of("io.floci.owner", "4680"), "i-orphan"));
+
+        int removed = harness.manager.reconcileOrphanedContainers((region, instanceId) -> false);
+
+        assertEquals(1, removed);
+        verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-moved");
     }
 
     @Test

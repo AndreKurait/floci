@@ -11,7 +11,9 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -23,11 +25,13 @@ import io.floci.aws.testing.IpPermissions;
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -570,6 +574,28 @@ class Ec2PortForwardManagerTest {
 
         assertEquals(recreated, forwarding.created().size());
         assertEquals(Map.of(8080, 30000), instance.getPublishedPorts());
+    }
+
+    // Catches: a port that stays open for good because the Floci that opened it had another API port.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aPortOpenedBeforeAPortChangeIsClosed(boolean enforced, @TempDir Path directory) {
+        DockerClient volumes = StateDirectories.docker(new HashMap<>());
+        Map<String, String> sidecar = sidecarOf("4566");
+        sidecar.putAll(FlociOwnership.labels(StateDirectories.start(directory, null, 4566, volumes)));
+        StateDirectories.start(directory, null, 4577, volumes);
+        DockerClient docker = SharedDaemon.holding(FORWARD, sidecar);
+        Forwarding forwarding = forwarding(docker, SharedDaemon.lifecycleOn(docker));
+        when(forwarding.config().port()).thenReturn(4577);
+        when(forwarding.config().storage().persistentPath()).thenReturn(directory.toString());
+        when(forwarding.config().network().securityGroupEnforcement().enabled()).thenReturn(enforced);
+        Instance instance = bridged();
+        instance.getPublishedPorts().put(8080, 30000);
+
+        forwarding.manager().reconcileNow(instance, Ec2PortForwardManager.DesiredPorts.NONE);
+
+        verify(docker).removeContainerCmd(SharedDaemon.HELD_ID);
+        assertTrue(instance.getPublishedPorts().isEmpty());
     }
 
     // Catches: a stop removing another Floci's relay that is still draining.

@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerFlags;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -224,12 +225,9 @@ public class LambdaVpcNetworkManager {
         if (recovered) {
             return;
         }
-        String owner = ContainerStorageHelper.ownerIdentity(config);
-        Map<String, String> selection = Map.of(ContainerStorageHelper.OWNER_LABEL, owner,
-                ContainerStorageHelper.SERVICE_LABEL, "lambda",
-                ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
-        for (Container helper : lifecycle.getDockerClient().listContainersCmd().withShowAll(true)
-                .withLabelFilter(selection).exec()) {
+        for (Container helper : FlociOwnership.listContainers(config, lifecycle.getDockerClient(),
+                Map.of(ContainerStorageHelper.SERVICE_LABEL, "lambda",
+                        ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"))) {
             Map<String, String> labels = helper.getLabels();
             String eniId = labels.get(ENI_LABEL);
             if (eniId == null) {
@@ -253,7 +251,7 @@ public class LambdaVpcNetworkManager {
                     continue;
                 }
                 Map<String, String> workloadLabels = container.getLabels();
-                if (workloadLabels == null || !owner.equals(workloadLabels.get(ContainerStorageHelper.OWNER_LABEL))
+                if (!FlociOwnership.owns(config, workloadLabels)
                         || !"lambda".equals(workloadLabels.get(ContainerStorageHelper.SERVICE_LABEL))
                         || !"true".equals(workloadLabels.get(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL))) {
                     throw new IllegalStateException("A protected Lambda namespace contains an unowned workload");

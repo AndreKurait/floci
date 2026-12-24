@@ -21,6 +21,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerNetworkSubnets;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PreDestroy;
@@ -1708,6 +1709,13 @@ public class VpcNetworkManager implements AccountPurgeable {
                     registerOwner(vpc, BridgeGatewayRelay.subnetsOfCreated(existing));
                     return vpc.networkName;
                 }
+                if (ofAnotherFloci(existing)) {
+                    LOG.warnv("Docker network {0} for VPC {1} is another Floci''s, so it is left alone. Instances in "
+                                    + "this VPC stay on the shared bridge and are neither isolated nor addressed from "
+                                    + "the declared CIDR. Set floci.docker.resource-namespace so this Floci uses names "
+                                    + "of its own.", vpc.networkName, vpc.vpcId);
+                    return null;
+                }
                 List<Cidr4> actual = ipamSubnets(existing);
                 if (actual.contains(vpc.effective)) {
                     vpc.created = true;
@@ -1724,8 +1732,8 @@ public class VpcNetworkManager implements AccountPurgeable {
                 // vpc.effective by the time materialise runs (attach validates the address
                 // against the subnet plan before calling it), and after a restart some of them
                 // are leases held by live containers, so the plan cannot be moved out from under
-                // them. And the name carries this emulator's port and region, so the network is
-                // by construction Floci's own: recreating it cannot destroy a user's network.
+                // them. And the name carries this emulator's port and region, and the labels name no
+                // other Floci, so recreating the network cannot destroy a user's.
                 LOG.warnv("Docker network {0} for VPC {1} already exists with subnet {2}, but this VPC "
                                 + "allocates addresses from {3}. Removing the stale network and "
                                 + "recreating it on the planned range; anything still attached to it is "
@@ -1905,8 +1913,7 @@ public class VpcNetworkManager implements AccountPurgeable {
      */
     private boolean ownedByThisDeployment(Map<String, String> labels) {
         if (labels.containsKey(ContainerStorageHelper.OWNER_LABEL)) {
-            return ALIASES.matches(labels, ContainerStorageHelper.OWNER_LABEL,
-                    ContainerStorageHelper.ownerIdentity(config));
+            return FlociOwnership.owns(config, ALIASES, labels);
         }
         String legacyOwner = ALIASES.legacyValue(labels, ContainerStorageHelper.OWNER_LABEL);
         return String.valueOf(config.port()).equals(legacyOwner)
@@ -1919,7 +1926,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         labels.putAll(ContainerStorageHelper.resourceIdentityLabels(SERVICE_VALUE, vpc.vpcId, vpc.accountId,
                 vpc.region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         if (isolatesAddressSpaces()) {
             labels.put(ADDRESS_SPACE_LABEL, NATIVE_IPV4);
             labels.put(CIDR_LABEL, vpc.effective.toString());
@@ -1943,10 +1950,20 @@ public class VpcNetworkManager implements AccountPurgeable {
         }
     }
 
+    /** Whether the labels of {@code network} name another Floci; those from before owner labels name none. */
+    private boolean ofAnotherFloci(Network network) {
+        Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
+        return ALIASES.labelValue(labels, ContainerStorageHelper.OWNER_LABEL) != null && !ownedByThisDeployment(labels);
+    }
+
     private boolean nativeOwnershipMatches(VpcBinding vpc, Network network) {
         Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
-        return networkLabels(vpc).entrySet().stream()
-                .allMatch(entry -> entry.getValue().equals(labels.get(entry.getKey())));
+        Map<String, String> wanted = new LinkedHashMap<>(networkLabels(vpc));
+        // The owner of a network from before an API port change is this Floci under its old port.
+        wanted.keySet().removeAll(ALIASES.withLegacyAliases(FlociOwnership.labels(config)).keySet());
+        return ALIASES.consistent(network.getName(), labels) && ownedByThisDeployment(labels)
+                && wanted.entrySet().stream()
+                        .allMatch(entry -> entry.getValue().equals(labels.get(entry.getKey())));
     }
 
     // ─── Teardown ────────────────────────────────────────────────────────────
@@ -2332,7 +2349,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         }
         String account = isDefaultAccount(accountId) ? "" : accountId + "-";
         return ContainerStorageHelper.dockerName(config,
-                "vpc-" + config.port() + "-" + account + region + "-" + vpcId);
+                "vpc-" + FlociOwnership.namePort(config) + "-" + account + region + "-" + vpcId);
     }
 
     public static String nativeNetworkName(EmulatorConfig config, String account, String region, String vpcId) {
@@ -2347,7 +2364,7 @@ public class VpcNetworkManager implements AccountPurgeable {
     }
 
     private static String nativeNetworkPrefix(EmulatorConfig config) {
-        return "vpc-" + config.port() + "-";
+        return "vpc-" + FlociOwnership.namePort(config) + "-";
     }
 
     private boolean isDefaultAccount(String accountId) {

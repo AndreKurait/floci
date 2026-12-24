@@ -14,6 +14,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -45,6 +46,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -228,8 +230,8 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         String account = account(loadBalancer);
         String region = loadBalancer.getRegion();
         String resource = loadBalancer.getLoadBalancerName() + "-" + UUID.randomUUID();
-        Ownership allocation = new Ownership(ContainerStorageHelper.ownerIdentity(config), account, region,
-                key(loadBalancer), resource, null);
+        Ownership allocation = Ownership.of(FlociOwnership.labels(config), account, region, key(loadBalancer),
+                resource);
         saveOwnership(allocation);
         Frontend pending = null;
         try {
@@ -237,8 +239,7 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
                     "Classic ELB " + loadBalancer.getLoadBalancerName(), loadBalancer.getSecurityGroups(), resource);
             pending = new Frontend(account, region, state, eni.getNetworkInterfaceId(),
                     eni.getPrivateIpAddress(), null, null, Map.of(), Map.of(), resource);
-            saveOwnership(new Ownership(allocation.owner(), account, region, allocation.key(), resource,
-                    eni.getNetworkInterfaceId()));
+            saveOwnership(allocation.withEni(eni.getNetworkInterfaceId()));
             ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
             SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace(SERVICE, resource,
                     account, region, Optional.empty(), Map.of(), Map.of(ENI_LABEL, eni.getNetworkInterfaceId()));
@@ -650,8 +651,27 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         }
     }
 
+    /** An allocation, with the values of the labels {@link FlociOwnership} knows this Floci's containers by. */
     @RegisterForReflection
-    public record Ownership(String owner, String account, String region, String key, String id, String eni) {}
+    public record Ownership(String owner, String account, String region, String key, String id, String eni,
+                            String state) {
+
+        static Ownership of(Map<String, String> ownerLabels, String account, String region, String key, String id) {
+            return new Ownership(ownerLabels.get(ContainerStorageHelper.OWNER_LABEL), account, region, key, id, null,
+                    ownerLabels.get(ContainerStorageHelper.STATE_LABEL));
+        }
+
+        Ownership withEni(String eni) {
+            return new Ownership(owner, account, region, key, id, eni, state);
+        }
+
+        private Map<String, String> ownerLabels() {
+            Map<String, String> labels = new HashMap<>();
+            labels.put(ContainerStorageHelper.OWNER_LABEL, owner);
+            labels.put(ContainerStorageHelper.STATE_LABEL, state);
+            return labels;
+        }
+    }
 
     private boolean running(Frontend frontend) {
         try {
@@ -699,9 +719,8 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
         if (recovered) {
             return;
         }
-        Map<String, String> selection = Map.of(ContainerStorageHelper.OWNER_LABEL,
-                ContainerStorageHelper.ownerIdentity(config), ContainerStorageHelper.SERVICE_LABEL, SERVICE);
-        List<Container> owned = docker.listContainersCmd().withShowAll(true).withLabelFilter(selection).exec();
+        List<Container> owned = FlociOwnership.listContainers(config, docker,
+                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE));
         for (Container container : owned) {
             if ("true".equals(container.getLabels().get(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL))) {
                 lifecycle.stopAndRemoveStrict(container.getId(), null, 1);
@@ -725,7 +744,7 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
             });
         }
         for (Ownership allocation : ownership.scanAllAccounts()) {
-            if (ContainerStorageHelper.ownerIdentity(config).equals(allocation.owner())) {
+            if (FlociOwnership.owns(config, allocation.ownerLabels())) {
                 recoverAllocation(allocation);
             }
         }

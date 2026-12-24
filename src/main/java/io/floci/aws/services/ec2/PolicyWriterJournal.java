@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -26,6 +27,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -58,7 +60,16 @@ class PolicyWriterJournal {
     Lease acquire(String helperId) {
         Lease lease = lock(helperId);
         try {
+            List<Path> earlier = recordsOfEarlierPorts(lease);
+            // More than one tells nothing about the helper, and neither does none: the record stays missing.
+            if (earlier.size() == 1 && Files.notExists(lease.record, LinkOption.NOFOLLOW_LINKS)) {
+                Path record = earlier.getFirst();
+                lease.write(execPendingIn(record, helperId,
+                        recorded -> ownerKey(recorded).equals(record.getParent().getFileName().toString())));
+            }
             lease.read();
+            // Also what a crash after the write above left, which a later port change would find out of date.
+            earlier.forEach(record -> remove(record, helperId));
             return lease;
         } catch (RuntimeException failure) {
             try {
@@ -67,6 +78,33 @@ class PolicyWriterJournal {
                 failure.addSuppressed(closeFailure);
             }
             throw failure;
+        }
+    }
+
+    /**
+     * The helper's records under the owners this Floci was before its API port changed. Only in a state directory of
+     * its own, where every record is this Floci's.
+     */
+    private List<Path> recordsOfEarlierPorts(Lease lease) {
+        if (!FlociOwnership.hasState(config)) {
+            return List.of();
+        }
+        try (Stream<Path> owners = Files.list(lease.directory.getParent())) {
+            return owners.filter(owner -> !owner.equals(lease.directory))
+                    .map(owner -> owner.resolve(lease.record.getFileName()))
+                    .filter(record -> Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)).toList();
+        } catch (IOException failure) {
+            throw new IllegalStateException("Could not list policy writer records", failure);
+        }
+    }
+
+    private static void remove(Path record, String helperId) {
+        try {
+            Files.delete(record);
+            Files.deleteIfExists(record.resolveSibling(helperId + ".lock"));
+            forceDirectory(record.getParent());
+        } catch (IOException failure) {
+            throw new IllegalStateException("Could not move policy writer record for " + helperId, failure);
         }
     }
 
@@ -111,11 +149,46 @@ class PolicyWriterJournal {
         if (persistent == null || persistent.isBlank()) {
             throw new IllegalStateException("Security-group writer fencing requires the persistent data path");
         }
+        return Path.of(persistent).toAbsolutePath().resolve("security-group-writers").resolve(ownerKey(owner));
+    }
+
+    private static String ownerKey(String owner) {
         try {
-            String ownerKey = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(owner.getBytes(UTF_8)));
-            return Path.of(persistent).toAbsolutePath().resolve("security-group-writers").resolve(ownerKey);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(owner.getBytes(UTF_8)));
         } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("SHA-256 is unavailable", failure);
+        }
+    }
+
+    /** The exec {@code record} names as pending for {@code helperId}, null when it names none. */
+    private static String execPendingIn(Path record, String helperId, Predicate<String> owned) {
+        try (InputStream input = Files.newInputStream(record, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] content = input.readNBytes(MAX_RECORD_BYTES + 1);
+            if (content.length > MAX_RECORD_BYTES) {
+                throw new IllegalStateException("Policy writer record is too large");
+            }
+            JsonNode value = JSON.readTree(content);
+            if (value == null || !value.isObject() || value.size() != FIELDS.size()
+                    || !value.has("version") || !value.get("version").isIntegralNumber()
+                    || !value.get("version").canConvertToInt()
+                    || value.get("version").intValue() != 1
+                    || value.path("owner").textValue() == null
+                    || !owned.test(value.path("owner").textValue())
+                    || !helperId.equals(value.path("helperId").textValue())
+                    || !value.has("execId")) {
+                throw new IllegalStateException("Invalid policy writer ownership record");
+            }
+            if ("ready".equals(value.path("state").textValue()) && value.get("execId").isNull()) {
+                return null;
+            }
+            if (!"pending".equals(value.path("state").textValue())) {
+                throw new IllegalStateException("Invalid policy writer record state");
+            }
+            String execId = value.get("execId").textValue();
+            identity(execId);
+            return execId;
+        } catch (IOException | JacksonException failure) {
+            throw new IllegalStateException("Cannot read policy writer record for " + helperId, failure);
         }
     }
 
@@ -198,32 +271,7 @@ class PolicyWriterJournal {
         }
 
         private void read() {
-            try (InputStream input = Files.newInputStream(record, LinkOption.NOFOLLOW_LINKS)) {
-                byte[] content = input.readNBytes(MAX_RECORD_BYTES + 1);
-                if (content.length > MAX_RECORD_BYTES) {
-                    throw new IllegalStateException("Policy writer record is too large");
-                }
-                JsonNode value = JSON.readTree(content);
-                if (value == null || !value.isObject() || value.size() != FIELDS.size()
-                        || !value.has("version") || !value.get("version").isIntegralNumber()
-                        || !value.get("version").canConvertToInt()
-                        || value.get("version").intValue() != 1
-                        || !owner.equals(value.path("owner").textValue())
-                        || !helperId.equals(value.path("helperId").textValue())
-                        || !value.has("execId")) {
-                    throw new IllegalStateException("Invalid policy writer ownership record");
-                }
-                if ("ready".equals(value.path("state").textValue()) && value.get("execId").isNull()) {
-                    pendingExecId = null;
-                } else if ("pending".equals(value.path("state").textValue())) {
-                    pendingExecId = value.get("execId").textValue();
-                    identity(pendingExecId);
-                } else {
-                    throw new IllegalStateException("Invalid policy writer record state");
-                }
-            } catch (IOException | JacksonException failure) {
-                throw new IllegalStateException("Cannot read policy writer record for " + helperId, failure);
-            }
+            pendingExecId = execPendingIn(record, helperId, owner::equals);
         }
 
         private void write(String execId) {

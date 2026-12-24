@@ -6,6 +6,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.netty.util.NetUtil;
 import org.jboss.logging.Logger;
@@ -58,7 +59,7 @@ final class LambdaDnsResolver {
         String volume = ContainerStorageHelper.dockerName(config, "lambda-dns-" + suffix);
         String directory = "/floci-dns-" + suffix;
         Map<String, String> labels = new LinkedHashMap<>(spec.labels());
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         String helperId = null;
         try {
             lifecycle.ensureVolume(volume, labels);

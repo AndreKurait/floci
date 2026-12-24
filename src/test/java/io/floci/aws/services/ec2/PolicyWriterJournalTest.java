@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.StateDirectories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -8,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -115,6 +117,71 @@ class PolicyWriterJournalTest {
     void invalidIdentityCannotEscapeOwnerDirectory() {
         assertThrows(IllegalStateException.class, () -> journal().initialize("../other"));
         assertThrows(IllegalStateException.class, () -> journal().acquire("bad/id"));
+    }
+
+    @Test
+    void aPortChangeTakesTheRecordAlong() throws Exception {
+        PolicyWriterJournal before = journalOn(4566);
+        before.initialize("helper");
+        try (PolicyWriterJournal.Lease lease = before.acquire("helper")) {
+            lease.started("exec-17");
+        }
+        try (PolicyWriterJournal.Lease lease = journalOn(4577).acquire("helper")) {
+            assertEquals("exec-17", lease.pendingExecId());
+            lease.completed("exec-17");
+        }
+        assertEquals(List.of("helper"), journalOn(4577).helpers());
+        assertEquals(List.of(), before.helpers());
+        try (PolicyWriterJournal.Lease lease = journalOn(4566).acquire("helper")) {
+            assertNull(lease.pendingExecId());
+            assertEquals(1, records().size());
+        }
+    }
+
+    @Test
+    void aRecordLeftByACrashDuringTheMoveIsNeverReadAgain() throws Exception {
+        PolicyWriterJournal before = journalOn(4566);
+        before.initialize("helper");
+        Path left = record();
+        String ready = Files.readString(left);
+        journalOn(4577).acquire("helper").close();
+        Files.writeString(left, ready);
+        try (PolicyWriterJournal.Lease lease = journalOn(4577).acquire("helper")) {
+            lease.started("exec-17");
+        }
+        try (PolicyWriterJournal.Lease lease = journalOn(4566).acquire("helper")) {
+            assertEquals("exec-17", lease.pendingExecId());
+        }
+    }
+
+    @Test
+    void neitherAnUnknownHelperNorABrokenRecordIsTakenAlong() throws Exception {
+        journalOn(4566).initialize("helper");
+        PolicyWriterJournal after = journalOn(4577);
+        assertThrows(IllegalStateException.class, () -> after.acquire("other"));
+        Path record = record();
+        Files.writeString(record, Files.readString(record).replace("fixture/4566", "fixture/4588"));
+        assertThrows(IllegalStateException.class, () -> after.acquire("helper"));
+        assertEquals(List.of(record), records());
+    }
+
+    @Test
+    void withoutAStateDirectoryOfItsOwnNoRecordIsTakenAlong() {
+        journal().initialize("helper");
+        PolicyWriterJournal other = new PolicyWriterJournal(StateDirectories.config(directory, "fixture", 4577));
+        assertThrows(IllegalStateException.class, () -> other.acquire("helper"));
+    }
+
+    /** The journal of a Floci started on the directory with {@code port}. */
+    private PolicyWriterJournal journalOn(int port) {
+        return new PolicyWriterJournal(StateDirectories.start(directory, "fixture", port,
+                StateDirectories.docker(new HashMap<>())));
+    }
+
+    private List<Path> records() throws Exception {
+        try (Stream<Path> files = Files.walk(directory)) {
+            return files.filter(path -> path.getFileName().toString().endsWith(".json")).toList();
+        }
     }
 
     private PolicyWriterJournal journal() {
