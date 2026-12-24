@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +98,18 @@ public class ServiceRoleS3Access {
         as(role, region, () -> {
             requireWrite(role, region, bucket, key, kmsKeyId);
             return s3.putObject(bucket, key, data, contentType, Map.of(), writtenBy(role, kmsKeyId));
+        });
+    }
+
+    /** As the other {@code write}, with the content read from {@code data}, so that it need not be held in memory. */
+    public void write(ServiceRole role, String region, String bucket, String key, InputStream data,
+                      String contentType) {
+        as(role, region, () -> {
+            if (!enforced()) {
+                return s3.putObjectFromStream(bucket, key, data, contentType, Map.of());
+            }
+            requireWrite(role, region, bucket, key, null);
+            return s3.putObject(bucket, key, data, UploadChecksums.NONE, contentType, Map.of(), writtenBy(role, null));
         });
     }
 

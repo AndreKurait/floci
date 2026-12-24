@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -77,9 +78,15 @@ public class EmrRoleTrust {
             // The name of a profile IAM holds no role for (EmrService.instanceProfileRole).
             throw new IllegalArgumentException("The role " + role + " does not exist.");
         }
-        String primary = AwsArnUtils.Arn.of("ec2", region, accountId,
-                Ec2ResourceType.INSTANCE.prefix() + EmrService.ec2InstanceId(1)).toString();
-        refuse(serviceRoles.refusal(role, accountId, EC2, primary, List.of()));
+        ServiceRole assumed = instanceRole(role, accountId, region);
+        refuse(serviceRoles.refusal(assumed.arn(), assumed.accountId(), assumed.servicePrincipal(),
+                assumed.sourceArn(), List.of()));
+    }
+
+    /** The role of a cluster's EC2 instance profile as EC2 assumes it for the cluster's primary node. */
+    static ServiceRole instanceRole(String role, String accountId, String region) {
+        return new ServiceRole(role, accountId, EC2, AwsArnUtils.Arn.of("ec2", region, accountId,
+                Ec2ResourceType.INSTANCE.prefix() + EmrService.ec2InstanceId(1)).toString());
     }
 
     private static void refuse(Optional<String> refusal) {

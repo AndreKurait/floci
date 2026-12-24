@@ -14,13 +14,16 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.FakeAwsCli;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.UnenforcedS3Access;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -87,7 +90,8 @@ class EmrBootstrapRunnerTest {
     private final EmrRoleTrust roleTrust = mock(EmrRoleTrust.class);
     private final S3Service s3 = mock(S3Service.class);
     private final EmrBootstrapRunner runner =
-            new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, roleTrust, s3, config);
+            new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, roleTrust,
+                    UnenforcedS3Access.over(s3), config);
     // What the runner put in S3, by bucket and key, gunzipped: read as it is put, as its files then go.
     private final Map<String, String> uploaded = new LinkedHashMap<>();
 
@@ -126,8 +130,8 @@ class EmrBootstrapRunnerTest {
                 new IamRole("AROAEMR", "emr-ec2", "/", otherAccountsRole, "{}")));
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
-                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust, s3,
-                config);
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust,
+                UnenforcedS3Access.over(s3), config);
         BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
                 null, otherAccountsRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
 
@@ -161,8 +165,8 @@ class EmrBootstrapRunnerTest {
         IamService iam = mock(IamService.class);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
-                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust, s3,
-                config);
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust,
+                UnenforcedS3Access.over(s3), config);
         BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
                 null, missingRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
 
@@ -292,6 +296,33 @@ class EmrBootstrapRunnerTest {
         assertEquals(BootstrapRunner.Outcome.notDownloaded(1, "The specified key does not exist."), outcome);
         // The node's files alone.
         assertEquals(1, commands.size());
+    }
+
+    // Catches: a script read, or a log written, as nobody in particular rather than as the cluster's instances do.
+    @Test
+    void theScriptsAreReadAndTheLogsWrittenAsTheInstanceProfilesRole() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "installed\n", "");
+        ServiceRole role = new ServiceRole("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", ACCOUNT, "ec2.amazonaws.com",
+                "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/" + EmrService.ec2InstanceId(1));
+        ServiceRoleS3Access access = mock(ServiceRoleS3Access.class);
+        when(access.read(role, REGION, "bucket", "bootstrap/install.sh", null)).thenReturn(
+                new S3Object("bucket", "bootstrap/install.sh", "echo".getBytes(StandardCharsets.UTF_8), "text/plain"));
+        when(access.read(role, REGION, "bucket", "bootstrap/refused.sh", null)).thenThrow(
+                new AwsException("AccessDenied", "The role may not read it", 403));
+        EmrBootstrapRunner asRole = new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, roleTrust,
+                access, config);
+
+        BootstrapRunner.Outcome outcome = asRole.run(new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION,
+                "emr-7.5.0", null, null, role.arn(), List.of(action("s3://bucket/bootstrap/install.sh"),
+                action("s3://bucket/bootstrap/refused.sh")), "s3://logs/j-1/"), () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.notDownloaded(2, "The role may not read it"), outcome);
+        verify(access).write(eq(role), eq(REGION), eq("logs"), eq("j-1/1/stdout.gz"), any(InputStream.class),
+                eq("application/x-gzip"));
+        verify(access).write(eq(role), eq(REGION), eq("logs"), eq("j-1/1/stderr.gz"), any(InputStream.class),
+                eq("application/x-gzip"));
+        // The node's files and the first action.
+        assertEquals(2, commands.size());
     }
 
     @Test

@@ -6,7 +6,6 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -20,9 +19,10 @@ import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
@@ -65,6 +65,7 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
     private static final Logger LOG = Logger.getLogger(EmrBootstrapRunner.class);
     private static final String SERVICE = "emr";
     private static final String COMPONENT = "emr-bootstrap";
+    private static final String GZIP = "application/x-gzip";
     private static final int STOP_TIMEOUT_SECONDS = 0;
     // No source gives a bootstrap action a time limit: it runs until it ends, or its cluster does.
     private static final int NO_TIMEOUT = Integer.MAX_VALUE;
@@ -103,18 +104,18 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials roleCredentials;
     private final EmrRoleTrust roleTrust;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final EmulatorConfig config;
 
     public EmrBootstrapRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                               LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                              EmrRoleTrust roleTrust, S3Service s3Service, EmulatorConfig config) {
+                              EmrRoleTrust roleTrust, ServiceRoleS3Access s3Access, EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.awsEnv = awsEnv;
         this.roleCredentials = roleCredentials;
         this.roleTrust = Objects.requireNonNull(roleTrust, "roleTrust");
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.config = config;
     }
 
@@ -239,8 +240,8 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
     }
 
     /**
-     * Where in the container action {@code number}'s script is: one in S3 is read as the cluster's account
-     * and copied in, and a path that is not in S3 is the image's own.
+     * Where in the container action {@code number}'s script is: one in S3 is read as the role of the cluster's EC2
+     * instance profile and copied in, and a path that is not in S3 is the image's own.
      */
     private String placeScript(Bootstrap bootstrap, Action action, int number, String containerId) {
         if (!S3Uri.isS3(action.path())) {
@@ -250,20 +251,27 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown, A
         if (location.key().isEmpty()) {
             throw new IllegalArgumentException("The path " + action.path() + " names no object.");
         }
-        byte[] content = RequestScopes.callAs(bootstrap.accountId(), bootstrap.region(),
-                () -> s3Service.getObject(location.bucket(), location.key()).getData());
+        byte[] content = s3Access.read(instanceRole(bootstrap), bootstrap.region(), location.bucket(), location.key(),
+                null).getData();
         String name = "floci-bootstrap-action-" + number + "-"
                 + location.key().substring(location.key().lastIndexOf('/') + 1);
         RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId, "/tmp", name, content, 0755);
         return "/tmp/" + name;
     }
 
+    private static ServiceRole instanceRole(Bootstrap bootstrap) {
+        return EmrRoleTrust.instanceRole(bootstrap.role(), bootstrap.accountId(), bootstrap.region());
+    }
+
     // An action's output goes to its own folder under the cluster's: bootstrap-actions/<number>/.
     private void writeLogs(Bootstrap bootstrap, int number, ActionOutput stdout, ActionOutput stderr) {
         String folder = bootstrap.logFolder() + number + "/";
         try (InputStream stdoutGzip = stdout.finish(); InputStream stderrGzip = stderr.finish()) {
-            EmrServerlessSparkRunner.putLogs(s3Service, bootstrap.accountId(), bootstrap.region(), folder,
-                    stdoutGzip, stderrGzip);
+            S3Uri location = S3Uri.parseAnyScheme(folder);
+            s3Access.write(instanceRole(bootstrap), bootstrap.region(), location.bucket(),
+                    location.key() + "stdout.gz", stdoutGzip, GZIP);
+            s3Access.write(instanceRole(bootstrap), bootstrap.region(), location.bucket(),
+                    location.key() + "stderr.gz", stderrGzip, GZIP);
         } catch (IOException | RuntimeException e) {
             LOG.warnv("Could not write the logs of bootstrap action {0} of EMR cluster {1} to {2}: {3}", number,
                     bootstrap.clusterId(), folder, e.getMessage());
