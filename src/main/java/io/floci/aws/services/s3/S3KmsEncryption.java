@@ -16,6 +16,7 @@ import io.floci.aws.services.kms.KmsGrantConditions;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.s3.model.S3KmsEnvelope;
+import io.floci.aws.services.s3.model.ServiceWriter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -47,16 +48,19 @@ public class S3KmsEncryption {
     private final RegionResolver regions;
     private final S3SelectReadGrants selectReadGrants;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final ServiceWriterKeyAccess serviceWriters;
     private final SecureRandom random = new SecureRandom();
 
     /**
      * {@code selectReadGrants} are the grants S3 Select reads objects with, null for none. {@code roleAccess} decides
-     * the KMS requests of a write a role makes and of a read made as a session.
+     * the KMS requests of a write a role makes and of a read made as a session, {@code serviceWriters} those of a write
+     * an AWS service makes.
      */
     @Inject
     public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
                            RequestContext request, RegionResolver regions, IamService iam,
-                           S3SelectReadGrants selectReadGrants, RoleResourceAccessAuthorizer roleAccess) {
+                           S3SelectReadGrants selectReadGrants, RoleResourceAccessAuthorizer roleAccess,
+                           ServiceWriterKeyAccess serviceWriters) {
         this.kms = kms;
         this.iam = iam;
         this.authorization = authorization;
@@ -64,6 +68,7 @@ public class S3KmsEncryption {
         this.regions = regions;
         this.selectReadGrants = selectReadGrants;
         this.roleAccess = Objects.requireNonNull(roleAccess);
+        this.serviceWriters = Objects.requireNonNull(serviceWriters);
     }
 
     public record Material(S3KmsEnvelope envelope, byte[] plaintextKey) implements AutoCloseable {
@@ -79,16 +84,17 @@ public class S3KmsEncryption {
 
     Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
                       Map<String, String> providedContext) {
-        return generate(bucket, object, keyId, region, bucketKey, providedContext, null);
+        return generate(bucket, object, keyId, region, bucketKey, providedContext, null, null);
     }
 
     /**
      * As above, for a put made as {@code callerRole}, the ARN of a role no request is signed for (a Step Functions
-     * task's), whose policies decide the {@code kms:GenerateDataKey} S3 asks for; null for the request's own caller.
+     * task's), whose policies decide the {@code kms:GenerateDataKey} S3 asks for, or as {@code serviceWriter}, an AWS
+     * service, whom the key's policy has to let make it; both null for the request's own caller.
      */
     Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
-                      Map<String, String> providedContext, String callerRole) {
-        return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole,
+                      Map<String, String> providedContext, String callerRole, ServiceWriter serviceWriter) {
+        return generate(bucket, object, keyId, region, bucketKey, providedContext, callerRole, serviceWriter,
                 IamAuthorizedActions.forwarded(PUT_OBJECT).stream().filter(use -> !use.source()).toList());
     }
 
@@ -106,7 +112,8 @@ public class S3KmsEncryption {
         if (bucketKey) {
             uses.add(withAction(put, "kms:Decrypt"));
         }
-        return generate(bucket, object, keyId, region, bucketKey, null, Objects.requireNonNull(replicationRole), uses);
+        return generate(bucket, object, keyId, region, bucketKey, null, Objects.requireNonNull(replicationRole), null,
+                uses);
     }
 
     /** The request {@code use} gives, for another KMS action on the same key with the same encryption context. */
@@ -116,10 +123,10 @@ public class S3KmsEncryption {
     }
 
     private Material generate(String bucket, String object, String keyId, String region, boolean bucketKey,
-                              Map<String, String> providedContext, String callerRole,
-                              List<IamAuthorizedActions.Forwarded> roleUses) {
+                              Map<String, String> providedContext, String callerRole, ServiceWriter serviceWriter,
+                              List<IamAuthorizedActions.Forwarded> uses) {
         String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
-        String owner = keyOwner(selected, region, callerRole);
+        String owner = keyOwner(selected, region, callerRole, serviceWriter);
         String arn = withOwner(owner, () -> kms.describeKey(selected, region).getArn());
         Map<String, String> context = new HashMap<>();
         if (providedContext != null) {
@@ -131,10 +138,14 @@ public class S3KmsEncryption {
         }
         context.put("aws:s3:arn", AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "s3", "",
                 bucketKey ? bucket : bucket + "/" + object).toString());
-        if (callerRole == null) {
+        if (serviceWriter != null) {
+            for (IamAuthorizedActions.Forwarded use : uses) {
+                serviceWriters.require(serviceWriter, use, arn, region, forwardedRequest(use.context(), context));
+            }
+        } else if (callerRole == null) {
             authorize(arn, "kms:GenerateDataKey", context, region);
         } else {
-            authorizeRole(callerRole, roleUses, arn, context, region);
+            authorizeRole(callerRole, uses, arn, context, region);
         }
         Map<String, Object> result = withOwner(owner,
                 () -> kms.generateDataKey(arn, "AES_256", null, context, region));
@@ -219,7 +230,7 @@ public class S3KmsEncryption {
      */
     void authorizeReplicaRead(String bucket, String object, String keyId, String region, String replicationRole) {
         String selected = keyId == null || keyId.isBlank() ? KmsResourceType.ALIAS.resource("aws/s3") : keyId;
-        String arn = withOwner(keyOwner(selected, region, replicationRole),
+        String arn = withOwner(keyOwner(selected, region, replicationRole, null),
                 () -> kms.describeKey(selected, region).getArn());
         authorizeRole(Objects.requireNonNull(replicationRole),
                 List.of(IamAuthorizedActions.forwarded(GET_OBJECT).getFirst()), arn, Map.of("aws:s3:arn",
@@ -256,7 +267,7 @@ public class S3KmsEncryption {
                 .filter(keyArn::equals).isPresent();
     }
 
-    private String keyOwner(String selected, String region, String callerRole) {
+    private String keyOwner(String selected, String region, String callerRole, ServiceWriter serviceWriter) {
         if (AwsArnUtils.looksLikeArn(selected)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(selected);
             if (!"kms".equals(arn.service()) || !region.equals(arn.region())
@@ -264,6 +275,9 @@ public class S3KmsEncryption {
                 throw new AwsException("KMS.NotFoundException", "The KMS key is not in the bucket's region.", 400);
             }
             return arn.accountId();
+        }
+        if (serviceWriter != null) {
+            return serviceWriter.sourceAccount();
         }
         return callerRole == null ? callerAccount() : AwsArnUtils.parse(callerRole).accountId();
     }

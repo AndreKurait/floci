@@ -360,6 +360,11 @@ principal against the bucket policy for `s3:GetBucketAcl` and `s3:PutObject`,
 including the source account, sync ARN, SigV4 signing version and
 `bucket-owner-full-control` ACL. Service-to-service network context is redacted;
 the worker does not inherit the caller's transport or source IP.
+A bucket that encrypts by default with SSE-KMS takes a report only where the policy of its key lets
+`ssm.amazonaws.com` `kms:GenerateDataKey` for the sync, as the key policy of the user guide's
+[walkthrough](https://docs.aws.amazon.com/systems-manager/latest/userguide/inventory-resource-data-sync.html)
+does: S3 asks AWS KMS for the key as Systems Manager, with the sync's `aws:SourceArn` and
+`aws:SourceAccount`. An AWS managed key's policy lets in no service, so such a bucket takes none.
 Cross-account destinations require the existing S3 global bucket namespace.
 The destination must be in the same partition and must not use S3 Object Lock.
 

@@ -9,6 +9,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -17,6 +18,8 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.ssm.SsmClient;
@@ -144,6 +147,69 @@ class SsmResourceDataSyncPolicySdkIntegrationTest {
         }
     }
 
+    /** S3 asks AWS KMS for the key of the bucket as Systems Manager, which the key's policy alone can let use it. */
+    @Test
+    void aBucketWithAKeyTakesReportsOnlyOnceTheKeysPolicyLetsSystemsManagerUseIt() {
+        String account = Long.toString(ACCOUNTS.incrementAndGet());
+        String region = "us-east-1";
+        String bucket = "inventory-key-" + UUID.randomUUID();
+        String instance = "i-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
+        try (Identity identity = new Identity(account, region);
+             SsmClient ssm = identity.ssm(region);
+             KmsClient kms = identity.kms(region);
+             S3Client s3 = identity.s3(region)) {
+            register(account, region, instance);
+            KeyMetadata key = kms.createKey(request -> request.description("inventory")).keyMetadata();
+            s3.createBucket(request -> request.bucket(bucket));
+            boolean created = false;
+            try {
+                s3.putBucketPolicy(request -> request.bucket(bucket)
+                        .policy(policy(bucket, account, region, "aws").toString()));
+                s3.putBucketEncryption(request -> request.bucket(bucket).serverSideEncryptionConfiguration(rules ->
+                        rules.rules(rule -> rule.applyServerSideEncryptionByDefault(byDefault ->
+                                byDefault.sseAlgorithm("aws:kms").kmsMasterKeyID(key.arn())))));
+                upload(ssm, instance, "report");
+                ssm.createResourceDataSync(request -> request.syncName(SYNC_NAME).s3Destination(destination ->
+                        destination.bucketName(bucket).region(region).prefix("reports").syncFormat("JsonSerDe")));
+                created = true;
+                ResourceDataSyncItem refused = awaitState(ssm, "Failed", "kms:GenerateDataKey");
+                assertTrue(refused.lastSyncStatusMessage().contains("ssm.amazonaws.com"), refused::toString);
+                assertTrue(s3.listObjectsV2(request -> request.bucket(bucket)).contents().isEmpty());
+
+                kms.putKeyPolicy(request -> request.keyId(key.keyId()).policyName("default")
+                        .policy(keyPolicy(account, "111122223333")));
+                awaitState(ssm, "Failed", "kms:GenerateDataKey");
+                assertTrue(s3.listObjectsV2(request -> request.bucket(bucket)).contents().isEmpty());
+
+                kms.putKeyPolicy(request -> request.keyId(key.keyId()).policyName("default")
+                        .policy(keyPolicy(account, account)));
+                awaitState(ssm, "Successful", "successfully");
+                String object = s3.listObjectsV2(request -> request.bucket(bucket)).contents().getFirst().key();
+                assertEquals(key.arn(), s3.headObject(request -> request.bucket(bucket).key(object)).ssekmsKeyId());
+            } finally {
+                if (created) {
+                    ssm.deleteResourceDataSync(request -> request.syncName(SYNC_NAME));
+                }
+                for (S3Object object : s3.listObjectsV2(request -> request.bucket(bucket)).contents()) {
+                    s3.deleteObject(request -> request.bucket(bucket).key(object.key()));
+                }
+                s3.deleteBucket(request -> request.bucket(bucket));
+                kms.scheduleKeyDeletion(request -> request.keyId(key.keyId()).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /** The policy of a key of {@code account} that lets Systems Manager use it for the syncs of {@code syncsOf}. */
+    private static String keyPolicy(String account, String syncsOf) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},
+                 {"Effect":"Allow","Principal":{"Service":"ssm.amazonaws.com"},"Action":"kms:GenerateDataKey",
+                  "Resource":"*","Condition":{"StringLike":{"aws:SourceAccount":"%2$s"},
+                  "ArnLike":{"aws:SourceArn":"arn:aws:ssm:*:%2$s:resource-data-sync/*"}}}]}"""
+                .formatted(account, syncsOf);
+    }
+
     private static ResourceDataSyncItem awaitState(SsmClient client, String status, String message) {
         AtomicReference<ResourceDataSyncItem> observed = new AtomicReference<>();
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
@@ -237,6 +303,11 @@ class SsmResourceDataSyncPolicySdkIntegrationTest {
 
         private SsmClient ssm(String region) {
             return SsmClient.builder().endpointOverride(endpoint()).region(Region.of(region))
+                    .credentialsProvider(credentials()).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        }
+
+        private KmsClient kms(String region) {
+            return KmsClient.builder().endpointOverride(endpoint()).region(Region.of(region))
                     .credentialsProvider(credentials()).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
         }
 

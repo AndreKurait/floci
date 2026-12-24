@@ -77,7 +77,7 @@ class S3DefaultEncryptionServiceTest {
         defaultKmsKeyArn = kms.describeKey("alias/aws/s3", "us-east-1").getArn();
         S3KmsEncryption encryption = new S3KmsEncryption(kms, mock(IamEnforcementFilter.class),
                 new RequestContext(), regions, mock(IamService.class), null,
-                mock(RoleResourceAccessAuthorizer.class));
+                mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         when(config.storage().mode()).thenReturn("persistent");

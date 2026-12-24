@@ -123,6 +123,15 @@ public class PutObjectOptions {
     public String getCallerRole() { return callerRole; }
     public PutObjectOptions withCallerRole(String callerRole) { this.callerRole = callerRole; return this; }
 
+    // The AWS service the write is made as, whom the policy of the key of an SSE-KMS write has to let use it; null for
+    // a write the request's caller or callerRole makes.
+    private ServiceWriter serviceWriter;
+    public ServiceWriter getServiceWriter() { return serviceWriter; }
+    public PutObjectOptions withServiceWriter(ServiceWriter serviceWriter) {
+        this.serviceWriter = serviceWriter;
+        return this;
+    }
+
     // The account the write expects to own the bucket (x-amz-expected-bucket-owner), null where it names none.
     private String expectedBucketOwner;
     public String getExpectedBucketOwner() { return expectedBucketOwner; }

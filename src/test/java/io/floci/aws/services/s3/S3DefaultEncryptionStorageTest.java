@@ -183,7 +183,7 @@ class S3DefaultEncryptionStorageTest {
             S3Service service = new S3Service(factory, config, null, null, null, null, null, regions,
                     JacksonConfig.jsonMapper(), null, new S3KmsEncryption(kms, authorization, request, regions, iam,
                     grants,
-                    mock(RoleResourceAccessAuthorizer.class)));
+                    mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class)));
             service.createBucket(BUCKET, "us-east-1");
             String keyArn = kms.createKey("select wrapping key", "us-east-1").getArn();
             kms.createAlias("alias/select-wrapping", keyArn, "us-east-1");
@@ -443,7 +443,7 @@ class S3DefaultEncryptionStorageTest {
         RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
         S3KmsEncryption encryption = new S3KmsEncryption(new KmsService(factory, regions),
                 mock(IamEnforcementFilter.class), new RequestContext(), regions, mock(IamService.class), null,
-                mock(RoleResourceAccessAuthorizer.class));
+                mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
         return new S3Service(factory, config, null, null, null, null, null,
                 regions, JacksonConfig.jsonMapper(), null, encryption);
     }

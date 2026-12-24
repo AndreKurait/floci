@@ -19,6 +19,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3Service.BucketPolicyInfo;
 import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.ServiceWriter;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
@@ -371,7 +372,8 @@ public class SsmResourceDataSyncService implements Resettable {
                 }
             }
             s3.putObject(bucket, objectKey, body.toByteArray(), "application/json", Map.of(),
-                    new PutObjectOptions().withAcl(OWNER_ACL));
+                    new PutObjectOptions().withAcl(OWNER_ACL)
+                            .withServiceWriter(new ServiceWriter("ssm", sourceArn(sync, account), account)));
         }
     }
 
@@ -382,14 +384,12 @@ public class SsmResourceDataSyncService implements Resettable {
         JsonNode destination = sync.get("S3Destination");
         BucketPolicyInfo policy = s3.findBucketPolicyInfo(destination.get("BucketName").asText())
                 .orElseThrow(() -> new AwsException("NoSuchBucket", "The destination bucket does not exist.", 404));
-        String sourceArn = AwsArnUtils.Arn.of("ssm", sync.get("Region").asText(), account,
-                SsmResourceType.RESOURCE_DATA_SYNC.prefix() + sync.get("SyncName").asText()).toString();
         String resourceArn = AwsArnUtils.Arn.global(AwsRegions.partitionFor(destination.get("Region").asText()),
                 "s3", "", resource).toString();
         // Managed service requests use SigV4; their network authorization context is redacted.
         Map<String, List<String>> conditions = Map.of(
                 "aws:SourceAccount", List.of(account),
-                "aws:SourceArn", List.of(sourceArn),
+                "aws:SourceArn", List.of(sourceArn(sync, account)),
                 "aws:ResourceAccount", List.of(policy.ownerAccountId()),
                 "s3:ResourceAccount", List.of(policy.ownerAccountId()),
                 "aws:PrincipalIsAWSService", List.of("true"),
@@ -399,6 +399,11 @@ public class SsmResourceDataSyncService implements Resettable {
                 ServicePrincipals.of("ssm"), action, resourceArn, conditions) != Decision.ALLOW) {
             throw new AwsException("AccessDenied", "The bucket policy denies " + action + " for " + resourceArn, 403);
         }
+    }
+
+    private static String sourceArn(ObjectNode sync, String account) {
+        return AwsArnUtils.Arn.of("ssm", sync.get("Region").asText(), account,
+                SsmResourceType.RESOURCE_DATA_SYNC.prefix() + sync.get("SyncName").asText()).toString();
     }
 
     @Override

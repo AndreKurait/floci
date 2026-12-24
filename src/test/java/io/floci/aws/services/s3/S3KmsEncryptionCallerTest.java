@@ -12,11 +12,13 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.s3.model.S3KmsEnvelope;
+import io.floci.aws.services.s3.model.ServiceWriter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.util.LinkedHashMap;
@@ -30,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -71,7 +74,7 @@ class S3KmsEncryptionCallerTest {
         }).when(authorization).authorizeDelegatedResource(eq("kms:GenerateDataKey"), eq(arn), any());
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
             new RegionResolver("us-east-1", "111111111111"), iam, null,
-            mock(RoleResourceAccessAuthorizer.class));
+            mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
         try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", selected, "us-east-1")) {
             assertEquals(arn, material.envelope().keyArn());
         }
@@ -110,7 +113,7 @@ class S3KmsEncryptionCallerTest {
             });
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
             new RegionResolver("us-east-1", "111111111111"), iam, null,
-            mock(RoleResourceAccessAuthorizer.class));
+            mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
         if (denied) {
             assertThrows(AwsException.class, () -> encryption.decrypt(envelope));
         } else {
@@ -146,7 +149,8 @@ class S3KmsEncryptionCallerTest {
         when(kms.decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(ROLE_KEY)))
                 .thenReturn(new KmsService.DecryptResult(new byte[32], ROLE_KEY, "SYMMETRIC_DEFAULT"));
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
-                new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null, roleAccess);
+                new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null, roleAccess,
+                mock(ServiceWriterKeyAccess.class));
 
         if (denied) {
             assertEquals("AccessDenied", assertThrows(AwsException.class, () -> encryption.decrypt(
@@ -178,7 +182,8 @@ class S3KmsEncryptionCallerTest {
         when(kms.decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(ROLE_KEY)))
                 .thenReturn(new KmsService.DecryptResult(new byte[32], ROLE_KEY, "SYMMETRIC_DEFAULT"));
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
-                new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null, roleAccess);
+                new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null, roleAccess,
+                mock(ServiceWriterKeyAccess.class));
 
         encryption.decryptAdmitted(InputStream.nullInputStream(), envelope, 0);
 
@@ -218,7 +223,7 @@ class S3KmsEncryptionCallerTest {
             .thenReturn(new KmsService.DecryptResult(new byte[32], arn, "SYMMETRIC_DEFAULT"));
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
             new RegionResolver("us-east-1", "111111111111"), iam, grants,
-            mock(RoleResourceAccessAuthorizer.class));
+            mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
 
         if (judged) {
             assertThrows(AwsException.class, () -> encryption.decrypt(envelope));
@@ -263,7 +268,7 @@ class S3KmsEncryptionCallerTest {
             .thenReturn(new KmsService.DecryptResult(new byte[32], arn, "SYMMETRIC_DEFAULT"));
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
             new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null,
-            mock(RoleResourceAccessAuthorizer.class));
+            mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
         try (S3KmsEncryption.Material material = encryption.decrypt(envelope)) {
             assertEquals(32, material.plaintextKey().length);
         }
@@ -293,7 +298,7 @@ class S3KmsEncryptionCallerTest {
             .thenReturn(new KmsService.DecryptResult(new byte[32], arn, "SYMMETRIC_DEFAULT"));
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
             new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null,
-            mock(RoleResourceAccessAuthorizer.class));
+            mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
         try (S3KmsEncryption.Material material = encryption.decrypt(envelope)) {
             assertEquals(32, material.plaintextKey().length);
         }
@@ -320,7 +325,7 @@ class S3KmsEncryptionCallerTest {
             .thenReturn(Map.of("CiphertextBlob", new byte[] {1}, "Plaintext", new byte[32]));
         S3KmsEncryption encryption = new S3KmsEncryption(kms, authorization, request,
             new RegionResolver("us-east-1", "111111111111"), mock(IamService.class), null,
-            mock(RoleResourceAccessAuthorizer.class));
+            mock(RoleResourceAccessAuthorizer.class), mock(ServiceWriterKeyAccess.class));
         try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", ROLE_KEY, "us-east-1")) {
             assertEquals(ROLE_KEY, material.envelope().keyArn());
         }
@@ -333,13 +338,19 @@ class S3KmsEncryptionCallerTest {
 
     private static S3KmsEncryption encryptionOf(KmsService kms, IamEnforcementFilter authorization,
                                                 RequestContext request, RoleResourceAccessAuthorizer roleAccess) {
+        return encryptionOf(kms, authorization, request, roleAccess, mock(ServiceWriterKeyAccess.class));
+    }
+
+    private static S3KmsEncryption encryptionOf(KmsService kms, IamEnforcementFilter authorization,
+                                                RequestContext request, RoleResourceAccessAuthorizer roleAccess,
+                                                ServiceWriterKeyAccess serviceWriters) {
         KmsKey key = new KmsKey();
         key.setArn(ROLE_KEY);
         when(kms.describeKey(any(), eq("us-east-1"))).thenAnswer(call -> key);
         when(kms.generateDataKey(eq(ROLE_KEY), eq("AES_256"), any(), any(), eq("us-east-1")))
             .thenReturn(Map.of("CiphertextBlob", new byte[] {1}, "Plaintext", new byte[32]));
         return new S3KmsEncryption(kms, authorization, request, new RegionResolver("us-east-1", "111111111111"),
-            mock(IamService.class), null, roleAccess);
+            mock(IamService.class), null, roleAccess, serviceWriters);
     }
 
     private static RequestContext taskRequest() {
@@ -365,7 +376,7 @@ class S3KmsEncryptionCallerTest {
         S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
 
         try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", ROLE_KEY, "us-east-1",
-                bucketKey, Map.of("purpose", "orders"), ROLE)) {
+                bucketKey, Map.of("purpose", "orders"), ROLE, null)) {
             assertEquals(ROLE_KEY, material.envelope().keyArn());
         }
 
@@ -389,7 +400,7 @@ class S3KmsEncryptionCallerTest {
         S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
 
         AwsException refused = assertThrows(AwsException.class,
-            () -> encryption.generate("bucket", "object", ROLE_KEY, "us-east-1", false, null, ROLE));
+            () -> encryption.generate("bucket", "object", ROLE_KEY, "us-east-1", false, null, ROLE, null));
 
         assertEquals("AccessDenied", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());
@@ -406,7 +417,7 @@ class S3KmsEncryptionCallerTest {
         S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
 
         try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", ROLE_KEY, "us-east-1",
-                false, null, ROLE)) {
+                false, null, ROLE, null)) {
             assertEquals(ROLE_KEY, material.envelope().keyArn());
         }
 
@@ -418,7 +429,68 @@ class S3KmsEncryptionCallerTest {
     void anEncryptionWithNoRoleAuthorizerIsNotBuilt() {
         assertThrows(NullPointerException.class, () -> new S3KmsEncryption(mock(KmsService.class),
             mock(IamEnforcementFilter.class), taskRequest(), new RegionResolver("us-east-1", "111111111111"),
-            mock(IamService.class), null, null));
+            mock(IamService.class), null, null, mock(ServiceWriterKeyAccess.class)));
+    }
+
+    /**
+     * A put an AWS service makes as itself asks the policy of the key for the service, with the pairs S3 sends KMS, and
+     * no role's or caller's: a request being served meanwhile is not who writes.
+     */
+    @Test
+    void aPutAsAServiceAsksForTheServiceAndNobodyElse() {
+        KmsService kms = mock(KmsService.class);
+        IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
+        when(authorization.enforces()).thenReturn(true);
+        RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        ServiceWriterKeyAccess serviceWriters = mock(ServiceWriterKeyAccess.class);
+        RequestContext request = taskRequest();
+        request.setAccessKeyId("222222222222");
+        S3KmsEncryption encryption = encryptionOf(kms, authorization, request, roleAccess, serviceWriters);
+        ServiceWriter writer = new ServiceWriter("ssm", "arn:aws:ssm:us-east-1:111111111111:resource-data-sync/s",
+            "111111111111");
+
+        try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", ROLE_KEY, "us-east-1",
+                false, null, null, writer)) {
+            assertEquals(ROLE_KEY, material.envelope().keyArn());
+        }
+
+        ArgumentCaptor<IamAuthorizedActions.Forwarded> use = ArgumentCaptor.forClass(IamAuthorizedActions.Forwarded.class);
+        ArgumentCaptor<ObjectNode> body = ArgumentCaptor.forClass(ObjectNode.class);
+        verify(serviceWriters).require(eq(writer), use.capture(), eq(ROLE_KEY), eq("us-east-1"), body.capture());
+        assertEquals("kms:GenerateDataKey", use.getValue().action());
+        assertEquals("arn:aws:s3:::bucket/object",
+            body.getValue().path("EncryptionContext").path("aws:s3:arn").asString());
+        verify(authorization, never()).authorizeDelegatedResource(any(), any(), any());
+        verifyNoInteractions(roleAccess);
+
+        doThrow(new AwsException("AccessDenied", "refused", 403)).when(serviceWriters)
+            .require(any(), any(), any(), any(), any());
+        clearInvocations(kms);
+        assertThrows(AwsException.class, () -> encryption.generate("bucket", "object", ROLE_KEY, "us-east-1", false,
+            null, null, writer));
+        verify(kms, never()).generateDataKey(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aKeyNamedByAliasForAServiceIsResolvedInTheAccountItWritesFor() {
+        RequestContext request = new RequestContext();
+        request.setAccountId("999999999999");
+        KmsService kms = mock(KmsService.class);
+        S3KmsEncryption encryption = encryptionOf(kms, mock(IamEnforcementFilter.class), request,
+            mock(RoleResourceAccessAuthorizer.class));
+        KmsKey key = new KmsKey();
+        key.setArn(ROLE_KEY);
+        when(kms.describeKey(eq("alias/upload"), eq("us-east-1"))).thenAnswer(call -> {
+            assertEquals("333333333333", request.getAccountId());
+            return key;
+        });
+
+        try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", "alias/upload", "us-east-1",
+                false, null, null, new ServiceWriter("ssm", null, "333333333333"))) {
+            assertEquals(ROLE_KEY, material.envelope().keyArn());
+        }
+
+        assertEquals("999999999999", request.getAccountId());
     }
 
     @Test
@@ -437,7 +509,7 @@ class S3KmsEncryptionCallerTest {
         });
 
         try (S3KmsEncryption.Material material = encryption.generate("bucket", "object", "alias/upload", "us-east-1",
-                false, null, ROLE)) {
+                false, null, ROLE, null)) {
             assertEquals(ROLE_KEY, material.envelope().keyArn());
         }
 
