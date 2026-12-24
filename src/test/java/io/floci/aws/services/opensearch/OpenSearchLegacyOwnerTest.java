@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.opensearch.model.Domain;
-import io.floci.aws.services.opensearch.model.OpenSearchVpcEndpoint;
 import io.floci.aws.testing.LegacyOwnerContract;
 import org.junit.jupiter.api.Test;
 
@@ -16,7 +15,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** OpenSearch domains and VPC endpoints saved before stores kept accounts apart; an endpoint keeps its owner's ID. */
+/** OpenSearch domains saved before stores kept accounts apart; VPC endpoints were first saved after. */
 class OpenSearchLegacyOwnerTest extends LegacyOwnerContract {
 
     private static final String DOMAINS = "opensearch-domains.json";
@@ -24,9 +23,12 @@ class OpenSearchLegacyOwnerTest extends LegacyOwnerContract {
     @Override
     protected List<Saved> saved() {
         return List.of(
-                Saved.byArn(DOMAINS, REGION + "::logs", "es", "domain/logs", arn -> domain(arn, null)),
-                Saved.byAccountId("opensearch-vpc-endpoints.json", REGION + "::aos-1",
-                        OpenSearchLegacyOwnerTest::endpoint));
+                Saved.byArn(DOMAINS, REGION + "::logs", "es", "domain/logs", arn -> domain(arn, null)));
+    }
+
+    @Override
+    protected Set<String> createdWithAnAccount() {
+        return Set.of("opensearch-vpc-endpoints.json");
     }
 
     @Override
@@ -63,12 +65,5 @@ class OpenSearchLegacyOwnerTest extends LegacyOwnerContract {
         domain.setArn(arn);
         domain.setAccountId(accountId);
         return domain;
-    }
-
-    private static OpenSearchVpcEndpoint endpoint(String owner) {
-        OpenSearchVpcEndpoint endpoint = new OpenSearchVpcEndpoint();
-        endpoint.setVpcEndpointId("aos-1");
-        endpoint.setVpcEndpointOwner(owner);
-        return endpoint;
     }
 }
