@@ -1226,10 +1226,6 @@ public class ApiGatewayExecuteController {
         String credentials = authorization.credentials();
         Decision decision;
         if (credentials != null && !credentials.isBlank()) {
-            if ("*".equals(credentials)) {
-                // Retained local compatibility spelling, not the documented AWS caller sentinel.
-                return null;
-            }
             if (callerCredentialsPassthrough(credentials)) {
                 ExecuteApiSigV4Authorizer.CallerIdentity caller = scope.iamIdentity();
                 boolean unsigned = false;
@@ -2167,9 +2163,6 @@ public class ApiGatewayExecuteController {
         AwsArnUtils.Arn source = AwsArnUtils.parse(sourceArn);
         String functionArn = LambdaArnUtils.functionArn(functionName, source.partition(), source.region(),
                 source.accountId());
-        if ("*".equals(credentials)) {
-            return new LambdaIntegrationAuthorization(credentials, functionArn, true, false);
-        }
         // Signed caller passthrough retains its independent identity, resource, boundary, session and SCP gate.
         boolean allowed = iamIdentity != null
                 || (callerCallAuthorizer != null && callerCredentialsPassthrough(credentials))
@@ -3894,8 +3887,7 @@ public class ApiGatewayExecuteController {
 
         try {
             String credentials = integration.getCredentialsArn();
-            if (("AWS_PROXY".equalsIgnoreCase(integrationType) || "AWS".equalsIgnoreCase(integrationType))
-                    && !"*".equals(credentials)) {
+            if ("AWS_PROXY".equalsIgnoreCase(integrationType) || "AWS".equalsIgnoreCase(integrationType)) {
                 String accountId = regionResolver.getAccountId();
                 functionName = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
                         region, accountId);

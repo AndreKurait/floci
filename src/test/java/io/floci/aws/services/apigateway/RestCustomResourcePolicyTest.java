@@ -90,7 +90,7 @@ class RestCustomResourcePolicyTest {
         integration = new Integration();
         integration.setType("AWS_PROXY");
         integration.setUri("backend:live");
-        integration.setCredentials("*");
+        integration.setCredentials(ROLE);
         method = new MethodConfig();
         method.setAuthorizationType("CUSTOM");
         method.setAuthorizerId("auth");

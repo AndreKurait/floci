@@ -60,6 +60,7 @@ class HttpIntegrationCallerTest {
     private ScpProvider scps;
     private ResourcePolicyProvider provider;
     private ServiceCallAuthorizer direct;
+    private ServiceRoleCallAuthorizer roles;
     private ApiGatewayExecuteController controller;
     private HttpHeaders headers;
     private UriInfo uri;
@@ -79,7 +80,7 @@ class HttpIntegrationCallerTest {
         when(scpInstance.isResolvable()).thenReturn(true);
         when(scpInstance.get()).thenReturn(scps);
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
-        ServiceRoleCallAuthorizer roles = mock(ServiceRoleCallAuthorizer.class);
+        roles = mock(ServiceRoleCallAuthorizer.class);
         direct = mock(ServiceCallAuthorizer.class);
         ApiGatewayV2Service gateway = mock(ApiGatewayV2Service.class);
         lambda = mock(LambdaService.class);
@@ -263,9 +264,12 @@ class HttpIntegrationCallerTest {
     }
 
     @Test
-    void legacyStarRetainsExistingLocalCompatibility() {
+    void literalStarIsAnUnnamedRoleAndNotTheCallerPassthrough() {
         integration.setCredentialsArn("*");
-        assertEquals(200, invoke());
+        when(roles.authorizeWithoutSourceContext(eq("apigateway"), eq("*"), eq("lambda:InvokeFunction"), eq(FUNCTION),
+                eq(OWNER), eq("aws"))).thenReturn(IamPolicyEvaluator.Decision.DENY);
+        assertEquals(500, invoke());
+        verify(lambda, never()).invokeTarget(anyString(), anyString(), any(byte[].class), any());
         verifyNoInteractions(signature);
     }
 

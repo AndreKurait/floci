@@ -152,9 +152,14 @@ class HttpIntegrationPermissionTest {
     }
 
     @Test
-    void legacyStarRetainsItsSeparatePath() {
+    void literalStarIsDecidedAsARoleAndNotLetThrough() {
         integration.setCredentialsArn("*");
-        assertEquals(200, invoke("2.0"));
+        when(roles.authorizeWithoutSourceContext(anyString(), eq("*"), anyString(), anyString(),
+                anyString(), anyString())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+        assertEquals(500, invoke("2.0"));
+        verify(roles).authorizeWithoutSourceContext(eq("apigateway"), eq("*"), eq("lambda:InvokeFunction"),
+                anyString(), anyString(), anyString());
+        verifyNoInteractions(lambda);
     }
 
     @Test

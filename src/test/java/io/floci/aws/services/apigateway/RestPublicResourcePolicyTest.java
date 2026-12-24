@@ -87,7 +87,7 @@ class RestPublicResourcePolicyTest {
         integration = new Integration();
         integration.setType("AWS_PROXY");
         integration.setUri("backend:live");
-        integration.setCredentials("*");
+        integration.setCredentials(ROLE);
         method = new MethodConfig();
         method.setAuthorizationType("NONE");
         method.setMethodIntegration(integration);

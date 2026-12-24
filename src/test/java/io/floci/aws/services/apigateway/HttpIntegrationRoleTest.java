@@ -69,19 +69,11 @@ class HttpIntegrationRoleTest extends ServiceRoleLambdaContract {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing-role", "wrong-path", "foreign-role", "trust", "identity", "qualifier", "boundary", "scp", "resource", "partition", "source-condition"})
+    @ValueSource(strings = {"missing-role", "wrong-path", "foreign-role", "trust", "identity", "qualifier", "boundary", "scp", "resource", "partition", "source-condition", "star"})
     void roleDenialStopsInvocation(String cause) {
         deny(cause);
         assertEquals(500, invoke());
         verifyNoInteractions(lambda, direct);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"*"})
-    void callerCredentialsRetainSeparateUnqualifiedPath(String credentials) {
-        integration.setCredentialsArn(credentials);
-        assertEquals(200, invoke());
-        verifyNoInteractions(iam, direct);
     }
 
     @ParameterizedTest

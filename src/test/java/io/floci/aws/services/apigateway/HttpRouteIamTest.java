@@ -57,6 +57,7 @@ class HttpRouteIamTest {
             + "\"Resource\":\"" + INVOKE + "\"}}";
     private static final String USER = "arn:aws:iam::" + OWNER + ":user/caller";
     private static final String ROOT = "arn:aws:iam::" + OWNER + ":root";
+    private static final String ROLE = "arn:aws:iam::" + OWNER + ":role/service-role/integration";
     private static final String KEY = "caller-key";
     private static final String VERIFIED = "AWS4-HMAC-SHA256 Credential=" + KEY
             + "/20261221/us-east-1/execute-api/aws4_request";
@@ -93,7 +94,7 @@ class HttpRouteIamTest {
         Integration integration = new Integration();
         integration.setIntegrationType("AWS_PROXY");
         integration.setIntegrationUri("backend:live");
-        integration.setCredentialsArn("*");
+        integration.setCredentialsArn(ROLE);
         integration.setPayloadFormatVersion("2.0");
         route = new Route();
         route.setRouteKey("GET /items");

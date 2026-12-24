@@ -453,8 +453,7 @@ public class WebSocketIntegrationInvoker {
                     IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
         }
         // Every role backend call also passes mayCallIntegration, which evaluates the registered session.
-        return "*".equals(credentials)
-                || integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
+        return integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
                 ? Decision.ALLOW
                 : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
                         action, resource, account, regionResolver.getPartition());

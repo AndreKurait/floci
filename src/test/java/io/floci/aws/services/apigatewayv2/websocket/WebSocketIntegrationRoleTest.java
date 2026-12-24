@@ -52,7 +52,7 @@ class WebSocketIntegrationRoleTest extends ServiceRoleLambdaContract {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing-role", "wrong-path", "foreign-role", "trust", "identity", "qualifier", "boundary", "scp", "resource", "partition", "source-condition"})
+    @ValueSource(strings = {"missing-role", "wrong-path", "foreign-role", "trust", "identity", "qualifier", "boundary", "scp", "resource", "partition", "source-condition", "star"})
     void roleDenialStopsInvocation(String cause) {
         deny(cause);
         assertEquals(500, invoke());
@@ -69,13 +69,6 @@ class WebSocketIntegrationRoleTest extends ServiceRoleLambdaContract {
         assertEquals(500, invoke());
         verifyNoInteractions(lambda, iam);
         assertEquals(200, invoke());
-    }
-
-    @Test
-    void callerCredentialsRetainSeparateUnqualifiedPath() {
-        integration.setCredentialsArn("*");
-        assertEquals(200, invoke());
-        verifyNoInteractions(iam, direct);
     }
 
     @ParameterizedTest

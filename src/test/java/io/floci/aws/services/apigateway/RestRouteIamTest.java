@@ -55,6 +55,7 @@ class RestRouteIamTest {
     private static final String INVOKE = "arn:aws:execute-api:us-east-1:" + OWNER + ":api/prod/POST/";
     private static final String USER = "arn:aws:iam::" + OWNER + ":user/caller";
     private static final String ROOT = "arn:aws:iam::" + OWNER + ":root";
+    private static final String ROLE = "arn:aws:iam::" + OWNER + ":role/service-role/integration";
     private static final String KEY = "caller-key";
     private static final String CREDENTIAL = KEY + "/20261221/us-east-1/execute-api/aws4_request";
     private static final String VERIFIED = "AWS4-HMAC-SHA256 Credential=" + CREDENTIAL;
@@ -91,7 +92,7 @@ class RestRouteIamTest {
         Integration integration = new Integration();
         integration.setType("AWS_PROXY");
         integration.setUri("backend:live");
-        integration.setCredentials("*");
+        integration.setCredentials(ROLE);
         method = new MethodConfig();
         method.setAuthorizationType("AWS_IAM");
         method.setMethodIntegration(integration);

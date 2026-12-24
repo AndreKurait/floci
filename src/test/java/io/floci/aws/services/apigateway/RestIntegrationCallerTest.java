@@ -356,9 +356,14 @@ class RestIntegrationCallerTest {
     }
 
     @Test
-    void legacyStarRetainsExistingLocalCompatibility() {
+    void literalStarIsAnUnnamedRoleAndNotTheCallerPassthrough() {
         integration.setCredentials("*");
-        assertEquals(200, invoke());
+        doReturn(true).when(integrationAuthorizer).mayCallWithoutCallerIdentity(
+                any(), any(), any(), any(), any(), any());
+        when(roles.authorizeWithoutSourceContext("apigateway", "*", "lambda:InvokeFunction", FUNCTION,
+                OWNER, "aws")).thenReturn(Decision.DENY);
+        assertEquals(500, invoke());
+        verify(lambda, never()).invokeTarget(anyString(), anyString(), any(byte[].class), any());
         verifyNoInteractions(signature);
     }
 

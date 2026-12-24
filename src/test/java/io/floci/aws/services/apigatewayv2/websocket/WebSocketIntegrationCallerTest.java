@@ -217,15 +217,19 @@ class WebSocketIntegrationCallerTest {
     }
 
     @Test
-    void legacyStarRetainsExistingLocalCompatibility() {
+    void literalStarIsAnUnnamedRoleAndNotTheCallerPassthrough() {
         invoker.shutdown();
+        ServiceRoleCallAuthorizer roles = mock(ServiceRoleCallAuthorizer.class);
+        when(roles.authorizeWithoutSourceContext("apigateway", "*", "lambda:InvokeFunction", FUNCTION, OWNER, "aws"))
+                .thenReturn(Decision.DENY);
         invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class), direct, new RegionResolver("us-east-1", OWNER),
-                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class),
+                roles, mock(CallerCallAuthorizer.class),
                 InetAddress::getAllByName, allowing(ApiGatewayIntegrationAuthorizer.class));
         integration.setCredentialsArn("*");
-        assertEquals(200, invoke());
-        verifyNoInteractions(iam);
+        assertEquals(500, invoke());
+        verify(roles).authorizeWithoutSourceContext("apigateway", "*", "lambda:InvokeFunction", FUNCTION, OWNER, "aws");
+        verifyNoInteractions(lambda, iam);
     }
 
     @ParameterizedTest

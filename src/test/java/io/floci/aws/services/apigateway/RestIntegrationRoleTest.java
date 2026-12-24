@@ -103,7 +103,7 @@ class RestIntegrationRoleTest extends ServiceRoleLambdaContract {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing-role", "wrong-path", "foreign-role", "trust", "identity", "qualifier", "boundary", "scp", "resource"})
+    @ValueSource(strings = {"missing-role", "wrong-path", "foreign-role", "trust", "identity", "qualifier", "boundary", "scp", "resource", "star"})
     void roleDenialStopsInvocation(String cause) {
         deny(cause);
         assertEquals(500, invoke());
