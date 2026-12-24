@@ -41,6 +41,10 @@ public final class MskIamTestSigner {
         return this;
     }
 
+    String accessKeyId() {
+        return accessKeyId;
+    }
+
     MskIamTestSigner region(String region) {
         this.region = region;
         return this;

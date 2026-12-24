@@ -30,6 +30,7 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -99,6 +100,13 @@ class ScraperCollectorManagerTest {
     private static final String SCRAPER_ARN = "arn:aws:aps:eu-west-1:000000000000:scraper/s-1";
     private static final String SOURCE_ROLE = "arn:aws:iam::000000000000:role/Source";
     private static final String TARGET_ROLE = "arn:aws:iam::000000000000:role/Target";
+    /** The service-linked role of scraper {@code s-1}, which its managed exporter reads as. */
+    private static final String SERVICE_ROLE = "arn:aws:iam::000000000000:role/aws-service-role/"
+            + "scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_s-1";
+    private static final List<IamAuthorizedActions.ExporterGrant> KAFKA_GRANTS =
+            IamAuthorizedActions.exporterGrants("kafkaConfiguration");
+    private static final RedpandaManager.SiblingBroker BROKER =
+            new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4");
     private static final String FLOCI = "http://floci:4566";
     private static final Instant MINTED = Instant.parse("2026-12-21T08:00:00Z");
     private static final long SESSION_SECONDS = 21600;
@@ -253,7 +261,8 @@ class ScraperCollectorManagerTest {
         Roles() {
             when(config.services().iam().enforcementEnabled()).thenReturn(true);
             manager = new ScraperCollectorManager(null, Mockito.mock(ContainerLifecycleManager.class), config, null,
-                    null, null, null, null, null, null, null, null, null, null, null, service, access);
+                    null, null, null, null, null, null, null, null, null, null, null, service, access,
+                    Mockito.mock(RoleResourceAccessAuthorizer.class));
         }
     }
 
@@ -692,7 +701,8 @@ class ScraperCollectorManagerTest {
         verify(docker).disconnectFromNetwork("c-1", "bridge");
         verify(floci, never()).baseUrl(Mockito.anyBoolean());
         assertEquals("http://10.0.0.2:4566/v1/metrics", metricsEndpoint(ScraperCollectorManager.collectorConfiguration(
-                scraperConfigured("scrape_configs: []\n"), true, DATASET, "000000000000", "eu-west-1", base, null)));
+                scraperConfigured("scrape_configs: []\n"), true, DATASET, "000000000000", "eu-west-1", base, null,
+                Map.of(), null)));
     }
 
     // Catches: a CloudWatch collector's configuration, built apart from the agent's, that leaves a job following redirects.
@@ -702,7 +712,7 @@ class ScraperCollectorManagerTest {
         String yaml = ScraperCollectorManager.collectorConfiguration(scraperConfigured("scrape_configs:\n"
                 + "  - job_name: a\n    static_configs:\n      - targets: ['10.0.1.5:9100']\n"
                 + "  - job_name: b\n    follow_redirects: false\n"), true, DATASET, "000000000000", "eu-west-1",
-                "http://10.0.0.2:4566", null);
+                "http://10.0.0.2:4566", null, Map.of(), null);
 
         Map<String, Object> collector = new Yaml().load(yaml);
         Map<String, Object> receivers = (Map<String, Object>) collector.get("receivers");
@@ -1328,12 +1338,16 @@ class ScraperCollectorManagerTest {
                 + " \"topicFilter\": \"^orders$\"}");
 
         manager.exporterContainer("s-1", "000000000000", "eu-west-1", "c-1", ManagedExporter.Kind.KAFKA,
-                new ScraperCollectorManager.ExporterRun("kafka-exporter:test",
-                        KafkaExporter.command("broker:9092", kafka), null));
+                new ScraperCollectorManager.ExporterRun("kafka-exporter:test", KafkaExporter.command("broker:9092",
+                        KafkaExporter.unchecked(KAFKA_GRANTS, kafka)), null, Map.of()));
 
         verify(exporter).withNetworkMode("container:c-1");
         verify(exporter).withCmd(List.of("--kafka.server=broker:9092", "--topic.filter=^orders$",
-                "--group.filter=" + KafkaExporter.ALL, "--no-offset.show-all", "--web.listen-address=127.0.0.1:9308"));
+                "--group.filter=" + KafkaExporter.ALL, "--no-offset.show-all", "--web.listen-address=127.0.0.1:9308",
+                "--server.tls.enabled", "--server.tls.mutual-auth-enabled",
+                "--server.tls.ca-file=/" + ExporterTls.AUTHORITY_FILE,
+                "--server.tls.cert-file=/" + ExporterTls.CERTIFICATE_FILE,
+                "--server.tls.key-file=/" + ExporterTls.KEY_FILE));
         assertEquals("127.0.0.1:9114",
                 ScraperCollectorManager.exporterListenAddress(ManagedExporter.Kind.OPENSEARCH));
         verify(exporter, never()).withDockerNetwork(Mockito.any());
@@ -1345,6 +1359,43 @@ class ScraperCollectorManagerTest {
         verify(exporter, never()).withPortBinding(anyInt(), anyInt(), anyString());
         verify(exporter, never()).withLoopbackPortBinding(anyInt(), anyInt());
         verify(exporter, never()).withExposedPort(anyInt());
+    }
+
+    // Catches: an exporter whose listener is left off the loopback of its collector's namespace, given to it twice, which
+    // it refuses, or not at all.
+    @Test
+    void anExportersListenerIsOnItsCollectorsLoopbackOnce() {
+        ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
+        ContainerBuilder.Builder exporter = Mockito.mock(ContainerBuilder.Builder.class, Mockito.RETURNS_SELF);
+        when(containers.newContainer("exporter:test")).thenReturn(exporter);
+        ScraperCollectorManager manager = containerManager(containers,
+                Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS));
+
+        manager.exporterContainer("s-1", "000000000000", "eu-west-1", "c-1", ManagedExporter.Kind.OPENSEARCH,
+                new ScraperCollectorManager.ExporterRun("exporter:test", List.of("--es.all"), null, Map.of()));
+
+        verify(exporter).withCmd(List.of("--es.all", "--web.listen-address=127.0.0.1:9114"));
+        assertThrows(IllegalStateException.class, () -> manager.exporterContainer("s-1", "000000000000", "eu-west-1",
+                "c-1", ManagedExporter.Kind.KAFKA, new ScraperCollectorManager.ExporterRun("exporter:test",
+                        List.of("--kafka.server=broker:9092"), null, Map.of())));
+    }
+
+    // Catches: a collector of either kind started with a configuration that keeps what the cluster's policy does not
+    // allow, or whose exporter's job cannot present the certificate the exporter asks for.
+    @Test
+    void aCollectorsConfigurationKeepsWhatThePolicyAllowsAndHoldsItsExportersCertificate() {
+        Scraper scraper = scraperConfigured("scrape_configs:\n  - job_name: kafka-exporter\n");
+        ManagedExporter exporter = ManagedExporter.of(kafkaScraper().getExporters());
+        ExporterTls tls = ExporterTls.mint(ManagedExporter.Kind.KAFKA);
+        for (boolean cloudWatch : List.of(false, true)) {
+            String yaml = ScraperCollectorManager.collectorConfiguration(scraper, cloudWatch,
+                    cloudWatch ? DATASET : WORKSPACE, "000000000000", "eu-west-1", "http://10.0.0.2:4566", exporter,
+                    Map.of("topic", "(?:orders)"), tls);
+
+            assertTrue(yaml.contains("|(?:(?:orders))"), yaml);
+            assertTrue(yaml.contains("tls_config"), yaml);
+            assertTrue(yaml.contains("scheme: https"), yaml);
+        }
     }
 
     @Test
@@ -1390,7 +1441,7 @@ class ScraperCollectorManagerTest {
         when(containers.newContainer(cloudWatch ? "adot:test" : "prom/prometheus:test")).thenReturn(spec);
         new ScraperCollectorManager(containers, Mockito.mock(ContainerLifecycleManager.class), config, null, null,
                 null, null, null, null, null, Mockito.mock(BackendNetworks.class), null, null, null,
-                null, null, null)
+                null, null, null, null)
                 .agentContainer("s-1", "000000000000", "eu-west-1", "10.0.1.20", cloudWatch, flociJoinsNetworks);
         return spec;
     }
@@ -1418,7 +1469,7 @@ class ScraperCollectorManagerTest {
     private static ScraperCollectorManager manager(ContainerLifecycleManager docker,
                                                    ContainerReachableEndpoint floci, BackendNetworks networks) {
         return new ScraperCollectorManager(null, docker, Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS),
-                null, null, null, null, null, null, floci, networks, null, null, null, null, null, null);
+                null, null, null, null, null, null, floci, networks, null, null, null, null, null, null, null);
     }
 
     /** The URL a {@link CloudWatchCollector}'s configuration exports its metrics to. */
@@ -1553,7 +1604,8 @@ class ScraperCollectorManagerTest {
             at(MINTED);
             manager = new ScraperCollectorManager(containers, docker, config, null, eksWith(cluster), ec2, aps,
                     sessions, endpoint, floci, networks, logShipper, msk,
-                    Mockito.mock(RedpandaManager.class), Mockito.mock(OpenSearchService.class), null, null, clock);
+                    Mockito.mock(RedpandaManager.class), Mockito.mock(OpenSearchService.class), null, null, null,
+                    clock);
             listing(List.of());
         }
 
@@ -1994,7 +2046,8 @@ class ScraperCollectorManagerTest {
                 Clock.fixed(MINTED, ZoneOffset.UTC), scraper, msk, redpanda);
         manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, "e-1",
                 new ScraperCollectorManager.ExporterRun("kafka-exporter-image", KafkaExporter.command(
-                        first.bootstrap(), ManagedExporter.of(scraper.getExporters()).configuration()), first));
+                        first.bootstrap(), KafkaExporter.unchecked(KAFKA_GRANTS,
+                                ManagedExporter.of(scraper.getExporters()).configuration())), first, Map.of()));
 
         manager.refresh();
         assertTrue(manager.runs(scraper.getArn()), "the same broker keeps the collector");
@@ -2004,6 +2057,60 @@ class ScraperCollectorManagerTest {
         InOrder order = Mockito.inOrder(docker);
         order.verify(docker).stopAndConfirmRemoved("e-1", null, 5, true);
         order.verify(docker).stopAndConfirmRemoved(Mockito.eq("c-1"), Mockito.any(), Mockito.eq(5), Mockito.eq(true));
+    }
+
+    // Catches: a collector left reading a topic the cluster's policy no longer allows the scraper's service-linked
+    // role, or what it reads decided for another role than that one.
+    @Test
+    void aCollectorWhoseClusterPolicyStopsAllowingATopicRestartsWithItsExporterFirstOut() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        when(docker.stopAndConfirmRemoved(anyString(), Mockito.any(), Mockito.anyInt(), Mockito.anyBoolean()))
+                .thenReturn(true);
+        MskCluster cluster = kafkaCluster();
+        RedpandaManager redpanda = listingBroker(cluster);
+        RoleResourceAccessAuthorizer roleAccess = allowingTheServiceRole();
+        when(roleAccess.resourceRefusal(SERVICE_ROLE, "kafka-cluster:DescribeTopic",
+                "arn:aws:kafka:eu-west-1:000000000000:topic/orders/abcd-1/payments", "eu-west-1"))
+                .thenReturn(Optional.empty(), Optional.of("the cluster's policy no longer allows it"));
+        Scraper scraper = kafkaScraper();
+        ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
+                Clock.fixed(MINTED, ZoneOffset.UTC), scraper, mskWith(cluster), redpanda, null, rotatingSessions(),
+                roleAccess);
+        manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, "e-1",
+                everythingListedRun(scraper));
+
+        manager.refresh();
+        assertTrue(manager.runs(scraper.getArn()), "a policy allowing everything keeps the collector");
+        manager.refresh();
+
+        assertFalse(manager.runs(scraper.getArn()));
+        InOrder order = Mockito.inOrder(docker);
+        order.verify(docker).stopAndConfirmRemoved("e-1", null, 5, true);
+        order.verify(docker).stopAndConfirmRemoved(Mockito.eq("c-1"), Mockito.any(), Mockito.eq(5), Mockito.eq(true));
+    }
+
+    // Catches: a collector and its exporter stopped because the broker failed once to list what the policy is decided
+    // on, which says nothing of what the policy allows, so a busy broker leaves a gap in the scraper's metrics.
+    @Test
+    void aBrokerThatFailsToListKeepsTheCollectorAndItsExporterAsTheyRun() {
+        ContainerLifecycleManager docker = Mockito.mock(ContainerLifecycleManager.class);
+        MskCluster cluster = kafkaCluster();
+        RedpandaManager redpanda = listingBroker(cluster);
+        when(redpanda.listTopics(cluster)).thenReturn(Optional.empty(), Optional.of(List.of("orders", "payments")));
+        Scraper scraper = kafkaScraper();
+        ScraperCollectorManager manager = renewingManager(docker, Mockito.mock(ContainerCredentialsEndpoint.class),
+                Clock.fixed(MINTED, ZoneOffset.UTC), scraper, mskWith(cluster), redpanda, null, rotatingSessions(),
+                allowingTheServiceRole());
+        manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, "e-1",
+                everythingListedRun(scraper));
+
+        manager.refresh();
+        assertTrue(manager.runs(scraper.getArn()), "a broker that fails to list keeps the exporter as it runs");
+        manager.refresh();
+
+        assertTrue(manager.runs(scraper.getArn()), "listing again, it reads what it read");
+        verify(docker, never()).stopAndConfirmRemoved(anyString(), Mockito.any(), Mockito.anyInt(),
+                Mockito.anyBoolean());
     }
 
     // Catches: an exporter restarted while the domain's node runs where it did, or one left reading a domain
@@ -2023,7 +2130,7 @@ class ScraperCollectorManagerTest {
                 Clock.fixed(MINTED, ZoneOffset.UTC), scraper, openSearch);
         manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", true, false, "e-1",
                 new ScraperCollectorManager.ExporterRun("opensearch-exporter-image",
-                        OpenSearchExporter.command("172.17.0.5"), null));
+                        OpenSearchExporter.command("172.17.0.5"), null, Map.of()));
 
         manager.refresh();
         assertTrue(manager.runs(scraper.getArn()), "the resolved domain's node keeps the collector");
@@ -2341,7 +2448,7 @@ class ScraperCollectorManagerTest {
 
         manager.keepRunning("000000000000", "eu-west-1", scraper, null, "c-1", false, false, "e-1",
                 new ScraperCollectorManager.ExporterRun("kafka-exporter-image", List.of(),
-                        new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4")));
+                        new RedpandaManager.SiblingBroker("broker", 9092, "172.17.0.4"), Map.of()));
 
         verify(sessions).issue(endsWith("#writer#" + scraper.getRoleArn()), Mockito.eq(scraper.getRoleArn()),
                 Mockito.eq("000000000000"), Mockito.eq("s-1"),
@@ -2417,15 +2524,77 @@ class ScraperCollectorManagerTest {
                                                            Scraper scraper, MskService msk, RedpandaManager redpanda,
                                                            OpenSearchService openSearch,
                                                            EcsTaskRoleCredentials sessions) {
-        scraper.setRoleArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
-                + "AWSServiceRoleForAmazonPrometheusScraper_s-1");
+        return renewingManager(docker, endpoint, clock, scraper, msk, redpanda, openSearch, sessions, null);
+    }
+
+    /**
+     * {@link #renewingManager} under IAM enforcement when {@code roleAccess} is given, which decides what the
+     * scraper's service-linked role, {@link #SERVICE_ROLE}, may read.
+     */
+    private static ScraperCollectorManager renewingManager(ContainerLifecycleManager docker,
+                                                           ContainerCredentialsEndpoint endpoint, Clock clock,
+                                                           Scraper scraper, MskService msk, RedpandaManager redpanda,
+                                                           OpenSearchService openSearch,
+                                                           EcsTaskRoleCredentials sessions,
+                                                           RoleResourceAccessAuthorizer roleAccess) {
+        scraper.setRoleArn(SERVICE_ROLE);
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(roleAccess != null);
         when(config.services().aps().kafkaExporterImage()).thenReturn("kafka-exporter-image");
         when(config.services().aps().opensearchExporterImage()).thenReturn("opensearch-exporter-image");
         ContainerBuilder containers = Mockito.mock(ContainerBuilder.class);
         when(containers.resolveDockerNetwork(Mockito.any())).thenReturn(Optional.empty());
         return new ScraperCollectorManager(containers, docker, config, null, null, null, null, sessions, endpoint, null,
-                null, null, msk, redpanda, openSearch, null, null, clock);
+                null, null, msk, redpanda, openSearch, null, null, roleAccess, clock);
+    }
+
+    /** The MSK cluster {@link #KAFKA_CLUSTER}. */
+    private static MskCluster kafkaCluster() {
+        MskCluster cluster = new MskCluster();
+        cluster.setClusterArn(KAFKA_CLUSTER);
+        return cluster;
+    }
+
+    private static MskService mskWith(MskCluster cluster) {
+        MskService msk = Mockito.mock(MskService.class);
+        when(msk.getClusterForAccount("000000000000", cluster.getClusterArn())).thenReturn(Optional.of(cluster));
+        return msk;
+    }
+
+    /** The broker of {@code cluster} at {@link #BROKER}, listing topics orders and payments and group g1. */
+    private static RedpandaManager listingBroker(MskCluster cluster) {
+        RedpandaManager redpanda = Mockito.mock(RedpandaManager.class);
+        when(redpanda.siblingBroker(cluster)).thenReturn(Optional.of(BROKER));
+        when(redpanda.listTopics(cluster)).thenReturn(Optional.of(List.of("orders", "payments")));
+        when(redpanda.listGroups(cluster)).thenReturn(Optional.of(List.of("g1")));
+        return redpanda;
+    }
+
+    /** IAM allowing {@link #SERVICE_ROLE} whatever it asks in eu-west-1, and refusing any other role. */
+    private static RoleResourceAccessAuthorizer allowingTheServiceRole() {
+        RoleResourceAccessAuthorizer roleAccess = Mockito.mock(RoleResourceAccessAuthorizer.class);
+        when(roleAccess.resourceRefusal(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("not the scraper's service-linked role"));
+        when(roleAccess.resourceRefusal(Mockito.eq(SERVICE_ROLE), anyString(), anyString(), Mockito.eq("eu-west-1")))
+                .thenReturn(Optional.empty());
+        return roleAccess;
+    }
+
+    /** Scraper {@code s-1} with a managed Kafka exporter reading {@link #KAFKA_CLUSTER}. */
+    private static Scraper kafkaScraper() {
+        Scraper scraper = cloudWatchScraper("s-1");
+        scraper.setExporters("[{\"kafkaConfiguration\":{\"clusterArn\":\"" + KAFKA_CLUSTER + "\"}}]");
+        return scraper;
+    }
+
+    /** The run of {@code scraper}'s exporter against {@link #BROKER} reading all {@link #listingBroker} lists. */
+    private static ScraperCollectorManager.ExporterRun everythingListedRun(Scraper scraper) {
+        KafkaExporter.Access access = KafkaExporter.access(KAFKA_GRANTS, KAFKA_CLUSTER,
+                ManagedExporter.of(scraper.getExporters()).configuration(),
+                member -> Optional.of(member.equals(KafkaExporter.TOPIC_FILTER) ? List.of("orders", "payments")
+                        : List.of("g1")), (action, arn) -> true).orElseThrow();
+        return new ScraperCollectorManager.ExporterRun("kafka-exporter-image",
+                KafkaExporter.command(BROKER.bootstrap(), access), BROKER, ScraperCollectorManager.keptByLabel(access));
     }
 
     private static SessionCredential session(String accessKeyId) {
@@ -2442,7 +2611,7 @@ class ScraperCollectorManagerTest {
     /** A manager building its containers through {@code containers}, for the tests of a container's spec. */
     private static ScraperCollectorManager containerManager(ContainerBuilder containers, EmulatorConfig config) {
         return new ScraperCollectorManager(containers, Mockito.mock(ContainerLifecycleManager.class), config, null,
-                null, null, null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     private static ScraperCollectorManager manager(ContainerLifecycleManager docker) {
@@ -2456,7 +2625,7 @@ class ScraperCollectorManagerTest {
     private static ScraperCollectorManager manager(ContainerLifecycleManager docker, EksService eks,
                                                    ContainerCredentialsEndpoint endpoint) {
         return new ScraperCollectorManager(null, docker, Mockito.mock(EmulatorConfig.class, Mockito.RETURNS_DEEP_STUBS),
-                null, eks, null, null, null, endpoint, null, null, null, null, null, null, null, null);
+                null, eks, null, null, null, endpoint, null, null, null, null, null, null, null, null, null);
     }
 
     private static EksService eksWith(Cluster cluster) {

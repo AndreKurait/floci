@@ -90,6 +90,8 @@ public class RedpandaManager {
             "--schema-registry-addr", "127.0.0.1:8081");
     /** The variable a request's body is in, for the command that sends it from inside the broker's container. */
     private static final String ADMIN_BODY_VARIABLE = "FLOCI_ADMIN_BODY";
+    /** How long a listing by the broker's rpk may take before the broker is taken as unable to answer. */
+    private static final int RPK_TIMEOUT_SECONDS = 15;
 
     /** Docker's default bridge, by the names a setting may give it: it resolves no container names. */
     private static final Set<String> DEFAULT_BRIDGE = Set.of("bridge", "default");
@@ -114,6 +116,8 @@ public class RedpandaManager {
     private final Map<String, Integer> hostListenerPorts = new ConcurrentHashMap<>();
     /** The relays of host listeners Docker has not confirmed removed, by container name. */
     private final Set<String> hostRelaysNotRemoved = ConcurrentHashMap.newKeySet();
+    /** The listings whose last run failed, by cluster ARN and command, each warned of once until it answers again. */
+    private final Set<String> failedListings = ConcurrentHashMap.newKeySet();
     private volatile boolean dockerUnavailableLogged;
 
     @Inject
@@ -710,6 +714,8 @@ public class RedpandaManager {
                     cluster.getNodeExporterContainerId(), SERVICE, null);
             cluster.setNodeExporterContainerId(null);
         }
+        // A broker started again lists anew, and is warned of anew if it cannot.
+        failedListings.removeIf(listing -> listing.startsWith(cluster.getClusterArn() + " "));
         if (cluster.getContainerId() == null) {
             return;
         }
@@ -820,6 +826,81 @@ public class RedpandaManager {
         int port = hostListener.lastIndexOf(':');
         return Optional.of(new MskIamListeners.Broker(hostListener.substring(0, port),
                 Integer.parseInt(hostListener.substring(port + 1))));
+    }
+
+    /**
+     * The names of the cluster's topics, its internal ones too, as the broker's rpk lists them
+     * ({@code rpk topic list --internal --format json}): those a client's metadata request is told of. Empty while no
+     * broker runs or it cannot answer, as while it starts.
+     */
+    public Optional<List<String>> listTopics(MskCluster cluster) {
+        return rpkNames(cluster, "name", "rpk", "topic", "list", "--internal", "--format", "json");
+    }
+
+    /**
+     * The IDs of the cluster's groups, as the broker's rpk lists them ({@code rpk group list --format json}, which rpk
+     * takes from Redpanda v26.2.1). Empty while no broker runs or it cannot answer, as while it starts.
+     */
+    public Optional<List<String>> listGroups(MskCluster cluster) {
+        return rpkNames(cluster, "group", "rpk", "group", "list", "--format", "json");
+    }
+
+    /**
+     * The {@code field} of each entry the broker's rpk lists as JSON with {@code cmd}; empty when it cannot. A broker
+     * that runs and fails to list is warned of once, with what rpk said, until it lists again: what reads the listing
+     * decides nothing anew meanwhile, and an image whose rpk takes no {@code --format} would never list.
+     */
+    private Optional<List<String>> rpkNames(MskCluster cluster, String field, String... cmd) {
+        if (cluster.getContainerId() == null) {
+            return Optional.empty();
+        }
+        ContainerExec.Result result;
+        try {
+            result = ContainerExec.run(lifecycleManager.getDockerClient(), cluster.getContainerId(), cmd,
+                    RPK_TIMEOUT_SECONDS);
+        } catch (NotFoundException expected) {
+            // Its container was removed, as by a Docker reset: no broker answers until the cluster starts one again.
+            return Optional.empty();
+        }
+        String listing = cluster.getClusterArn() + " " + String.join(" ", cmd);
+        Optional<List<String>> names = result.timedOut() || result.exitCode() != 0 ? Optional.empty()
+                : names(objectMapper, result.stdout(), field);
+        if (names.isPresent()) {
+            failedListings.remove(listing);
+        } else if (failedListings.add(listing)) {
+            LOG.warnv("The broker of MSK cluster {0} did not list with {1}{2}: {3}", cluster.getClusterName(),
+                    String.join(" ", cmd), result.timedOut() ? " in time" : "", result.summary());
+        } else {
+            LOG.debugv("The broker of MSK cluster {0} still does not list with {1}", cluster.getClusterName(),
+                    String.join(" ", cmd));
+        }
+        return names;
+    }
+
+    /**
+     * The {@code field} of each entry of {@code listed}, the JSON list rpk prints with {@code --format json}
+     * ({@code [{"name":"orders","partitions":3,"replicas":1}]}); empty when it is no JSON list or an entry has no
+     * {@code field} text, as a listing missing an entry would leave what it names undecided.
+     */
+    static Optional<List<String>> names(ObjectMapper objectMapper, String listed, String field) {
+        JsonNode entries;
+        try {
+            entries = objectMapper.readTree(listed);
+        } catch (JacksonException expected) {
+            // rpk printed an error, not the list: the caller logs it and reads nothing until the broker answers.
+            return Optional.empty();
+        }
+        if (entries == null || !entries.isArray()) {
+            return Optional.empty();
+        }
+        List<String> names = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            if (!entry.path(field).isString()) {
+                return Optional.empty();
+            }
+            names.add(entry.path(field).stringValue(null));
+        }
+        return Optional.of(List.copyOf(names));
     }
 
     /**
