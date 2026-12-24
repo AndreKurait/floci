@@ -533,10 +533,13 @@ public class SecurityGroupFirewallManager
             return;
         }
         try {
-            if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
-                vpcRouting.get().prepareNamespaceRemoval(helper);
+            boolean withdrawn = vpcRouting == null || vpcRouting.isUnsatisfied()
+                    || vpcRouting.get().prepareNamespaceRemoval(helper);
+            if (withdrawn || shuttingDown) {
+                isolateForRemoval(helper);
             }
-            isolateForRemoval(helper);
+            // Of any other one Docker deletes the interfaces as it stops it. A routing pass that still writes to it
+            // then finds it gone, and not a namespace that runs without them.
             lifecycleManager.removeIfExistsStrict(helper);
             synchronized (this) {
                 // Wait for policy batches and observer quarantine to release their writer leases.

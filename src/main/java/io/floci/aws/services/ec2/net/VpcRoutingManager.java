@@ -464,16 +464,23 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
-    /** Stops routing to an owner's captured helper before Docker removal can interrupt a policy command. */
-    public void prepareNamespaceRemoval(String helper) {
-        prepareNamespaceRemovals(Set.of(helper));
+    /**
+     * Stops routing to an owner's captured helper before Docker removal can interrupt a policy command.
+     *
+     * @return whether no pass writes to the helper from now on. One that is not routed here may still arrive.
+     */
+    public boolean prepareNamespaceRemoval(String helper) {
+        return prepareNamespaceRemovals(Set.of(helper)).contains(helper);
     }
 
-    /** {@link #prepareNamespaceRemoval} for helpers that leave together, in one pass. */
-    public void prepareNamespaceRemovals(Set<String> helpers) {
-        if (enabled()) {
-            share(new Withdrawal(helpers));
+    /** {@link #prepareNamespaceRemoval} for helpers that leave together, in one pass; those that none writes to. */
+    public Set<String> prepareNamespaceRemovals(Set<String> helpers) {
+        if (!enabled()) {
+            return helpers;
         }
+        Withdrawal withdrawal = new Withdrawal(helpers);
+        share(withdrawal);
+        return withdrawal.owned;
     }
 
     /** The owning service removes the namespace before releasing its native interface. */
@@ -1009,6 +1016,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     /** Namespaces whose removal begins: no pass writes to them from now on, and the others lose their routes there. */
     private final class Withdrawal extends Leaving {
         private final Set<String> helpers;
+        /** Those of them that were routed here. */
+        private Set<String> owned = Set.of();
 
         Withdrawal(Set<String> helpers) {
             this.helpers = Set.copyOf(helpers);
@@ -1016,8 +1025,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
         @Override
         boolean make() {
+            // Its start may be cancelled while it waits here, and the next pass would take it up.
+            admitArrivals();
             // Retain the endpoints and their addresses until the owner confirms removal through unregister.
-            Set<String> owned = Stream.concat(endpoints.values().stream().map(endpoint -> endpoint.helper),
+            owned = Stream.concat(endpoints.values().stream().map(endpoint -> endpoint.helper),
                             publicAddresses.values().stream().map(address -> address.namespace.id()))
                     .filter(helpers::contains).collect(Collectors.toSet());
             return unavailableNamespaces.addAll(owned) || !owned.isEmpty() && !settled();
