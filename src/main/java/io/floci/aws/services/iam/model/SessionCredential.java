@@ -21,6 +21,9 @@ public class SessionCredential implements VerifiedRequestCredential {
     /** In-process provenance only; restored credentials are never admitted by the management verifier. */
     @JsonIgnore
     private boolean assumeRoleIssued;
+    /** As above, for a role that a service other than Lambda assumed for a workload, which has it while it runs. */
+    @JsonIgnore
+    private boolean assumedForWorkload;
     @JsonIgnore
     private boolean managedSessionPolicyPresent;
     @JsonIgnore
@@ -249,6 +252,8 @@ public class SessionCredential implements VerifiedRequestCredential {
 
     public boolean isAssumeRoleIssued() { return assumeRoleIssued; }
     public void setAssumeRoleIssued(boolean value) { assumeRoleIssued = value; }
+    public boolean isAssumedForWorkload() { return assumedForWorkload; }
+    public void setAssumedForWorkload(boolean value) { assumedForWorkload = value; }
 
     public boolean isManagedSessionPolicyPresent() { return managedSessionPolicyPresent; }
     public void setManagedSessionPolicyPresent(boolean value) { managedSessionPolicyPresent = value; }
